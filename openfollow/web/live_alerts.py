@@ -24,6 +24,14 @@ __all__ = ["DiagnosticsAlerts", "PowerAlert", "diagnostics_alerts"]
 DETECTION_MISSING_STEP = "Install them from the Person Detection section, then restart."
 
 
+def _read_out(text: str, action: str) -> str:
+    """*text* and its next step as two sentences: a row may be written without a closing stop."""
+    if not action:
+        return text
+    stop = "" if text.endswith((".", "!", "?", "…")) else "."
+    return f"{text}{stop} {action}"
+
+
 @dataclass(frozen=True)
 class PowerAlert:
     # "error" while it lasts, "caution" once only the since-boot flag is left.
@@ -44,6 +52,8 @@ THROTTLED_SINCE_BOOT = PowerAlert("caution", "CPU throttling reported since the 
 class DiagnosticsAlerts:
     # The failure sentence (or the element's own wording) and its action.
     video: tuple[str, str] | None
+    # One (sentence, action) per output not sending, as the HUD's network rows.
+    network: tuple[tuple[str, str], ...]
     # One line per missing controller.
     controllers: tuple[str, ...]
     # The missing-packages line.
@@ -57,9 +67,12 @@ class DiagnosticsAlerts:
 
     def spoken(self) -> list[str]:
         """Every box's text in page order, as the announcer reads it."""
-        out = [" ".join(part for part in box if part) for box in (self.video, self.video_limits) if box is not None]
+        out = [_read_out(*self.video)] if self.video is not None else []
+        if self.video_limits is not None:
+            out.append(" ".join(part for part in self.video_limits if part))
         if self.platform is not None:
             out.append("{}. {}".format(*self.platform))
+        out.extend(_read_out(*row) for row in self.network)
         out.extend(self.controllers)
         out.extend(" ".join(part for part in (alert.text, alert.step) if part) for alert in self.power)
         if self.detection is not None:
@@ -83,6 +96,12 @@ def diagnostics_alerts(stats: Mapping[str, Any]) -> DiagnosticsAlerts:
     limits_text = str(limits.get("text") or "")
     limits_alert = (limits_text, str(limits.get("action") or "")) if limits_text else None
 
+    network = tuple(
+        (str(row.get("text") or ""), str(row.get("action") or ""))
+        for row in (stats.get("network") or {}).get("alerts") or []
+        if row.get("text")
+    )
+
     controllers = []
     for c in (stats.get("controllers") or {}).get("items") or []:
         if c.get("state") != "missing":
@@ -105,6 +124,7 @@ def diagnostics_alerts(stats: Mapping[str, Any]) -> DiagnosticsAlerts:
     platform = system.get("platform") or {}
     return DiagnosticsAlerts(
         video=video_alert,
+        network=network,
         controllers=tuple(controllers),
         detection=detection,
         power=_power_alerts(power),

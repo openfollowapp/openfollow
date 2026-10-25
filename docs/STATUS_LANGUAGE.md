@@ -376,9 +376,11 @@ attributes, so it spells the token's value.
   cards do ("Gamepad C2 is connected but drives no marker.", "Gamepad C2 and
   3D Mouse C3 are connected but drive no marker.").
 - A fault's sentence is a top-right status row, whatever raised it (a video
-  failure, a source over Full HD or 30 fps, a missing controller, an output whose interface has no address, a
-  marker another station controls too).
-  The bottom-left panel only turns red; it never carries the sentence.
+  failure, a source over Full HD or 30 fps, a missing controller, an output whose interface has no address or
+  whose sends keep failing, a marker another station controls too).
+  The bottom-left panel only turns red; it never carries the sentence. Status &
+  Diagnostics shows the same network rows as error boxes in its This Station
+  panel, each with its next step.
 - A status row takes its level's chip colours from `STATUS_LEVEL_COLORS`,
   led by its level's off-white sign (`draw_level_sign`): the warning sign for
   an error, the "i" for caution and info, the off-white check for a success
@@ -397,7 +399,15 @@ attributes, so it spells the token's value.
   address, so its error row appears on the first poll that finds no address.
   Only stopping the output waits out the gap an Apply or Renew leaves. A
   rebind or stop that fails names the interface and the failure in that row
-  instead, until a later outage of that interface takes the row back.
+  instead, until a later outage of that interface takes the row back. A
+  sender whose sends keep failing while its interface is up (each OSC
+  destination in use is one) gets its own row once a failure lands a second
+  after the first, and keeps it until sends have gone out for a second
+  (`send_health.py`); on macOS every sender refused the way a denied Local
+  Network permission refuses them shares one row, saying macOS refuses the
+  station's sends, with the permission in its next step. The HUD shows no
+  next step and its operator is at that station, so its row names the
+  permission itself ("macOS refuses network sends – check Local Network").
 - Status rows show faults, progress and results. The one caution row is the
   touch remote's ("Web remote holds marker 2"), shown while a touch remote
   holds markers, which other input then leaves alone. Any other limitation worth

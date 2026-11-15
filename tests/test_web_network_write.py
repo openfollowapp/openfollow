@@ -837,7 +837,8 @@ def test_renew_partial_failures_surfaced(net_server) -> None:
 # --------------------------------------------------------------------------- #
 
 
-def test_read_only_host_offers_no_edit_at_all(net_server) -> None:
+def test_read_only_host_offers_no_edit_at_all(net_server, monkeypatch) -> None:
+    monkeypatch.setattr("openfollow.web.routes._network_set_in_system_settings", lambda: False)
     fake, base = net_server
     fake.writable = False
     _, body = _get(base, "/section/network/status")
@@ -861,6 +862,7 @@ def test_a_read_only_host_without_networkmanager_names_it_and_links_the_install_
         return True
 
     monkeypatch.setattr(routes_module.optional_packages, "network_manager_missing", nm_missing)
+    monkeypatch.setattr(routes_module, "_network_set_in_system_settings", lambda: False)
     fake, base = net_server
     fake.writable = False
     _, body = _get(base, "/section/network/status")
@@ -874,7 +876,10 @@ def test_a_read_only_host_without_networkmanager_names_it_and_links_the_install_
     assert '<svg class="qr"' in notice
 
 
-def test_a_read_only_host_with_networkmanager_keeps_the_general_wording(net_server) -> None:
+def test_a_read_only_host_with_networkmanager_keeps_the_general_wording(
+    net_server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("openfollow.web.routes._network_set_in_system_settings", lambda: False)
     fake, base = net_server
     fake.writable = False
     _, body = _get(base, "/section/network/status")
@@ -892,7 +897,8 @@ def test_a_writable_host_never_shows_the_install_notice(net_server, monkeypatch:
     assert "net-mode-pill readonly" not in body
 
 
-def test_read_only_linux_host_keeps_its_banner(net_server) -> None:
+def test_read_only_linux_host_keeps_its_banner(net_server, monkeypatch) -> None:
+    monkeypatch.setattr("openfollow.web.routes._network_set_in_system_settings", lambda: False)
     fake, base = net_server
     fake.writable = False
     _, body = _get(base, "/section/network/status")

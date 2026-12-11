@@ -34,6 +34,7 @@ from openfollow.platform_support import PlatformSupport
 from openfollow.runtime.removable_media import Media
 from openfollow.video.source_limits import OverLimit, SourceReading, limits_snapshot
 from openfollow.web import diagnostics as diag
+from tests import _netstat_routes
 
 pytestmark = pytest.mark.unit
 
@@ -4503,6 +4504,20 @@ def test_collect_network_interfaces_renders_each_default_route(monkeypatch: pyte
     assert "  Default route:  via 192.0.2.1 on eth0 (metric 100)" in diag.collect_network_interfaces(path)
 
 
+def test_collect_network_interfaces_on_macos_renders_the_netstat_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    import psutil
+
+    monkeypatch.setattr(psutil, "net_if_stats", lambda: {})
+    monkeypatch.setattr(psutil, "net_if_addrs", lambda: {})
+    _netstat_routes.install(monkeypatch, _netstat_routes.netstat_run())
+    rows = [row for row in diag.collect_network_interfaces() if row.startswith("  Default route:")]
+    assert rows == [
+        "  Default route:  via 192.0.2.1 on en0 (primary)",
+        "  Default route:  via 198.51.100.1 on en7 (scoped)",
+        "  Default route:  on utun3 (no gateway, scoped)",
+    ]
+
+
 def test_collect_network_interfaces_survives_unreadable_addresses(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -4685,74 +4700,22 @@ def test_collect_runtime_state_says_when_no_marker_conflicts() -> None:
     )
 
 
-def test_collect_runtime_state_says_whether_each_sender_is_getting_out() -> None:
+def test_collect_runtime_state_lists_the_network_rows_on_screen() -> None:
     stats = _stats()
     stats["network"] = {
-        "alerts": [{"text": "macOS refuses this station's network sends", "action": "Turn it on."}],
-        "senders": [
-            {
-                "label": "PSN",
-                "state": "failing",
-                "failing_for_s": 42.4,
-                "failed": 21,
-                "error": "No route to host",
-                "errno": 65,
-                "local_network": True,
-                "sent_total": 7,
-                "failed_total": 21,
-            },
-            {
-                "label": "Marker sync",
-                "state": "retrying",
-                "failing_for_s": 0.4,
-                "failed": 1,
-                "error": "Network is unreachable",
-                "errno": 51,
-                "local_network": False,
-                "sent_total": 0,
-                "failed_total": 1,
-            },
-            {
-                "label": "OTP output",
-                "state": "ok",
-                "failing_for_s": None,
-                "failed": 0,
-                "error": "",
-                "errno": None,
-                "local_network": False,
-                "sent_total": 900,
-                "failed_total": 0,
-            },
-        ],
-    }
-    rows = diag.collect_runtime_state(diag.DiagnosticsProviders(runtime_stats=lambda: stats))
-    start = rows.index("  Senders:")
-    assert rows[start + 1 :] == [
-        "    PSN           failing   7 sent, 21 failed",
-        "      21 failed for 42 s: No route to host [errno 65]",
-        "      reads as macOS Local Network access being off for this app",
-        "    Marker sync   retrying  0 sent, 1 failed",
-        "      1 failed for 0 s: Network is unreachable [errno 51]",
-        "    OTP output    ok        900 sent, 0 failed",
-        "    on screen: macOS refuses this station's network sends",
-    ]
-
-
-def test_a_sender_named_past_the_column_keeps_its_state_apart() -> None:
-    stats = _stats()
-    stats["network"] = {
-        "senders": [
-            {"label": "OSC to Lighting desk", "state": "ok", "sent_total": 12, "failed_total": 0},
+        "alerts": [
+            {"text": "PSN: eth0 is down", "action": "Check the cable."},
+            {"text": "macOS refuses this station's network sends", "action": "Turn it on."},
         ]
     }
     rows = diag.collect_runtime_state(diag.DiagnosticsProviders(runtime_stats=lambda: stats))
-    assert "    OSC to Lighting desk ok        12 sent, 0 failed" in rows
+    start = rows.index("  Network rows:")
+    assert rows[start + 1 :] == ["    PSN: eth0 is down", "    macOS refuses this station's network sends"]
 
 
-def test_collect_runtime_state_with_no_sender_says_so() -> None:
+def test_collect_runtime_state_with_no_network_row_says_so() -> None:
     rows = diag.collect_runtime_state(diag.DiagnosticsProviders(runtime_stats=_stats))
-    start = rows.index("  Senders:")
-    assert rows[start + 1 :] == ["    (none running)"]
+    assert rows[-1] == "  Network rows:           (none)"
 
 
 def test_collect_runtime_state_reports_not_wired() -> None:
@@ -5310,6 +5273,26 @@ def test_describe_address_reachability_names_the_gateway_when_there_is_one(
     path = _route_file(tmp_path, "eth0\t00000000\t010200C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n")
     rows = diag.describe_address_reachability("198.51.100.10", path)
     assert "routed via 192.0.2.1 on eth0 (route 0.0.0.0/0, metric 100)" in rows[0]
+
+
+@pytest.mark.parametrize(
+    ("address", "verdict"),
+    [
+        ("203.0.113.130", "routed via 192.0.2.254 on en0 (route 203.0.113.128/25, primary)"),
+        ("203.0.113.20", "routed via 192.0.2.1 on en0 (route 0.0.0.0/0, primary)"),
+        ("203.0.113.9", "203.0.113.9/32 is directly connected on utun3"),
+        ("198.51.100.20", "198.51.100.0/24 is directly connected on en7"),
+    ],
+)
+def test_describe_address_reachability_on_macos_reads_netstat(
+    monkeypatch: pytest.MonkeyPatch, address: str, verdict: str
+) -> None:
+    _addrs(
+        monkeypatch,
+        {"en0": [SimpleNamespace(family=socket.AF_INET, address="192.0.2.10", netmask="255.255.255.0")]},
+    )
+    _netstat_routes.install(monkeypatch, _netstat_routes.netstat_run())
+    assert verdict in diag.describe_address_reachability(address)[0]
 
 
 def test_describe_address_reachability_handles_an_unreadable_route_table(

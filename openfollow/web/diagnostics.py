@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import openfollow
-from openfollow import keyboard_layout, platform_support
+from openfollow import keyboard_layout, net_utils, platform_support
 from openfollow.logging_setup import RingBufferLogHandler, read_log_file
 from openfollow.net_utils import HOST_RESOLVER, read_ipv4_routes
 from openfollow.network.validate import is_link_local
@@ -603,31 +603,15 @@ def collect_runtime_state(p: DiagnosticsProviders) -> list[str]:
     system = stats.get("system") or {}
     out_res = system.get("output_resolution")
     rows.append(f"  Output resolution:      {_fmt_resolution(out_res) if out_res else '- (no canvas)'}")
-    rows.extend(_runtime_senders(stats.get("network") or {}))
+    rows.extend(_network_rows(stats.get("network") or {}))
     return rows
 
 
-def _runtime_senders(network: dict[str, Any]) -> list[str]:
-    """Whether each sender's datagrams are leaving, and the rows that put on screen."""
-    rows = ["  Senders:"]
-    senders = network.get("senders") or []
-    if not senders:
-        rows.append("    (none running)")
-    for sender in senders:
-        state = str(sender.get("state") or "?")
-        line = f"    {str(sender.get('label') or '?'):<13} {state:<9}"
-        line += f" {sender.get('sent_total', 0)} sent, {sender.get('failed_total', 0)} failed"
-        rows.append(line)
-        if state != "ok":
-            since = sender.get("failing_for_s")
-            lasted = f" for {float(since):.0f} s" if isinstance(since, (int, float)) else ""
-            errno_ = sender.get("errno")
-            code = f" [errno {errno_}]" if errno_ is not None else ""
-            rows.append(f"      {sender.get('failed', 0)} failed{lasted}: {sender.get('error') or '?'}{code}")
-            if sender.get("local_network"):
-                rows.append("      reads as macOS Local Network access being off for this app")
-    for alert in network.get("alerts") or []:
-        rows.append(f"    on screen: {alert.get('text', '')}")
+def _network_rows(network: dict[str, Any]) -> list[str]:
+    """The network rows on screen: planes down and sends macOS refuses."""
+    alerts = network.get("alerts") or []
+    rows = [f"  Network rows:           {'(none)' if not alerts else ''}".rstrip()]
+    rows.extend(f"    {alert.get('text', '')}" for alert in alerts)
     return rows
 
 
@@ -807,7 +791,8 @@ def describe_address_reachability(address: str, route_path: Path | None = None) 
     iface, network, gateway, metric = best.iface, best.network, best.gateway, best.metric
     if gateway == "0.0.0.0":  # noqa: S104 - comparison, not a bind
         return [f"{indent}not on this station's own subnet, but {network} is directly connected on {iface}"]
-    return [f"{indent}not on any local subnet; routed via {gateway} on {iface} (route {network}, metric {metric})"]
+    rank = _route_rank(metric, route_path)
+    return [f"{indent}not on any local subnet; routed via {gateway} on {iface} (route {network}, {rank})"]
 
 
 # What a blank pin means, by the panel row's ``blank`` kind, as the panel's picker offers it.
@@ -2434,16 +2419,29 @@ def netmask_prefix_len(netmask: str) -> int | None:
     return prefix
 
 
+def _from_netstat(route_path: Path | None) -> bool:
+    return route_path is None and net_utils.ROUTES_FROM_NETSTAT
+
+
+def _route_rank(metric: int, route_path: Path | None) -> str:
+    """A route's metric; netstat prints none, so there it says whether the route is interface-scoped."""
+    if _from_netstat(route_path):
+        return "scoped" if metric else "primary"
+    return f"metric {metric}"
+
+
 def read_default_routes(route_path: Path | None = None) -> list[tuple[str, str, int]] | None:
     """``(interface, gateway, metric)`` per IPv4 default route, best first.
 
     Sorted by metric, the order the kernel would try them: a multi-homed
-    station has several and they are not a set of equals.
+    station has several and they are not a set of equals. From netstat a
+    default with no gateway (a tunnel's) is kept, gateway ``0.0.0.0``.
     """
     routes = read_ipv4_routes(route_path)
     if routes is None:
         return None
-    defaults = [r for r in routes if r.network.prefixlen == 0 and r.gateway != "0.0.0.0"]
+    keep_direct = _from_netstat(route_path)
+    defaults = [r for r in routes if r.network.prefixlen == 0 and (keep_direct or r.gateway != "0.0.0.0")]
     return [(r.iface, r.gateway, r.metric) for r in sorted(defaults, key=lambda r: r.metric)]
 
 
@@ -2567,7 +2565,8 @@ def collect_network_interfaces(
         rows.append("  Default route:  none (nothing routes off-subnet)")
     else:
         for iface, gateway, metric in routes:
-            rows.append(f"  Default route:  via {gateway} on {iface} (metric {metric})")
+            via = f"on {iface} (no gateway, " if gateway == "0.0.0.0" else f"via {gateway} on {iface} ("  # noqa: S104
+            rows.append(f"  Default route:  {via}{_route_rank(metric, route_path)})")
     if sources_note:
         rows.append(f"  Address source: {sources_note}")
     return rows

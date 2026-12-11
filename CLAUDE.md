@@ -110,7 +110,8 @@ ranges. Diagnostics bundles stay in the support channel.
    until no major finding (correctness, security, broken invariant) is left.
    Remaining minor findings go in the PR description.
 6. **PR** from [`.github/pull_request_template.md`](.github/pull_request_template.md),
-   checklist filled in. The maintainer reviews and merges; agents never merge.
+   checklist filled in. The maintainer reviews and merges; agents never merge on
+   their own, only on the maintainer's explicit instruction.
 
 ## Test coverage (REQUIRED for every code change)
 

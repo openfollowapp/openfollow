@@ -349,7 +349,8 @@ Each of these has broken before or would break silently. The guides hold the why
   (`OPENFOLLOW_CI_HOSTS`), else locally. `make ci` = lint + typecheck + security
   + tests + e2e smoke + build, a superset of GitHub CI (which skips mypy).
   One green run on one platform is enough; the other need not run.
-  A push that changes only Markdown files skips the gate, help and What's new
+  A push that changes only Markdown files (Markdown-only, also called
+  docs-only) skips the gate, help and What's new
   `.md` under `openfollow/` included. Adding, removing or renaming a `.md`
   under `openfollow/` still runs it: tests pair every help id with its file.
 - `make format` fixes a lint formatting failure. No `-k`, no `--no-verify`.

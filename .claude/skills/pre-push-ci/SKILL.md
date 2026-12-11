@@ -21,7 +21,7 @@ running `make ci` locally. One green run on one platform is enough. **It must
 pass before every `git push`.** No
 exceptions for "trivial" changes.
 
-The one exception is a Markdown-only push: when every changed file is
+The one exception is a Markdown-only (docs-only) push: when every changed file is
 Markdown, help and What's new `.md` under `openfollow/` included, skip the
 gate. Adding, removing or renaming a `.md` under `openfollow/` still runs it:
 tests pair every help id in a template with its file.

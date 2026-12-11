@@ -258,6 +258,42 @@ def test_the_journal_read_says_why_it_is_empty(
     assert dd.read_display_journal("openfollow", 3.0) == expected
 
 
+def test_the_journal_read_keeps_only_the_newest_lines(monkeypatch: pytest.MonkeyPatch) -> None:
+    lines = [f"line {i}" for i in range(dd._JOURNAL_MAX_LINES + 5)]
+    _fake_run(monkeypatch, {"journalctl -u": (0, "\n".join(lines))})
+    assert dd.read_display_journal("openfollow", 3.0) == lines[5:]
+
+
+def test_kanshi_reports_the_newest_verdict_from_systemd_257(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """systemd 257 prints ``journalctl --grep -n`` newest first; the summary must still name the latest verdict."""
+    journal = [
+        _j("no profile matched", "Nov 03 10:00:01"),
+        _j("applying profile 'single-1'", "Nov 03 10:05:00"),
+        _j("configuration for profile 'single-1' applied", "Nov 03 10:05:01"),
+    ]
+
+    def run(cmd: list[str], *, timeout_s: float = 0.0, stdout_on_error: bool = False) -> tuple[int, str]:
+        if cmd[:2] == ["journalctl", "-u"]:
+            ordered = list(reversed(journal)) if "--grep" in cmd and "-n" in cmd else journal
+            return 0, "\n".join(ordered)
+        return {"systemctl get-default": (0, "multi-user.target"), "systemctl show": (0, "LoadState=not-found")}[
+            " ".join(cmd[:2])
+        ]
+
+    monkeypatch.setattr(diag, "_run", run)
+    rows = dd.collect_displays(
+        unit="openfollow",
+        budget_s=5.0,
+        drm_root=_laptop(tmp_path),
+        environ=_ENV,
+        platform_name="linux",
+        layout_reader=_reader([_head("HDMI-A-1")]),
+    )
+    assert f"  {'kanshi':<29}profile 'single-1' applied (Nov 03 10:05:01)" in rows
+    session = rows[rows.index("  Session log (this boot: Cage / wlroots / kanshi, outputs and modes):") + 1 :]
+    assert session[: len(journal)] == [f"    {line}" for line in journal]
+
+
 def test_no_unit_means_no_journal_read() -> None:
     assert dd.read_display_journal(None, 3.0) == "[not read: no journald service name configured]"
 

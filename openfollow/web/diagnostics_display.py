@@ -164,15 +164,14 @@ def read_display_journal(unit: str | None, timeout_s: float) -> list[str] | str:
             "short",
             "--grep",
             _JOURNAL_GREP,
-            "-n",
-            str(_JOURNAL_MAX_LINES),
         ],
         timeout_s=timeout_s,
     )
     if rc != 0 and out.strip():
         return out if out.startswith("[unavailable") else f"[unavailable: {out}]"
-    # ``--grep`` exits non-zero with no output when nothing matched.
-    return out.splitlines() if rc == 0 else []
+    # ``--grep`` exits non-zero with no output when nothing matched. No ``-n``: systemd 257 prints
+    # ``--grep -n`` newest first, and every reader here takes the last line as the latest.
+    return out.splitlines()[-_JOURNAL_MAX_LINES:] if rc == 0 else []
 
 
 def _is_session_line(line: str) -> bool:

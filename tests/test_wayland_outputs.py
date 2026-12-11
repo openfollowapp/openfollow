@@ -197,9 +197,17 @@ def test_an_older_manager_binds_at_its_own_version(compositor: Callable[..., _Co
     assert bind.endswith(_u(1, 4))
 
 
+class _Trickle(socket.socket):
+    """The client end, handing out at most three bytes a read, so every message spans several reads."""
+
+    def recv(self, bufsize: int, flags: int = 0) -> bytes:
+        return super().recv(min(bufsize, 3), flags)
+
+
 def test_messages_split_across_reads_still_decode(compositor: Callable[..., _Compositor]) -> None:
     comp = compositor(_globals((_MANAGER, 2)), _LAPTOP, chunk=3)
-    assert [head.name for head in wayland_outputs.read_heads_from(comp.client, 2.0)] == ["HDMI-A-1", "eDP-1"]
+    with _Trickle(fileno=comp.client.detach()) as client:
+        assert [head.name for head in wayland_outputs.read_heads_from(client, 2.0)] == ["HDMI-A-1", "eDP-1"]
 
 
 def test_a_head_or_mode_withdrawn_before_done_is_left_out(compositor: Callable[..., _Compositor]) -> None:

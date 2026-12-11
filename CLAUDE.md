@@ -92,6 +92,28 @@ ranges. Diagnostics bundles stay in the support channel.
 | `deps` / `deps-dev` | Dependency bumps |
 | `repo` | README, CLAUDE.md, docs conventions, `.github` templates |
 
+## Issue → PR workflow
+
+1. **Issue first.** A change starts from an issue (templates in
+   `.github/ISSUE_TEMPLATE/`) and its PR says `Closes #<n>`. Dependabot,
+   release bumps and Markdown-only changes (as defined under "Development") need none.
+2. **One branch, one worktree per agent session.** A session creates its
+   worktree once, `.claude/worktrees/<branch with / as ->`, and works only
+   there; the main checkout stays on `main`. Never share a worktree between
+   sessions, never delete or reset one you did not create. A cloud session
+   already has its own clone and needs none.
+3. **Base branch:** `main`; a macOS-only change bases on
+   `macos-integration-branch` and sets
+   `OPENFOLLOW_CI_PERF_BASE=origin/macos-integration-branch` for the gate's HUD benchmark.
+4. **Gate:** tests per the next section, push gate per "Development" on one
+   platform, the Pi or the Mac.
+5. **Review loop:** run Claude Code `/code-review` on the branch, fix, repeat
+   until no major finding (correctness, security, broken invariant) is left.
+   Remaining minor findings go in the PR description.
+6. **PR** from [`.github/pull_request_template.md`](.github/pull_request_template.md),
+   checklist filled in. The maintainer reviews and merges; agents never merge on
+   their own, only on the maintainer's explicit instruction.
+
 ## Test coverage (REQUIRED for every code change)
 
 Untested code is treated as broken. A change without tests is incomplete.
@@ -115,6 +137,15 @@ Untested code is treated as broken. A change without tests is incomplete.
    the sandbox>` **and** a row in the Pragma audit table of
    [`docs/COVERAGE.md`](docs/COVERAGE.md). A pragma without a row blocks review.
 8. No `@pytest.mark.skip` to unblock a merge.
+9. Platform-neutral by default: no result depends on the host OS, so the suite
+   and its coverage gate pass on both targets, Linux (Pi) and macOS. A
+   platform branch is tested on both by setting the platform in the test
+   (`monkeypatch.setattr(<module>.sys, "platform", "darwin")`).
+   A platform-specific test is allowed where the real OS is the point (a
+   Linux-only binding, a macOS framework): it skips elsewhere with
+   `if sys.platform != "linux": pytest.skip("<why>")` (or `"darwin"`), and the
+   code it runs is also covered by a faked test. A test failing on one target
+   is fixed, not skipped.
 
 ## Offline runtime (REQUIRED for every change)
 
@@ -317,9 +348,11 @@ Each of these has broken before or would break silently. The guides hold the why
   has the rules). It runs `make ci` on a testing Pi when one is reachable
   (`OPENFOLLOW_CI_HOSTS`), else locally. `make ci` = lint + typecheck + security
   + tests + e2e smoke + build, a superset of GitHub CI (which skips mypy).
-  A push that changes only Markdown docs outside `openfollow/` (README,
-  SECURITY.md, CLAUDE.md, `docs/`, skills) skips the gate; help `.md` files
-  under `openfollow/` ship with the app and still need it.
+  One green run on one platform is enough; the other need not run.
+  A push that changes only Markdown files (Markdown-only, also called
+  docs-only) skips the gate, help and What's new
+  `.md` under `openfollow/` included. Adding, removing or renaming a `.md`
+  under `openfollow/` still runs it: tests pair every help id with its file.
 - `make format` fixes a lint formatting failure. No `-k`, no `--no-verify`.
 - The pre-commit hook runs ruff and bandit from the poetry env (`repo: local`).
   Never give either a `rev:`-pinned hook repo: it re-pins what `pyproject.toml`
@@ -344,5 +377,5 @@ Read the guide before changing code in its paths.
 | `paths/`, `runtime/paths_runtime.py`, `osc/paths.py`, `runtime/overlay_draw_paths.py`, the path editor (`partials/paths.tpl`, `partials/path_editor.tpl`, `/api/paths`) | [paths](docs/architecture/paths.md) |
 | `web/` (copy, routes, auth, peers, Setup Wizard), `static/js/polygon-plan.js`, `static/js/picture-view.js`, `scene/lens_fit.py`, `scene/opencv_lens.py`, `scene/edge_snap.py`, `scene/edge_chains.py`, `scene/calibration_points.py`, `lens_model.py` | [web](docs/architecture/web.md) |
 | `runtime/deb_update.py`, `runtime/online_sync.py`, `web/whats_new.py`, `privilege/settings_backup.py` | [update](docs/architecture/update.md) |
-| `uri_redaction.py`, `power_health.py`, `platform_support.py`, `web/diagnostics.py`, `runtime/removable_media.py`, `runtime/diagnostics_export.py`, `privilege/media_writer.py` | [diagnostics](docs/architecture/diagnostics.md) |
+| `uri_redaction.py`, `power_health.py`, `platform_support.py`, `privilege/readiness.py`, `web/diagnostics.py`, `runtime/removable_media.py`, `runtime/diagnostics_export.py`, `privilege/media_writer.py` | [diagnostics](docs/architecture/diagnostics.md) |
 | `packaging/`, the `.deb`, image and macOS bundle | [`docs/PACKAGING.md`](docs/PACKAGING.md) |

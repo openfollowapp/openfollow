@@ -96,7 +96,7 @@ ranges. Diagnostics bundles stay in the support channel.
 
 1. **Issue first.** A change starts from an issue (templates in
    `.github/ISSUE_TEMPLATE/`) and its PR says `Closes #<n>`. Dependabot,
-   release bumps and docs-only changes (as defined under "Development") need none.
+   release bumps and Markdown-only changes (as defined under "Development") need none.
 2. **One branch, one worktree per agent session.** A session creates its
    worktree once, `.claude/worktrees/<branch with / as ->`, and works only
    there; the main checkout stays on `main`. Never share a worktree between
@@ -105,7 +105,8 @@ ranges. Diagnostics bundles stay in the support channel.
 3. **Base branch:** `main`; a macOS-only change bases on
    `macos-integration-branch` and sets
    `OPENFOLLOW_CI_PERF_BASE=origin/macos-integration-branch` for the gate's HUD benchmark.
-4. **Gate:** tests per the next section, push gate per "Development".
+4. **Gate:** tests per the next section, push gate per "Development" on one
+   platform, the Pi or the Mac.
 5. **Review loop:** run Claude Code `/code-review` on the branch, fix, repeat
    until no major finding (correctness, security, broken invariant) is left.
    Remaining minor findings go in the PR description.
@@ -347,9 +348,10 @@ Each of these has broken before or would break silently. The guides hold the why
   has the rules). It runs `make ci` on a testing Pi when one is reachable
   (`OPENFOLLOW_CI_HOSTS`), else locally. `make ci` = lint + typecheck + security
   + tests + e2e smoke + build, a superset of GitHub CI (which skips mypy).
-  A push that changes only Markdown docs outside `openfollow/` (README,
-  SECURITY.md, CLAUDE.md, `docs/`, skills) skips the gate; help `.md` files
-  under `openfollow/` ship with the app and still need it.
+  One green run on one platform is enough; the other need not run.
+  A push that changes only Markdown files skips the gate, help and What's new
+  `.md` under `openfollow/` included. Adding, removing or renaming a `.md`
+  under `openfollow/` still runs it: tests pair every help id with its file.
 - `make format` fixes a lint formatting failure. No `-k`, no `--no-verify`.
 - The pre-commit hook runs ruff and bandit from the poetry env (`repo: local`).
   Never give either a `rev:`-pinned hook repo: it re-pins what `pyproject.toml`

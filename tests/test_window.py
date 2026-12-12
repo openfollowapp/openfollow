@@ -1829,6 +1829,15 @@ class TestPointerPoll:
         events, _ = window._poll_pointer_events(((10, 10), True, False), 10, 10, True, False, True)
         assert events == []
 
+    def test_a_release_is_reported_even_outside_the_canvas(self, window) -> None:
+        # The Surface Lock counts held buttons: a release it never hears would keep one held for good.
+        events, state = window._poll_pointer_events(((10, 10), True, True), 99, 99, False, False, False)
+        assert events == [
+            ("pointer_up", {"x": 99, "y": 99, "button": 1}),
+            ("pointer_up", {"x": 99, "y": 99, "button": 3}),
+        ]
+        assert state == ((99, 99), False, False)
+
     # --- poll_pointer integration (GDK read -> emit) --------------------
 
     def test_poll_pointer_is_noop_when_disabled(self, window) -> None:
@@ -1909,3 +1918,24 @@ class TestPointerPoll:
         with caplog.at_level(logging.ERROR):
             assert window._window.tick() is True
         assert any("Pointer poll failed" in rec.message for rec in caplog.records)
+
+
+@pytest.mark.parametrize("active", [True, False])
+def test_the_window_says_whether_it_receives_keystrokes(window, active: bool) -> None:
+    window._window.is_active = lambda: active
+    assert window.is_active() is active
+
+
+@pytest.mark.parametrize(
+    ("polled", "active", "owned"),
+    [(False, False, True), (True, True, True), (True, False, False)],
+)
+def test_a_press_is_the_window_s_unless_the_poll_saw_it_while_another_app_was_active(
+    window,  # noqa: ANN001
+    polled: bool,
+    active: bool,
+    owned: bool,
+) -> None:
+    window._pointer_poll = polled
+    window._window.is_active = lambda: active
+    assert window.owns_presses() is owned

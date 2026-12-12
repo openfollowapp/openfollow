@@ -440,6 +440,14 @@ class GtkNativeSinkWindow:
             self._window.remove_tick_callback(self._tick_callback_id)
             self._tick_callback_id = None
 
+    def is_active(self) -> bool:
+        """Whether this window is the one receiving keystrokes."""
+        return bool(self._window.is_active())
+
+    def owns_presses(self) -> bool:
+        """Whether a press over the window was meant for it: the macOS poll also sees clicks into other apps."""
+        return not self._pointer_poll or self.is_active()
+
     @staticmethod
     def _poll_pointer_events(
         state: tuple[tuple[int, int] | None, bool, bool],
@@ -453,10 +461,11 @@ class GtkNativeSinkWindow:
 
         Given the previous ``(last_pos, last_b1, last_b3)`` and the freshly polled
         position / button state, return the pointer events to emit and the new
-        state. Grab / release / reset all happen on a button *press*, so only
-        down edges over the canvas (``within``) are emitted; a move on the same
+        state. Grab / release / reset all happen on a button *press*, so down
+        edges are emitted only over the canvas (``within``); a move on the same
         frame as a grab is suppressed so the grab seeds its baseline without
-        yanking the marker.
+        yanking the marker. Up edges are emitted anywhere, so a button the Surface
+        Lock counts as held is never left held.
         """
         last_pos, last_b1, last_b3 = state
         events: list[tuple[str, dict[str, Any]]] = []
@@ -467,6 +476,10 @@ class GtkNativeSinkWindow:
             events.append(("pointer_down", {"x": x, "y": y, "button": 3}))
         if within and (x, y) != last_pos and not b1_grab:
             events.append(("pointer_move", {"x": x, "y": y}))
+        if last_b1 and not b1:
+            events.append(("pointer_up", {"x": x, "y": y, "button": 1}))
+        if last_b3 and not b3:
+            events.append(("pointer_up", {"x": x, "y": y, "button": 3}))
         return events, ((x, y), b1, b3)
 
     def _acquire_pointer_device(self) -> Any:

@@ -21,6 +21,7 @@ runtime-helper tests:
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -159,6 +160,20 @@ class TestConstruction:
         assert app._video_logged is False
         assert app._video_receiver is None
         assert app._web_server is None
+
+    @pytest.mark.parametrize("locked", [True, False])
+    def test_a_station_locked_before_a_restart_comes_back_locked(
+        self,
+        patched_ctor,  # noqa: ANN001
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        locked: bool,
+    ) -> None:
+        monkeypatch.setattr(app_module, "load_config", lambda *a, **kw: AppConfig(surface_locked=locked))
+        with caplog.at_level(logging.INFO, logger="openfollow.app"):
+            app = OpenFollowApp(config_path=patched_ctor.cfg_path)
+        assert app._surface_lock.locked is locked
+        assert ("Surface locked (restored at startup)." in caplog.messages) is locked
 
     def test_config_path_is_absolute(self, patched_ctor) -> None:  # noqa: ANN001
         app = OpenFollowApp(config_path=patched_ctor.cfg_path)
@@ -466,13 +481,18 @@ class TestRun:
         app.run()
         assert captured["timeout_s"] == 10.0
 
+    @pytest.mark.parametrize("locked", [False, True])
     def test_stale_pin_with_multi_nic_opens_settings_with_banner(
         self,
         patched_ctor,
         monkeypatch: pytest.MonkeyPatch,  # noqa: ANN001
+        locked: bool,
     ) -> None:
-        """Auto-open Settings when pinned iface missing on multi-homed host."""
+        """Auto-open Settings when pinned iface missing on multi-homed host; a locked station opens nothing."""
+        from openfollow.surface_lock import SurfaceLock
+
         app = OpenFollowApp(config_path=patched_ctor.cfg_path)
+        app._surface_lock = SurfaceLock(locked)
         from dataclasses import replace
 
         app._config = replace(app._config, psn_source_iface="ghost0")
@@ -503,8 +523,8 @@ class TestRun:
             lambda a, *, banner="", action="": banners.append(banner),
         )
         app.run()
-        assert len(banners) == 1
-        assert "ghost0" in banners[0]
+        assert len(banners) == (0 if locked else 1)
+        assert all("ghost0" in banner for banner in banners)
 
     def test_a_mac_with_one_nic_is_not_made_ambiguous_by_loopback(
         self,

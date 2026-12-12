@@ -25,6 +25,7 @@ from openfollow.input.slot_pin_capture import CAPTURE_TIMEOUT_S, PINNED
 from openfollow.input.touch_remote import holds
 from openfollow.restore_hold import is_held
 from openfollow.runtime import paths_runtime
+from openfollow.surface_lock import is_surface_locked
 from openfollow.video.failure import SourceKind, VideoFailure, failure_action, failure_sentence
 
 if TYPE_CHECKING:
@@ -96,7 +97,7 @@ def close_all_screens(app: OpenFollowApp) -> None:
         exit_media_picker(app)
     if getattr(app, "_media_export_active", False):
         exit_export_screen(app)
-    app._button_detection = None
+    exit_button_detection(app)
     if getattr(app, "_settings_menu_active", False):
         exit_settings_menu(app)
 
@@ -129,6 +130,12 @@ def _settings_button_closes(app: OpenFollowApp, keys: set[str]) -> bool:
 def process_input(app: OpenFollowApp, dt: float) -> None:
     """Process input through the InputManager."""
     if app._input_manager is None:
+        return
+
+    if is_surface_locked(app):
+        from openfollow.runtime.app_surface_lock import process_locked_input
+
+        process_locked_input(app, dt)
         return
 
     # A modal/overlay state suspends direct marker control. Track that edge so
@@ -325,6 +332,7 @@ def _back_to_settings(app: OpenFollowApp) -> None:
 # ``opens`` marks an entry that takes the operator to another screen rather
 # than doing something where they stand. Restart is the only one that acts.
 _SETTINGS_MENU_ITEMS: tuple[tuple[str, str, bool], ...] = (
+    ("Lock Surface", "lock_surface", False),
     ("Network Interfaces", "network", True),
     # Single guided entry point for everything video: the operator picks a
     # type and is automatically routed to the right next step (URL editor for
@@ -401,6 +409,7 @@ def _web_ui_disabled_reason() -> str:
 
 # Leads the menu while a pushed-settings warning was pending when it opened.
 _REMOVE_PUSHED_WARNING: tuple[str, str, bool] = ("Remove Pushed Settings Warning", "remove_pushed_warning", False)
+_NOT_HIGHLIGHTED_FIRST = frozenset({"remove_pushed_warning", "lock_surface"})
 
 
 def _settings_menu_entries(app: OpenFollowApp) -> tuple[tuple[str, str, bool], ...]:
@@ -491,9 +500,13 @@ def enter_settings_menu(app: OpenFollowApp, *, banner: str = "", action: str = "
     app._settings_menu_banner = banner
     app._settings_menu_banner_action = action
     app._settings_pushed_upto = newest_pending(app)
-    # Below the removal, where the highlight always starts: a reflexive press
-    # (the menu also opens itself on a video failure) must not acknowledge a push.
-    app._settings_menu_index = 0 if app._settings_pushed_upto is None else 1
+    # Below the rows that act at once (the push removal, Lock Surface): a reflexive
+    # press (the menu also opens itself on a video failure) must not act on them.
+    app._settings_menu_index = next(
+        i
+        for i, (_label, action, _opens) in enumerate(_settings_menu_entries(app))
+        if action not in _NOT_HIGHLIGHTED_FIRST
+    )
 
 
 def exit_settings_menu(app: OpenFollowApp) -> None:
@@ -581,6 +594,11 @@ def _settings_menu_confirm(app: OpenFollowApp) -> None:
         from openfollow.runtime.pushed_settings_hud import remove_pushed_warning
 
         remove_pushed_warning(app, upto)
+    elif action == "lock_surface":
+        from openfollow.runtime.app_surface_lock import set_surface_lock
+        from openfollow.surface_lock import SOURCE_MENU
+
+        set_surface_lock(app, True, SOURCE_MENU)
     elif action == "network":
         from openfollow.runtime.app_modes_network import enter_pi_network
 
@@ -603,7 +621,7 @@ def _settings_menu_confirm(app: OpenFollowApp) -> None:
     elif action == "restart":
         app._restart_app()
     # pragma: no branch – exhaustive elif chain over the action set
-    # (remove_pushed_warning / network / change_video_source /
+    # (remove_pushed_warning / lock_surface / network / change_video_source /
     # button_detection / web_ui / export_diagnostics / restart / about); the
     # final arm always matches, so there's no fall-through.
     elif action == "about":  # pragma: no branch
@@ -922,7 +940,7 @@ def on_key_down(app: OpenFollowApp, event: dict[str, Any]) -> None:
     # keeps in-modal navigation working, but the digit-marker reselect below
     # must not fire underneath it – mirror the gate the polled
     # handle_key_press path already applies.
-    if _exclusive_mode_active(app):
+    if _exclusive_mode_active(app) or is_surface_locked(app):
         return
 
     if len(key) == 1 and key.isdigit() and key != "0":
@@ -951,7 +969,7 @@ def on_wheel(app: OpenFollowApp, event: dict[str, Any]) -> None:
     # A modal / overlay owns the screen (settings menu, about, pickers, source
     # selection, URL editor, browser) – suspend mouse-driven marker control so
     # a wheel underneath it can't shift the selected marker's Z height.
-    if _exclusive_mode_active(app):
+    if _exclusive_mode_active(app) or is_surface_locked(app):
         return
     if app._input_manager is not None and app._config.controller.mouse_enabled:
         app._input_manager.mouse_handler.on_wheel(event.get("dy", 0))
@@ -961,6 +979,11 @@ def on_pointer_down(app: OpenFollowApp, event: dict[str, Any]) -> None:
     # Suspend marker control while any modal owns the screen (not just the
     # browser): a click would otherwise activate MouseHandler and reposition the
     # selected marker underneath a visible modal.
+    if app._input_manager is not None and app._config.controller.mouse_enabled and is_surface_locked(app):
+        canvas = getattr(app, "_canvas", None)
+        if canvas is None or canvas.owns_presses():
+            app._input_manager.mouse_handler.note_locked_button(event.get("button", 0), True)
+        return
     if _exclusive_mode_active(app):
         return
     if app._input_manager is not None and app._config.controller.mouse_enabled:
@@ -973,7 +996,7 @@ def on_pointer_down(app: OpenFollowApp, event: dict[str, Any]) -> None:
 
 def on_pointer_move(app: OpenFollowApp, event: dict[str, Any]) -> None:
     # Suspend marker control while any modal owns the screen.
-    if _exclusive_mode_active(app):
+    if _exclusive_mode_active(app) or is_surface_locked(app):
         return
     # pragma: no branch – pointer events only flow through this function
     # while ``_input_manager`` is initialised; the existing mouse-enabled
@@ -988,6 +1011,9 @@ def on_pointer_move(app: OpenFollowApp, event: dict[str, Any]) -> None:
 
 
 def on_pointer_up(app: OpenFollowApp, event: dict[str, Any]) -> None:
+    if app._input_manager is not None and app._config.controller.mouse_enabled and is_surface_locked(app):
+        app._input_manager.mouse_handler.note_locked_button(event.get("button", 0), False)
+        return
     # Suspend marker control while any modal owns the screen.
     if _exclusive_mode_active(app):
         return
@@ -1631,7 +1657,7 @@ def check_video_disconnect_banner(app: OpenFollowApp) -> None:
     # a drop after a successful connect is left to self-healing.
     if app._video_was_connected:
         return
-    if app._video_disconnect_banner_shown:
+    if app._video_disconnect_banner_shown or is_surface_locked(app):
         return
     if time.monotonic() < app._video_disconnect_deadline:
         return
@@ -1815,7 +1841,7 @@ def enter_button_detection(app: OpenFollowApp) -> None:
     if app._button_detection is not None:
         return
     # The web request is queued blindly; refuse when a local modal owns input.
-    if _exclusive_mode_active(app):
+    if _exclusive_mode_active(app) or is_surface_locked(app):
         logger.warning("Button detection request ignored – another mode is active.")
         return
     if app._input_manager is None or not app._input_manager.gamepad_handler.joysticks:
@@ -1909,7 +1935,7 @@ def enter_slot_pin_capture(app: OpenFollowApp, index: int) -> bool:
     """Arm Pin here for slot ``index`` and prompt for the press on the Operator Screen."""
     manager = app._input_manager
     # The web request is queued blindly; a screen that owns input keeps it.
-    if manager is None or _exclusive_mode_active(app):
+    if manager is None or _exclusive_mode_active(app) or is_surface_locked(app):
         logger.warning("Pin here for C%d ignored – another mode is active.", index + 1)
         return False
     if not manager.start_pin_capture(index):

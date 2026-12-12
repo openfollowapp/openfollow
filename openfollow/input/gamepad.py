@@ -443,11 +443,15 @@ class GamepadHandler:
         # its first centering event; stick deflection is discarded until the
         # stick reads inside the deadzone once (see _update_stick_priming).
         self._stick_unprimed: set[int] = set()
+        # Pads whose Z input was held through a Surface Lock unlock: no height until it reads zero.
+        self._z_held_through_lock: set[int] = set()
         self._button_prev: dict[int, dict[int, bool]] = {}
         # Per-controller, per-button previous state for the bus-emission edge detector.
         # Separate from _button_prev so existing edge-detectors and the emit loop
         # don't race on shared state.
         self._button_bus_prev: dict[int, dict[int, bool]] = {}
+        # Buttons held through a resync, whose press the bus never got: their release is not sent either.
+        self._bus_unannounced: dict[int, set[int]] = {}
         # Per-frame button-state snapshot. None means no frame in progress (direct
         # callers read live). update() populates per-frame and resets in finally block,
         # so each (controller_idx, button_id) is read once and shared, not re-read.
@@ -674,6 +678,7 @@ class GamepadHandler:
         # from the fresh post-config baseline.
         self._button_prev.clear()
         self._button_bus_prev.clear()
+        self._bus_unannounced.clear()
 
     def _detect_controllers(self, force: bool = False) -> None:
         """Open every attached controller from scratch.
@@ -826,6 +831,7 @@ class GamepadHandler:
         self._shoulder_axis_baselines[device.key] = dict(device.baseline)
         self._button_prev[device.key] = {}
         self._button_bus_prev[device.key] = {}
+        self._bus_unannounced.pop(device.key, None)
         self._stick_unprimed.add(device.key)
 
     def _prune_device_state(self, *, keep: set[int]) -> None:
@@ -835,11 +841,13 @@ class GamepadHandler:
             self._shoulder_axis_baselines,
             self._button_prev,
             self._button_bus_prev,
+            self._bus_unannounced,
             self._last_input,
         ):
             for key in [k for k in state if k not in keep]:
                 del state[key]
         self._stick_unprimed &= keep
+        self._z_held_through_lock &= keep
         self._axes_logged &= keep
 
     def _release_unregistered(self, joy: Any, ctrl: ControllerProtocol | None) -> None:
@@ -1548,6 +1556,11 @@ class GamepadHandler:
 
                 # Read analog triggers for Z (height); disabled for controllers without them
                 dz = self._read_trigger_height(controller_idx, joystick)
+                if controller_idx in self._z_held_through_lock:
+                    if dz:
+                        dz = 0.0
+                    else:
+                        self._z_held_through_lock.discard(controller_idx)
                 if dz:
                     self._last_input[controller_idx] = self._clock()
 
@@ -1680,6 +1693,7 @@ class GamepadHandler:
         failed: list[int] = []
         for controller_idx in tuple(self.joysticks):
             prev = self._button_bus_prev.setdefault(controller_idx, {})
+            unannounced = self._bus_unannounced.setdefault(controller_idx, set())
             try:
                 for name, button_id in BUTTON_NAME_TO_ID.items():
                     current = self._get_button(controller_idx, button_id)
@@ -1692,7 +1706,7 @@ class GamepadHandler:
                                 edge="press",
                             )
                         )
-                    elif not current and was_pressed:
+                    elif not current and was_pressed and button_id not in unannounced:
                         bus.emit_button(
                             ButtonEvent(
                                 button=name,
@@ -1700,6 +1714,8 @@ class GamepadHandler:
                                 edge="release",
                             )
                         )
+                    if not current:
+                        unannounced.discard(button_id)
                     prev[button_id] = current
             except pygame.error as e:
                 # Mid-frame disconnect during emission. Route the
@@ -1899,13 +1915,66 @@ class GamepadHandler:
         for idx in tuple(self.joysticks):
             try:
                 self._sync_normal_mode_button_prev(idx)
+                # And the menu's buttons, or a press made meanwhile confirms the next menu to open.
+                prev_map = self._button_prev.setdefault(idx, {})
+                for button_id in (
+                    self._btn_menu_confirm_id,
+                    self._btn_menu_cancel_id,
+                    CONTROLLER_BUTTON_DPAD_UP,
+                    CONTROLLER_BUTTON_DPAD_DOWN,
+                    CONTROLLER_BUTTON_DPAD_LEFT,
+                    CONTROLLER_BUTTON_DPAD_RIGHT,
+                ):
+                    prev_map[button_id] = self._get_button(idx, button_id)
                 bus_prev = self._button_bus_prev.setdefault(idx, {})
+                unannounced = self._bus_unannounced.setdefault(idx, set())
                 for button_id in BUTTON_NAME_TO_ID.values():
-                    bus_prev[button_id] = self._get_button(idx, button_id)
+                    held = self._get_button(idx, button_id)
+                    if held and not bus_prev.get(button_id, False):
+                        unannounced.add(button_id)
+                    bus_prev[button_id] = held
             except pygame.error as e:
                 logger.warning("Error reading buttons from gamepad instance %s: %s", idx, e)
                 to_remove.append(idx)
         self._cleanup_failed(to_remove)
+
+    def unlock_combo(self) -> dict[int, int]:
+        """Instance id -> how many of A and B are held on that pad, for the Surface Lock.
+
+        Read past every action and the bus, while :meth:`update` does not run; hotplug keeps working.
+        """
+        if not self.enabled:
+            return {}
+        self._pump_events()
+        held: dict[int, int] = {}
+        to_remove: list[int] = []
+        for idx in tuple(self.joysticks):
+            try:
+                held[idx] = sum(self._read_button_uncached(idx, b) for b in (CONTROLLER_BUTTON_A, CONTROLLER_BUTTON_B))
+            except pygame.error as e:
+                logger.warning("Error reading buttons from gamepad instance %s: %s", idx, e)
+                to_remove.append(idx)
+        self._cleanup_failed(to_remove)
+        return held
+
+    def release_bus_presses(self) -> None:
+        """Send the bus a release for every button it saw pressed, as the Surface Lock closes the pads."""
+        from openfollow.input.events import ButtonEvent
+
+        bus = self._event_bus
+        for controller_idx, prev in self._button_bus_prev.items():
+            unannounced = self._bus_unannounced.pop(controller_idx, set())
+            for name, button_id in BUTTON_NAME_TO_ID.items():
+                if prev.get(button_id, False):
+                    prev[button_id] = False
+                    if bus is not None and button_id not in unannounced:
+                        bus.emit_button(ButtonEvent(button=name, controller_index=controller_idx, edge="release"))
+
+    def resume_after_lock(self) -> None:
+        """Back from the Surface Lock: held buttons fire nothing, and a held stick moves nothing until centred."""
+        self.resync_edges()
+        self._stick_unprimed.update(self.joysticks)
+        self._z_held_through_lock.update(self.joysticks)
 
     def get_controller_info(self) -> list[dict[str, Any]]:
         """Get info about connected controllers for HUD display.
@@ -1951,6 +2020,7 @@ class GamepadHandler:
         self.joysticks = {}
         self._axes_logged.clear()
         self._stick_unprimed.clear()
+        self._z_held_through_lock.clear()
         with self._capabilities_lock:
             self.capabilities = {}
         if sdl2_controller is not None and sdl2_controller.get_init():

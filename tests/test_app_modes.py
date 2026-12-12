@@ -226,6 +226,13 @@ class TestAdjustMoveSpeed:
         assert app._config.marker_move_speeds[1] == pytest.approx(speed1_before)
 
 
+def _row(app: Any, action: str) -> int:
+    """Where the Settings menu shows ``action`` right now."""
+    from openfollow.runtime.app_modes import _settings_menu_entries
+
+    return [entry[1] for entry in _settings_menu_entries(app)].index(action)
+
+
 class TestSettingsMenu:
     def _make_app(
         self,
@@ -331,7 +338,7 @@ class TestSettingsMenu:
         app = self._make_app()
         enter_settings_menu(app)
         assert app._settings_menu_active is True
-        assert app._settings_menu_index == 0
+        assert app._settings_menu_index == _row(app, "network")
         assert app._settings_menu_banner == ""
         exit_settings_menu(app)
         assert app._settings_menu_active is False
@@ -370,11 +377,11 @@ class TestSettingsMenu:
         assert app._video_disconnect_menu_open is False
 
     def test_key_navigation_and_confirm_network(self) -> None:
-        """Default selection is the Network entry. Enter opens the
+        """Default selection is the Network entry, below Lock Surface. Enter opens the
         Network screen directly."""
         app = self._make_app()
         enter_settings_menu(app)
-        assert app._settings_menu_index == 0
+        assert app._settings_menu_index == _row(app, "network")
         handle_key_press(app, "Enter")
         assert app._pi_network_active is True
         assert app._settings_menu_active is False
@@ -387,28 +394,24 @@ class TestSettingsMenu:
 
         from openfollow.runtime import webkit_browser
 
-        # Linux-only gating: Open Web UI (3) disables without the WebKit2 typelib.
+        # Linux-only gating: Open Web UI disables without the WebKit2 typelib.
         # macOS opens the default browser, so its row is always enabled there.
         monkeypatch.setattr(webkit_browser, "AVAILABLE", False)
         monkeypatch.setattr(_sys, "platform", "linux")
         app = self._make_app(has_controller=False, has_source_selection=False)
         enter_settings_menu(app)
-        # Menu order: 0 Network, 1 Change Video Source, 2 Button Detection
-        # (disabled), 3 Open Web UI (disabled), 4 Export Diagnostics (no
-        # export wired), 5 Restart. Park on Change Video Source (1),
-        # ArrowDown skips 2 to 4 and lands on Restart (5).
-        app._settings_menu_index = 1
+        # Button Detection, Open Web UI and Export Diagnostics (no export wired)
+        # are disabled: ArrowDown from Change Video Source lands on Restart.
+        app._settings_menu_index = _row(app, "change_video_source")
         handle_key_press(app, "ArrowDown")
-        assert app._settings_menu_index == 5
+        assert app._settings_menu_index == _row(app, "restart")
 
     def test_key_arrow_up_wraps_to_last_enabled_item(self) -> None:
         app = self._make_app()
         enter_settings_menu(app)
-        assert app._settings_menu_index == 0
+        app._settings_menu_index = 0
         handle_key_press(app, "ArrowUp")
-        # 7 items total (Network, Change Video Source, Button Detection,
-        # Open Web UI, Export Diagnostics, Restart, About) – wrap to About at 6.
-        assert app._settings_menu_index == 6
+        assert app._settings_menu_index == _row(app, "about")
 
     def test_key_escape_cancels_menu(self) -> None:
         app = self._make_app()
@@ -419,7 +422,7 @@ class TestSettingsMenu:
     def test_about_opens_from_menu_and_escape_returns(self) -> None:
         app = self._make_app()
         enter_settings_menu(app)
-        app._settings_menu_index = 6  # About (last row)
+        app._settings_menu_index = _row(app, "about")
         handle_key_press(app, "Enter")
         assert app._about_active is True
         assert app._settings_menu_active is False
@@ -431,7 +434,7 @@ class TestSettingsMenu:
         """Enter (not just Escape) backs out of the read-only About screen."""
         app = self._make_app()
         enter_settings_menu(app)
-        app._settings_menu_index = 6
+        app._settings_menu_index = _row(app, "about")
         handle_key_press(app, "Enter")  # open
         handle_key_press(app, "Enter")  # confirm/dismiss
         assert app._about_active is False
@@ -447,7 +450,7 @@ class TestSettingsMenu:
     def test_confirm_restart_calls_restart(self) -> None:
         app = self._make_app()
         enter_settings_menu(app)
-        app._settings_menu_index = 5  # Restart
+        app._settings_menu_index = _row(app, "restart")
         handle_key_press(app, "Enter")
         assert app._restart_called is True
 
@@ -464,7 +467,7 @@ class TestSettingsMenu:
         monkeypatch.setattr(_sys, "platform", "linux")
         app = self._make_app()
         enter_settings_menu(app)
-        app._settings_menu_index = 3  # Open Web UI
+        app._settings_menu_index = _row(app, "web_ui")
         handle_key_press(app, "Enter")
         assert app._browser_entered is True
         assert app._settings_menu_active is False
@@ -489,7 +492,7 @@ class TestSettingsMenu:
         app = self._make_app()
         app._web_server = None
         enter_settings_menu(app)
-        app._settings_menu_index = 3  # Open Web UI
+        app._settings_menu_index = _row(app, "web_ui")
         handle_key_press(app, "Enter")
         assert app._browser_entered is False
         assert app._settings_menu_active is False
@@ -500,7 +503,7 @@ class TestSettingsMenu:
         """Network entry opens the Network screen; legacy iface picker merged into it."""
         app = self._make_app()
         enter_settings_menu(app)
-        app._settings_menu_index = 0  # Network
+        app._settings_menu_index = _row(app, "network")
         handle_key_press(app, "Enter")
         assert app._pi_network_active is True
         assert app._settings_menu_active is False
@@ -508,7 +511,7 @@ class TestSettingsMenu:
     def test_confirm_change_video_source_enters_picker(self) -> None:
         app = self._make_app()
         enter_settings_menu(app)
-        app._settings_menu_index = 1  # Change Video Source
+        app._settings_menu_index = _row(app, "change_video_source")
         handle_key_press(app, "Enter")
         assert app._source_type_entered is True
         assert app._settings_menu_active is False
@@ -516,7 +519,7 @@ class TestSettingsMenu:
     def test_confirm_button_detection_enters_wizard(self) -> None:
         app = self._make_app()
         enter_settings_menu(app)
-        app._settings_menu_index = 2  # Button Detection
+        app._settings_menu_index = _row(app, "button_detection")
         handle_key_press(app, "Enter")
         assert app._button_detection_entered is True
         assert app._settings_menu_active is False
@@ -530,7 +533,7 @@ class TestSettingsMenu:
         monkeypatch.setattr(webkit_browser, "AVAILABLE", True)
         app = self._make_app(has_controller=False)  # Button Detection disabled
         enter_settings_menu(app)
-        app._settings_menu_index = 2  # Button Detection (disabled)
+        app._settings_menu_index = _row(app, "button_detection")  # disabled
         handle_key_press(app, "Enter")
         assert app._button_detection_entered is False
         # Menu stays open so the user can pick something else.
@@ -560,7 +563,7 @@ class TestSettingsMenu:
         # must not acknowledge a push nobody read.
         app, register = self._with_pushes("Stage Left")
         enter_settings_menu(app)
-        assert app._settings_menu_index == 1
+        assert app._settings_menu_index == _row(app, "network")
         handle_key_press(app, "Enter")
         assert app._pi_network_active is True
         assert len(register.snapshot()[0]) == 1
@@ -594,12 +597,12 @@ class TestSettingsMenu:
         enter_settings_menu(app)
         register.record("FOH", "198.51.100.8", "Camera")
         labels, *_rest = build_settings_menu_items(app)
-        assert labels[0] == "Network Interfaces"
+        assert labels[0] == "Lock Surface"
 
     def test_the_rows_below_the_removal_keep_their_actions(self) -> None:
         app, register = self._with_pushes("Stage Left")
         enter_settings_menu(app)
-        app._settings_menu_index = 1  # Network Interfaces, below the removal
+        app._settings_menu_index = _row(app, "network")
         handle_key_press(app, "Enter")
         assert app._pi_network_active is True
         assert len(register.snapshot()[0]) == 1
@@ -3012,7 +3015,9 @@ class TestTheSettingsButtonClosesEverything:
         app._field_choice_active = True
         app._source_type_selection_active = True
         app._browser_active = True
-        app._button_detection = object()
+        cancelled: list[bool] = []
+        app._button_detection = SimpleNamespace(cancel=lambda: cancelled.append(True))
+        app._web_server = None
         app._browser_hidden_sink = None
         app._browser_overlay = None
         app._field_choice_field_name = "x"
@@ -3040,6 +3045,7 @@ class TestTheSettingsButtonClosesEverything:
 
         assert closed.called is True
         assert app._button_detection is None
+        assert cancelled == [True]
         assert on_screen_mode_active(app) is False
 
     @pytest.mark.parametrize("screen", ["_media_picker_active", "_media_export_active"])

@@ -56,6 +56,7 @@ from openfollow.runtime.overlay_draw_hud import (
 from openfollow.runtime.overlay_draw_hud import (
     draw_url_editor_overlay as draw_url_editor_overlay_pass,
 )
+from openfollow.runtime.overlay_draw_lock import draw_surface_lock
 from openfollow.runtime.overlay_draw_messages import (
     draw_operator_messages as draw_operator_messages_pass,
 )
@@ -310,6 +311,7 @@ class CairoOverlayRenderer:
                 self._path_cache.clear()
                 draw_menu_help_pass(self, cr, state, width, height)
                 self._draw_station_cards(cr, state, width, height)
+                draw_surface_lock(self, cr, state, width, height)
                 return
 
             if state.camera_params is None:
@@ -317,6 +319,7 @@ class CairoOverlayRenderer:
                 self._zone_cache.clear()
                 self._path_cache.clear()
                 self._draw_hud(cr, state, width, height)
+                draw_surface_lock(self, cr, state, width, height)
                 return
 
             cr.save()
@@ -339,6 +342,7 @@ class CairoOverlayRenderer:
                 # Error" fallback below paints on a clean state (markers now
                 # also pop their own group/clip – see draw_marker_card).
                 cr.restore()
+            draw_surface_lock(self, cr, state, width, height)
         except Exception as e:
             # A drawing error must not end the HUD render thread.
             logger.warning("Cairo overlay draw error: %s", e)

@@ -257,10 +257,17 @@ class MidiSubsystem:
     def __init__(
         self,
         status_flags: dict[str, StatusFlagValue] | None = None,
+        *,
+        locked: Callable[[], bool] = lambda: False,
     ) -> None:
         self._lock = threading.RLock()
+        # True while the surface is locked: messages then reach no subscriber.
+        self._locked = locked
+        # Notes on before a lock: their note-off still reaches the subscribers, so a press is always released.
+        self._sounding: set[tuple[int, int, int | None]] = set()
         self._open_ports: dict[int, _OpenPort] = {}
         self._subscribers: list[Callable[[MidiEvent], None]] = []
+        self._learners: set[Callable[[MidiEvent], None]] = set()
         self._capture_event: threading.Event | None = None
         self._capture_slot: MidiEvent | None = None
         # Always-on recent-event ring; distinct from the learn-mode capture slot.
@@ -511,10 +518,18 @@ class MidiSubsystem:
     def subscribe(
         self,
         callback: Callable[[MidiEvent], None],
+        *,
+        while_locked: bool = False,
     ) -> Callable[[], None]:
-        """Register a subscriber. Returns an idempotent unsubscribe."""
+        """Register a subscriber. Returns an idempotent unsubscribe.
+
+        ``while_locked`` keeps it fed while the surface is locked: for a web
+        MIDI Learn, which acts on nothing at the station.
+        """
         with self._lock:
             self._subscribers.append(callback)
+            if while_locked:
+                self._learners.add(callback)
 
         def _unsubscribe() -> None:
             with self._lock:
@@ -522,6 +537,7 @@ class MidiSubsystem:
                     self._subscribers.remove(callback)
                 except ValueError:
                     pass
+                self._learners.discard(callback)
 
         return _unsubscribe
 
@@ -586,6 +602,14 @@ class MidiSubsystem:
             capture_armed = capture_event is not None and self._capture_slot is None
             if capture_armed:
                 self._capture_slot = event
+            note = (event.patch_id, event.channel, event.number)
+            ends_a_held_note = event.type == "note_off" and note in self._sounding
+            if self._locked() and not ends_a_held_note:
+                subscribers = [sub for sub in subscribers if sub in self._learners]
+            elif event.type == "note_on":
+                self._sounding.add(note)
+            elif ends_a_held_note:
+                self._sounding.discard(note)
         # Notify capture waiter outside the lock so a slow ``Event.set``
         # path can't block dispatch (Python's Event.set is fast in
         # practice but the listener thread is shared with rtmidi).

@@ -519,3 +519,57 @@ def test_start_subscribes_prediction_and_stop_drops_it() -> None:
     finally:
         a.stop()
     assert "/marker/*/prediction" not in svc._subscriptions
+
+
+# ---------------------------------------------------------------------------
+# Surface Lock
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("args", [(), (1,), (0,), ("x", 2)])
+def test_surface_lock_and_unlock_ignore_their_arguments(args: tuple[Any, ...]) -> None:
+    a = _adapter()
+    a._handle_surface(True, "/surface/lock", *args)
+    assert a.flush_surface() is True
+    a._handle_surface(False, "/surface/unlock", *args)
+    assert a.flush_surface() is False
+
+
+def test_the_latest_surface_command_wins_and_flush_clears_it() -> None:
+    a = _adapter()
+    assert a.flush_surface() is None
+    a._handle_surface(True, "/surface/lock")
+    a._handle_surface(False, "/surface/unlock")
+    assert a.flush_surface() is False
+    assert a.flush_surface() is None
+
+
+@pytest.mark.skipif(not _PYTHONOSC_AVAILABLE, reason="python-osc not installed")
+def test_start_subscribes_the_surface_addresses_and_stop_drops_them() -> None:
+    svc = OscService()
+    a, _ = _listening_adapter(svc)
+    try:
+        assert {"/surface/lock", "/surface/unlock"} <= set(svc._subscriptions)
+    finally:
+        a.stop()
+    assert not {"/surface/lock", "/surface/unlock"} & set(svc._subscriptions)
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(not _PYTHONOSC_AVAILABLE, reason="python-osc not installed")
+@pytest.mark.parametrize(("allowed", "expected"), [([], True), (["192.0.2.1"], None)])
+def test_a_surface_lock_obeys_the_sender_allowlist(allowed: list[str], expected: bool | None) -> None:
+    svc = OscService()
+    adapter, port = _listening_adapter(svc, allowed_sender_ips=allowed)
+    try:
+        svc.send("/surface/lock", [1], host="127.0.0.1", port=port)
+        deadline = time.monotonic() + (1.0 if expected else 0.2)
+        got = None
+        while time.monotonic() < deadline and got is None:
+            got = adapter.flush_surface()
+            if got is None:
+                time.sleep(0.01)
+        assert got is expected
+    finally:
+        adapter.stop()
+        svc.shutdown()

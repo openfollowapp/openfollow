@@ -125,6 +125,21 @@ def test_enter_button_detection_warns_without_controller(caplog) -> None:
     assert any("No controller" in r.getMessage() for r in caplog.records)
 
 
+def test_button_detection_does_not_start_on_a_locked_surface() -> None:
+    from openfollow.surface_lock import SurfaceLock
+
+    gamepad = SimpleNamespace(joysticks={0: object()})
+    app = SimpleNamespace(
+        _input_manager=SimpleNamespace(gamepad_handler=gamepad, pin_capture_active=False),
+        _button_detection=None,
+        _web_server=None,
+        _video_receiver=None,
+        _surface_lock=SurfaceLock(True),
+    )
+    app_modes.enter_button_detection(app)
+    assert app._button_detection is None
+
+
 def test_enter_button_detection_noop_when_already_running() -> None:
     """Second entry is a no-op – the wizard owns input exclusively."""
     sentinel = object()
@@ -1010,15 +1025,16 @@ def _make_settings_menu_app(*, has_controller=True, has_source=True, menu_index=
 def test_build_settings_menu_items_disables_controller_dependent_items(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """7 rows total. Change Video Source enabled whenever ANY video receiver
-    exists; Button Detection requires a connected controller; the export
-    needs the diagnostics export wired."""
+    """8 rows total, Lock Surface first. Change Video Source enabled whenever ANY
+    video receiver exists; Button Detection requires a connected controller; the
+    export needs the diagnostics export wired."""
     from openfollow.runtime import webkit_browser
 
     monkeypatch.setattr(webkit_browser, "AVAILABLE", True)
     app = _make_settings_menu_app(has_controller=False, has_source=False)
     labels, enabled, _reasons, _opens = app_modes.build_settings_menu_items(app)
     assert labels == [
+        "Lock Surface",
         "Network Interfaces",
         "Change Video Source",
         "Button Detection",
@@ -1027,14 +1043,16 @@ def test_build_settings_menu_items_disables_controller_dependent_items(
         "Restart",
         "About",
     ]
-    assert enabled[0] is True  # Network
-    assert enabled[1] is True  # Change Video Source – receiver exists
-    assert enabled[3] is True  # Open Web UI – WebKit mocked True
-    assert enabled[4] is False  # Export Diagnostics – no export wired
-    assert enabled[5] is True  # Restart
-    assert enabled[6] is True  # About – always available (no prerequisites)
-    # Button Detection disabled by missing controller.
-    assert enabled[2] is False
+    assert enabled == [
+        True,  # Lock Surface – always available
+        True,  # Network
+        True,  # Change Video Source – receiver exists
+        False,  # Button Detection – no controller
+        True,  # Open Web UI – WebKit mocked True
+        False,  # Export Diagnostics – no export wired
+        True,  # Restart
+        True,  # About – always available (no prerequisites)
+    ]
 
 
 def test_build_settings_menu_items_disables_change_video_source_without_receiver() -> None:
@@ -1099,16 +1117,17 @@ def test_settings_menu_action_returns_none_for_invalid_index() -> None:
     app = SimpleNamespace()
     assert app_modes._settings_menu_action(app, -1) is None
     assert app_modes._settings_menu_action(app, 99) is None
-    assert app_modes._settings_menu_action(app, 0) == "network"
+    assert app_modes._settings_menu_action(app, 0) == "lock_surface"
+    assert app_modes._settings_menu_action(app, 1) == "network"
 
 
 def test_the_export_row_is_enabled_once_the_export_is_wired_and_opens_it(monkeypatch: pytest.MonkeyPatch) -> None:
     from openfollow.runtime import app_modes_media
 
-    app = _make_settings_menu_app(has_controller=True, has_source=True, menu_index=4)
+    app = _make_settings_menu_app(has_controller=True, has_source=True, menu_index=5)
     app._runtime_services = SimpleNamespace(diagnostics_export=object(), _status_flags={})
     _labels, enabled, _reasons, _opens = app_modes.build_settings_menu_items(app)
-    assert enabled[4] is True
+    assert enabled[5] is True
     opened: list[object] = []
     monkeypatch.setattr(app_modes_media, "enter_diagnostics_export", opened.append)
     app_modes._settings_menu_confirm(app)
@@ -1125,21 +1144,21 @@ def test_enter_settings_menu_is_idempotent_when_already_active() -> None:
 def test_settings_menu_move_skips_disabled_items(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # has_source=None disables Change Video Source (1);
-    # has_controller=False disables Button Detection (2);
-    # WebKit unavailable disables Open Web UI (3) – Linux-only gating (macOS
+    # has_source=None disables Change Video Source (2);
+    # has_controller=False disables Button Detection (3);
+    # WebKit unavailable disables Open Web UI (4) – Linux-only gating (macOS
     # opens the default browser, so its row is always enabled there).
-    # No export wired disables Export Diagnostics (4).
-    # ArrowDown from Network (0) lands on Restart (5).
+    # No export wired disables Export Diagnostics (5).
+    # ArrowDown from Network (1) lands on Restart (6).
     import sys as _sys
 
     from openfollow.runtime import webkit_browser
 
     monkeypatch.setattr(webkit_browser, "AVAILABLE", False)
     monkeypatch.setattr(_sys, "platform", "linux")
-    app = _make_settings_menu_app(has_controller=False, has_source=None, menu_index=0)
+    app = _make_settings_menu_app(has_controller=False, has_source=None, menu_index=1)
     app_modes._settings_menu_move(app, +1)
-    assert app._settings_menu_index == 5
+    assert app._settings_menu_index == 6
 
 
 def test_settings_menu_move_no_op_when_no_items_enabled() -> None:
@@ -1157,9 +1176,9 @@ def test_settings_menu_move_no_op_when_no_items_enabled() -> None:
 
 def test_settings_menu_confirm_no_op_on_disabled_row() -> None:
     """Confirming a disabled row must not invoke any app callback."""
-    # Button Detection (index 2) disabled when no controller.
+    # Button Detection (index 3) disabled when no controller.
     # Confirming must not fire wizard.
-    app = _make_settings_menu_app(has_controller=False, has_source=True, menu_index=2)
+    app = _make_settings_menu_app(has_controller=False, has_source=True, menu_index=3)
     app._settings_menu_active = True
     app._enter_button_detection = lambda: pytest.fail("must not fire on disabled row")
     app_modes._settings_menu_confirm(app)
@@ -1170,10 +1189,10 @@ def test_settings_menu_confirm_no_op_on_disabled_row() -> None:
 @pytest.mark.parametrize(
     "menu_index,expected_callback",
     [
-        (1, "_enter_source_type_selection"),
-        (2, "_enter_button_detection"),
-        (3, "_enter_browser"),
-        (5, "_restart_app"),
+        (2, "_enter_source_type_selection"),
+        (3, "_enter_button_detection"),
+        (4, "_enter_browser"),
+        (6, "_restart_app"),
     ],
 )
 def test_settings_menu_confirm_dispatches_to_correct_app_callback(
@@ -1184,7 +1203,7 @@ def test_settings_menu_confirm_dispatches_to_correct_app_callback(
     """Each enabled menu row dispatches to a specific app method and exits
     the menu. Video rows collapsed into 'Change Video Source' entry.
 
-    Pinned to Linux: the Open Web UI row (index 3) mounts the embedded overlay
+    Pinned to Linux: the Open Web UI row (index 4) mounts the embedded overlay
     (``_enter_browser``) only off macOS; the macOS default-browser path is
     covered separately."""
     import sys as _sys
@@ -1225,7 +1244,7 @@ def test_settings_menu_confirm_web_ui_opens_default_browser_on_mac(
         "run",
         lambda argv, **_kw: captured.__setitem__("argv", argv) or SimpleNamespace(returncode=0),
     )
-    app = _make_settings_menu_app(has_controller=True, has_source=True, menu_index=3)
+    app = _make_settings_menu_app(has_controller=True, has_source=True, menu_index=4)
     app._settings_menu_active = True
     app._web_server = None
     app._enter_browser = lambda: pytest.fail("must not mount embedded overlay on macOS")
@@ -1400,12 +1419,12 @@ def test_on_key_down_digit_does_not_reselect_marker_during_field_edit() -> None:
     assert app._selected_id == 10  # marker unchanged – shortcut skipped
 
 
-def test_settings_menu_confirm_index_0_opens_network_screen(
+def test_settings_menu_confirm_network_opens_network_screen(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Index 0 (Network) opens the Network screen; legacy iface picker was merged into it."""
+    """Index 1 (Network) opens the Network screen; legacy iface picker was merged into it."""
     calls: list[str] = []
-    app = _make_settings_menu_app(has_controller=True, has_source=True, menu_index=0)
+    app = _make_settings_menu_app(has_controller=True, has_source=True, menu_index=1)
     app._settings_menu_active = True
     # Minimal state slots the Network screen entry needs.
     app._pi_network_active = False
@@ -2252,11 +2271,13 @@ def test_process_button_detection_escape_cancels_with_web_flag_clear() -> None:
     assert web_flags == [False]
 
 
-def test_enter_settings_menu_when_not_active_opens_at_index_zero() -> None:
+def test_enter_settings_menu_opens_on_the_row_below_lock_surface() -> None:
+    """A reflexive press on a menu that opened itself must not lock the station."""
     app = SimpleNamespace(_settings_menu_active=False, _settings_menu_index=42)
     app_modes.enter_settings_menu(app)
     assert app._settings_menu_active is True
-    assert app._settings_menu_index == 0
+    assert app_modes._settings_menu_action(app, 0) == "lock_surface"
+    assert app_modes._settings_menu_action(app, app._settings_menu_index) == "network"
 
 
 def test_normalize_key_passes_multi_char_keys_through_unchanged() -> None:
@@ -2437,7 +2458,7 @@ def test_process_button_detection_noop_when_input_manager_none() -> None:
 
 def test_settings_menu_confirm_about_enters_about_screen() -> None:
     """The About row opens the read-only About screen and closes the menu."""
-    app = _make_settings_menu_app(has_controller=True, has_source=True, menu_index=6)
+    app = _make_settings_menu_app(has_controller=True, has_source=True, menu_index=7)
     app._settings_menu_active = True
     app._settings_menu_banner = ""
     app._about_active = False

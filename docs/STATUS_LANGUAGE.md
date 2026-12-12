@@ -15,7 +15,7 @@ with the reasoning, before adding the variant.
 |---|---|---|
 | **Error** | It does not work, and will not until someone acts | Video unreachable, a source over Full HD or 30 fps, a refused save, a missing controller, an OSC binding that can never fire, a marker two stations control, detection or 3D Mouse support unavailable, a power supply under voltage now, an unsupported platform, system actions that can't run (no sudo, missing system permissions) |
 | **Caution** | It works, with a limitation worth knowing | A feature marked experimental, a marker no station controls, a web UI pin that missed and serves on every interface, an under voltage or throttling since the Pi last started |
-| **Info** | Nothing is wrong; progress or a fact | Starting, idle, restarting, an update is available, a value Save will correct, a parked marker |
+| **Info** | Nothing is wrong; progress or a fact | Starting, idle, restarting, an update is available, a value Save will correct, a parked marker, a locked surface |
 | **Success** | Something just worked, or is healthy | Saved, connected, running, marker added |
 
 A feature that is switched off on purpose is **neutral**, not a level: the grey
@@ -159,6 +159,17 @@ everywhere it appears. It is square, not a pill: one letter, centred by the box.
 | The P toggle in Marker Control & Visibility (`.park-toggle`, a `<button aria-pressed>`) | Off: the neutral grey of the This Station toggle beside it. On: `--info-line` fill and border, off-white `--text`. Dimmed and inert unless the row is View & Control |
 | The P after a parked slot's marker in Controller Slots (`.park-badge`) | The info chip: `--info-chip` fill, 1px `--info-line` border, off-white text, radius 0.2rem |
 | The P on a parked marker's card on the Operator Screen | `COLOR_INFO_FILL` and `COLOR_INFO_BORDER`, off-white text, `ROW_RADIUS`, right of the `C1` badge |
+
+### Surface Lock
+
+A locked surface is a choice the operator made, not a fault, so it is the info
+level wherever it appears. The lock takes the "i" sign's place.
+
+| Element | Look |
+|---|---|
+| The banner on every page (`.notice.surface-lock-banner`) | The info box, led by the off-white lock (`--lock-sign`), what is locked on the main line and its Unlock button at the right |
+| The lock after "(this station)" in the station list (`.peer-lock`) | `--info-text`, beside this station only; other stations carry none |
+| The Operator Screen while locked (`draw_surface_lock`) | The picture under `COLOR_LOCK_SCRIM`, a large off-white lock and "SURFACE LOCKED" in the centre; while an unlock hold runs, a ring around the lock in `COLOR_LOCK_RING_TRACK` that fills in `COLOR_ACCENT` |
 
 ### OSC placeholder pills
 

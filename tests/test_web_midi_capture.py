@@ -37,6 +37,8 @@ class _FakeMidiSubsystem:
     def subscribe(
         self,
         callback: Callable[[MidiEvent], None],
+        *,
+        while_locked: bool = False,
     ) -> Callable[[], None]:
         self.subscribe_calls += 1
         self._subscribers.append(callback)

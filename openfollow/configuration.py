@@ -35,6 +35,7 @@ from openfollow.net_adapters import normalize_labels
 from openfollow.network.adapter import LOOPBACK_NAMES
 from openfollow.restore_hold import unless_held
 from openfollow.station_fqdn import normalize_fqdn
+from openfollow.surface_lock import SOURCE_CONFIG
 from openfollow.text_hygiene import CONTROL_CHARS_RE
 from openfollow.units import UnitSystem
 from openfollow.uri_redaction import redact_uris_in_text
@@ -3152,6 +3153,8 @@ class AppConfig:
     # "simple": the station interface carries every plane; "advanced": per-plane
     # pins. Device-local. A config without it starts in the mode its pins imply.
     network_mode: str = NETWORK_MODE_SIMPLE
+    # Surface Lock: this station's own input devices do nothing. Device-local.
+    surface_locked: bool = False
 
     # Web-triggered update settings (signed-.deb GitHub-release installer)
     update_github_repo: str = "openfollowapp/openfollow"
@@ -3330,6 +3333,7 @@ class AppConfig:
         self.update_include_prereleases = _coerce_bool(self.update_include_prereleases, False)
         self.auto_update_check = _coerce_bool(self.auto_update_check, True)
         self.auto_time_sync = _coerce_bool(self.auto_time_sync, True)
+        self.surface_locked = _coerce_bool(self.surface_locked, False)
         self.time_sync_server = _coerce_str(self.time_sync_server, "ptbtime1.ptb.de").strip() or "ptbtime1.ptb.de"
 
 
@@ -4315,6 +4319,10 @@ def apply_runtime_config_changes(app: OpenFollowApp, new_config: AppConfig) -> b
     # Read live by the HUD's outage rows and the Network screen; nothing to rebind.
     if new_config.interface_labels != app._config.interface_labels:
         app._config.interface_labels = dict(new_config.interface_labels)
+    # A hand edit locks or unlocks like any other source; the frame loop applies it.
+    lock = getattr(app, "_surface_lock", None)
+    if new_config.surface_locked != app._config.surface_locked and lock is not None:
+        lock.request(new_config.surface_locked, SOURCE_CONFIG)
     # Read live by the HUD's web address rows; the web server reads it from disk.
     if new_config.station_fqdn != app._config.station_fqdn:
         old_station_fqdn = app._config.station_fqdn

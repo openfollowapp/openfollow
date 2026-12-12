@@ -541,6 +541,10 @@ def build_marker_visual_state(
     flash_marker = app._input_manager.identify_flash_marker() if app._input_manager is not None else None
 
     state = OverlayState(latency_flash=latency_flash)
+    lock = getattr(app, "_surface_lock", None)
+    if lock is not None and lock.locked:
+        state.surface_locked = True
+        state.surface_unlock_progress = lock.watch.progress
 
     # The actually-bound port from the running web server so the HUD reflects
     # reachability, not just configuration. Falls back to the configured port

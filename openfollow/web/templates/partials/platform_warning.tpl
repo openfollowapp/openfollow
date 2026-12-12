@@ -11,7 +11,7 @@
         <div>{{platform_warning.title}}</div>
         <div class="notice-sub">{{platform_warning.step}}</div>
     </div>
-    <button type="button" class="section-help-btn" data-help-open="desktop" aria-label="How to turn the desktop off over SSH">?</button>
+    <button type="button" class="section-help-btn" data-help-open="desktop" aria-label="How to boot to the console over SSH">?</button>
 </div>
 %   end
 % end

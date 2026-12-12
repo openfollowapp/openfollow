@@ -70,7 +70,7 @@ class PlatformSupport:
     supported: bool
     # What the station runs on, as the operator would name it: "Raspberry Pi 4 Model B", "macOS".
     name: str
-    # The display manager that holds the display ("GDM"), "" when its unit can't be read, None without one.
+    # The display manager that starts a desktop ("GDM"), "" when its unit can't be read, None without one.
     display_manager: str | None = None
 
     @property
@@ -83,8 +83,8 @@ class PlatformSupport:
             return STEP
         subject = self.display_manager or "A display manager"
         return (
-            f"{subject} holds the display, so the Operator Screen can't start. "
-            "Set the station to boot to the console over SSH and restart it."
+            f"{subject} starts a desktop at boot, which can keep the Operator Screen off the display. "
+            "Set the station to boot to the console over SSH and restart the station."
         )
 
 
@@ -150,27 +150,33 @@ def _first_text(paths: Sequence[Path]) -> str:
 
 
 def _display_manager_unit(link: Path) -> str | None:
-    """The enabled display manager's unit stem, "" when unreadable, None without one or masked."""
-    # A dangling link still means a display manager is enabled.
-    if not os.path.lexists(link):
+    """The enabled display manager's unit stem, "" when unreadable, None without one systemd would load."""
+    # A dangling link names no unit, and a masked alias or unit is never started.
+    if not os.path.exists(link):
         return None
     try:
         target = os.readlink(link)
     except OSError:
         return ""
-    if target == os.devnull:
+    if target == os.devnull or _masked(link.parent / Path(target).name):
         return None
     return Path(target).name.removesuffix(".service")
 
 
+def _masked(unit: Path) -> bool:
+    try:
+        return os.readlink(unit) == os.devnull
+    except OSError:
+        return False
+
+
 def _boots_graphical(paths: Sequence[Path]) -> bool:
-    """Whether the station boots to graphical.target; unreadable reads as yes, systemd's own default."""
+    """Whether the station boots to graphical.target, through any alias; unreadable or unset reads as yes."""
     for path in paths:
         if os.path.lexists(path):
-            try:
-                return Path(os.readlink(path)).name == "graphical.target"
-            except OSError:
+            if not os.path.islink(path):
                 return True
+            return Path(os.path.realpath(path)).name == "graphical.target"
     return True
 
 

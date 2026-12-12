@@ -11057,7 +11057,7 @@ def test_a_desktop_box_names_the_display_manager_and_opens_its_help(monkeypatch,
         box = body[body.index('<div class="notice error platform-warning has-help">') :]
         box = box[: box.index("</button>")]
         assert "<div>Unsupported platform: Debian GNU/Linux 13 (trixie) with a desktop</div>" in box
-        assert "GDM holds the display, so the Operator Screen can&#039;t start." in box
+        assert "GDM starts a desktop at boot, which can keep the Operator Screen off the display." in box
         assert 'data-help-open="desktop"' in box
 
 

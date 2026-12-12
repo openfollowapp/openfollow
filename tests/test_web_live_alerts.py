@@ -315,7 +315,10 @@ def test_no_platform_alert_while_the_warning_is_hidden(stats: dict[str, Any]) ->
 
 
 def test_the_platform_box_carries_the_step_the_stats_publish() -> None:
-    step = "GDM holds the display, so the Operator Screen can't start. Turn GDM off over SSH and restart the station."
+    step = (
+        "GDM holds the display, so the Operator Screen can't start. "
+        "Set the station to boot to the console over SSH and restart it."
+    )
     name = "Debian GNU/Linux 13 (trixie) with a desktop"
     stats = _platform(True, name=name, step=step)
     assert diagnostics_alerts(stats).spoken()[0] == f"Unsupported platform: {name}. {step}"

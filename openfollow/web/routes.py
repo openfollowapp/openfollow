@@ -372,6 +372,7 @@ def osc_destinations_script_json(config: AppConfig) -> str:
 # Help docs served as rendered HTML by ``/help/<id>.html``. A help id is a
 # lowercase slug (no dots/slashes/``..``) so it can't escape ``_WEB_HELP_DIR``.
 _WEB_HELP_DIR = Path(__file__).with_name("help")
+_PUBLIC_HELP_PATHS = frozenset({"/help/desktop.html", "/help/system-permissions.html"})
 _HELP_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 _SERVICE_NAME_RE = re.compile(r"^[A-Za-z0-9_.@-]+$")
 _GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -5998,6 +5999,8 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             # Notices" reachable pre-auth; they expose no privileged state.
             or path == "/about"
             or path == "/about/license.txt"
+            # The help the platform and permission boxes open, shown on the login page too.
+            or path in _PUBLIC_HELP_PATHS
         ):
             return
         # The global HTMX modal poll in ``base.tpl`` fires every 3 s,

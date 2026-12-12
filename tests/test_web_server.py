@@ -11072,7 +11072,22 @@ def test_the_desktop_help_shows_the_command(live_server) -> None:
     _, base = live_server
     status, body = _get(base, "/help/desktop.html")
     assert status == 200
-    assert "sudo systemctl disable &lt;unit&gt; &amp;&amp; sudo reboot" in body
+    assert "sudo systemctl set-default multi-user.target &amp;&amp; sudo reboot" in body
+    assert "su - -c 'systemctl set-default multi-user.target &amp;&amp; reboot'" in body
+
+
+@pytest.mark.parametrize("doc", ["desktop", "system-permissions"])
+def test_the_help_a_login_page_box_opens_needs_no_login(pin_protected_server, doc: str) -> None:
+    _, base, _ = pin_protected_server
+    status, body = _get(base, f"/help/{doc}.html")
+    assert status == 200
+    assert "<h2>Login</h2>" not in body
+
+
+def test_any_other_help_still_needs_a_login(pin_protected_server) -> None:
+    _, base, _ = pin_protected_server
+    status, body = _get(base, "/help/zone_editor.html")
+    assert status != 200 or "<h2>Login</h2>" in body
 
 
 def test_a_page_without_navigation_shows_the_box_under_the_header(on_windows, pin_protected_server) -> None:

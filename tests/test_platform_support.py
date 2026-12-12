@@ -210,8 +210,22 @@ def test_current_detects_once_per_process(monkeypatch: pytest.MonkeyPatch) -> No
 PI5 = b"Raspberry Pi 5 Model B Rev 1.0\x00"
 
 
+def _targets(tmp_path: Path, target: str | None) -> tuple[Path, ...]:
+    """The admin's default.target link to *target*, absent for None, then the distribution's: graphical."""
+    admin, distribution = tmp_path / "etc-default.target", tmp_path / "lib-default.target"
+    distribution.symlink_to("graphical.target")
+    if target is not None:
+        admin.symlink_to(f"/lib/systemd/system/{target}")
+    return (admin, distribution)
+
+
 def _with(
-    tmp_path: Path, *, model: bytes | None, bits: int = 64, display_manager: str | None = None
+    tmp_path: Path,
+    *,
+    model: bytes | None,
+    bits: int = 64,
+    display_manager: str | None = None,
+    target: str | None = None,
 ) -> PlatformSupport:
     model_path = tmp_path / "model"
     if model is not None:
@@ -221,7 +235,14 @@ def _with(
     link = tmp_path / "display-manager.service"
     if display_manager is not None:
         link.symlink_to(tmp_path / display_manager)
-    return detect("linux", model_paths=(model_path,), os_release_paths=(release_path,), display_manager=link, bits=bits)
+    return detect(
+        "linux",
+        model_paths=(model_path,),
+        os_release_paths=(release_path,),
+        display_manager=link,
+        default_target_paths=_targets(tmp_path, target),
+        bits=bits,
+    )
 
 
 @pytest.mark.parametrize(
@@ -253,6 +274,67 @@ def test_a_desktop_or_a_32_bit_os_is_unsupported_on_supported_hardware(
     assert _with(tmp_path, model=model, **kwargs) == expected
 
 
+@pytest.mark.parametrize("target", [None, "graphical.target"], ids=["distribution-default", "set-graphical"])
+def test_a_display_manager_counts_while_the_station_boots_graphical(tmp_path: Path, target: str | None) -> None:
+    assert _with(tmp_path, model=PI5, display_manager="gdm3.service", target=target).supported is False
+
+
+def test_a_station_set_to_boot_to_the_console_is_supported_with_a_display_manager_installed(tmp_path: Path) -> None:
+    """``set-default multi-user.target`` leaves the link, and graphical.target is what starts it."""
+    support = _with(tmp_path, model=PI5, display_manager="gdm3.service", target="multi-user.target")
+    assert support == PlatformSupport(True, "Raspberry Pi 5 Model B")
+
+
+def test_a_masked_display_manager_is_none(tmp_path: Path) -> None:
+    link = tmp_path / "display-manager.service"
+    link.symlink_to("/dev/null")
+    release = tmp_path / "os-release"
+    release.write_text(DEBIAN_13, encoding="utf-8")
+    support = detect(
+        "linux",
+        model_paths=(),
+        os_release_paths=(release,),
+        display_manager=link,
+        default_target_paths=_targets(tmp_path, None),
+        bits=64,
+    )
+    assert support == PlatformSupport(True, "Debian GNU/Linux 13 (trixie)")
+
+
+def test_an_unreadable_boot_target_reads_as_graphical(tmp_path: Path) -> None:
+    not_a_link = tmp_path / "default.target"
+    not_a_link.write_text("[Unit]\n", encoding="utf-8")
+    release = tmp_path / "os-release"
+    release.write_text(DEBIAN_13, encoding="utf-8")
+    link = tmp_path / "display-manager.service"
+    link.symlink_to("/lib/systemd/system/sddm.service")
+    support = detect(
+        "linux",
+        model_paths=(),
+        os_release_paths=(release,),
+        display_manager=link,
+        default_target_paths=(not_a_link,),
+        bits=64,
+    )
+    assert support.display_manager == "SDDM"
+
+
+def test_a_relative_display_manager_link_is_named(tmp_path: Path) -> None:
+    link = tmp_path / "display-manager.service"
+    link.symlink_to("../../../lib/systemd/system/lightdm.service")
+    release = tmp_path / "os-release"
+    release.write_text(DEBIAN_13, encoding="utf-8")
+    support = detect(
+        "linux",
+        model_paths=(),
+        os_release_paths=(release,),
+        display_manager=link,
+        default_target_paths=_targets(tmp_path, None),
+        bits=64,
+    )
+    assert support.display_manager == "LightDM"
+
+
 def test_a_dangling_display_manager_link_still_counts(tmp_path: Path) -> None:
     """The link names a unit that may not be readable; enabled is enough."""
     assert _with(tmp_path, model=PI5, display_manager="removed.service").supported is False
@@ -277,18 +359,26 @@ def test_a_display_manager_file_that_is_no_link_is_unnamed(tmp_path: Path) -> No
     link.write_text("[Unit]\n", encoding="utf-8")
     release = tmp_path / "os-release"
     release.write_text(DEBIAN_13, encoding="utf-8")
-    support = detect("linux", model_paths=(), os_release_paths=(release,), display_manager=link, bits=64)
+    support = detect(
+        "linux",
+        model_paths=(),
+        os_release_paths=(release,),
+        display_manager=link,
+        default_target_paths=_targets(tmp_path, None),
+        bits=64,
+    )
     assert support.display_manager == ""
     assert support.step == (
         "A display manager holds the display, so the Operator Screen can't start. "
-        "Turn it off over SSH and restart the station."
+        "Set the station to boot to the console over SSH and restart it."
     )
 
 
 def test_a_desktop_names_its_display_manager_in_the_step() -> None:
     support = PlatformSupport(False, "Debian GNU/Linux 13 (trixie) with a desktop", "GDM")
     assert support.step == (
-        "GDM holds the display, so the Operator Screen can't start. Turn GDM off over SSH and restart the station."
+        "GDM holds the display, so the Operator Screen can't start. "
+        "Set the station to boot to the console over SSH and restart it."
     )
 
 

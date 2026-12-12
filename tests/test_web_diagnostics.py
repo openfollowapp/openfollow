@@ -1993,7 +1993,7 @@ def test_the_bundle_names_a_desktop_and_its_step(monkeypatch) -> None:
     monkeypatch.setattr(platform_support, "current", lambda: support)
     assert diag.support_label(diag.DiagnosticsProviders()) == (
         "Unsupported platform: Debian GNU/Linux 13 (trixie) with a desktop. LightDM holds the display, so the "
-        "Operator Screen can't start. Turn LightDM off over SSH and restart the station."
+        "Operator Screen can't start. Set the station to boot to the console over SSH and restart it."
     )
 
 

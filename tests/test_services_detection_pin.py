@@ -1267,7 +1267,7 @@ class TestUnprojectionsAreKeptBetweenResults:
         elif change == "stage plane":
             app._config.grid.z_offset = 0.2
         elif change == "zone off":
-            app._config.trigger_zones.zones[0].enabled = False
+            app._config.trigger_zones.zones[0].raise_markers = False
         elif change == "feature off":
             app._config.ui = UiConfig(shown_features=["zones"])
         elif mode == "replace":

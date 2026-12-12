@@ -100,6 +100,7 @@ from openfollow.configuration import (
     load_config_for_save,
     marker_id_list,
     migrate_ui_keys,
+    migrate_zone_keys,
     park_changes_applied,
     parked_within,
     path_name_from,
@@ -184,6 +185,7 @@ from openfollow.web.latency_view import latency_dialog_view, latency_row_view, l
 from openfollow.web.live_alerts import diagnostics_alerts
 from openfollow.web.login_throttle import LoginThrottle
 from openfollow.web.whats_new import load_backup_note, load_whats_new
+from openfollow.zones.faults import zone_faults, zone_in_use, zone_usage
 
 logger = logging.getLogger(__name__)
 
@@ -2491,7 +2493,7 @@ _ZONE_FIELD_PARSERS: dict[str, _FieldParser] = {
     "osc_address_partial_exit": _as_str,
     "osc_address_final_exit": _as_str,
     "destination_id": _as_str,
-    "enabled": _as_bool,
+    "send_osc": _as_bool,
     "z_offset": _as_number,
     "raise_markers": _as_bool,
     "height_transition_s": _as_number,
@@ -2536,8 +2538,9 @@ def _parse_triggered_by(value: Any, current: list[int]) -> list[int]:
     return cleaned
 
 
-def _apply_zone_fields(zone: TriggerZoneConfig, data: Mapping[str, Any]) -> None:
-    """Apply a subset of fields from ``data`` to ``zone`` (no validation beyond types)."""
+def _apply_zone_fields(zone: TriggerZoneConfig, data: Mapping[str, Any], *, partial: bool = False) -> None:
+    """Apply a subset of fields from ``data`` to ``zone`` (no validation beyond types); *partial* for an update."""
+    data = migrate_zone_keys(data, partial=partial)
     for field_name, parser in _ZONE_FIELD_PARSERS.items():
         if field_name in data:
             current = getattr(zone, field_name)
@@ -2546,7 +2549,7 @@ def _apply_zone_fields(zone: TriggerZoneConfig, data: Mapping[str, Any]) -> None
         zone.vertices = _parse_vertices(data["vertices"], zone.vertices)
     # ``triggered_by`` is outside ``_ZONE_FIELD_PARSERS`` (its parser takes
     # a list, not a scalar). Absent key means "leave as is" so a partial
-    # PUT can toggle ``enabled`` without clearing the filter.
+    # PUT can toggle ``send_osc`` without clearing the filter.
     if "triggered_by" in data:
         zone.triggered_by = _parse_triggered_by(data["triggered_by"], zone.triggered_by)
     zone.__post_init__()
@@ -10802,6 +10805,8 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         cfg = _request_scoped_config()
         tz = cfg.trigger_zones
         states = {idx: (occ, count) for idx, occ, count in server.get_zone_states()}
+        destination_ids = {dest.id for dest in cfg.osc_destinations.destinations}
+        heights_on = cfg.ui.feature_on("zone_heights")
         zones_out = []
         for idx, z in enumerate(tz.zones):
             occ, count = states.get(idx, (False, 0))
@@ -10837,13 +10842,16 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
                     "osc_address_partial_exit": z.osc_address_partial_exit,
                     "osc_address_final_exit": z.osc_address_final_exit,
                     "destination_id": z.destination_id,
-                    "enabled": z.enabled,
+                    "send_osc": z.send_osc,
                     "z_offset": z.z_offset,
                     "raise_markers": z.raise_markers,
                     "height_transition_s": z.height_transition_s,
                     "is_occupied": occ,
                     "occupant_count": count,
                     "diagnostics": diag,
+                    "faults": [asdict(fault) for fault in zone_faults(z, destination_ids, heights_on=heights_on)],
+                    "usage": zone_usage(z, osc_on=tz.enabled, heights_on=heights_on),
+                    "in_use": zone_in_use(z, heights_on=heights_on),
                 }
             )
         return json.dumps(
@@ -10907,7 +10915,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             if index < 0 or index >= len(zones):
                 response.status = 404
                 return json.dumps({"error": "Zone index out of range"})
-            _apply_zone_fields(zones[index], data)
+            _apply_zone_fields(zones[index], data, partial=True)
             save_config(cfg, server.config_path)
         return json.dumps({"success": True})
 

@@ -279,7 +279,7 @@
     function renderPicture() {
         if (mode !== 'camera') return;
         var cam = cameraModel(), k = pv.cssScale();
-        var shapes = state.zones.map(function(z, i) { return [z.vertices, z.color, z.z_offset, zoneLabel(z, i)]; });
+        var shapes = state.zones.map(function(z, i) { return [z.vertices, z.color, z.z_offset, zoneLabel(z, i), zoneLevel(z), zoneUnused(z)]; });
         var key = JSON.stringify([shapes, state.selectedIndex, corners.chosen, corners.keyboard, camera, floorZ(), heightsOn(),
             pv.w, pv.h, k]);
         if (key === pictureKey) return;
@@ -293,7 +293,8 @@
                 pv.polylines(run.points).forEach(function(points) {
                     pv.svg.appendChild(pv.el('polyline', {
                         points: points, stroke: zone.color || '#ff8000', 'vector-effect': 'non-scaling-stroke',
-                        'class': 'pv-zone-floor' + (run.post ? ' pv-zone-post' : '') + (run.behind ? ' pv-behind' : ''),
+                        'class': 'pv-zone-floor' + (run.post ? ' pv-zone-post' : '') + (run.behind ? ' pv-behind' : '')
+                            + (zoneUnused(zone) ? ' pv-zone-unused' : ''),
                     }));
                 });
             });
@@ -304,7 +305,7 @@
             pv.polylines(outline(cam, zone)).forEach(function(run) {
                 var line = pv.el('polyline', {
                     points: run, stroke: col, fill: col, 'vector-effect': 'non-scaling-stroke',
-                    'class': 'pv-zone' + (i === state.selectedIndex ? ' pv-zone-selected' : ''),
+                    'class': 'pv-zone' + (i === state.selectedIndex ? ' pv-zone-selected' : '') + (zoneUnused(zone) ? ' pv-zone-unused' : ''),
                 });
                 line.dataset.zone = i;
                 pv.svg.appendChild(line);
@@ -315,11 +316,13 @@
             var c = zoneCentre(zone), at = cam.project([c[0], c[1], zonePlane(zone)]);
             if (!pv.inPicture(at)) return;
             var text = zoneLabel(zone, i), w = (text.length * 7 + 12) * k, h = 18 * k;
-            var label = pv.el('g', { 'class': 'pv-grab pv-zone-label', transform: 'translate(' + at[0] + ',' + at[1] + ')' });
+            var level = zoneLevel(zone);
+            var label = pv.el('g', { 'class': 'pv-grab pv-zone-label' + (level ? ' pv-zone-label-' + level : ''),
+                transform: 'translate(' + at[0] + ',' + at[1] + ')' });
             label.dataset.zone = i;
-            label.appendChild(pv.el('rect', { x: -w / 2, y: -h / 2, width: w, height: h, rx: 3 * k }));
-            var name = pv.el('text', { 'text-anchor': 'middle', 'dominant-baseline': 'central', 'font-size': 12 * k,
-                fill: zone.color || '#ff8000' });
+            label.appendChild(pv.el('rect', { x: -w / 2, y: -h / 2, width: w, height: h, rx: 3 * k, 'stroke-width': k }));
+            var name = pv.el('text', { 'text-anchor': 'middle', 'dominant-baseline': 'central', 'font-size': 12 * k });
+            if (!level) name.setAttribute('fill', zone.color || '#ff8000');
             name.textContent = text;
             label.appendChild(name);
             pv.svg.appendChild(label);
@@ -472,17 +475,31 @@
                     if (stored) {
                         syncHeightsShown(stored);
                         renderZoneDiagnostics(stored);
+                        syncFaults(stored);
                     }
                 }
             })
             .catch(function() {});
     }
 
-    // A zone's label: its name, or its number, with the occupant count while occupied; drawn at its centre.
+    // A zone's label: its name, or its number, with the occupant count while occupied, then its first
+    // fault or why it does nothing; drawn at its centre.
     function zoneLabel(z, i) {
         var name = z.name || ('Zone ' + (i + 1));
-        return z.is_occupied ? name + ' (' + z.occupant_count + ')' : name;
+        var text = z.is_occupied ? name + ' (' + z.occupant_count + ')' : name;
+        var note = zoneNote(z);
+        return note ? text + ' \u00b7 ' + note : text;
     }
+    function zoneNote(z) {
+        return (z.faults && z.faults.length) ? z.faults[0].text : (z.usage || '');
+    }
+    // 'error' for a zone with a fault, 'off' for one switched off on purpose, '' otherwise.
+    function zoneLevel(z) {
+        if (z.faults && z.faults.length) return 'error';
+        return z.usage ? 'off' : '';
+    }
+    function zoneUnused(z) { return z.in_use === false; }
+    function token(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
     function zoneCentre(z) {
         var x = 0, y = 0;
         z.vertices.forEach(function(v) { x += v[0]; y += v[1]; });
@@ -501,11 +518,14 @@
             plan.tracePolygon(z.vertices);
 
             var col = z.color || '#ff8000';
-            ctx.fillStyle = hexToRgba(col, isOcc ? 0.38 : 0.18);
+            var unused = zoneUnused(z), level = zoneLevel(z);
+            ctx.fillStyle = hexToRgba(col, unused ? 0.05 : (isOcc ? 0.38 : 0.18));
             if (z.vertices.length >= 3) ctx.fill();
-            ctx.strokeStyle = hexToRgba(col, isSel ? 1.0 : 0.8);
+            ctx.strokeStyle = hexToRgba(col, isSel ? 1.0 : (unused ? 0.45 : 0.8));
             ctx.lineWidth = isSel ? 2.5 : (isOcc ? 2.0 : 1.25);
+            if (unused) ctx.setLineDash([10, 7]);
             ctx.stroke();
+            ctx.setLineDash([]);
 
             if (isSel) plan.drawHandles(z.vertices, col);
 
@@ -515,9 +535,14 @@
                 var txt = zoneLabel(z, i);
                 var metrics = ctx.measureText(txt);
                 labelBoxes[i] = [cx - metrics.width / 2 - 4, cy - 9, cx + metrics.width / 2 + 4, cy + 7];
-                ctx.fillStyle = 'rgba(0,0,0,0.6)';
+                ctx.fillStyle = level === 'error' ? token('--error-fill') : 'rgba(0,0,0,0.6)';
                 ctx.fillRect(cx - metrics.width/2 - 4, cy - 9, metrics.width + 8, 16);
-                ctx.fillStyle = col;
+                if (level) {
+                    ctx.strokeStyle = token(level === 'error' ? '--error-border' : '--border');
+                    ctx.lineWidth = 1;
+                    ctx.strokeRect(cx - metrics.width/2 - 3.5, cy - 8.5, metrics.width + 7, 15);
+                }
+                ctx.fillStyle = level === 'error' ? token('--text') : (level === 'off' ? token('--muted') : col);
                 ctx.textAlign = 'center';
                 ctx.textBaseline = 'middle';
                 ctx.fillText(txt, cx, cy);
@@ -555,83 +580,44 @@
         return -1;
     }
 
-    // Tabbed zone-detail panel (Basic / Area / Settings / Diagnostics).
-    // Reuses .row-tab-btn/.row-tab-panel CSS and global switchRowTab
-    // handler with data-row-tabs-scope fallback (JS-rendered, no form).
-    function renderDetails() {
-        state.detailsRenderedIndex = state.selectedIndex;
-        if (state.selectedIndex < 0) {
-            detailsEl.innerHTML = '<div class="section-note">Select a zone to edit its OSC addresses and trigger source.</div>';
-            return;
+    // The zone's faults as the OSC binding rows show theirs, in the order to fix them.
+    function faultChips(z) {
+        var faults = z.faults || [];
+        if (!faults.length) return '';
+        var texts = faults.map(function(f) { return f.text; });
+        return '<span class="osc-binding-fault" aria-hidden="true">' + escapeAttr(texts.join(' \u00b7 ')) + '</span>'
+            + '<span class="visually-hidden">' + escapeAttr(texts.join('. ')) + '.</span>';
+    }
+
+    // Each fault's line under its field. A blur check's own message stays until that field is
+    // checked again; a line is rewritten only when it changes, since each is a live region.
+    function syncFaults(z) {
+        var box = document.getElementById('zone-detail-faults');
+        var chips = faultChips(z);
+        if (box && box.getAttribute('data-shown') !== chips) {
+            box.innerHTML = chips;
+            box.setAttribute('data-shown', chips);
         }
-        var z = state.zones[state.selectedIndex];
-        if (!z) return;
-        var idx = state.selectedIndex;
+        var byField = {};
+        (z.faults || []).forEach(function(f) { if (!byField[f.field]) byField[f.field] = f.message; });
+        detailsEl.querySelectorAll('[data-zone-field-error]').forEach(function(span) {
+            var ours = span.hasAttribute('data-zone-fault');
+            if (!ours && span.textContent) return;
+            var message = byField[span.getAttribute('data-zone-field-error')] || '';
+            if (message === (ours ? span.getAttribute('data-zone-fault') : '')) return;
+            if (message) {
+                span.innerHTML = '<span class="field-warn-msg">' + escapeAttr(message) + '</span>';
+                span.setAttribute('data-zone-fault', message);
+            } else {
+                span.innerHTML = '';
+                span.removeAttribute('data-zone-fault');
+            }
+        });
+    }
+
+    // The Area tab's rows, one per corner.
+    function areaRows(z) {
         var html = '';
-        // ``data-row-tabs-scope`` is the opt-in marker the global
-        // ``switchRowTab`` looks for as its third fallback (see
-        // ``base.tpl``); without it the click handler can't find a
-        // scope to swap panels in.
-        html += '<div class="group" data-row-tabs-scope style="margin:0;">';
-        html += '  <h3 class="group-title">Zone ' + (idx + 1) + ' Details</h3>';
-        html += '  <div class="row-tab-bar" role="tablist">';
-        html += '    <button type="button" class="row-tab-btn active" data-row-tab="zone-basic" role="tab" aria-selected="true" aria-controls="row-tab-zone-basic">Basic</button>';
-        html += '    <button type="button" class="row-tab-btn" data-row-tab="zone-area" role="tab" aria-selected="false" aria-controls="row-tab-zone-area">Area</button>';
-        html += '    <button type="button" class="row-tab-btn" data-row-tab="zone-settings" role="tab" aria-selected="false" aria-controls="row-tab-zone-settings">Settings</button>';
-        html += '    <button type="button" class="row-tab-btn" data-row-tab="zone-diag" role="tab" aria-selected="false" aria-controls="row-tab-zone-diag">Diagnostics</button>';
-        html += '  </div>';
-
-        // ---- Basic tab: identity + trigger source + per-marker filter ----
-        html += '  <div class="row-tab-panel active" id="row-tab-zone-basic" role="tabpanel">';
-        html += '    <div class="row">';
-        html += '      <div class="field"><label>Name</label><input type="text" data-zone-field="name" value="' + escapeAttr(z.name) + '"></div>';
-        // Native picker replaced by circle-swatch full-variant.
-        // Hidden data-zone-field input is what collectDetailFields reads;
-        // picker's onChange keeps the two in sync.
-        html += '      <div class="field"><label>Color</label>' +
-            '<button type="button" class="color-swatch-trigger" data-color-picker="full" ' +
-            'data-value="' + escapeAttr(z.color || '#ff8000') + '" aria-label="Zone colour"></button>' +
-            '<input type="hidden" data-zone-field="color" value="' + escapeAttr(z.color || '#ff8000') + '">' +
-            '</div>';
-        html += '      <div class="field checkbox-field"><label for="zone-detail-enabled">Zone</label>' +
-            '<div class="checkbox-wrap checkbox-field inline">' +
-            '<input type="checkbox" id="zone-detail-enabled" data-zone-field="enabled" ' + (z.enabled ? 'checked' : '') + '>' +
-            '<label for="zone-detail-enabled">Use this zone</label></div></div>';
-        html += '    </div>';
-        html += '    <div class="row">';
-        html += '      <div class="field"><label>Trigger Source</label><select data-zone-field="trigger_source">';
-        html += '        <option value="markers" ' + (z.trigger_source === 'markers' ? 'selected' : '') + '>Markers (PSN)</option>';
-        html += '        <option value="detection" ' + (z.trigger_source === 'detection' ? 'selected' : '') + '>Detection (AI)</option>';
-        html += '        <option value="both" ' + (z.trigger_source === 'both' ? 'selected' : '') + '>Both</option>';
-        html += '      </select></div>';
-        html += '      <div class="field" style="flex:2 1 0;">';
-        html += '        <label>Triggered By</label>';
-        html += '        <input type="text" data-zone-field="triggered_by"'
-              + ' data-zone-validate-field="triggered_by"'
-              + ' value="' + escapeAttr((z.triggered_by || []).join(', ')) + '"'
-              + ' placeholder="e.g. 0, 1, 5"'
-              + ' aria-describedby="zone-triggered-by-error">';
-        html += '        <span class="field-error" id="zone-triggered-by-error" data-zone-field-error="triggered_by" aria-live="polite"></span>';
-        html += '      </div>';
-        html += '    </div>';
-        // Zone heights: shown only while that feature is on.
-        html += '    <div class="row" data-feature="zone_heights">';
-        html += blurField('Z offset (' + vertexUnitLabel() + ')', 'z_offset',
-            heightShown('z_offset', z), IS_IMPERIAL ? 'text' : 'number', '0.01');
-        html += '      <div class="field checkbox-field"><label for="zone-detail-raise-markers">Marker height</label>' +
-            '<div class="checkbox-wrap checkbox-field inline">' +
-            '<input type="checkbox" id="zone-detail-raise-markers" data-zone-field="raise_markers" ' + (z.raise_markers ? 'checked' : '') + '>' +
-            '<label for="zone-detail-raise-markers">Add the Z offset inside this zone</label></div></div>';
-        html += blurField('Height transition time (s)', 'height_transition_s',
-            heightShown('height_transition_s', z), 'number', '0.1');
-        html += '    </div>';
-        html += '  </div>';
-
-        // ---- Area tab: vertex coordinate list (canvas stays at top) ----
-        html += '  <div class="row-tab-panel" id="row-tab-zone-area" role="tabpanel">';
-        html += '    <div class="row"><div class="field" style="flex:1 1 100%;">';
-        html += '      <label>Vertices (x, y in ' + vertexUnitLabel() + ')</label>';
-        html += '      <div id="zone-vertex-list" style="display:flex;flex-direction:column;gap:0.25rem;">';
         // Imperial: free-text ft/in inputs (parsed on edit) + a Stored echo of
         // the canonical metres. Metric: the original number inputs, unchanged.
         var vType = IS_IMPERIAL ? 'text' : 'number';
@@ -658,15 +644,81 @@
                 html += '        </div>';
             }
         }
+        return html;
+    }
+
+    // Tabbed zone-detail panel (Basic / Area / OSC Settings / Diagnostics).
+    // Reuses .row-tab-btn/.row-tab-panel CSS and global switchRowTab
+    // handler with data-row-tabs-scope fallback (JS-rendered, no form).
+    function renderDetails() {
+        state.detailsRenderedIndex = state.selectedIndex;
+        if (state.selectedIndex < 0) {
+            detailsEl.innerHTML = '<div class="section-note">Select a zone to edit its OSC addresses and trigger source.</div>';
+            return;
+        }
+        var z = state.zones[state.selectedIndex];
+        if (!z) return;
+        var idx = state.selectedIndex;
+        var html = '';
+        // ``data-row-tabs-scope`` is the opt-in marker the global
+        // ``switchRowTab`` looks for as its third fallback (see
+        // ``base.tpl``); without it the click handler can't find a
+        // scope to swap panels in.
+        html += '<div class="group" data-row-tabs-scope style="margin:0;">';
+        html += '  <h3 class="group-title">Zone ' + (idx + 1) + ' Details</h3>';
+        html += '  <div class="zone-faults" id="zone-detail-faults" aria-live="polite"></div>';
+        html += '  <div class="row-tab-bar" role="tablist">';
+        html += '    <button type="button" class="row-tab-btn active" data-row-tab="zone-basic" role="tab" aria-selected="true" aria-controls="row-tab-zone-basic">Basic</button>';
+        html += '    <button type="button" class="row-tab-btn" data-row-tab="zone-area" role="tab" aria-selected="false" aria-controls="row-tab-zone-area">Area</button>';
+        html += '    <button type="button" class="row-tab-btn" data-row-tab="zone-settings" role="tab" aria-selected="false" aria-controls="row-tab-zone-settings">OSC Settings</button>';
+        html += '    <button type="button" class="row-tab-btn" data-row-tab="zone-diag" role="tab" aria-selected="false" aria-controls="row-tab-zone-diag">Diagnostics</button>';
+        html += '  </div>';
+
+        // ---- Basic tab: identity + trigger source + per-marker filter ----
+        html += '  <div class="row-tab-panel active" id="row-tab-zone-basic" role="tabpanel">';
+        html += '    <div class="row">';
+        html += '      <div class="field"><label>Name</label><input type="text" data-zone-field="name" value="' + escapeAttr(z.name) + '"></div>';
+        // Native picker replaced by circle-swatch full-variant.
+        // Hidden data-zone-field input is what collectDetailFields reads;
+        // picker's onChange keeps the two in sync.
+        html += '      <div class="field"><label>Color</label>' +
+            '<button type="button" class="color-swatch-trigger" data-color-picker="full" ' +
+            'data-value="' + escapeAttr(z.color || '#ff8000') + '" aria-label="Zone colour"></button>' +
+            '<input type="hidden" data-zone-field="color" value="' + escapeAttr(z.color || '#ff8000') + '">' +
+            '</div>';
+        html += '      <div class="field checkbox-field" role="group" aria-labelledby="zone-detail-uses"><label id="zone-detail-uses">Zone</label>' +
+            '<div class="checkbox-wrap checkbox-field inline">' +
+            '<input type="checkbox" id="zone-detail-send-osc" data-zone-field="send_osc" ' + (z.send_osc ? 'checked' : '') + '>' +
+            '<label for="zone-detail-send-osc">Send OSC</label></div>' +
+            '<div class="checkbox-wrap checkbox-field inline" data-feature="zone_heights">' +
+            '<input type="checkbox" id="zone-detail-raise-markers" data-zone-field="raise_markers" ' + (z.raise_markers ? 'checked' : '') + '>' +
+            '<label for="zone-detail-raise-markers">Add the Z offset inside this zone</label></div></div>';
+        html += '    </div>';
+        // Zone heights: shown only while that feature is on.
+        html += '    <div class="row" data-feature="zone_heights">';
+        html += blurField('Z offset (' + vertexUnitLabel() + ')', 'z_offset',
+            heightShown('z_offset', z), IS_IMPERIAL ? 'text' : 'number', '0.01');
+        html += blurField('Height transition time (s)', 'height_transition_s',
+            heightShown('height_transition_s', z), 'number', '0.1');
+        html += '    </div>';
+        html += '  </div>';
+
+        // ---- Area tab: vertex coordinate list (canvas stays at top) ----
+        html += '  <div class="row-tab-panel" id="row-tab-zone-area" role="tabpanel">';
+        html += '    <div class="row"><div class="field" style="flex:1 1 100%;">';
+        html += '      <label>Vertices (x, y in ' + vertexUnitLabel() + ')</label>';
+        html += '      <div id="zone-vertex-list" style="display:flex;flex-direction:column;gap:0.25rem;">';
+        html += areaRows(z);
         html += '      </div>';
         html += '    </div></div>';
         html += '  </div>';
 
-        // ---- Settings tab: OSC destination + the four addresses ----
+        // ---- OSC Settings tab: destination, who triggers, the four addresses ----
         html += '  <div class="row-tab-panel" id="row-tab-zone-settings" role="tabpanel">';
         html += '    <div class="row">';
-        html += '      <div class="field"><label>OSC Destination</label><select data-zone-field="destination_id">';
-        html += '        <option value=""' + (!z.destination_id ? ' selected' : '') + '>(none – zone will not send)</option>';
+        html += '      <div class="field"><label for="zone-detail-destination">OSC Destination</label>' +
+            '<select id="zone-detail-destination" data-zone-field="destination_id" aria-describedby="zone-detail-destination-error">';
+        html += '        <option value=""' + (!z.destination_id ? ' selected' : '') + '>(none)</option>';
         var destFound = false;
         for (var di = 0; di < OSC_DESTINATIONS.length; di++) {
             var od = OSC_DESTINATIONS[di];
@@ -680,7 +732,24 @@
         if (z.destination_id && !destFound) {
             html += '<option value="' + escapeAttr(z.destination_id) + '" selected disabled>(missing destination)</option>';
         }
+        html += '      </select><span class="field-error" id="zone-detail-destination-error"' +
+            ' data-zone-field-error="destination_id" aria-live="polite"></span></div>';
+        html += '    </div>';
+        html += '    <div class="row">';
+        html += '      <div class="field"><label>Trigger Source</label><select data-zone-field="trigger_source">';
+        html += '        <option value="markers" ' + (z.trigger_source === 'markers' ? 'selected' : '') + '>Markers (PSN)</option>';
+        html += '        <option value="detection" ' + (z.trigger_source === 'detection' ? 'selected' : '') + '>Detection (AI)</option>';
+        html += '        <option value="both" ' + (z.trigger_source === 'both' ? 'selected' : '') + '>Both</option>';
         html += '      </select></div>';
+        html += '      <div class="field" style="flex:2 1 0;">';
+        html += '        <label>Triggered By</label>';
+        html += '        <input type="text" data-zone-field="triggered_by"'
+              + ' data-zone-validate-field="triggered_by"'
+              + ' value="' + escapeAttr((z.triggered_by || []).join(', ')) + '"'
+              + ' placeholder="e.g. 0, 1, 5"'
+              + ' aria-describedby="zone-triggered-by-error">';
+        html += '        <span class="field-error" id="zone-triggered-by-error" data-zone-field-error="triggered_by" aria-live="polite"></span>';
+        html += '      </div>';
         html += '    </div>';
         html += '    <div class="row">';
         html += oscField('First Entry Address', 'osc_address_first_entry', z.osc_address_first_entry || '', '/zone/enter');
@@ -758,6 +827,7 @@
         bindTriggeredByValidator();
         bindZoneTestSendButtons();
         renderZoneDiagnostics(z);
+        syncFaults(z);
     }
 
     // triggered_by shares per-zone validation
@@ -978,16 +1048,22 @@
                 // span (invalid – flips aria-invalid), or a
                 // ``field-note-msg`` span (advisory – does not flip
                 // aria-invalid). Mirror the section-partial behaviour
-                // by checking the class name in the response.
+                // by checking the class name in the response. A field with
+                // nothing to say keeps the zone fault shown under it.
+                if (!body && errSpan.hasAttribute('data-zone-fault')) {
+                    inp.setAttribute('aria-invalid', 'false');
+                    return;
+                }
+                errSpan.removeAttribute('data-zone-fault');
                 errSpan.innerHTML = body;
                 var hasError = body.indexOf('field-error-msg') !== -1;
                 inp.setAttribute('aria-invalid', hasError ? 'true' : 'false');
             })
             .catch(function() {
-                // Network blip – clear error so stale message doesn't haunt
-                // field. Save path's silent-preserve fallback catches malformed.
-                errSpan.innerHTML = '';
+                // Network blip: drop the check's own message, keep a zone fault.
                 inp.setAttribute('aria-invalid', 'false');
+                if (errSpan.hasAttribute('data-zone-fault')) return;
+                errSpan.innerHTML = '';
             });
     }
 
@@ -1195,7 +1271,7 @@
             name: 'Zone ' + (state.zones.length + 1),
             color: pickZoneColor(),
             trigger_source: 'markers',
-            enabled: true,
+            send_osc: true,
             vertices: vertices,
         };
         zoneWrite(fetch('/api/zones', {

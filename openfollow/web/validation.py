@@ -833,6 +833,7 @@ FIELD_RULES: dict[str, dict[str, FieldRule]] = {
             hi=ZONE_Z_OFFSET_MAX,
             human_error=f"Z offset must be between {ZONE_Z_OFFSET_MIN:g} and {ZONE_Z_OFFSET_MAX:g} m.",
         ),
+        "send_osc": FieldRule(_as_bool),
         "raise_markers": FieldRule(_as_bool),
         "height_transition_s": FieldRule(
             _as_number,

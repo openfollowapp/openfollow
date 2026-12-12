@@ -454,6 +454,14 @@
 .pv-zone-label { cursor: move; }
 .pv-zone-label rect { fill: rgba(0, 0, 0, 0.6); }
 .pv-zone-label text { font-weight: 600; }
+ .pv-zone-unused { stroke-dasharray: 10 7; stroke-opacity: 0.45; fill-opacity: 0.05; }
+ .pv-zone-post.pv-zone-unused { stroke-dasharray: 2 4; }
+ .pv-zone-label-error rect { fill: var(--error-fill); stroke: var(--error-border); }
+ .pv-zone-label-error text { fill: var(--text); }
+ .pv-zone-label-off rect { stroke: var(--border); }
+ .pv-zone-label-off text { fill: var(--muted); }
+ .zone-faults:not(:empty) { margin-bottom: 0.5rem; }
+ .zone-faults .osc-binding-fault { white-space: normal; }
  .pv-grid-line { stroke: var(--muted); stroke-width: 1; fill: none; }
  .pv-outline { stroke: var(--accent); stroke-width: 2.5; fill: none; }
  .pv-handle { fill: var(--text); stroke: var(--accent); stroke-width: 2; }

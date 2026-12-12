@@ -42,12 +42,22 @@ Selecting a zone opens a tabbed detail panel below the canvas.
 
 - **Name** – label shown on the canvas and in diagnostics.
 - **Color** – zone outline and label colour. Click the swatch for the colour picker.
-- **Zone** – untick **Use this zone** to disable it without deleting. Disabled zones don't fire OSC messages, aren't evaluated for occupancy and aren't drawn.
-- **Trigger Source** – what feeds the occupancy engine:
-  - `Markers (PSN)` – tracked markers drive events (default).
-  - `Detection (AI)` – person-detection bounding boxes drive events. Requires Person Detection enabled.
-  - `Both` – either source fires events.
-- **Triggered By** – comma-separated marker IDs this zone responds to (e.g. `1, 2, 5`). Blank = any marker. Ignored when Trigger Source is Detection only.
+- **Zone** – what the zone is for, two ticks that work independently:
+  - **Send OSC** – the zone fires the messages set on the OSC Settings tab.
+  - **Add the Z offset inside this zone** – shown while *Zone heights* is on. A marker this station controls is sent and drawn with the zone's Z offset added to its Z while it is inside; its own Z stays as set.
+
+  A zone can be used for its height alone, without OSC. A zone with neither ticked keeps its shape and settings but does nothing: it isn't evaluated for occupancy, the canvas draws it dashed and labelled **Not used**, and the Operator Screen doesn't draw it.
+
+#### Zone faults
+
+When a ticked use is not set up, the zone's label shows the first fault in red, every fault is listed above the tabs, and the field to fix carries a line saying what to do. Save stays available.
+
+- **No destination** / **Destination missing** – Send OSC is ticked with no destination, or with one that was deleted.
+- **No OSC addresses set** – Send OSC is ticked and all four addresses are blank.
+- **Unclosed quote in …** – an address has an opening quote without its closing one.
+- **No Z offset set** – Add the Z offset is ticked and the Z offset is 0.
+
+A zone that sends OSC while **Trigger zones** is off is labelled **OSC off** in grey: its Z offset still works.
 
 ### Area tab
 
@@ -58,11 +68,16 @@ One editable row per polygon vertex, labelled V1, V2, … to match the canvas ha
 
 > Tip: vertex row labels (V1, V2, …) match the canvas handle labels, so you can always tell which row is which corner.
 
-### Settings tab
+### OSC Settings tab
 
-The four OSC messages the zone fires on occupancy transitions. Leave any address blank to suppress that event.
+Who triggers the zone and the four OSC messages it fires on occupancy transitions. Leave any address blank to suppress that event; a zone that sends OSC needs at least one.
 
-- **OSC Destination** – the shared connection (host, port, transport) this zone's messages go to, picked from the list you maintain under **OSC Destinations**. A zone with no destination selected emits nothing. Edit the destination's IP once and every referencing zone and transmitter repoints live.
+- **OSC Destination** – the shared connection (host, port, transport) this zone's messages go to, picked from the list you maintain under **OSC Destinations**. A zone that sends OSC needs one. Edit the destination's IP once and every referencing zone and transmitter repoints live.
+- **Trigger Source** – what feeds the occupancy engine:
+  - `Markers (PSN)` – tracked markers drive events (default).
+  - `Detection (AI)` – person-detection bounding boxes drive events. Requires Person Detection enabled.
+  - `Both` – either source fires events.
+- **Triggered By** – comma-separated marker IDs this zone responds to (e.g. `1, 2, 5`). Blank = any marker. Ignored when Trigger Source is Detection only.
 - **First Entry Address** – sent on empty → occupied (0 → 1 occupant). E.g. trigger a cue or raise an audio bus.
 - **Additional Entry Address** – sent when another occupant enters an already-occupied zone (n → n+1). E.g. increment a counter or layer an effect.
 - **Partial Exit Address** – sent when one occupant leaves but the zone stays occupied (n+1 → n, n ≥ 1). E.g. decrement a counter.

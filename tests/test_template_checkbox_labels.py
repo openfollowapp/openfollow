@@ -132,6 +132,17 @@ _SCRIPT_MARKUP_BOX = re.compile(r"""<input\b[^<]*?type=\\?["']checkbox\\?["'][^<
 _SCRIPT_MARKUP_ID = re.compile(r"""\bid=\\?["']([^"'\\]+)""")
 # An element a script creates: ``chk.type = 'checkbox'``.
 _SCRIPT_DOM_BOX = re.compile(r"""\b(\w+)\.type\s*=\s*["']checkbox["']""")
+_SCRIPT_GROUP = re.compile(r"""role=\\?["']group\\?["'] aria-labelledby=\\?["']([^"'\\]+)""")
+
+
+def _script_group_noun(script: str, box_at: int) -> bool:
+    """Whether the statement building the box opens a named group before it, as a template's group does."""
+    statement = script[script.rfind(";\n", 0, box_at) + 1 : box_at]
+    for group in _SCRIPT_GROUP.finditer(statement):
+        noun = re.search(rf"""<label id=\\?["']{re.escape(group.group(1))}\\?["']>([^<]+)</label>""", statement)
+        if noun is not None and noun.group(1).strip():
+            return True
+    return False
 
 
 def _script_problems(script: str, where: str, first_line: int = 1) -> list[str]:
@@ -144,7 +155,7 @@ def _script_problems(script: str, where: str, first_line: int = 1) -> list[str]:
             continue
         box_id = re.escape(id_match.group(1))
         labels = list(re.finditer(rf"""<label for=\\?["']{box_id}\\?["']>([^<]+)</label>""", script))
-        if not any(lb.end() < match.start() for lb in labels):
+        if not any(lb.end() < match.start() for lb in labels) and not _script_group_noun(script, match.start()):
             problems.append(f"{at}: script-built checkbox {id_match.group(1)!r} has no noun label above it")
         if not any(lb.start() > match.start() for lb in labels):
             problems.append(f"{at}: script-built checkbox {id_match.group(1)!r} has no inline label beside it")
@@ -290,6 +301,12 @@ def test_the_rule_accepts_a_checkbox_with_both_labels(markup: str) -> None:
             id="markup-without-inline",
         ),
         pytest.param(
+            'html += \'<div role="group" aria-labelledby="u"><label id="u">Zone</label></div>\';\n'
+            'html += \'<input type="checkbox" id="a"><label for="a">Send OSC</label>\';',
+            "has no noun label above it",
+            id="group-closed-in-an-earlier-statement",
+        ),
+        pytest.param(
             "var chk = document.createElement('input');\nchk.type = 'checkbox'; chk.title = 'Enabled';",
             "is not named with aria-label",
             id="row-without-name",
@@ -310,6 +327,12 @@ def test_the_rule_rejects_a_script_built_checkbox_without_labels(script: str, ex
             'html += \'<label for="z">Zone</label>\' + \'<input type="checkbox" id="z" \' + '
             "(on ? 'checked' : '') + '>' + '<label for=\"z\">Use this zone</label>';",
             id="markup",
+        ),
+        pytest.param(
+            'html += \'<div role="group" aria-labelledby="u"><label id="u">Zone</label>\' +\n'
+            '    \'<input type="checkbox" id="a"><label for="a">Send OSC</label>\' +\n'
+            '    \'<input type="checkbox" id="b"><label for="b">Add the Z offset</label></div>\';',
+            id="markup-in-a-group",
         ),
         pytest.param(
             "chk.type = 'checkbox';\nchk.setAttribute('aria-label', 'Use ' + name.value);",

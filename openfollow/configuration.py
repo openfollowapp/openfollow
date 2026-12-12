@@ -1119,7 +1119,8 @@ class TriggerZoneConfig:
     # Reference to an :class:`OscDestinationConfig`. Empty = no destination
     # selected → the zone emits nothing.
     destination_id: str = ""
-    enabled: bool = True
+    # The zone's two uses: its OSC events, and the Z offset it adds to a marker inside.
+    send_osc: bool = True
     # Zone heights: metres above the stage plane (the main grid's ``z_offset``).
     z_offset: float = 0.0
     raise_markers: bool = False
@@ -1131,7 +1132,16 @@ class TriggerZoneConfig:
             if isinstance(self.z_offset, bool)
             else _coerce_float(self.z_offset, 0.0, lo=ZONE_Z_OFFSET_MIN, hi=ZONE_Z_OFFSET_MAX)
         )
+        self.send_osc = _coerce_bool(self.send_osc, True)
         self.raise_markers = _coerce_bool(self.raise_markers, False)
+        self.name = _coerce_str(self.name, "")
+        for address in (
+            "osc_address_first_entry",
+            "osc_address_additional_entry",
+            "osc_address_partial_exit",
+            "osc_address_final_exit",
+        ):
+            setattr(self, address, _coerce_str(getattr(self, address), ""))
         self.height_transition_s = (
             0.3
             if isinstance(self.height_transition_s, bool)
@@ -1195,7 +1205,7 @@ class TriggerZonesConfig:
         # dereferences (``zone.vertices``) → AttributeError on the eval
         # thread. Already-typed ``TriggerZoneConfig`` entries pass through.
         self.zones = [
-            TriggerZoneConfig(**_filter_known(TriggerZoneConfig, z)) if isinstance(z, dict) else z
+            TriggerZoneConfig(**_filter_known(TriggerZoneConfig, migrate_zone_keys(z))) if isinstance(z, dict) else z
             for z in self.zones
             if isinstance(z, (dict, TriggerZoneConfig))
         ]
@@ -2886,6 +2896,27 @@ def migrate_ui_keys(ui_data: dict[str, Any]) -> None:
     shown_all = _coerce_bool(ui_data.pop("show_experimental_features"), False)
     if shown_all and "shown_features" not in ui_data:
         ui_data["shown_features"] = list(OFFERED_FEATURES)
+
+
+def migrate_zone_keys(zone_data: Mapping[str, Any], *, partial: bool = False) -> dict[str, Any]:
+    """*zone_data* with ``enabled`` mapped onto ``send_osc`` when that is absent; ``enabled`` is dropped.
+
+    A whole stored zone that was off uses neither OSC nor its Z offset, so no zone starts raising
+    markers. A *partial* update only switches OSC: toggling it must not lose the Z offset tick.
+    """
+    data = dict(zone_data)
+    if "enabled" not in data:
+        return data
+    raw = data.pop("enabled")
+    used = _coerce_bool(raw, True)
+    # An update keeps the zone's value for a flag it cannot read, as for every other field.
+    if partial and _coerce_bool(raw, False) != used:
+        return data
+    if "send_osc" not in data:
+        data["send_osc"] = used
+        if not used and not partial:
+            data["raise_markers"] = False
+    return data
 
 
 PREDICTION_HORIZON_MAX_MS = 1000

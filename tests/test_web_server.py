@@ -11114,6 +11114,50 @@ def test_the_platform_box_sits_between_the_navigation_and_the_panels(
     assert "Never use this setup in a show!</div>" in body
 
 
+def test_a_desktop_box_names_the_display_manager_and_opens_its_help(monkeypatch, live_server) -> None:
+    from openfollow import platform_support
+
+    support = platform_support.PlatformSupport(False, "Debian GNU/Linux 13 (trixie) with a desktop", "GDM")
+    monkeypatch.setattr(platform_support, "current", lambda: support)
+    _, base = live_server
+    for path in ("/", "/about", "/wizard"):
+        body = _get(base, path)[1]
+        box = body[body.index('<div class="notice error platform-warning has-help">') :]
+        box = box[: box.index("</button>")]
+        assert "<div>Unsupported platform: Debian GNU/Linux 13 (trixie) with a desktop</div>" in box
+        assert "GDM starts a desktop at boot, which can keep the Operator Screen off the display." in box
+        assert 'data-help-open="desktop"' in box
+
+
+def test_a_platform_box_without_a_display_manager_has_no_help(on_windows, live_server) -> None:
+    _, base = live_server
+    body = _get(base, "/")[1]
+    box = body[body.index(_PLATFORM_BOX) :]
+    assert 'data-help-open="desktop"' not in box[: box.index("</div>\n</div>")]
+
+
+def test_the_desktop_help_shows_the_command(live_server) -> None:
+    _, base = live_server
+    status, body = _get(base, "/help/desktop.html")
+    assert status == 200
+    assert "sudo systemctl set-default multi-user.target &amp;&amp; sudo reboot" in body
+    assert "su - -c 'systemctl set-default multi-user.target &amp;&amp; reboot'" in body
+
+
+@pytest.mark.parametrize("doc", ["desktop", "system-permissions"])
+def test_the_help_a_login_page_box_opens_needs_no_login(pin_protected_server, doc: str) -> None:
+    _, base, _ = pin_protected_server
+    status, body = _get(base, f"/help/{doc}.html")
+    assert status == 200
+    assert "<h2>Login</h2>" not in body
+
+
+def test_any_other_help_still_needs_a_login(pin_protected_server) -> None:
+    _, base, _ = pin_protected_server
+    status, body = _get(base, "/help/zone_editor.html")
+    assert status != 200 or "<h2>Login</h2>" in body
+
+
 def test_a_page_without_navigation_shows_the_box_under_the_header(on_windows, pin_protected_server) -> None:
     _, base, _ = pin_protected_server
     status, body = _get(base, "/login")

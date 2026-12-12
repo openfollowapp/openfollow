@@ -781,7 +781,7 @@ class AppRuntimeServices:
         self._is_pi = self._is_raspberry_pi()
         support = platform_support.current()
         if not support.supported:
-            logger.warning("%s. %s", support.title, platform_support.STEP)
+            logger.warning("%s. %s", support.title, support.step)
         self._camera_setup_lock = threading.Lock()
         # Central registry of input-binding ownership, pre-populated with
         # the movement-key reservations under owner "system:movement".

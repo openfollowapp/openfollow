@@ -3281,7 +3281,7 @@ def support_label(p: DiagnosticsProviders) -> str:
     support = platform_support.current()
     if support.supported:
         return f"supported ({support.name})"
-    label = f"{support.title}. {platform_support.STEP}"
+    label = f"{support.title}. {support.step}"
     stats = _safely_value(p.runtime_stats, "runtime_stats", {})[0] if p.runtime_stats else {}
     shown = ((stats or {}).get("system") or {}).get("platform", {}).get("warning")
     return label + " (warning hidden: developer mode)" if shown is False else label

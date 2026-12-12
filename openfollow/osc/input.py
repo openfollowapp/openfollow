@@ -21,6 +21,13 @@ logger = logging.getLogger(__name__)
 _AXES: tuple[str, ...] = ("x", "y", "z")
 
 
+def _number(arg: Any) -> float:
+    """*arg* as a float; an OSC ``T`` / ``F`` arrives as a bool, which is no number."""
+    if isinstance(arg, bool):
+        raise TypeError(f"{arg!r} is not a number")
+    return float(arg)
+
+
 class OscMarkerAdapter:
     """Listens for marker-position OSC messages and queues them.
 
@@ -177,7 +184,7 @@ class OscMarkerAdapter:
             )
             return
         try:
-            x, y, z = float(args[0]), float(args[1]), float(args[2])
+            x, y, z = _number(args[0]), _number(args[1]), _number(args[2])
         except (TypeError, ValueError) as exc:
             logger.debug("OSC %s: bad args %s – %s", address, args, exc)
             return
@@ -206,7 +213,7 @@ class OscMarkerAdapter:
             )
             return
         try:
-            value = float(args[0])
+            value = _number(args[0])
         except (TypeError, ValueError) as exc:
             logger.debug("OSC %s: bad arg %r – %s", address, args[0], exc)
             return
@@ -235,7 +242,7 @@ class OscMarkerAdapter:
             return
         try:
             marker_id = int(parts[1])
-            value = float(args[0])
+            value = _number(args[0])
         except (TypeError, ValueError):
             return
         if not math.isfinite(value):

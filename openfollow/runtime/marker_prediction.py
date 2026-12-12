@@ -7,10 +7,10 @@ A slow fixture aimed at the real position trails a walking performer. The predic
 is the marker's broadcast velocity times its horizon, so every output sends
 where the marker will be that far ahead. Z is never predicted.
 
-The prediction grows towards that target with a time constant and shrinks to it at once:
-a wobbling stick or a short nudge never builds a full prediction, and slowing down takes
-it back as fast as the marker slows. Below a walking pace it fades out, so a marker at
-rest with a noisy source keeps still.
+The prediction moves towards that target with a time constant, in length and direction,
+and is never longer than it: a wobbling stick, a short nudge or a turn never swings the
+sent point at once, and slowing down takes it back as fast as the marker slows. Below a
+walking pace it fades out, so a marker at rest with a noisy source keeps still.
 """
 
 from __future__ import annotations
@@ -43,9 +43,10 @@ def prediction_offset(state: MarkerVelocityState, horizon_ms: int, dt: float) ->
     scale = fade * min(speed, PREDICTION_MAX_SPEED_MPS) / speed * (horizon_ms / 1000.0) if fade else 0.0
     tx, ty = vx * scale, vy * scale
     px, py = state.prediction
-    if math.hypot(tx, ty) <= math.hypot(px, py):
-        state.prediction = (tx, ty)
-    else:
-        k = 1.0 - math.exp(-max(dt, 0.0) / PREDICTION_RISE_S)
-        state.prediction = (px + (tx - px) * k, py + (ty - py) * k)
+    k = 1.0 - math.exp(-max(dt, 0.0) / PREDICTION_RISE_S)
+    nx, ny = px + (tx - px) * k, py + (ty - py) * k
+    length, limit = math.hypot(nx, ny), math.hypot(tx, ty)
+    if length > limit:
+        nx, ny = nx * limit / length, ny * limit / length
+    state.prediction = (nx, ny)
     return state.prediction

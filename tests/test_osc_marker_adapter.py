@@ -152,6 +152,15 @@ def test_handle_drops_message_with_non_numeric_args() -> None:
     assert a.flush_updates() == {}
 
 
+@pytest.mark.parametrize("flag", [True, False])
+def test_handle_drops_a_boolean_coordinate(flag: bool) -> None:
+    """An OSC ``T`` / ``F`` is a toggle, not 1 m or 0 m."""
+    a = _adapter()
+    a._handle_triple("/marker/0", flag, 2.0, 3.0)
+    a._handle_triple("/marker/1", 1.0, 2.0, flag)
+    assert a.flush_updates() == {}
+
+
 def test_flush_updates_clears_queue() -> None:
     a = _adapter()
     a._handle_triple("/marker/0", 1.0, 2.0, 3.0)
@@ -229,6 +238,13 @@ def test_handle_axis_drops_non_numeric_arg() -> None:
     a = _adapter()
     a._handle_axis("x", "/marker/0/x", "nope")
     a._handle_axis("y", "/marker/0/y", None)
+    assert a.flush_updates() == {}
+
+
+@pytest.mark.parametrize("flag", [True, False])
+def test_handle_axis_drops_a_boolean_arg(flag: bool) -> None:
+    a = _adapter()
+    a._handle_axis("x", "/marker/0/x", flag)
     assert a.flush_updates() == {}
 
 
@@ -483,6 +499,9 @@ def test_the_latest_prediction_per_marker_is_queued(arg: Any, expected: float) -
         ("/marker/2/prediction", (None,)),
         ("/marker/2/prediction", (float("nan"),)),
         ("/marker/2/prediction", (float("inf"),)),
+        # An OSC ``T`` / ``F`` from a toggle button: neither 1 ms nor a cleared prediction.
+        ("/marker/2/prediction", (True,)),
+        ("/marker/2/prediction", (False,)),
     ],
 )
 def test_a_malformed_prediction_is_dropped(address: str, args: tuple[Any, ...]) -> None:

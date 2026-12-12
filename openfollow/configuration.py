@@ -4046,16 +4046,40 @@ def predictions_applied(predictions: Mapping[int, int], changes: Mapping[int, fl
     return coerce_marker_prediction_ms({**predictions, **changes})
 
 
-def save_prediction_changes(config: AppConfig, path: str, changes: Mapping[int, float]) -> None:
+# Per file: its stat signature when last read or written here, and the predictions it then held.
+_prediction_files: dict[str, tuple[tuple[int, int, int] | None, dict[int, int]]] = {}
+
+
+def _file_signature(path: str) -> tuple[int, int, int] | None:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_ino, st.st_size, st.st_mtime_ns
+
+
+def save_prediction_changes(config: AppConfig, path: str, changes: Mapping[int, float]) -> bool:
     """Apply *changes* to the predictions in the file at *path* in one read-modify-write under the lock.
 
     The file is the base, as in :func:`save_park_changes`, so a prediction the web UI saved since survives.
+    A file unchanged since it last held these predictions is not read again: OSC resends every frame.
+    Returns whether the file was written.
     """
     with config_write_lock:
+        signature = _file_signature(path)
+        seen = _prediction_files.get(path)
+        if signature is not None and seen is not None and seen[0] == signature:
+            if predictions_applied(seen[1], changes) == seen[1]:
+                return False
         on_disk = read_config_whole(path)
         target = copy.deepcopy(config) if on_disk is None else on_disk
-        target.marker_prediction_ms = predictions_applied(target.marker_prediction_ms, changes)
-        save_config(target, path)
+        predictions = predictions_applied(target.marker_prediction_ms, changes)
+        written = on_disk is None or predictions != on_disk.marker_prediction_ms
+        if written:
+            target.marker_prediction_ms = predictions
+            save_config(target, path)
+        _prediction_files[path] = (_file_signature(path), predictions)
+        return written
 
 
 # ---------------------------------------------------------------------------

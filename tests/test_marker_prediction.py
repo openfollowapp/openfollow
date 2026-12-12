@@ -99,6 +99,20 @@ class TestPredictionOffset:
         state.velocity = (1.0, 0.0, 0.0)
         assert prediction_offset(state, 500, _FRAME_DT) == pytest.approx((0.5, 0.0))
 
+    def test_a_turn_at_the_same_speed_swings_the_prediction_with_its_rise_time(self) -> None:
+        """A new direction is no slowing down: the sent point must not jump across to it in one frame."""
+        state = _state(2.0, 0.0)
+        _settled(state, 500)
+        state.velocity = (0.0, 2.0, 0.0)
+        k = 1.0 - math.exp(-_FRAME_DT / PREDICTION_RISE_S)
+        assert prediction_offset(state, 500, _FRAME_DT) == pytest.approx((1.0 - k, k))
+
+    def test_slowing_down_in_a_turn_is_never_longer_than_the_new_target(self) -> None:
+        state = _state(2.0, 0.0)
+        _settled(state, 500)
+        state.velocity = (0.0, 1.0, 0.0)
+        assert math.hypot(*prediction_offset(state, 500, _FRAME_DT)) == pytest.approx(0.5)
+
     def test_a_long_stall_lands_on_the_target(self) -> None:
         assert prediction_offset(_state(1.0, 0.0), 1000, 10.0) == pytest.approx((1.0, 0.0))
 
@@ -179,6 +193,37 @@ class TestEveryOutputSendsThePrediction:
         assert sent and sent == self._rttrpm(monkeypatch, _placed(1, (1.4, 1.8, 0.5)))
 
 
+def _tap_lead(frames: int, speed: float) -> float:
+    """The furthest the sent point gets ahead of a marker nudged from rest for *frames* frames at *speed*."""
+    state = MarkerVelocityState()
+    x, lead = 0.0, 0.0
+    for frame in range(120 + frames + 60):
+        if 120 <= frame < 120 + frames:
+            x += speed / 60
+        estimate_marker_velocity(state, (x, 0.0, 0.0), 1 / 60)
+        lead = max(lead, math.hypot(*prediction_offset(state, 500, 1 / 60)))
+    return lead
+
+
+@pytest.mark.parametrize("speed", [1.5, 3.0])
+def test_a_shorter_nudge_never_throws_the_point_further(speed: float) -> None:
+    leads = [_tap_lead(frames, speed) for frames in range(2, 11)]
+    assert leads == sorted(leads)
+
+
+def test_one_lost_sample_keeps_the_lead() -> None:
+    """A 30 Hz sender loses a packet now and then; the light must not lurch back by half its lead."""
+    state = MarkerVelocityState()
+    leads = []
+    for frame in range(720):
+        sample = frame // 4
+        if sample % 30 != 15:
+            x = 2.0 * sample / 30
+        estimate_marker_velocity(state, (x, 0.0, 0.0), 1 / 120)
+        leads.append(prediction_offset(state, 500, 1 / 120)[0])
+    assert min(leads[360:]) > 0.9
+
+
 class TestJumpDetection:
     """The velocity estimate marks a repositioning so the prediction can sit it out."""
 
@@ -192,12 +237,13 @@ class TestJumpDetection:
         assert state.since_jump_s == pytest.approx(1 / 60)
 
     @pytest.mark.parametrize("snap_m", [0.2, 0.3, 1.0])
-    def test_a_short_snap_at_rest_is_a_jump(self, snap_m: float) -> None:
+    def test_a_short_snap_at_rest_sends_no_prediction(self, snap_m: float) -> None:
         state = MarkerVelocityState()
         for _ in range(30):
             estimate_marker_velocity(state, (0.0, 0.0, 0.0), 1 / 60)
-        estimate_marker_velocity(state, (snap_m, 0.0, 0.0), 1 / 60)
-        assert state.since_jump_s == 0.0
+        for _ in range(30):
+            estimate_marker_velocity(state, (snap_m, 0.0, 0.0), 1 / 60)
+            assert prediction_offset(state, 1000, 1 / 60) == (0.0, 0.0)
 
     def test_a_z_step_is_not_a_jump(self) -> None:
         """Z is never predicted, so an instant lift must not switch the X/Y prediction off."""
@@ -207,13 +253,107 @@ class TestJumpDetection:
         estimate_marker_velocity(state, (1.5, 0.0, 2.0), 1 / 60)
         assert state.since_jump_s == math.inf
 
+    @pytest.mark.parametrize("speed", [1.5, 3.0])
     @pytest.mark.parametrize("writer_hz", [10, 30])
-    def test_a_slow_writer_walking_is_not_a_jump(self, writer_hz: int) -> None:
+    def test_a_slow_writer_walking_is_not_a_jump(self, writer_hz: int, speed: float) -> None:
+        """Not even its first step from a standstill, when its pace is not known yet."""
         state = MarkerVelocityState()
-        for frame in range(120):
-            x = 1.5 * math.floor(frame / 60 * writer_hz + 1e-9) / writer_hz
+        for frame in range(180):
+            x = speed * math.floor(frame / 60 * writer_hz + 1e-9) / writer_hz
             estimate_marker_velocity(state, (x, 0.0, 0.0), 1 / 60)
         assert state.since_jump_s == math.inf
+
+    @pytest.mark.parametrize(
+        ("writer_hz", "fps", "late_every", "late_frames", "speed"),
+        [(30, 120, 6, 3, 4.0), (10, 60, 5, 5, 2.0)],
+    )
+    def test_a_late_sample_is_not_a_jump(
+        self, writer_hz: int, fps: int, late_every: int, late_frames: int, speed: float
+    ) -> None:
+        """The sample after a late one follows it at once; the writer still kept its pace."""
+        per = fps // writer_hz
+        arrivals = {per * k + (late_frames if k % late_every == 0 else 0): speed * k / writer_hz for k in range(1, 61)}
+        state = MarkerVelocityState()
+        x = 0.0
+        for frame in range(1, 60 * per):
+            x = arrivals.get(frame, x)
+            estimate_marker_velocity(state, (x, 0.0, 0.0), 1 / fps)
+        assert state.since_jump_s == math.inf
+
+    @pytest.mark.parametrize(("writer_hz", "speed", "lost_s"), [(60, 2.0, 0.1), (30, 2.0, 0.2), (20, 3.0, 0.17)])
+    def test_a_burst_of_lost_samples_is_not_a_jump(self, writer_hz: int, speed: float, lost_s: float) -> None:
+        """The step after the gap covers the whole gap at the writer's speed."""
+        state = MarkerVelocityState()
+        x = 0.0
+        for frame in range(240):
+            t = frame / 60
+            if not 2.0 <= t < 2.0 + lost_s:
+                x = speed * math.floor(t * writer_hz + 1e-9) / writer_hz
+            estimate_marker_velocity(state, (x, 0.0, 0.0), 1 / 60)
+        assert state.since_jump_s == math.inf
+
+    def test_x_and_y_written_a_frame_apart_are_not_a_jump(self) -> None:
+        state = MarkerVelocityState()
+        x = y = 0.0
+        for frame in range(180):
+            if frame % 6 == 0:
+                x = 3.0 / math.sqrt(2) * (frame // 6) / 10
+            if frame % 6 == 1:
+                y = 3.0 / math.sqrt(2) * (frame // 6) / 10
+            estimate_marker_velocity(state, (x, y, 0.0), 1 / 60)
+        assert state.since_jump_s == math.inf
+
+    def test_a_slow_writer_walking_through_a_lift_is_not_a_jump(self) -> None:
+        """A zone's lift eases Z every frame; the X/Y of a 10 Hz writer must not read as snaps."""
+        state = MarkerVelocityState()
+        for frame in range(180):
+            x = 2.0 * math.floor(frame / 60 * 10 + 1e-9) / 10
+            estimate_marker_velocity(state, (x, 0.0, 1.5 * frame / 60), 1 / 60)
+        assert state.since_jump_s > 2.5
+
+    @pytest.mark.parametrize("stopped_frames", [2, 3, 5, 10])
+    def test_a_snap_just_after_a_stop_sends_no_prediction(self, stopped_frames: int) -> None:
+        """A reset pressed as the movement keys are released: the walk's decaying velocity must not ride on it."""
+        state = MarkerVelocityState()
+        x = 0.0
+        for _ in range(90):
+            x += 3.0 / 60
+            estimate_marker_velocity(state, (x, 0.0, 0.0), 1 / 60)
+            prediction_offset(state, 500, 1 / 60)
+        for _ in range(stopped_frames):
+            estimate_marker_velocity(state, (x, 0.0, 0.0), 1 / 60)
+            prediction_offset(state, 500, 1 / 60)
+        for _ in range(30):
+            estimate_marker_velocity(state, (x + 5.0, 0.0, 0.0), 1 / 60)
+            assert prediction_offset(state, 500, 1 / 60) == (0.0, 0.0)
+
+    def test_a_small_snap_after_a_stop_sends_no_prediction(self) -> None:
+        """Under the jump speed, the snap still comes after a pause: when it was taken is unknown, so it is no speed."""
+        state = MarkerVelocityState()
+        x = 0.0
+        for _ in range(60):
+            x += 1.0 / 60
+            estimate_marker_velocity(state, (x, 0.0, 0.0), 1 / 60)
+            prediction_offset(state, 500, 1 / 60)
+        for _ in range(18):
+            estimate_marker_velocity(state, (x, 0.0, 0.0), 1 / 60)
+            prediction_offset(state, 500, 1 / 60)
+        for _ in range(60):
+            estimate_marker_velocity(state, (x + 0.2, 0.0, 0.0), 1 / 60)
+            assert prediction_offset(state, 500, 1 / 60) == (0.0, 0.0)
+
+    @pytest.mark.parametrize("apart_frames", [1, 3, 6, 12])
+    def test_a_snap_from_rest_sent_axis_by_axis_sends_no_prediction(self, apart_frames: int) -> None:
+        """A preset fired as ``/x`` then ``/y``."""
+        state = MarkerVelocityState()
+        pos = (0.0, 0.0, 0.0)
+        for frame in range(120 + apart_frames + 60):
+            if frame == 120:
+                pos = (3.0, 0.0, 0.0)
+            if frame == 120 + apart_frames:
+                pos = (3.0, 2.0, 0.0)
+            estimate_marker_velocity(state, pos, 1 / 60)
+            assert prediction_offset(state, 500, 1 / 60) == (0.0, 0.0)
 
     def test_a_fast_walk_is_not_a_jump(self) -> None:
         state = MarkerVelocityState()

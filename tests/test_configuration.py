@@ -3520,6 +3520,51 @@ def test_save_park_changes_leaves_an_unreadable_file_alone(temp_config_path) -> 
     assert temp_config_path.read_text(encoding="utf-8") == "not [[ toml"
 
 
+def test_save_prediction_changes_writes_only_a_changed_prediction(temp_config_path) -> None:
+    from openfollow.configuration import save_prediction_changes
+
+    save_config(AppConfig(controlled_marker_ids=[1, 2], marker_prediction_ms={1: 150}), str(temp_config_path))
+    # An old stamp: a rewrite with identical bytes still moves it, and the hot-reload watcher reads it.
+    os.utime(temp_config_path, ns=(1_000_000_000, 1_000_000_000))
+    running = AppConfig(controlled_marker_ids=[1, 2])
+    assert save_prediction_changes(running, str(temp_config_path), {1: 150.0, 2: 0.0}) is False
+    assert temp_config_path.stat().st_mtime_ns == 1_000_000_000
+    assert save_prediction_changes(running, str(temp_config_path), {1: 200.0}) is True
+    assert load_config(str(temp_config_path)).marker_prediction_ms == {1: 200}
+
+
+def test_save_prediction_changes_reads_an_unchanged_file_once(temp_config_path, monkeypatch) -> None:
+    import openfollow.configuration as configuration
+
+    save_config(AppConfig(controlled_marker_ids=[1], marker_prediction_ms={1: 150}), str(temp_config_path))
+    reads = []
+    real_read = configuration.read_config_whole
+    monkeypatch.setattr(configuration, "read_config_whole", lambda path: reads.append(path) or real_read(path))
+    running = AppConfig(controlled_marker_ids=[1])
+    for _ in range(5):
+        assert configuration.save_prediction_changes(running, str(temp_config_path), {1: 150.0}) is False
+    assert len(reads) == 1
+
+
+def test_save_prediction_changes_sees_a_file_written_elsewhere_between_resends(temp_config_path) -> None:
+    from openfollow.configuration import save_prediction_changes
+
+    save_config(AppConfig(controlled_marker_ids=[1], marker_prediction_ms={1: 150}), str(temp_config_path))
+    running = AppConfig(controlled_marker_ids=[1])
+    assert save_prediction_changes(running, str(temp_config_path), {1: 150.0}) is False
+    save_config(AppConfig(controlled_marker_ids=[1], marker_prediction_ms={1: 100}), str(temp_config_path))
+    assert save_prediction_changes(running, str(temp_config_path), {1: 150.0}) is True
+    assert load_config(str(temp_config_path)).marker_prediction_ms == {1: 150}
+
+
+def test_save_prediction_changes_writes_a_missing_file_from_the_running_config(temp_config_path) -> None:
+    from openfollow.configuration import save_prediction_changes
+
+    running = AppConfig(controlled_marker_ids=[1, 2])
+    assert save_prediction_changes(running, str(temp_config_path), {2: 0.0}) is True
+    assert load_config(str(temp_config_path)).controlled_marker_ids == [1, 2]
+
+
 def test_apply_runtime_parks_live_and_moves_the_selection() -> None:
     app = _DummyApp(AppConfig(controlled_marker_ids=[1, 2, 3], viewer_marker_ids=[1, 2, 3]))
     apply_runtime_config_changes(

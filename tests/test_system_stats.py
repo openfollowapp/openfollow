@@ -179,7 +179,7 @@ def test_stats_collector_rate_limits_system_calls(monkeypatch, tmp_path: Path) -
 
 
 def test_stats_collector_accepts_lazy_preferred_ip_provider(monkeypatch) -> None:
-    """Collector constructed before startup ``wait_for_source_ip`` completes.
+    """Collector constructed before the startup network wait ends.
     Callable form re-resolves on every tick so HUD catches up when iface online."""
     _stub_psutil(monkeypatch)
     monkeypatch.setattr(stats_module, "get_local_ipv4_addresses", lambda: {"10.0.0.99"})

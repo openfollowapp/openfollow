@@ -2079,6 +2079,19 @@ class TestGlDisplay:
         assert embedded == ["GL area"]
         assert sinks[-1] is None
 
+    def test_dropping_the_display_of_an_unstarted_receiver_builds_and_plays_nothing(
+        self, fake_gst, fake_glib, fake_input_cls, monkeypatch
+    ) -> None:
+        r, display, sinks, embedded, released = self._receiver_on_a_display(fake_gst, monkeypatch)
+        r.drop_display(play=False)
+
+        assert embedded == ["GL area", "gtksink widget"]
+        assert r._pipeline is None
+        assert sinks == [display.sink]
+
+        r.play()
+        assert sinks[-1] is not display.sink
+
     def test_dropping_no_display_changes_nothing(self, fake_gst, fake_glib, fake_input_cls) -> None:
         r = receiver_mod.GstNativeSinkReceiver(source_type="fake", input_config={})
         pipeline = r._pipeline

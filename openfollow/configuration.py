@@ -3134,10 +3134,9 @@ class AppConfig:
     # Web config UI
     web_port: int = 80
     web_pin: str = ""
-    # Listen address for the web UI. "" = auto (pin to the PSN source
-    # interface's IP when one is set, else all interfaces); an explicit IP
-    # pins the bind; "0.0.0.0" forces all interfaces. The server always also
-    # serves loopback so the on-screen browser keeps working.
+    # Listen address for the web UI; it outranks ``web_bind_iface``. "" =
+    # follow ``web_bind_iface``; "0.0.0.0" = all interfaces. The server always
+    # also serves loopback so the on-screen browser keeps working.
     web_bind: str = ""
     # Interface the web UI listens on. Blank = every interface. An explicit
     # ``web_bind`` address outranks it. Unlike every other plane this one

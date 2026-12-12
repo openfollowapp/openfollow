@@ -5,10 +5,10 @@
 # systemd unit for the OpenFollow Cage/Wayland kiosk session.
 [Unit]
 Description=OpenFollow (live video stage-tracking + 3D overlay)
-# network-online.target (not bare network.target) so the app starts only once an
-# interface actually has an address – otherwise the local IP, the discovery
-# beacon and PSN binding latch onto loopback on a fresh boot.
-After=network-online.target seatd.service systemd-udev-settle.service openfollow-splash.service
+# Wants= but not After= network-online.target: the session starts while the
+# network wait runs, and the app holds back what binds an address until one is up.
+# After=network.target waits for no address; it stops the app before the network.
+After=network.target seatd.service systemd-udev-settle.service openfollow-splash.service
 Wants=network-online.target systemd-udev-settle.service openfollow-splash.service
 
 [Service]

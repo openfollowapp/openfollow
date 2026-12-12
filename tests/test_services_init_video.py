@@ -38,6 +38,7 @@ from openfollow.power_health import PowerMonitor
 from openfollow.runtime.overlay_layers import LayerContext
 from openfollow.runtime.overlay_state import OverlayState
 from openfollow.services import AppRuntimeServices
+from openfollow.video.failure import SourceKind
 from tests._fake_cairo import FakeCairo
 from tests._fake_gtk import FakeCanvas
 
@@ -175,9 +176,11 @@ class _FakeReceiver:
     def set_display_frame_listener(self, listener: Any) -> None:
         self.display_frame_listener = listener
 
-    def drop_display(self) -> None:
+    def drop_display(self, *, play: bool = True) -> None:
         self.display = None
         self.dropped_display = True
+        if play:
+            self.started = True
 
 
 class _RecordingReceiverFactory:
@@ -205,6 +208,8 @@ class _RecordingReceiverFactory:
 
 class _FakeInputCls:
     """Minimal stand-in for a :class:`VideoInputBase` subclass."""
+
+    source_kind = SourceKind.LOCAL
 
     @classmethod
     def get_config_field_values(cls, cfg: Any) -> dict[str, Any]:  # noqa: ARG003
@@ -350,7 +355,7 @@ class TestInitVideoDetectionDisabled:
 
         assert isinstance(services._overlay_renderer, _FakeOverlayRenderer)
         # System stats use a lazy callable for the preferred IP so it reflects the current bind.
-        # A literal capture would lag since init_video runs before wait_for_source_ip.
+        # A literal capture would lag since init_video runs before the startup network wait ends.
         assert len(_FakeSystemStats.instances) == 1
         provider = _FakeSystemStats.instances[0].preferred_ip
         assert callable(provider)
@@ -556,6 +561,81 @@ class TestInitVideoInputPluginAbsent:
         services.init_video()
         assert recv_factory.last is not None
         assert recv_factory.last.input_config == {}
+        # No plugin dials anything, so the receiver starts at once.
+        assert recv_factory.last.started is True
+
+
+class TestNetworkInputsWaitForTheNetwork:
+    """A network input dials nothing until the startup network wait ends; a local one plays at once."""
+
+    @pytest.mark.parametrize("kind", [SourceKind.REMOTE, SourceKind.NAMED, SourceKind.LISTENER])
+    def test_a_network_input_starts_with_the_network_services(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        recv_factory: _RecordingReceiverFactory,
+        patched_subsystems: None,
+        _hud_threads_started: list[Any],
+        kind: SourceKind,
+    ) -> None:
+        monkeypatch.setattr(_FakeInputCls, "source_kind", kind)
+        svc = TestInitVideoDetectionEnabled()._enabled_services(monkeypatch)
+        svc.init_video()
+        recv = recv_factory.last
+        assert recv is not None
+        assert svc._app._video_receiver is recv
+        # Nothing looked up, checked against its pin or dialled before the station has an address.
+        assert _FakeInputCls.prefetched == []
+        assert recv.create_called is False
+        assert recv.started is False
+        assert recv.detector.started is False
+        assert svc._person_detector is None
+        # The Operator Screen paints meanwhile.
+        assert len(_hud_threads_started) == 1
+
+        svc.start_deferred_video()
+        assert _FakeInputCls.prefetched == [recv.input_config]
+        assert recv.started is True
+        assert svc._person_detector is recv.detector
+        assert recv.detector.started is True
+        # Started once only.
+        recv.started = False
+        svc.start_deferred_video()
+        assert recv.started is False
+
+    def test_a_local_input_plays_before_the_network_wait(
+        self,
+        services: AppRuntimeServices,
+        recv_factory: _RecordingReceiverFactory,
+        patched_subsystems: None,
+    ) -> None:
+        services.init_video()
+        recv = recv_factory.last
+        assert recv is not None and recv.started is True
+        recv.started = False
+        services.start_deferred_video()
+        assert recv.started is False
+
+    def test_a_deferred_start_that_fails_leaves_no_receiver_behind(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        recv_factory: _RecordingReceiverFactory,
+        patched_subsystems: None,
+    ) -> None:
+        monkeypatch.setattr(_FakeInputCls, "source_kind", SourceKind.REMOTE)
+        svc = TestInitVideoDetectionEnabled()._enabled_services(monkeypatch)
+        svc.init_video()
+
+        def _boom(self: _FakeReceiver) -> None:
+            raise RuntimeError("start boom")
+
+        stopped: list[_FakeReceiver] = []
+        monkeypatch.setattr(_FakeReceiver, "start", _boom)
+        monkeypatch.setattr(_FakeReceiver, "stop", lambda self: stopped.append(self), raising=False)
+        with pytest.raises(RuntimeError, match="start boom"):
+            svc.start_deferred_video()
+        assert svc._app._video_receiver is None
+        assert svc._person_detector is None
+        assert stopped == [recv_factory.last]
 
 
 class TestInitVideoPinsThroughTheStation:
@@ -742,7 +822,7 @@ class TestInitVideoCanvasWithoutAttachHud:
         receiver = recv_factory.last
         services._app._video_receiver = receiver
 
-        def stuck() -> None:
+        def stuck(*, play: bool = True) -> None:
             raise PipelineStuckError("prior pipeline wedged")
 
         receiver.drop_display = stuck
@@ -843,6 +923,25 @@ class TestInitVideoCanvasWithoutAttachHud:
         # The HUD is pasted by Cairo again, drawn as one picture.
         _assert_hud_drawn_on_its_thread(services)
         assert not isinstance(services._overlay_renderer.contexts[-1], LayerContext)
+
+    def test_a_gl_display_that_fails_during_the_network_wait_leaves_a_held_input_unstarted(
+        self,
+        services: AppRuntimeServices,
+        recv_factory: _RecordingReceiverFactory,
+        patched_subsystems: None,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(_FakeInputCls, "source_kind", SourceKind.REMOTE)
+        self._gl_world(monkeypatch, services._app._canvas, blocker=None, probe=None)
+        services.init_video()
+        receiver = recv_factory.last
+        receiver.display.on_unavailable("the GL area could not start")
+        assert receiver.display is None
+        assert receiver.started is False
+        assert receiver.create_called is False
+
+        services.start_deferred_video()
+        assert receiver.started is True
 
     def test_canvas_missing_attach_hud_is_silently_tolerated(
         self,

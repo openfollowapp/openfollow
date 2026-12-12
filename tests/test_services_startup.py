@@ -2410,6 +2410,55 @@ def test_sync_recovers_from_a_station_booted_with_a_dark_interface(monkeypatch) 
     assert sync.rebuilds == 1, "the membership the kernel dropped was not rebuilt exactly once"
 
 
+def test_the_startup_advisory_clears_once_the_pinned_interface_has_an_address(monkeypatch) -> None:
+    """A station started without its cable must not report its pin missing once the cable is back."""
+    from types import MethodType
+
+    from openfollow.app import OpenFollowApp
+
+    services = _build_services_with_psutil_backend(monkeypatch)
+    app = services._app
+    app._config.psn_source_iface = "eth0"
+    app._web_server = None
+    app._marker_catalog_sync = None
+    app._refresh_psn_source_advisory = MethodType(OpenFollowApp._refresh_psn_source_advisory, app)
+
+    _fake_ifaces(monkeypatch, {})
+    banner = app._refresh_psn_source_advisory()
+    assert services._psn_source_advisory()["banner"] == banner
+    # Startup opened the Settings menu with the same text.
+    app._settings_menu_banner = banner
+    app._settings_menu_banner_action = ""
+
+    _fake_ifaces(monkeypatch, {"eth0": _FOLLOWER_ADDRESS})
+    services._follow_station_ip()
+    assert services._psn_source_advisory() == {"status": "iface", "banner": "", "resolved_ip": _FOLLOWER_ADDRESS}
+    assert app._settings_menu_banner == ""
+
+
+def test_a_returned_pin_leaves_another_settings_banner_alone(monkeypatch) -> None:
+    """Only the startup advisory's own text is cleared, never a banner something else put up since."""
+    from types import MethodType
+
+    from openfollow.app import OpenFollowApp
+
+    services = _build_services_with_psutil_backend(monkeypatch)
+    app = services._app
+    app._config.psn_source_iface = "eth0"
+    app._web_server = None
+    app._marker_catalog_sync = None
+    app._refresh_psn_source_advisory = MethodType(OpenFollowApp._refresh_psn_source_advisory, app)
+    _fake_ifaces(monkeypatch, {})
+    app._refresh_psn_source_advisory()
+    app._settings_menu_banner = "Video from the camera stopped arriving."
+    app._settings_menu_banner_action = "Check the camera."
+
+    _fake_ifaces(monkeypatch, {"eth0": _FOLLOWER_ADDRESS})
+    services._follow_station_ip()
+    assert app._settings_menu_banner == "Video from the camera stopped arriving."
+    assert app._settings_menu_banner_action == "Check the camera."
+
+
 def test_a_station_with_no_web_server_still_silences_sync(monkeypatch) -> None:
     """The two followers stop independently.
 

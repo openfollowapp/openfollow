@@ -230,9 +230,10 @@ elapsed time: discrete key presses → `_input_manager.update_paths(dt)` →
 
 **Three clocks, none of them the display.** Marker state, input, detection,
 zones and outputs run off the frame timeout; slow web-driven housekeeping off a
-100 ms timeout; the display vsync tick (`start_hud_tick`) only redraws the
-Operator Screen and polls the macOS pointer. A unit with no display gets no
-vsync tick, so nothing with app state may live there. Do not move per-frame
+100 ms timeout, armed once the startup network wait ends; the display vsync tick
+(`start_hud_tick`) only redraws the Operator Screen and polls the macOS pointer.
+A unit with no display gets no vsync tick, so nothing with app state may live
+there. Do not move per-frame
 state onto `start_hud_tick` and do not give it a callback parameter. The HUD
 itself is drawn on the `HudRender` thread; the GTK draw (or the GL render) only
 puts the picture the tick chose on screen, so the frame loop never waits for a

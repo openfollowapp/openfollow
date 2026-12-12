@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 OpenFollow Project
 # Copyright (C) 2026 Michel Honold and Paul Hermann
-"""The session starts once the network is online: the splash is stopped after its minimum time, and no unit sleeps
+"""The session starts beside the network wait: the splash is stopped after its minimum time, and no unit sleeps
 a fixed time before the session."""
 
 from __future__ import annotations
@@ -134,6 +134,21 @@ def test_the_deb_unit_stops_the_splash_as_root_and_sleeps_nowhere() -> None:
     assert "sleep" not in "".join(re.findall(r"^Exec.*$", text, re.MULTILINE))
     after = re.search(r"^After=(.*)$", text, re.MULTILINE)
     assert after is not None and "systemd-udev-settle.service" in after.group(1).split()
+
+
+def test_the_deb_session_starts_beside_the_network_wait() -> None:
+    """Cage and the app start while the network wait runs; the wait itself still runs, for the units after it."""
+    text = _DEB_UNIT.read_text(encoding="utf-8")
+    after = re.search(r"^After=(.*)$", text, re.MULTILINE)
+    wants = re.search(r"^Wants=(.*)$", text, re.MULTILINE)
+    assert after is not None and "network-online.target" not in after.group(1).split()
+    assert wants is not None and "network-online.target" in wants.group(1).split()
+
+
+def test_the_deb_session_stops_before_the_network() -> None:
+    """Units stop in reverse order: the app's last sends and socket closes run before the interfaces go."""
+    after = re.search(r"^After=(.*)$", _DEB_UNIT.read_text(encoding="utf-8"), re.MULTILINE)
+    assert after is not None and "network.target" in after.group(1).split()
 
 
 def test_the_source_install_units_do_not_sleep_for_usb_devices() -> None:

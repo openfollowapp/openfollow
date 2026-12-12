@@ -194,10 +194,16 @@ from openfollow.runtime.app_orchestration import (
     housekeeping as runtime_housekeeping,
 )
 from openfollow.runtime.app_orchestration import (
+    network_wait_tick as runtime_network_wait_tick,
+)
+from openfollow.runtime.app_orchestration import (
     run_frame as runtime_run_frame,
 )
 from openfollow.runtime.app_orchestration import (
     run_native_loop as runtime_run_native_loop,
+)
+from openfollow.runtime.app_orchestration import (
+    web_listener_tick as runtime_web_listener_tick,
 )
 from openfollow.runtime.deb_update import (
     run_deb_update as runtime_run_deb_update,
@@ -213,6 +219,7 @@ if TYPE_CHECKING:
     from openfollow.input.button_detection import ButtonDetectionWizard
     from openfollow.logging_setup import RingBufferLogHandler
     from openfollow.net_adapters import Adapter
+    from openfollow.net_utils import SourceIpWait
     from openfollow.network.adapter import SavedInterface
     from openfollow.otp import OtpServer
     from openfollow.psn import Marker, PsnReceiver, PsnServer
@@ -226,6 +233,21 @@ if TYPE_CHECKING:
     from openfollow.window import GtkNativeSinkWindow
 
 logger = logging.getLogger(__name__)
+
+# Outlasts the .deb's own network wait (20 s); elsewhere it only delays the outputs on a station with no network.
+STARTUP_NETWORK_WAIT_S = 25.0
+NETWORK_WAIT_FLAG = "network_wait"
+
+
+def _held_until_restart(cfg: AppConfig) -> str:
+    """What binds once at startup and so cannot follow an address that appears later."""
+    from openfollow.net_utils import plane_source_iface
+
+    held = []
+    osc = cfg.osc
+    if osc.enabled and osc.multicast_group and not plane_source_iface(osc.listen_iface, cfg.psn_source_iface):
+        held.append(f"OSC input stays out of multicast group {osc.multicast_group}")
+    return f" Until a restart, {' and '.join(held)}." if held else ""
 
 
 class OpenFollowApp:
@@ -344,6 +366,12 @@ class OpenFollowApp:
         self._browser_hidden_sink: Any | None = None
 
         self._video_disconnect_deadline: float = float("inf")
+        # Set by run() until the network-bound parts start.
+        self._network_wait: SourceIpWait | None = None
+        # The same wait, kept by the network start while the web UI's listen address is missing.
+        self._web_listener_wait: SourceIpWait | None = None
+        # A network video input that failed to start; run() raises it once the main loop ends.
+        self._startup_failure: Exception | None = None
         self._video_disconnect_banner_shown: bool = False
         self._video_was_connected: bool = False
         # Settings menu is the one the startup disconnect check auto-opened.
@@ -457,25 +485,75 @@ class OpenFollowApp:
         self._update_worker: threading.Thread | None = None
 
     def run(self) -> None:
-        """Initialize subsystems and start GTK main loop (critical+non-critical for degraded mode)."""
+        """Start the window and video, then the main loop; the network-bound parts start from it."""
         svc = self._runtime_services
         svc.init_canvas()
         svc.init_camera()
         svc.init_video()
 
-        # Bounded wait for pinned source IP (prevents loopback latch on fresh boot).
-        from openfollow.net_utils import wait_for_source_ip
+        from openfollow.net_utils import SourceIpWait
 
-        resolved_ip = wait_for_source_ip(
-            iface=self._config.psn_source_iface,
-            timeout_s=10.0,
+        # Polled from the main loop, so the Operator Screen paints while the network comes up.
+        cfg = self._config
+        self._network_wait = SourceIpWait(
+            iface=cfg.psn_source_iface,
+            timeout_s=STARTUP_NETWORK_WAIT_S,
+            web_bind=cfg.web_bind,
+            web_bind_iface=cfg.web_bind_iface,
         )
+        svc._status_flags[NETWORK_WAIT_FLAG] = ("info", "Waiting for network…")
+        self._run_native_loop()
+        if self._startup_failure is not None:
+            raise self._startup_failure
+
+    def _poll_network_wait(self) -> bool:
+        """Main loop, until the wait ends: True while waiting, then starts the network-bound parts."""
+        wait = self._network_wait
+        if wait is None:
+            return False
+        resolved_ip = wait.poll()
+        if resolved_ip is None:
+            return True
+        self._network_wait = None
+        self._web_listener_wait = wait
+        self._runtime_services._status_flags[NETWORK_WAIT_FLAG] = None
+        self._start_network_services(resolved_ip)
+        return False
+
+    def _poll_web_listener_wait(self) -> bool:
+        """True while the web UI waits for its listen address; then starts it."""
+        wait = self._web_listener_wait
+        if wait is None:
+            return False
+        ready = wait.web_listener_ready()
+        if not ready and not wait.expired:
+            return True
+        self._web_listener_wait = None
+        if not ready:
+            cfg = self._config
+            if cfg.web_bind:
+                logger.warning(
+                    "Web UI address %s is not on this station after %.0f s.", cfg.web_bind, STARTUP_NETWORK_WAIT_S
+                )
+            else:
+                logger.warning(
+                    "Web UI interface %s has no settled address after %.0f s. Until a restart, the web UI keeps "
+                    "the bind it starts with.",
+                    cfg.web_bind_iface,
+                    STARTUP_NETWORK_WAIT_S,
+                )
+        self._runtime_services.init_web_server()
+        return False
+
+    def _start_network_services(self, resolved_ip: str) -> None:
+        """Start everything that binds an address, in order, on the main loop."""
+        svc = self._runtime_services
         if not resolved_ip:
-            # Timed out; subsystems bind once (won't self-heal).
             logger.warning(
-                "Starting without a usable network address – peer discovery and PSN "
-                "have no interface to use and will not recover automatically; "
-                "restart OpenFollow once networking is available."
+                "Starting without a network address after %.0f s. Outputs, peer discovery and catalog sync "
+                "follow one once it appears.%s",
+                STARTUP_NETWORK_WAIT_S,
+                _held_until_restart(self._config),
             )
         else:
             logger.info("Network ready for startup – local IP %s", resolved_ip)
@@ -483,8 +561,17 @@ class OpenFollowApp:
         # PSN is foundational: the group below registers markers on it. If PSN
         # failed (``_server`` None), skip them and surface a badge.
         server_dependent = {"markers", "OTP output", "RTTrPM output", "OSC transmitters"}
+        try:
+            svc.start_deferred_video()
+        except Exception as exc:
+            # Fatal, as for a local input in run(): the session ends and is started again.
+            self._startup_failure = exc
+            assert self._canvas is not None, "init_canvas runs before the network start"
+            self._canvas.close()
+            return
+
         for init_fn, name in (
-            (svc.init_web_server, "web server"),
+            (self._poll_web_listener_wait, "web server"),
             (svc.init_psn, "PSN output"),
             (svc.init_markers, "markers"),
             (svc.init_otp, "OTP output"),
@@ -512,6 +599,13 @@ class OpenFollowApp:
             except Exception:
                 logger.exception("Failed to initialize %s – continuing without it.", name)
 
+        # Arm the disconnect prompt (a receiver that never connects) before the advisory, which can raise.
+        import time as _time
+
+        from openfollow.runtime import app_modes as _modes
+
+        self._video_disconnect_deadline = _time.monotonic() + _modes.VIDEO_DISCONNECT_BANNER_DELAY
+
         # Re-resolve with fallback to decide whether to prompt.
         pinned_iface = self._config.psn_source_iface
         if pinned_iface:
@@ -530,15 +624,6 @@ class OpenFollowApp:
                 # Prompt only when ambiguous (≥2 candidates); single-NIC has one answer.
                 if len(candidates) >= 2 and not self._surface_lock.locked:
                     self._enter_settings_menu(banner=banner)
-
-        # Arm disconnect-banner deadline for startup (prompts if receiver never connects).
-        import time as _time
-
-        from openfollow.runtime import app_modes as _modes
-
-        self._video_disconnect_deadline = _time.monotonic() + _modes.VIDEO_DISCONNECT_BANNER_DELAY
-
-        self._run_native_loop()
 
     def _refresh_psn_source_advisory(self) -> str:
         """Recompute PSN-source advisory from active iface pin (single source of truth)."""
@@ -581,6 +666,12 @@ class OpenFollowApp:
 
     def _run_housekeeping(self) -> bool:
         return runtime_housekeeping(self)
+
+    def _run_network_wait(self) -> bool:
+        return runtime_network_wait_tick(self)
+
+    def _run_web_listener_wait(self) -> bool:
+        return runtime_web_listener_tick(self)
 
     def _check_restart_request(self) -> None:
         runtime_check_restart_request(self)

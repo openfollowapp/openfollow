@@ -998,12 +998,7 @@ def on_pointer_move(app: OpenFollowApp, event: dict[str, Any]) -> None:
     # Suspend marker control while any modal owns the screen.
     if _exclusive_mode_active(app) or is_surface_locked(app):
         return
-    # pragma: no branch – pointer events only flow through this function
-    # while ``_input_manager`` is initialised; the existing mouse-enabled
-    # tests cover the True direction. The False arm fires only during
-    # the pre-init startup window where pointer events are also
-    # explicitly drained by the GTK canvas.
-    if app._input_manager is not None and app._config.controller.mouse_enabled:  # pragma: no branch
+    if app._input_manager is not None and app._config.controller.mouse_enabled:
         app._input_manager.mouse_handler.on_pointer_move(
             event.get("x", 0),
             event.get("y", 0),
@@ -1017,8 +1012,7 @@ def on_pointer_up(app: OpenFollowApp, event: dict[str, Any]) -> None:
     # Suspend marker control while any modal owns the screen.
     if _exclusive_mode_active(app):
         return
-    # pragma: no branch – same reasoning as on_pointer_move above.
-    if app._input_manager is not None and app._config.controller.mouse_enabled:  # pragma: no branch
+    if app._input_manager is not None and app._config.controller.mouse_enabled:
         app._input_manager.mouse_handler.on_pointer_up(
             event.get("x", 0),
             event.get("y", 0),
@@ -1612,7 +1606,7 @@ def check_video_disconnect_banner(app: OpenFollowApp) -> None:
 
     Behaviour:
 
-    * At startup ``run()`` arms ``_video_disconnect_deadline``. If the
+    * The network start arms ``_video_disconnect_deadline``. If the
       receiver is still disconnected when the deadline passes – i.e.
       the source never produced a frame, usually a misconfiguration
       the pipeline's self-healing cannot fix – the Settings menu opens.
@@ -1684,7 +1678,7 @@ def check_video_disconnect_banner(app: OpenFollowApp) -> None:
 
 
 # Grace period between startup and the Settings-menu auto-open when
-# the video source never connects. Armed once in ``app.run()``; only
+# the video source never connects. Armed once by the network start; only
 # the startup case fires (mid-stream disconnects are left to the
 # pipeline's self-healing).
 VIDEO_DISCONNECT_BANNER_DELAY: float = 5.0

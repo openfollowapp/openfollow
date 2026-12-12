@@ -279,8 +279,8 @@ mmdebstrap:
           >> "$CONFIG"
       fi
 
-    # 5. Network-online wait is already bounded: the kiosk unit waits on
-    #    network-online.target (so it binds a real IP, not loopback), and the .deb
+    # 5. Network-online wait is already bounded: the kiosk unit pulls in
+    #    network-online.target and starts beside it, and the .deb
     #    ships a NetworkManager-wait-online drop-in (10-openfollow-timeout.conf)
     #    that passes once every activating device has a lease, or its link-local
     #    fallback for 3s, and caps the wait at 20s. Now that NM is the active

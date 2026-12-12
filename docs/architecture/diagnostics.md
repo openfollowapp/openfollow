@@ -42,6 +42,16 @@ Section A5 of the bundle ([`web/diagnostics.py`](../../openfollow/web/diagnostic
 
 Section E8 lists every USB device and, in its OpenFollow column, what OpenFollow picks up on it. Exact evidence decides first: a gamepad by the USB ids in its SDL GUID, a 3D mouse by the USB ids its status reports, storage by the disks under it, a camera by the V4L2 devices under it (`/sys/class/video4linux/*` resolved up to the USB device, Linux only) when the USB Camera input lists that name. Only then does a name decide: MIDI ports, gamepads without USB ids, and cameras found under no USB device (every camera on macOS). A shared word is weak evidence, so a camera placed through sysfs is never offered to the name match, and another device sharing its vendor or model word stays unclaimed.
 
+## Displays (E11)
+
+Section E11 ([`web/diagnostics_display.py`](../../openfollow/web/diagnostics_display.py), Linux only) sets three readings of the displays side by side, so a display Cage dropped, one kanshi left extended and a desktop holding the screen read differently:
+
+- **Kernel:** each `/sys/class/drm/cardN` with its driver and PCI ids (`boot display` marks the firmware's), and every connector with `status`, `enabled`, `dpms` and its modes.
+- **Compositor:** every head Cage announces through wlr-output-management, enabled or not, with mode, position, scale and transform; then whether the enabled ones are mirrored (one position) or extended, and which connected connectors are not shown. [`wayland_outputs.py`](../../openfollow/wayland_outputs.py) is a read-only stdlib client: it binds `zwlr_output_manager_v1` at version 2, reads to the manager's `done` and disconnects without creating a configuration. Cage logs nothing when an output's first commit fails, so this reading is the only evidence of it.
+- **Session:** this boot's unit journal, read once: kanshi's last verdict (applied, failed, no profile matched) with the modes its last profile could not set, and the wlroots / Cage lines (told apart from the app's by the `[file.c:line]` tag) that mention outputs, modes, swapchains, connectors or the DRM backend, collapsed, capped and through `redact_log_line`. Then the default boot target and the display manager, running or not.
+
+Each part says why when it could not be read, so a missing reading never reads as no display.
+
 ## Platform support (`platform_support.py`)
 
 OpenFollow is developed for one platform, and a station on any other warns loudly on every surface. `detect` decides once per process (`current()` caches it): hardware and OS never change while the app runs.
@@ -58,6 +68,15 @@ Surfaces, all from `warning_shown`:
 - **Status & Diagnostics:** an error box first in the This Station box, from `system.platform` in `/api/stats` (`supported`, `name`, `warning`), spoken by the announcer.
 - **Bundle:** a `support:` line in the header after `platform:`, with ` (warning hidden: developer mode)` when the stats say so.
 - **Log:** one warning at startup.
+
+## System permissions (`privilege/readiness.py`)
+
+Every system action (updates, USB export, network and clock changes, the Pi camera setup) runs through `sudo` with the rules the `.deb` ships in `/etc/sudoers.d/openfollow-privileged`. `current(broker)` names the one thing that stops them, or `None`:
+
+- **`NO_SUDO`:** no `sudo` binary on `PATH`, on any install. Read on every call, never cached, so the box goes once sudo is installed.
+- **`RULES_MISSING`:** on the `.deb` only (`sys.prefix` is `/opt/openfollow/venv`), the self-update rule is not passwordless. A source checkout or the macOS bundle asks for the device password instead, so it never warns about rules.
+
+Each carries its next step (`INSTALL_SUDO_REMEDY` / `REINSTALL_REMEDY` in `privilege/broker.py`), the same sentence the updater and the USB write give when they are refused. The web UI shows it as an error box (`partials/privilege_warning.tpl`) beside the unsupported-platform box on every page, with a `?` that opens the `system-permissions` help: the SSH steps for both cases. Tests never read the host's sudo (`_sudo_installed` in `tests/conftest.py`).
 
 ## Power supply and throttling (`power_health.py`)
 

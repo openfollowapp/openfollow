@@ -461,6 +461,7 @@
  .pv-zone-label-off rect { stroke: var(--border); }
  .pv-zone-label-off text { fill: var(--muted); }
  .zone-faults:not(:empty) { margin-bottom: 0.5rem; }
+ .zone-faults .osc-binding-fault { white-space: normal; }
  .pv-grid-line { stroke: var(--muted); stroke-width: 1; fill: none; }
  .pv-outline { stroke: var(--accent); stroke-width: 2.5; fill: none; }
  .pv-handle { fill: var(--text); stroke: var(--accent); stroke-width: 2; }

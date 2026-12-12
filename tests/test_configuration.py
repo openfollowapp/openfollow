@@ -5129,7 +5129,7 @@ def test_trigger_zone_send_osc_coerces_to_bool(value: object, expected: bool) ->
         ({"enabled": False, "send_osc": True, "raise_markers": True}, (True, True)),
         ({"raise_markers": True}, (True, True)),
     ],
-    ids=["on", "on-no-height", "off", "off-as-text", "unreadable", "send-osc-wins", "neither"],
+    ids=["on", "on-no-height", "off", "off-as-text", "unreadable", "send-osc-wins", "no-old-flag"],
 )
 def test_a_zones_old_enabled_flag_maps_onto_its_uses(tmp_path, stored: dict, uses: tuple) -> None:
     """A zone that was off used neither OSC nor its Z offset, so none starts raising markers on load."""
@@ -5171,7 +5171,7 @@ def test_trigger_zone_accepts_known_trigger_sources(source: str) -> None:
         "osc_address_final_exit",
     ],
 )
-def test_a_zone_text_field_of_the_wrong_type_loads_blank(tmp_path, name: str, bad: object) -> None:
+def test_a_zone_text_field_of_the_wrong_type_loads_blank(name: str, bad: object) -> None:
     from openfollow.configuration import TriggerZonesConfig
 
     zone = TriggerZonesConfig(zones=[{"vertices": [[0, 0], [1, 0], [1, 1]], name: bad}]).zones[0]

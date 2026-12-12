@@ -580,9 +580,6 @@
         return -1;
     }
 
-    // Tabbed zone-detail panel (Basic / Area / Settings / Diagnostics).
-    // Reuses .row-tab-btn/.row-tab-panel CSS and global switchRowTab
-    // handler with data-row-tabs-scope fallback (JS-rendered, no form).
     // The zone's faults as the OSC binding rows show theirs, in the order to fix them.
     function faultChips(z) {
         var faults = z.faults || [];
@@ -650,6 +647,9 @@
         return html;
     }
 
+    // Tabbed zone-detail panel (Basic / Area / OSC Settings / Diagnostics).
+    // Reuses .row-tab-btn/.row-tab-panel CSS and global switchRowTab
+    // handler with data-row-tabs-scope fallback (JS-rendered, no form).
     function renderDetails() {
         state.detailsRenderedIndex = state.selectedIndex;
         if (state.selectedIndex < 0) {
@@ -666,7 +666,7 @@
         // scope to swap panels in.
         html += '<div class="group" data-row-tabs-scope style="margin:0;">';
         html += '  <h3 class="group-title">Zone ' + (idx + 1) + ' Details</h3>';
-        html += '  <div class="zone-faults" id="zone-detail-faults" aria-live="polite">' + faultChips(z) + '</div>';
+        html += '  <div class="zone-faults" id="zone-detail-faults" aria-live="polite"></div>';
         html += '  <div class="row-tab-bar" role="tablist">';
         html += '    <button type="button" class="row-tab-btn active" data-row-tab="zone-basic" role="tab" aria-selected="true" aria-controls="row-tab-zone-basic">Basic</button>';
         html += '    <button type="button" class="row-tab-btn" data-row-tab="zone-area" role="tab" aria-selected="false" aria-controls="row-tab-zone-area">Area</button>';

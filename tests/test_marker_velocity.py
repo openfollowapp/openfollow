@@ -59,7 +59,8 @@ def test_first_frame_seeds_and_reports_zero() -> None:
     state = MarkerVelocityState()
     start = (0.6 * _DT_60, 0.0, 0.0)
     assert estimate_marker_velocity(state, start, _DT_60) == (0.0, 0.0, 0.0)
-    assert state.prev_pos == start
+    # Measured from the seed, staying there is no motion.
+    assert estimate_marker_velocity(state, start, _DT_60) == (0.0, 0.0, 0.0)
 
 
 def test_stationary_marker_stays_exactly_zero() -> None:
@@ -67,6 +68,16 @@ def test_stationary_marker_stays_exactly_zero() -> None:
     state = MarkerVelocityState()
     for _ in range(30):
         assert estimate_marker_velocity(state, (2.0, -1.0, 1.6), _DT_60) == (0.0, 0.0, 0.0)
+
+
+def _end(velocity: tuple[float, float, float], *, dt: float, frames: int) -> tuple[float, float, float]:
+    """Where :func:`_drive` leaves the marker, summed the same way."""
+    x = y = z = 0.0
+    for _ in range(frames):
+        x += velocity[0] * dt
+        y += velocity[1] * dt
+        z += velocity[2] * dt
+    return (x, y, z)
 
 
 def test_one_frame_of_motion_applies_the_per_frame_alpha() -> None:
@@ -136,8 +147,7 @@ def test_a_marker_that_stops_settles_to_exactly_zero() -> None:
     moving = _drive(state, (1.5, 0.0, 0.0), dt=_DT_60, frames=60)
     assert moving[0] == pytest.approx(1.5, abs=1e-6)
 
-    resting = state.prev_pos
-    assert resting is not None
+    resting = _end((1.5, 0.0, 0.0), dt=_DT_60, frames=60)
     settled = None
     for frame in range(120):
         out = estimate_marker_velocity(state, resting, _DT_60)
@@ -183,14 +193,17 @@ def test_returned_vector_matches_state() -> None:
     assert out == state.velocity
 
 
+def _written(speed: float, *, writer_hz: int, frame: int) -> float:
+    """X at *frame* of a walk at *speed* m/s written at *writer_hz*."""
+    return speed * math.floor(frame * _DT_60 * writer_hz + 1e-9) / writer_hz
+
+
 def _stepped(state: MarkerVelocityState, speed: float, *, writer_hz: int, seconds: float) -> list[float]:
     """Walk at *speed* m/s along X, written at *writer_hz* and sampled at 60 fps."""
-    out = []
-    for frame in range(int(seconds * 60) + 1):
-        t = frame * _DT_60
-        x = speed * math.floor(t * writer_hz + 1e-9) / writer_hz
-        out.append(estimate_marker_velocity(state, (x, 0.0, 0.0), _DT_60)[0])
-    return out
+    return [
+        estimate_marker_velocity(state, (_written(speed, writer_hz=writer_hz, frame=frame), 0.0, 0.0), _DT_60)[0]
+        for frame in range(int(seconds * 60) + 1)
+    ]
 
 
 @pytest.mark.parametrize("writer_hz", [10, 15, 30])
@@ -205,20 +218,64 @@ def test_a_writer_slower_than_the_frame_clock_reads_steady(writer_hz: int) -> No
 def test_a_slow_writer_that_stops_still_settles_to_zero() -> None:
     state = MarkerVelocityState()
     _stepped(state, 1.5, writer_hz=10, seconds=2.0)
-    resting = state.prev_pos
-    assert resting is not None
+    resting = (_written(1.5, writer_hz=10, frame=120), 0.0, 0.0)
     for _ in range(int(_MAX_SAMPLE_GAP_S * 60) + 60):
         out = estimate_marker_velocity(state, resting, _DT_60)
     assert out == (0.0, 0.0, 0.0)
 
 
-def test_the_first_sample_after_a_rest_is_not_divided_by_the_whole_rest() -> None:
-    """A marker resting for seconds that moves again reports its frame's rate."""
+def test_after_a_rest_the_speed_is_measured_from_the_next_sample() -> None:
+    """When the motion began during a rest is unknown, so the first change only restarts the
+    measurement; the next is divided by its own frame, never by the whole rest."""
     state = MarkerVelocityState()
     _drive(state, (1.0, 0.0, 0.0), dt=_DT_60, frames=60)
-    resting = state.prev_pos
-    assert resting is not None
+    resting = _end((1.0, 0.0, 0.0), dt=_DT_60, frames=60)
     for _ in range(300):
         estimate_marker_velocity(state, resting, _DT_60)
-    out = estimate_marker_velocity(state, (resting[0] + 1.0 * _DT_60, 0.0, 0.0), _DT_60)
-    assert out[0] > 0.1
+    assert estimate_marker_velocity(state, (resting[0] + _DT_60, 0.0, 0.0), _DT_60) == (0.0, 0.0, 0.0)
+    out = estimate_marker_velocity(state, (resting[0] + 2 * _DT_60, 0.0, 0.0), _DT_60)
+    assert out[0] == pytest.approx(ema_factor(_VELOCITY_ALPHA, dt_steps(_DT_60)) * 1.0)
+
+
+@pytest.mark.parametrize("lead_frames", [0, 60], ids=["cold start", "after a per-frame writer"])
+@pytest.mark.parametrize("writer_hz", [10, 30])
+def test_a_slow_writer_reads_its_real_speed_from_its_first_samples(lead_frames: int, writer_hz: int) -> None:
+    """A slow writer's first sample, after a keyboard move or from rest, is divided by its own
+    interval: dividing by the previous writer's frame reads several times the real speed."""
+    state = MarkerVelocityState()
+    x = 0.0
+    estimate_marker_velocity(state, (x, 0.0, 0.0), _DT_60)
+    for _ in range(lead_frames):
+        x += 2.0 * _DT_60
+        estimate_marker_velocity(state, (x, 0.0, 0.0), _DT_60)
+    start = x
+    speeds = [
+        estimate_marker_velocity(state, (start + _written(2.0, writer_hz=writer_hz, frame=frame), 0.0, 0.0), _DT_60)[0]
+        for frame in range(1, 121)
+    ]
+    assert max(speeds) <= 2.0 * 1.001
+    assert min(speeds[-30:]) == pytest.approx(2.0, rel=0.02)
+
+
+def test_a_lift_easing_z_every_frame_leaves_a_slow_xy_writer_steady() -> None:
+    """A zone's lift moves Z every frame; X/Y from a 10 Hz writer still change only at its samples."""
+    state = MarkerVelocityState()
+    out = []
+    for frame in range(121):
+        pos = (_written(2.0, writer_hz=10, frame=frame), 0.0, 1.5 * frame * _DT_60)
+        out.append(estimate_marker_velocity(state, pos, _DT_60))
+    settled = out[-60:]
+    assert min(v[0] for v in settled) == pytest.approx(2.0, rel=0.02)
+    assert max(v[0] for v in settled) == pytest.approx(2.0, rel=0.02)
+    assert settled[-1][2] == pytest.approx(1.5, rel=0.02)
+
+
+def test_a_snap_just_after_a_stop_adds_no_speed() -> None:
+    """A preset snap a few frames after the marker stopped is no motion to report."""
+    state = MarkerVelocityState()
+    _drive(state, (1.5, 0.0, 0.0), dt=_DT_60, frames=60)
+    stopped = _end((1.5, 0.0, 0.0), dt=_DT_60, frames=60)
+    for _ in range(10):
+        estimate_marker_velocity(state, stopped, _DT_60)
+    snapped = (stopped[0] + 0.5, 0.0, 0.0)
+    assert max(estimate_marker_velocity(state, snapped, _DT_60)[0] for _ in range(30)) < 1.5

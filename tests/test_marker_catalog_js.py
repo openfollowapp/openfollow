@@ -394,16 +394,38 @@ def test_a_prediction_set_elsewhere_shows_at_the_next_poll() -> None:
     assert out == {"value": "900"}
 
 
-def test_a_refused_prediction_reports_the_error_and_the_next_poll_shows_the_saved_value() -> None:
+def test_a_refused_prediction_keeps_the_entry_beside_its_error_until_the_next_change() -> None:
+    """The operator sees what was refused, not a value from the next poll under 'Not saved.'"""
     out = _run_async(
         _PREDICTION_STEPS
         + "var shown = []; window.OpenFollow.saveError.show = function (box, info) { shown.push(info.error); };"
         " window.OpenFollow.saveError.fromResponse = function (r) { return r.json(); };"
         " station = function () { return {status: 400, body: {error: 'Prediction must be 0 to 1000 ms.'}}; };"
         " pollPrediction({'3': 100}); typeInto(pred(3), '5000'); pred(3).blur(); await settle();"
-        " pollPrediction({'3': 100}); out.value = pred(3).value; out.shown = shown;"
+        " predictionLater(60000); pollPrediction({'3': 100}); out.refused = pred(3).value; out.shown = shown;"
+        " station = function () { return {status: 200, body: {success: true}}; };"
+        " typeInto(pred(3), '300'); pred(3).blur(); await settle();"
+        " predictionLater(120000); pollPrediction({'3': 250}); out.later = pred(3).value;"
     )
-    assert out == {"value": "100", "shown": ["Prediction must be 0 to 1000 ms."]}
+    assert out == {"refused": "5000", "shown": ["Prediction must be 0 to 1000 ms."], "later": "250"}
+
+
+def test_an_unreachable_station_keeps_the_entry_too() -> None:
+    out = _run_async(
+        _PREDICTION_STEPS + "station = function () { return 'unreachable'; };"
+        " pollPrediction({'3': 100}); typeInto(pred(3), '700'); pred(3).blur(); await settle();"
+        " predictionLater(60000); pollPrediction({'3': 100}); out.value = pred(3).value;"
+    )
+    assert out == {"value": "700"}
+
+
+def test_a_refused_entry_is_dropped_once_the_row_leaves_view_and_control() -> None:
+    out = _run_async(
+        _PREDICTION_STEPS + "station = function () { return {status: 400, body: {error: 'x'}}; };"
+        " pollPrediction({'3': 100}); typeInto(pred(3), '5000'); pred(3).blur(); await settle();"
+        " pollPrediction({}, []); pollPrediction({'3': 450}); out.value = pred(3).value;"
+    )
+    assert out == {"value": "450"}
 
 
 def test_text_the_field_cannot_read_is_an_error_not_a_cleared_prediction() -> None:
@@ -412,9 +434,9 @@ def test_text_the_field_cannot_read_is_an_error_not_a_cleared_prediction() -> No
         + "var shown = []; window.OpenFollow.saveError.show = function (box, info) { shown.push(info.error); };"
         " pollPrediction({'3': 100}); typeInto(pred(3), '');"
         " Object.defineProperty(pred(3), 'validity', {value: {badInput: true}}); pred(3).blur(); await settle();"
-        " out.puts = predictionPuts(); out.shown = shown; pollPrediction({'3': 100}); out.value = pred(3).value;"
+        " out.puts = predictionPuts(); out.shown = shown; pollPrediction({'3': 100}); out.held = pred(3).value;"
     )
-    assert out == {"puts": [], "shown": ["Prediction must be a whole number from 0 to 1000 ms."], "value": "100"}
+    assert out == {"puts": [], "shown": ["Prediction must be a whole number from 0 to 1000 ms."], "held": ""}
 
 
 def test_a_slow_save_holds_the_typed_prediction_until_it_answers() -> None:

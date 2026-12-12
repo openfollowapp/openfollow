@@ -526,8 +526,9 @@
 
     function savePrediction(tr, id, input) {
         // Text a number field can't read has an empty value; sent, it would clear the prediction.
+        // A refused entry stays in the field beside its error until the next change.
         if (input.validity && input.validity.badInput) {
-            tr._predictionUntil = 0;
+            tr._predictionUntil = Infinity;
             writeFailed(input, {error: 'Prediction must be a whole number from 0 to 1000 ms.', action: '', href: ''});
             flashRow(tr, false);
             return;
@@ -540,10 +541,10 @@
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({horizon_ms: raw === '' ? 0 : Number(raw)})
         }).then(writeResult(input)).then(function(ok) {
-            tr._predictionUntil = ok ? Date.now() + 1600 : 0;
+            tr._predictionUntil = ok ? Date.now() + 1600 : Infinity;
             flashRow(tr, ok);
         }).catch(function() {
-            tr._predictionUntil = 0;
+            tr._predictionUntil = Infinity;
             flashRow(tr, false);
             writeUnreachable(input)();
         });
@@ -661,6 +662,7 @@
         tr.dataset.synced = 'true';
         const prediction = tr.querySelector('input[data-prediction]');
         if (prediction.disabled !== (state !== 'control')) prediction.disabled = state !== 'control';
+        if (state !== 'control') tr._predictionUntil = 0;
         if (Date.now() >= tr._predictionUntil) {
             setInputIfChanged(prediction, String((thisStation.prediction_ms || {})[String(entry.id)] || 0));
         }

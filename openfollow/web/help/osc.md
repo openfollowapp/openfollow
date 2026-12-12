@@ -16,7 +16,7 @@ With the server on and this list empty, any device on the LAN can move markers.
 - `/marker/{id}` with three floats `x`, `y`, `z` updates all axes.
 - `/marker/{id}/x`, `/y`, `/z` with one float updates only that axis.
 
-`{id}` is the marker ID (1 or higher). X is stage left (positive) / right (negative), Y is upstage (positive) / downstage (negative), Z is height above the floor. Values are in **metres**, relative to the Reference Point.
+`{id}` is the marker ID (1 or higher). X is stage left (positive) / right (negative), Y is upstage (positive) / downstage (negative), Z is height above the floor. Values are in **metres**, relative to the Reference Point. A `T` / `F` argument is no number and the message is ignored, here and for the prediction.
 
 `/marker/{id}/park` and `/marker/{id}/unpark` park and unpark a marker this station controls; arguments are ignored. A parked marker still follows position messages; only keyboard, gamepads and 3D Mice leave it alone. Messages for markers this station does not control are ignored.
 

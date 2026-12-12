@@ -14,7 +14,7 @@ its real speed. The rate is then lightly smoothed.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from openfollow.psn.marker import Vec3
 from openfollow.runtime.frame_timing import dt_steps, ema_factor
@@ -36,7 +36,9 @@ _MAX_REPORTED_SPEED_MPS = 20.0
 _STILL_SPEED_MPS = 0.005
 # An unchanged position is a gap between samples while it lasts no longer than
 # this multiple of the last sample interval, and never longer than the ceiling;
-# past that the marker has stopped and the velocity decays.
+# past that the marker has stopped and the velocity decays. A change after such a
+# pause only restarts the measurement (a new writer, a start, a snap): when its
+# motion began is unknown, so no interval gives its rate.
 _SAMPLE_GAP_FACTOR = 1.5
 _MAX_SAMPLE_GAP_S = 0.25
 # A sample whose X/Y rate passes this is a repositioning (reset, OSC snap), not
@@ -46,18 +48,68 @@ _ZERO: Vec3 = (0.0, 0.0, 0.0)
 
 
 @dataclass
-class MarkerVelocityState:
-    """Per-marker estimator state: the last position sample and the smoothed velocity."""
+class SampleClock:
+    """When one group of axes last changed, and the interval that change closed."""
 
-    prev_pos: Vec3 | None = None
-    velocity: Vec3 = _ZERO
-    # Seconds since ``prev_pos`` was sampled, and the interval that sample closed.
+    prev: tuple[float, ...] | None = None
     since_sample_s: float = 0.0
     sample_interval_s: float = 0.0
+
+
+@dataclass
+class MarkerVelocityState:
+    """Per-marker estimator state: a sample clock for X/Y and one for Z, and the smoothed velocity.
+
+    X/Y and Z are sampled apart, since different writers move them: a zone's lift eases Z every
+    frame while an OSC sender writes X/Y at 10 Hz.
+    """
+
+    xy: SampleClock = field(default_factory=SampleClock)
+    z: SampleClock = field(default_factory=SampleClock)
+    velocity: Vec3 = _ZERO
     # Seconds since a sample's X/Y rate passed ``REPOSITION_SPEED_MPS``.
     since_jump_s: float = math.inf
     # The X/Y prediction last sent (``marker_prediction``), which grows from frame to frame.
     prediction: tuple[float, float] = (0.0, 0.0)
+
+
+def _sample(clock: SampleClock, value: tuple[float, ...], seconds: float) -> tuple[tuple[float, ...], float] | None:
+    """Advance *clock*: the rate and the interval it covers, a zero rate over ``0`` to decay, ``None`` to hold."""
+    prev = clock.prev
+    if prev is None:
+        clock.prev = value
+        return None
+    gap = min(_SAMPLE_GAP_FACTOR * clock.sample_interval_s, _MAX_SAMPLE_GAP_S)
+    pause = clock.since_sample_s
+    elapsed = pause + seconds
+    clock.since_sample_s = elapsed
+    if value == prev:
+        return None if elapsed <= gap else (tuple(0.0 for _ in value), 0.0)
+    clock.prev = value
+    clock.since_sample_s = 0.0
+    clock.sample_interval_s = elapsed
+    if pause > gap:
+        return tuple(0.0 for _ in value), 0.0
+    return tuple((now - before) / elapsed for now, before in zip(value, prev, strict=True)), elapsed
+
+
+def _clamped(rate: tuple[float, ...]) -> tuple[float, ...]:
+    magnitude = math.hypot(*rate)
+    if magnitude <= _MAX_REPORTED_SPEED_MPS:
+        return rate
+    return tuple(r * _MAX_REPORTED_SPEED_MPS / magnitude for r in rate)
+
+
+def _smoothed(
+    current: tuple[float, ...], sample: tuple[tuple[float, ...], float] | None, dt: float
+) -> tuple[float, ...]:
+    if sample is None:
+        return current
+    rate, interval = sample
+    rate = _clamped(rate)
+    # A decay steps per frame; a sample per its interval. Either is a smoothing time constant, not a rate.
+    alpha = ema_factor(_VELOCITY_ALPHA, dt_steps(interval if interval else dt))
+    return tuple(v + alpha * (r - v) for v, r in zip(current, rate, strict=True))
 
 
 def estimate_marker_velocity(state: MarkerVelocityState, pos: Vec3, dt: float) -> Vec3:
@@ -69,43 +121,15 @@ def estimate_marker_velocity(state: MarkerVelocityState, pos: Vec3, dt: float) -
     The first call only seeds the reference and reports zero. Between a slow
     writer's samples the last velocity holds.
     """
-    prev = state.prev_pos
-    if prev is None:
-        state.prev_pos = pos
-        state.velocity = _ZERO
-        return _ZERO
     seconds = max(dt, _MIN_SAMPLE_DT)
-    elapsed = state.since_sample_s + seconds
     state.since_jump_s += seconds
-    gap = min(_SAMPLE_GAP_FACTOR * state.sample_interval_s, _MAX_SAMPLE_GAP_S)
-    if pos == prev:
-        state.since_sample_s = elapsed
-        if elapsed <= gap:
-            return state.velocity
-        rate_x = rate_y = rate_z = 0.0
-        alpha = ema_factor(_VELOCITY_ALPHA, dt_steps(dt))
-    else:
-        # After a pause the interval is the expected gap, not the whole rest.
-        interval = min(elapsed, max(seconds, gap))
-        state.prev_pos = pos
-        state.since_sample_s = 0.0
-        state.sample_interval_s = interval
-        rate_x = (pos[0] - prev[0]) / interval
-        rate_y = (pos[1] - prev[1]) / interval
-        rate_z = (pos[2] - prev[2]) / interval
-        if math.hypot(rate_x, rate_y) > REPOSITION_SPEED_MPS:
-            state.since_jump_s = 0.0
-        magnitude = math.hypot(rate_x, rate_y, rate_z)
-        if magnitude > _MAX_REPORTED_SPEED_MPS:
-            scale = _MAX_REPORTED_SPEED_MPS / magnitude
-            rate_x *= scale
-            rate_y *= scale
-            rate_z *= scale
-        # The EMA step is the clamped one: it is a smoothing time constant, not a rate.
-        alpha = ema_factor(_VELOCITY_ALPHA, dt_steps(interval))
-    vx, vy, vz = state.velocity
-    vx += alpha * (rate_x - vx)
-    vy += alpha * (rate_y - vy)
-    vz += alpha * (rate_z - vz)
+    xy = _sample(state.xy, pos[:2], seconds)
+    z = _sample(state.z, pos[2:], seconds)
+    if xy is not None and math.hypot(*xy[0]) > REPOSITION_SPEED_MPS:
+        state.since_jump_s = 0.0
+    vx, vy = _smoothed(state.velocity[:2], xy, dt)
+    (vz,) = _smoothed(state.velocity[2:], z, dt)
+    # Each group is clamped apart, so the two together are clamped again.
+    vx, vy, vz = _clamped((vx, vy, vz))
     state.velocity = _ZERO if math.hypot(vx, vy, vz) < _STILL_SPEED_MPS else (vx, vy, vz)
     return state.velocity

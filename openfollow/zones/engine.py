@@ -88,7 +88,7 @@ class ZoneEngine:
             self._destinations = destinations
             self._dest_index = destinations.by_id()
         # Multiple zones can share the same signature (identical vertices,
-        # trigger_source, enabled) – a stacked duplicate the user created for
+        # trigger_source, send_osc) – a stacked duplicate the user created for
         # any reason. Store a FIFO queue per signature so each new zone
         # inherits from at most one prior zone and we don't clobber occupancy
         # across identical zones.
@@ -139,7 +139,7 @@ class ZoneEngine:
         marker_positions: Iterable[EntityPos],
         detection_positions: Iterable[EntityPos],
     ) -> None:
-        """Evaluate all enabled zones against the supplied entity positions."""
+        """Evaluate every zone that sends OSC against the supplied entity positions."""
         if not self._config.enabled or not self._occupancy:
             return
 
@@ -149,7 +149,7 @@ class ZoneEngine:
 
         for occ in self._occupancy:
             zone = self._config.zones[occ.zone_index]
-            if not zone.enabled:
+            if not zone.send_osc:
                 if occ.occupants:
                     occ.occupants.clear()
                 # Reset debounce so the next enable+enter is not silently
@@ -188,7 +188,7 @@ class ZoneEngine:
                 # to clear: vertices are snapshotted on reload, so ``len(verts) < 3``
                 # is fixed for the occupancy's lifetime, and occupants are only ever
                 # assigned *after* this ``continue``. (Contrast the disabled-zone
-                # branch above, which clears occupants because ``enabled`` is read
+                # branch above, which clears occupants because ``send_osc`` is read
                 # live and a populated zone can be disabled mid-life.)
                 occ.last_event_time = 0.0
                 # The address has to be cleared too or the Diagnostics
@@ -411,7 +411,7 @@ def _zone_signature(zone: TriggerZoneConfig) -> ZoneSignature:
 
     Excludes mutable display fields (e.g. ``name``, ``color``) so harmless UI
     edits do not reset occupancy and spuriously retrigger ``first_entry``.
-    Includes ``enabled`` because a disable→enable round-trip that happens
+    Includes ``send_osc`` because an off→on round-trip that happens
     entirely between two reloads (without any intervening ``update()`` to run
     the per-zone cleanup) would otherwise preserve stale occupancy and
     suppress the /first transition the user expects on re-enable.
@@ -428,7 +428,7 @@ def _zone_signature(zone: TriggerZoneConfig) -> ZoneSignature:
     """
     vertex_tuples = tuple(tuple(v) for v in zone.vertices)
     triggered = frozenset(zone.triggered_by)
-    return (vertex_tuples, zone.trigger_source, zone.enabled, triggered)
+    return (vertex_tuples, zone.trigger_source, zone.send_osc, triggered)
 
 
 def _evaluate_zone(

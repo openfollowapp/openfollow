@@ -27,16 +27,19 @@ _STATIC = _TESTS.parent / "openfollow" / "web" / "static" / "js"
 # Its camera looks straight down from 6.4 m over (0, 3) with a 90 degree picture:
 # stage (x, y) on the floor is picture pixel (640 + 100 x, 360 - 100 (y - 3)).
 _PAGE = """
-var ops = [];
+var ops = [], texts = [], dashes = [];
 El.prototype.getContext = function () {
     return new Proxy({}, {
         get: function (_, k) {
             if (k === 'measureText') return function () { return { width: 10 }; };
+            if (k === 'fillText') return function (t) { ops.push(k); texts.push(t); };
+            if (k === 'setLineDash') return function (d) { ops.push(k); dashes.push(d.length); };
             return function () { ops.push(k); };
         },
         set: function () { return true; },
     });
 };
+function getComputedStyle() { return { getPropertyValue: function (n) { return 'token' + n; } }; }
 var winListeners = {};
 window.addEventListener = function (t, f) { (winListeners[t] = winListeners[t] || []).push(f); };
 window.OpenFollow = window.OpenFollow || {};
@@ -48,7 +51,7 @@ window.markFormClean = function () {};
 function modalConfirm() { return Promise.resolve(true); }
 var model = {
     camera: { pos_x: 0, pos_y: 3, pos_z: 6.4, pitch: -90, yaw: 0, roll: 0, fov: 90, k1: 0, k2: 0, cx: 0, cy: 0 },
-    zones: [{ name: 'Square', color: '#ff8000', vertices: [[0, 2], [2, 2], [2, 4], [0, 4]], enabled: true,
+    zones: [{ name: 'Square', color: '#ff8000', vertices: [[0, 2], [2, 2], [2, 4], [0, 4]], send_osc: true,
               trigger_source: 'markers', triggered_by: [], is_occupied: false, occupant_count: 0,
               z_offset: 0, raise_markers: false, height_transition_s: 0.3 }],
 };
@@ -166,7 +169,7 @@ def test_pressing_inside_a_zone_selects_it_and_dragging_a_corner_saves_it() -> N
 
 
 _TWO_ZONES = """
-model.zones.push({ name: 'Wing', color: '#00aaff', vertices: [[-4, 1], [-2, 1], [-2, 2], [-4, 2]], enabled: true,
+model.zones.push({ name: 'Wing', color: '#00aaff', vertices: [[-4, 1], [-2, 1], [-2, 2], [-4, 2]], send_osc: true,
                    trigger_source: 'markers', triggered_by: [], is_occupied: false, occupant_count: 0,
                    z_offset: 0, raise_markers: false, height_transition_s: 0.3 });
 """
@@ -409,7 +412,7 @@ def test_choosing_a_zone_names_its_corners_like_the_top_down_view() -> None:
 def test_pressing_another_zone_chooses_it() -> None:
     out = _camera(
         """
-        model.zones.push({ name: 'Other', color: '#33aaff', vertices: [[-3, 2], [-2, 2], [-2, 3]], enabled: true,
+        model.zones.push({ name: 'Other', color: '#33aaff', vertices: [[-3, 2], [-2, 2], [-2, 3]], send_osc: true,
                            trigger_source: 'markers', triggered_by: [] });
         tickIntervals(); await pick();
         out.first = pins().length;
@@ -1498,9 +1501,9 @@ def test_a_focus_after_shift_tab_was_let_go_enters_with_nothing_chosen() -> None
 # -- saves and deletes keep to their zone ----------------------------------------------
 
 _THREE = """
-model.zones.unshift({ name: 'Other', color: '#33aaff', vertices: [[-3, 2], [-2, 2], [-2, 3]], enabled: true,
+model.zones.unshift({ name: 'Other', color: '#33aaff', vertices: [[-3, 2], [-2, 2], [-2, 3]], send_osc: true,
                       trigger_source: 'markers', triggered_by: [] });
-model.zones.push({ name: 'Third', color: '#33aa00', vertices: [[3, 2], [4, 2], [4, 3]], enabled: true,
+model.zones.push({ name: 'Third', color: '#33aa00', vertices: [[3, 2], [4, 2], [4, 3]], send_osc: true,
                    trigger_source: 'markers', triggered_by: [] });
 var base = station;
 station = function (req) {
@@ -2024,20 +2027,18 @@ def test_the_zone_height_fields_sit_in_a_row_gated_on_their_feature() -> None:
     out = _editor(
         _CHOOSE_THE_ZONE
         + """
-        var row = document.querySelector('#zone-details [data-feature="zone_heights"]');
+        var row = document.querySelector('#zone-details .row[data-feature="zone_heights"]');
         out.labels = Array.prototype.map.call(row.querySelectorAll('label'), function (l) { return l.textContent; });
-        out.inRow = ['z_offset', 'raise_markers', 'height_transition_s']
-            .every(function (n) { return row.contains(field(n)); });
+        out.inRow = ['z_offset', 'height_transition_s'].every(function (n) { return row.contains(field(n)); });
+        var use = field('raise_markers').closest('[data-feature]');
+        out.use = [use.getAttribute('data-feature'), use.textContent, use.closest('[role="group"]').textContent];
         out.values = [field('z_offset').value, field('height_transition_s').value,
                       field('raise_markers').hasAttribute('checked')];
         """
     )
-    assert out["labels"] == [
-        "Z offset (m)",
-        "Marker height",
-        "Add the Z offset inside this zone",
-        "Height transition time (s)",
-    ]
+    assert out["labels"] == ["Z offset (m)", "Height transition time (s)"]
+    assert out["use"][:2] == ["zone_heights", "Add the Z offset inside this zone"]
+    assert out["use"][2].startswith("ZoneSend OSC")
     assert out["inRow"] is True
     assert out["values"] == ["0.000", "0.3", False]
 
@@ -2317,7 +2318,7 @@ def test_the_loupe_closes_when_the_corner_is_let_go(drop: str) -> None:
 def test_choosing_another_zone_closes_the_loupe() -> None:
     out = _camera(
         """
-        model.zones.push({ name: 'Other', color: '#33aaff', vertices: [[-3, 2], [-2, 2], [-2, 3]], enabled: true,
+        model.zones.push({ name: 'Other', color: '#33aaff', vertices: [[-3, 2], [-2, 2], [-2, 3]], send_osc: true,
                            trigger_source: 'markers', triggered_by: [] });
         await pick();
         """
@@ -2478,3 +2479,94 @@ def test_a_floor_line_is_cut_where_the_zone_starts_to_hide_it() -> None:
     edges = [cls for cls, _, _ in out["lines"] if "post" not in cls]
     assert len(edges) == 9
     assert edges[2:4] == ["pv-zone-floor", "pv-zone-floor pv-behind"]
+
+
+# -- what a zone is used for, and what keeps it from working --------------------------------
+
+_NO_DESTINATION = """
+model.zones[0].faults = [
+    { text: 'No destination', field: 'destination_id', message: 'Choose a destination, or turn Send OSC off.' },
+    { text: 'No OSC addresses set', field: 'osc_address_first_entry',
+      message: 'Set at least one address, or turn Send OSC off.' },
+];
+"""
+
+
+def test_a_zones_faults_show_above_the_tabs_and_under_their_fields() -> None:
+    out = _editor(
+        _CHOOSE_THE_ZONE
+        + """
+        out.chips = document.getElementById('zone-detail-faults').textContent;
+        function line(name) {
+            return document.querySelector('#zone-details [data-zone-field-error="' + name + '"]').textContent;
+        }
+        out.lines = [line('destination_id'), line('osc_address_first_entry'), line('osc_address_final_exit')];
+        out.save = document.getElementById('zone-save-btn').disabled;
+        """,
+        _NO_DESTINATION,
+    )
+    assert out["chips"].startswith("No destination · No OSC addresses set")
+    assert out["lines"] == [
+        "Choose a destination, or turn Send OSC off.",
+        "Set at least one address, or turn Send OSC off.",
+        "",
+    ]
+    assert out["save"] is False
+
+
+def test_a_fault_the_station_no_longer_reports_leaves_its_field() -> None:
+    out = _editor(
+        _CHOOSE_THE_ZONE
+        + """
+        model.zones[0].faults = [];
+        intervals.forEach(function (f) { f(); });
+        await settle();
+        out.chips = document.getElementById('zone-detail-faults').textContent;
+        out.line = document.querySelector('#zone-details [data-zone-field-error="destination_id"]').textContent;
+        """,
+        _NO_DESTINATION,
+    )
+    assert out == {"chips": "", "line": ""}
+
+
+@pytest.mark.parametrize(
+    ("setup", "label", "dashed"),
+    [
+        (_NO_DESTINATION, "Square · No destination", False),
+        ("model.zones[0].usage = 'Not used';", "Square · Not used", True),
+        ("model.zones[0].usage = 'OSC off';", "Square · OSC off", False),
+        ("", "Square", False),
+    ],
+    ids=["fault", "not-used", "osc-off", "fine"],
+)
+def test_a_zones_label_names_its_first_fault_or_why_it_does_nothing(setup: str, label: str, dashed: bool) -> None:
+    out = _editor(
+        "out.label = texts[texts.length - 1]; out.dashed = dashes.some(function (n) { return n > 0; });", setup
+    )
+    assert out == {"label": label, "dashed": dashed}
+
+
+def test_the_uses_are_two_ticks_under_zone_and_saved_as_send_osc() -> None:
+    out = _editor(
+        _CHOOSE_THE_ZONE
+        + """
+        out.tabs = Array.prototype.map.call(document.querySelectorAll('#zone-details .row-tab-bar button'),
+            function (b) { return b.textContent; });
+        var osc = document.getElementById('row-tab-zone-settings');
+        out.inOsc = ['destination_id', 'trigger_source', 'triggered_by']
+            .every(function (n) { return osc.contains(field(n)); });
+        out.none = field('destination_id').querySelector('option').textContent;
+        var box = field('send_osc');
+        // The fake DOM leaves ``checked`` to the page, as a browser derives it from the attribute.
+        out.ticked = box.checked = box.hasAttribute('checked');
+        box.click();
+        button('zone-save-btn');
+        await settle();
+        out.sent = puts()[puts().length - 1].body.send_osc;
+        """
+    )
+    assert out["tabs"] == ["Basic", "Area", "OSC Settings", "Diagnostics"]
+    assert out["inOsc"] is True
+    assert out["none"] == "(none)"
+    assert out["ticked"] is True
+    assert out["sent"] is False

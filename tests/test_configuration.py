@@ -5109,6 +5109,40 @@ def test_otp_output_config_silently_ignores_legacy_mcast_ip_kwarg() -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"), [(False, False), ("false", False), ("yes", True), (None, True), (3, True), ("abc", True)]
+)
+def test_trigger_zone_send_osc_coerces_to_bool(value: object, expected: bool) -> None:
+    from openfollow.configuration import TriggerZoneConfig
+
+    assert TriggerZoneConfig(send_osc=value).send_osc is expected  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("stored", "uses"),
+    [
+        ({"enabled": True, "raise_markers": True}, (True, True)),
+        ({"enabled": True}, (True, False)),
+        ({"enabled": False, "raise_markers": True}, (False, False)),
+        ({"enabled": "false", "raise_markers": True}, (False, False)),
+        ({"enabled": "abc", "raise_markers": True}, (True, True)),
+        ({"enabled": False, "send_osc": True, "raise_markers": True}, (True, True)),
+        ({"raise_markers": True}, (True, True)),
+    ],
+    ids=["on", "on-no-height", "off", "off-as-text", "unreadable", "send-osc-wins", "neither"],
+)
+def test_a_zones_old_enabled_flag_maps_onto_its_uses(tmp_path, stored: dict, uses: tuple) -> None:
+    """A zone that was off used neither OSC nor its Z offset, so none starts raising markers on load."""
+    import tomli_w
+
+    path = tmp_path / "config.toml"
+    zone = {"name": "Z", "vertices": [[0, 0], [1, 0], [1, 1]], **stored}
+    path.write_bytes(tomli_w.dumps({"trigger_zones": {"zones": [zone]}}).encode())
+    loaded = load_config(str(path)).trigger_zones.zones[0]
+    assert (loaded.send_osc, loaded.raise_markers) == uses
+    assert not hasattr(loaded, "enabled")
+
+
 def test_trigger_zone_falls_back_on_invalid_trigger_source(caplog) -> None:
     from openfollow.configuration import TriggerZoneConfig
 

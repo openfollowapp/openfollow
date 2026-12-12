@@ -18,7 +18,8 @@ _OUTSIDE = (5.0, 5.0)
 
 def _zone(z: float = 1.0, transition: float = 0.4, *, size: float = 2.0, **kw: object) -> TriggerZoneConfig:
     square = [[0.0, 0.0], [size, 0.0], [size, size], [0.0, size]]
-    return TriggerZoneConfig(vertices=square, z_offset=z, raise_markers=True, height_transition_s=transition, **kw)
+    kw.setdefault("raise_markers", True)
+    return TriggerZoneConfig(vertices=square, z_offset=z, height_transition_s=transition, **kw)  # type: ignore[arg-type]
 
 
 def _square_at(x0: float, z: float, *, transition: float) -> TriggerZoneConfig:
@@ -49,13 +50,16 @@ class TestRaisingZones:
         "zone",
         [
             TriggerZoneConfig(vertices=[[0, 0], [1, 0], [1, 1]], z_offset=1.0),
-            _zone(enabled=False),
             TriggerZoneConfig(vertices=[[0, 0], [1, 0]], z_offset=1.0, raise_markers=True),
         ],
-        ids=["marker height off", "zone off", "two corners"],
+        ids=["marker height off", "two corners"],
     )
     def test_a_zone_that_does_not_raise_is_left_out(self, zone: TriggerZoneConfig) -> None:
         assert raising_zones(self._cfg(zone)) == []
+
+    def test_a_zone_raises_whether_or_not_it_sends_osc(self) -> None:
+        zone = _zone(send_osc=False)
+        assert raising_zones(self._cfg(zone)) == [zone]
 
     @pytest.mark.parametrize("features", [("zones",), ("zone_heights",), DEFAULT_SHOWN_FEATURES])
     def test_nothing_raises_without_both_features(self, features: tuple[str, ...]) -> None:
@@ -163,12 +167,12 @@ class TestLift:
         _run(heights, _INSIDE, [_zone(2.0, 1.0)], 1, 0.5)
         assert heights.step({1: _INSIDE}, [_zone(3.0, 1.0)], 0.5)[1] == pytest.approx(2.0)
 
-    @pytest.mark.parametrize("gone", [[], [_zone(1.0, 0.2, enabled=False)]], ids=["deleted", "disabled"])
+    @pytest.mark.parametrize("gone", [[], [_zone(1.0, 0.2, raise_markers=False)]], ids=["deleted", "unticked"])
     def test_a_zone_removed_mid_ramp_eases_out_over_its_own_transition(self, gone: list[TriggerZoneConfig]) -> None:
         heights = ZoneHeights()
         _run(heights, _INSIDE, [_zone(1.0, 0.2)], 1, 0.1)
-        # The caller passes only raising zones; a disabled one is filtered out before.
-        zones = [z for z in gone if z.enabled]
+        # The caller passes only raising zones; an unticked one is filtered out before.
+        zones = [z for z in gone if z.raise_markers]
         assert heights.step({1: _INSIDE}, zones, 0.1)[1] == pytest.approx(0.25)
         assert heights.step({1: _INSIDE}, zones, 0.1)[1] == 0.0
 

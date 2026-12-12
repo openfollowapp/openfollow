@@ -36,7 +36,7 @@ class _ZoneCfg:
     osc_address_final_exit: str = "/final"
     # The default destination ``_DESTS`` resolves to 127.0.0.1:53000.
     destination_id: str = "d"
-    enabled: bool = True
+    send_osc: bool = True
 
 
 @dataclass
@@ -282,7 +282,7 @@ class TestDisabledGuards:
         assert osc.sends == []
 
     def test_disabled_zone_does_not_emit(self) -> None:
-        engine, osc = _engine([_zone(enabled=False)])
+        engine, osc = _engine([_zone(send_osc=False)])
         engine.update([_marker(0, 2.0, 2.0)], [])
         assert osc.sends == []
 
@@ -418,8 +418,8 @@ class TestReloadConfig:
         osc.sends.clear()
 
         # Reload disabled, then re-enable – no update() in between.
-        engine.reload_config(_ZonesCfg(zones=[_zone(enabled=False)]))  # type: ignore[arg-type]
-        engine.reload_config(_ZonesCfg(zones=[_zone(enabled=True)]))  # type: ignore[arg-type]
+        engine.reload_config(_ZonesCfg(zones=[_zone(send_osc=False)]))  # type: ignore[arg-type]
+        engine.reload_config(_ZonesCfg(zones=[_zone(send_osc=True)]))  # type: ignore[arg-type]
 
         engine.update([_marker(0, 2.0, 2.0)], [])
         assert osc.sends == [("/first", "127.0.0.1", 53000)]
@@ -675,12 +675,12 @@ class TestMutationTargetedEdgeCases:
         engine = ZoneEngine(zones_cfg, osc, _DestsCfg())  # type: ignore[arg-type]
         engine.update([_marker(0, 2.0, 2.0)], [])
         # Disable the zone; update() clears occupancy and resets debounce.
-        zone.enabled = False
+        zone.send_osc = False
         engine.update([_marker(0, 2.0, 2.0)], [])
         # Re-enable and move a marker in – must not crash on
         # ``now - last_event_time`` arithmetic.  With the mutant this
         # would raise TypeError: unsupported operand type(s) for -.
-        zone.enabled = True
+        zone.send_osc = True
         engine.update([_marker(0, 2.0, 2.0)], [])
 
     def test_detection_source_accepts_detections_positive(self) -> None:
@@ -699,7 +699,7 @@ class TestMutationTargetedEdgeCases:
         # ``break`` in the disabled-zone branch: with multiple zones
         # and the first one disabled, ``break`` would skip evaluation
         # of zone index 1+ so its /first would never fire.
-        z0 = _zone(enabled=False)
+        z0 = _zone(send_osc=False)
         z1 = _zone(osc_address_first_entry="/zone1-first")
         engine, osc = _engine([z0, z1])
         engine.update([_marker(0, 2.0, 2.0)], [])
@@ -1016,7 +1016,7 @@ class TestZoneDiagnostics:
         assert diag["last_event_address"] == "/zone/enter"
         # Disable the zone in place; the next update() should clear
         # both the timestamp and the address.
-        zones_cfg.zones[0].enabled = False
+        zones_cfg.zones[0].send_osc = False
         engine.update([_marker(0, 2.0, 2.0)], [])
         diag = engine.get_zone_diagnostics(0)
         assert diag is not None

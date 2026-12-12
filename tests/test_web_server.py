@@ -7185,7 +7185,7 @@ def test_api_update_zone_triggered_by_omitted_preserves_filter(live_server) -> N
         },
     )
     idx = c["index"]
-    _put_json(base, f"/api/zones/{idx}", {"enabled": False})
+    _put_json(base, f"/api/zones/{idx}", {"send_osc": False})
     saved = load_config(server.config_path)
     assert saved.trigger_zones.zones[idx].triggered_by == [4]
 
@@ -7228,6 +7228,39 @@ def test_api_zone_duplicate_clones_in_place(live_server) -> None:
     assert saved.trigger_zones.zones[new_idx].name == "Original (copy)"
     assert saved.trigger_zones.zones[new_idx].triggered_by == [1, 2]
     assert saved.trigger_zones.zones[new_idx].osc_address_first_entry == "/orig/enter"
+
+
+@pytest.mark.parametrize(
+    ("sent", "uses"),
+    [({"enabled": False}, (False, False)), ({"enabled": True}, (True, True)), ({"send_osc": False}, (False, True))],
+    ids=["old-off", "old-on", "send-osc"],
+)
+def test_api_zone_put_maps_the_old_enabled_flag_onto_the_uses(live_server, sent: dict, uses: tuple) -> None:
+    server, base = live_server
+    _, c = _post_json(base, "/api/zones", {"name": "Z", "raise_markers": True})
+    _put_json(base, f"/api/zones/{c['index']}", sent)
+    zone = load_config(server.config_path).trigger_zones.zones[c["index"]]
+    assert (zone.send_osc, zone.raise_markers) == uses
+
+
+def test_api_list_zones_reports_faults_and_usage(live_server) -> None:
+    _, base = live_server
+    _, broken = _post_json(base, "/api/zones", {"name": "Broken", "destination_id": ""})
+    _, idle = _post_json(base, "/api/zones", {"name": "Idle", "send_osc": False})
+    _, payload = _get_json(base, "/api/zones")
+    zones = {z["index"]: z for z in payload["zones"]}
+
+    assert zones[broken["index"]]["send_osc"] is True
+    assert [f["text"] for f in zones[broken["index"]]["faults"]] == ["No destination", "No OSC addresses set"]
+    assert zones[broken["index"]]["faults"][0] == {
+        "text": "No destination",
+        "field": "destination_id",
+        "message": "Choose a destination, or turn Send OSC off.",
+    }
+    # Trigger Zones is off on a fresh station: a zone sending OSC says so.
+    assert zones[broken["index"]]["usage"] == "OSC off"
+    assert zones[idle["index"]]["faults"] == []
+    assert zones[idle["index"]]["usage"] == "Not used"
 
 
 # -- zone heights through the zone routes ----------------------------------------

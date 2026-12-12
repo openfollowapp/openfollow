@@ -427,7 +427,7 @@ def _zone_square(cx: float, cy: float, half: float = 1.0) -> TriggerZoneConfig:
             (cx - half, cy + half),
         ],
         trigger_source="markers",
-        enabled=True,
+        send_osc=True,
         destination_id="d",
         osc_address_first_entry="/z/first",
     )

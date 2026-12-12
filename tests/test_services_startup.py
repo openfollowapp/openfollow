@@ -1667,7 +1667,7 @@ def _osc_routing(services, *dests, rows=(), zones=(), zones_enabled=False) -> No
         ]
     )
     cfg.trigger_zones.enabled = zones_enabled
-    cfg.trigger_zones.zones = [TriggerZoneConfig(destination_id=d, enabled=True) for d in zones]
+    cfg.trigger_zones.zones = [TriggerZoneConfig(destination_id=d) for d in zones]
 
 
 def _dest(dest_id: str, source_iface: str = "", host: str = "198.51.100.20"):

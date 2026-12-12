@@ -1180,7 +1180,7 @@ def test_apply_zone_fields_parses_types_and_defaults_vertices() -> None:
         {
             "name": "Stage Left",
             "color": "#FF0000",
-            "enabled": "true",
+            "send_osc": "false",
             "destination_id": "d1",
             "vertices": [[0, 0], [10, 0], [10, 10]],
             "ignored_unknown_field": "dropped-silently",
@@ -1189,7 +1189,7 @@ def test_apply_zone_fields_parses_types_and_defaults_vertices() -> None:
 
     assert zone.name == "Stage Left"
     assert zone.color == "#FF0000"
-    assert zone.enabled is True
+    assert zone.send_osc is False
     assert zone.destination_id == "d1"
     assert zone.vertices == [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]]
     # Unknown keys must not create attributes on the dataclass.

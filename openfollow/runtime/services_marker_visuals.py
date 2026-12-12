@@ -50,6 +50,7 @@ from openfollow.station_fqdn import web_ui_host
 from openfollow.units import UnitSystem
 from openfollow.video.failure import SourceKind, VideoFailure, failure_action, failure_chip, failure_sentence
 from openfollow.video.source_limits import limits_row
+from openfollow.zones.faults import zone_in_use
 
 
 def _receiver_kind(video_receiver: Any) -> SourceKind:
@@ -439,7 +440,7 @@ def _populate_zone_overlay(state: OverlayState, cfg: Any, app: Any) -> None:
     heights = feature_on(cfg, "zone_heights")
     polygons: list[tuple[list[tuple[float, float]], str, bool, float]] = []
     for idx, zone in enumerate(tz.zones):
-        if not zone.enabled or len(zone.vertices) < 3:
+        if not zone_in_use(zone, heights_on=heights) or len(zone.vertices) < 3:
             continue
         # Vertices, marker.pos, and detection world coords all share the
         # PSN-absolute frame – no translation needed on any side of the

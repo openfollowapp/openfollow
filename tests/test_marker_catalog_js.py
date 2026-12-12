@@ -423,9 +423,48 @@ def test_a_refused_entry_is_dropped_once_the_row_leaves_view_and_control() -> No
     out = _run_async(
         _PREDICTION_STEPS + "station = function () { return {status: 400, body: {error: 'x'}}; };"
         " pollPrediction({'3': 100}); typeInto(pred(3), '5000'); pred(3).blur(); await settle();"
-        " pollPrediction({}, []); pollPrediction({'3': 450}); out.value = pred(3).value;"
+        " pollPrediction({'3': 100}, []); pollPrediction({'3': 100}); out.value = pred(3).value;"
     )
-    assert out == {"value": "450"}
+    assert out == {"value": "100"}
+
+
+@pytest.mark.parametrize("refusal", ["{status: 400, body: {error: 'x'}}", "'unreachable'"])
+def test_a_held_entry_gives_way_to_a_prediction_set_elsewhere(refusal: str) -> None:
+    """An OSC or another browser's change is newer than the refused entry."""
+    out = _run_async(
+        _PREDICTION_STEPS + f"station = function () {{ return {refusal}; }};"
+        " pollPrediction({'3': 100}); typeInto(pred(3), '5000'); pred(3).blur(); await settle();"
+        " predictionLater(60000); pollPrediction({'3': 100}); out.held = pred(3).value;"
+        " pollPrediction({'3': 250}); out.changed = pred(3).value;"
+    )
+    assert out == {"held": "5000", "changed": "250"}
+
+
+def test_a_retry_after_a_refusal_holds_its_entry_while_it_saves() -> None:
+    out = _run_async(
+        _PREDICTION_STEPS + "station = function () { return {status: 400, body: {error: 'x'}}; };"
+        " pollPrediction({'3': 100}); typeInto(pred(3), '5000'); pred(3).blur(); await settle();"
+        " station = function () { return {status: 200, body: {success: true}}; };"
+        " holdWhen = function (r) { return r.method === 'PUT'; };"
+        " typeInto(pred(3), '300'); pred(3).blur(); await settle();"
+        " pollPrediction({'3': 250}); out.saving = pred(3).value;"
+    )
+    assert out == {"saving": "300"}
+
+
+@pytest.mark.parametrize("answer", ["{status: 200, body: {success: true}}", "'unreachable'"])
+def test_the_answer_to_an_earlier_save_leaves_a_later_refusal_alone(answer: str) -> None:
+    out = _run_async(
+        _PREDICTION_STEPS + "var shown = [], cleared = 0;"
+        " window.OpenFollow.saveError.show = function (box, info) { shown.push(info.error); };"
+        " window.OpenFollow.saveError.clear = function () { cleared += 1; };"
+        f" station = function () {{ return {answer}; }}; holdWhen = function (r) {{ return r.method === 'PUT'; }};"
+        " pollPrediction({'3': 100}); typeInto(pred(3), '300'); pred(3).blur(); await settle();"
+        " Object.defineProperty(pred(3), 'validity', {value: {badInput: true}, configurable: true});"
+        " typeInto(pred(3), ''); pred(3).blur(); release(); await settle();"
+        " predictionLater(60000); pollPrediction({'3': 100}); out.shown = shown; out.cleared = cleared;"
+    )
+    assert out == {"shown": ["Prediction must be a whole number from 0 to 1000 ms."], "cleared": 0}
 
 
 def test_text_the_field_cannot_read_is_an_error_not_a_cleared_prediction() -> None:

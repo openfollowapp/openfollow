@@ -11,6 +11,7 @@ clamped to the wire ceiling, and settling to exactly zero at rest.
 from __future__ import annotations
 
 import math
+import random
 
 import pytest
 
@@ -224,16 +225,18 @@ def test_a_slow_writer_that_stops_still_settles_to_zero() -> None:
     assert out == (0.0, 0.0, 0.0)
 
 
-def test_after_a_rest_the_speed_is_measured_from_the_next_sample() -> None:
+def test_after_a_rest_the_speed_is_measured_from_the_third_sample() -> None:
     """When the motion began during a rest is unknown, so the first change only restarts the
-    measurement; the next is divided by its own frame, never by the whole rest."""
+    measurement, and the next may be the rest of the same snap; the third is divided by its own
+    frame, never by the whole rest."""
     state = MarkerVelocityState()
     _drive(state, (1.0, 0.0, 0.0), dt=_DT_60, frames=60)
     resting = _end((1.0, 0.0, 0.0), dt=_DT_60, frames=60)
     for _ in range(300):
         estimate_marker_velocity(state, resting, _DT_60)
-    assert estimate_marker_velocity(state, (resting[0] + _DT_60, 0.0, 0.0), _DT_60) == (0.0, 0.0, 0.0)
-    out = estimate_marker_velocity(state, (resting[0] + 2 * _DT_60, 0.0, 0.0), _DT_60)
+    for step in (1, 2):
+        assert estimate_marker_velocity(state, (resting[0] + step * _DT_60, 0.0, 0.0), _DT_60) == (0.0, 0.0, 0.0)
+    out = estimate_marker_velocity(state, (resting[0] + 3 * _DT_60, 0.0, 0.0), _DT_60)
     assert out[0] == pytest.approx(ema_factor(_VELOCITY_ALPHA, dt_steps(_DT_60)) * 1.0)
 
 
@@ -270,12 +273,66 @@ def test_a_lift_easing_z_every_frame_leaves_a_slow_xy_writer_steady() -> None:
     assert settled[-1][2] == pytest.approx(1.5, rel=0.02)
 
 
-def test_a_snap_just_after_a_stop_adds_no_speed() -> None:
-    """A preset snap a few frames after the marker stopped is no motion to report."""
+def test_x_and_y_written_a_frame_apart_read_as_one_motion() -> None:
+    """A sender writing ``/x`` and ``/y`` apart can land them in different frames; neither step is the speed alone."""
     state = MarkerVelocityState()
-    _drive(state, (1.5, 0.0, 0.0), dt=_DT_60, frames=60)
-    stopped = _end((1.5, 0.0, 0.0), dt=_DT_60, frames=60)
-    for _ in range(10):
-        estimate_marker_velocity(state, stopped, _DT_60)
-    snapped = (stopped[0] + 0.5, 0.0, 0.0)
-    assert max(estimate_marker_velocity(state, snapped, _DT_60)[0] for _ in range(30)) < 1.5
+    x = y = 0.0
+    speeds = []
+    for frame in range(600):
+        if frame % 6 == 0:
+            x = 2.0 / math.sqrt(2) * (frame // 6) / 10
+        if frame % 6 == 1:
+            y = 2.0 / math.sqrt(2) * (frame // 6) / 10
+        speeds.append(math.hypot(*estimate_marker_velocity(state, (x, y, 0.0), _DT_60)[:2]))
+    assert 1.6 < min(speeds[-240:]) <= max(speeds[-240:]) < 2.1
+
+
+def _noise_sd(frame_jitter: float) -> float:
+    """Spread of the velocity of a marker held still by a noisy per-frame writer (a detection pin)."""
+    rnd = random.Random(7)
+    state = MarkerVelocityState()
+    out = []
+    for _ in range(1200):
+        dt = _DT_60 * (1.0 + rnd.uniform(-frame_jitter, frame_jitter))
+        out.append(estimate_marker_velocity(state, (rnd.gauss(0.0, 0.01), 0.0, 0.0), dt)[0])
+    settled = out[120:]
+    mean = sum(settled) / len(settled)
+    return math.sqrt(sum((v - mean) ** 2 for v in settled) / len(settled))
+
+
+@pytest.mark.parametrize("apart_frames", [3, 12])
+def test_motion_right_after_a_snap_sent_axis_by_axis_reads_only_its_own_speed(apart_frames: int) -> None:
+    """A preset fired as ``/x`` then ``/y``, then the keyboard at 1 m/s: the snap's halves are no speed."""
+    state = MarkerVelocityState()
+    pos = [0.0, 0.0, 0.0]
+    fastest = 0.0
+    for frame in range(240):
+        if frame == 120:
+            pos[0] = 3.0
+        if frame == 120 + apart_frames:
+            pos[1] = 2.0
+        if frame > 120 + apart_frames:
+            pos[0] += _DT_60
+        fastest = max(fastest, math.hypot(*estimate_marker_velocity(state, (pos[0], pos[1], pos[2]), _DT_60)))
+    assert fastest <= 1.0 + 1e-9
+
+
+def test_uneven_frames_add_no_noise_to_a_per_frame_writer() -> None:
+    assert _noise_sd(0.05) <= 1.05 * _noise_sd(0.0)
+
+
+def test_a_late_sample_is_measured_over_its_real_interval() -> None:
+    """Network jitter delays a 30 Hz writer's sample now and then, and the next one follows it at once;
+    both still count, each over the time it took."""
+    dt = 1.0 / 120.0
+    # Sample k is due on frame 4k; every 6th arrives 3 frames late. The writer keeps its pace.
+    arrivals = {4 * k + (3 if k % 6 == 0 else 0): 2.0 * k / 30 for k in range(1, 121)}
+    state = MarkerVelocityState()
+    x = 0.0
+    out = []
+    for frame in range(1, 481):
+        x = arrivals.get(frame, x)
+        out.append(estimate_marker_velocity(state, (x, 0.0, 0.0), dt)[0])
+    settled = out[-240:]
+    assert sum(settled) / len(settled) == pytest.approx(2.0, rel=0.05)
+    assert min(settled) > 1.0

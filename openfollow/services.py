@@ -781,7 +781,7 @@ class AppRuntimeServices:
         self._is_pi = self._is_raspberry_pi()
         support = platform_support.current()
         if not support.supported:
-            logger.warning("%s. %s", support.title, platform_support.STEP)
+            logger.warning("%s. %s", support.title, support.step)
         self._camera_setup_lock = threading.Lock()
         # Central registry of input-binding ownership, pre-populated with
         # the movement-key reservations under owner "system:movement".
@@ -2493,7 +2493,7 @@ class AppRuntimeServices:
         cfg = self._app._config
         ids = {row.destination_id for row in cfg.osc_transmitters.transmitters if row.enabled}
         if self.zones_config().enabled:
-            ids |= {zone.destination_id for zone in cfg.trigger_zones.zones if zone.enabled}
+            ids |= {zone.destination_id for zone in cfg.trigger_zones.zones if zone.send_osc}
         by_id = cfg.osc_destinations.by_id()
         in_use = [by_id[dest_id] for dest_id in ids if dest_id in by_id]
         ifaces = sorted(

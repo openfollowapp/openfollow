@@ -1180,7 +1180,7 @@ def test_apply_zone_fields_parses_types_and_defaults_vertices() -> None:
         {
             "name": "Stage Left",
             "color": "#FF0000",
-            "enabled": "true",
+            "send_osc": "false",
             "destination_id": "d1",
             "vertices": [[0, 0], [10, 0], [10, 10]],
             "ignored_unknown_field": "dropped-silently",
@@ -1189,7 +1189,7 @@ def test_apply_zone_fields_parses_types_and_defaults_vertices() -> None:
 
     assert zone.name == "Stage Left"
     assert zone.color == "#FF0000"
-    assert zone.enabled is True
+    assert zone.send_osc is False
     assert zone.destination_id == "d1"
     assert zone.vertices == [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]]
     # Unknown keys must not create attributes on the dataclass.
@@ -1225,6 +1225,15 @@ def test_apply_import_data_preserves_psn_source_iface() -> None:
 
     assert new.psn_source_iface == "eth0"  # device iface preserved
     assert new.psn_system_name == "Imported"
+
+
+def test_apply_import_data_maps_a_zones_old_enabled_flag_onto_its_uses() -> None:
+    from openfollow.web.routes import _apply_import_data
+
+    zone = {"vertices": [[0, 0], [1, 0], [1, 1]], "enabled": False, "raise_markers": True}
+    new = _apply_import_data(AppConfig(), {"trigger_zones": {"zones": [zone]}})
+    imported = new.trigger_zones.zones[0]
+    assert (imported.send_osc, imported.raise_markers) == (False, False)
 
 
 def test_apply_import_data_reads_the_control_direction_flip_as_heading_180() -> None:

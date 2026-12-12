@@ -495,12 +495,15 @@ class TestBuildInitialOverlayState:
         assert state.crosshair_color == "#ff0000"
 
 
-def _make_zone(vertices: list[tuple[float, float]], *, enabled: bool = True, z_offset: float = 0.0) -> SimpleNamespace:
+def _make_zone(
+    vertices: list[tuple[float, float]], *, send_osc: bool = True, raise_markers: bool = False, z_offset: float = 0.0
+) -> SimpleNamespace:
     return SimpleNamespace(
         vertices=vertices,
         color="#ffcc00",
         name="Z",
-        enabled=enabled,
+        send_osc=send_osc,
+        raise_markers=raise_markers,
         z_offset=z_offset,
     )
 
@@ -653,7 +656,7 @@ class TestPopulateZoneOverlay:
           would stroke into a stray line segment.
         """
         square = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
-        disabled_zone = _make_zone(square, enabled=False)
+        disabled_zone = _make_zone(square, send_osc=False)
         degenerate_zone = _make_zone([(0.0, 0.0), (1.0, 0.0)])  # 2 vertices
         live_zone = _make_zone(square)
         cfg = _make_cfg(
@@ -670,6 +673,19 @@ class TestPopulateZoneOverlay:
         assert len(state.zone_polygons) == 1
         verts, _color, _is_occupied, _height = state.zone_polygons[0]
         assert verts == [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+
+    @pytest.mark.parametrize(("features", "drawn"), [(("zones", "zone_heights"), 1), (("zones",), 0)])
+    def test_a_zone_used_only_for_its_z_offset_is_drawn_while_zone_heights_is_on(
+        self, features: tuple[str, ...], drawn: int
+    ) -> None:
+        square = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+        cfg = _make_cfg(
+            enabled=False, show_overlay=True, zones=[_make_zone(square, send_osc=False, raise_markers=True)]
+        )
+        cfg.ui = SimpleNamespace(shown_features=list(features))
+        state = OverlayState()
+        _populate_zone_overlay(state, cfg, SimpleNamespace(_runtime_services=SimpleNamespace(_zone_engine=None)))
+        assert len(state.zone_polygons) == drawn
 
 
 # --------------------------------------------------------------------------- #

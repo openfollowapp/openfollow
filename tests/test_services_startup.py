@@ -1667,7 +1667,7 @@ def _osc_routing(services, *dests, rows=(), zones=(), zones_enabled=False) -> No
         ]
     )
     cfg.trigger_zones.enabled = zones_enabled
-    cfg.trigger_zones.zones = [TriggerZoneConfig(destination_id=d, enabled=True) for d in zones]
+    cfg.trigger_zones.zones = [TriggerZoneConfig(destination_id=d) for d in zones]
 
 
 def _dest(dest_id: str, source_iface: str = "", host: str = "198.51.100.20"):
@@ -1702,6 +1702,13 @@ def test_only_enabled_rows_and_armed_zones_put_an_interface_in_use(monkeypatch) 
 
     services._app._config.trigger_zones.enabled = True
     assert [p.key for p in _osc_output_planes(services)] == ["osc_out:eth2"]
+
+
+def test_a_zone_that_sends_no_osc_puts_no_interface_in_use(monkeypatch) -> None:
+    services = _build_services_with_psutil_backend(monkeypatch)
+    _osc_routing(services, _dest("z", "eth2"), zones=["z"], zones_enabled=True)
+    services._app._config.trigger_zones.zones[0].send_osc = False
+    assert _osc_output_planes(services) == []
 
 
 def test_a_blank_destination_pin_follows_the_station_plane(monkeypatch) -> None:

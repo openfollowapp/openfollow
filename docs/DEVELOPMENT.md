@@ -358,6 +358,10 @@ poetry run pytest -m smoke
 task test
 ```
 
+Changes that only a whole station shows (the `.deb`, boot, the network backend,
+platform detection on generic Debian) are tried on a disposable Debian VM:
+[VM_TESTING.md](VM_TESTING.md).
+
 ## Runtime baseline capture
 
 Before and after runtime-related refactors, capture a baseline from existing telemetry (`/api/stats`):

@@ -366,7 +366,7 @@ class TestApplyZoneFields:
             name="Z1",
             color="#ff0000",
             trigger_source="markers",
-            enabled=True,
+            send_osc=True,
             vertices=[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]],
         )
         _apply_zone_fields(zone, {"name": "Z1 renamed", "trigger_source": "both"})

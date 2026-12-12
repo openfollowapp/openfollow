@@ -227,6 +227,8 @@ holds the line.
 | Failed / successful save | 2px ring for 0.55 s in `--error-line` / `--success-line` |
 | Invalid field, a control marked unresolved, or a binding another field took | `--error-line` border plus a 1px `--error-line` shadow |
 | An OSC trigger on an input a gamepad or keyboard action also uses | `--caution-line` border plus a 1px `--caution-line` shadow |
+| A zone with a fault (Zone Editor plan and Camera view) | Its label on `--error-fill` with a 1px `--error-border` edge and off-white `--text`, naming the first fault; outline and fill unchanged. Above the tabs, every fault in the OSC binding fault chip (`.osc-binding-fault`); under the field to fix, a `field-warn-msg` line, never `aria-invalid` |
+| A zone that does nothing (Zone Editor) | Neutral, not a level: dashed outline at 45%, a faint fill, the label in `--muted` with a 1px `--border` edge reading "Not used"; "OSC off" in the same grey while Trigger Zones is off |
 
 ### Graded meter
 

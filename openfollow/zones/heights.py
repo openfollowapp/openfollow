@@ -17,7 +17,7 @@ def raising_zones(cfg: Any) -> list[TriggerZoneConfig]:
     """The zones that raise markers now: none while Trigger zones or Zone heights is off."""
     if not (feature_on(cfg, "zones") and feature_on(cfg, "zone_heights")):
         return []
-    return [zone for zone in cfg.trigger_zones.zones if zone.enabled and zone.raise_markers and len(zone.vertices) >= 3]
+    return [zone for zone in cfg.trigger_zones.zones if zone.raise_markers and len(zone.vertices) >= 3]
 
 
 def zone_outlines(zones: Sequence[TriggerZoneConfig]) -> list[tuple[_Outline, float]]:

@@ -34,12 +34,15 @@ _MAX_REPORTED_SPEED_MPS = 20.0
 # Below this the marker is at rest: snap the decaying tail of the EMA to exactly
 # zero so a marker that stops reads as stopped rather than asymptotically slow.
 _STILL_SPEED_MPS = 0.005
-# An unchanged position is a gap between samples while it lasts no longer than
-# this multiple of the last sample interval, and never longer than the ceiling;
-# past that the marker has stopped and the velocity decays. A change after such a
-# pause only restarts the measurement (a new writer, a start, a snap): when its
-# motion began is unknown, so no interval gives its rate.
-_SAMPLE_GAP_FACTOR = 1.5
+# A writer's pace is the longest of its last few measured intervals, so one late
+# sample and the early one after it don't set it. An unchanged position is a gap
+# between samples while it lasts no longer than this multiple of the pace, and
+# never longer than the ceiling; past that the marker has stopped and the
+# velocity decays. A step after a longer pause than the restart multiple of the
+# last few intervals, a restart's pause included, restarts the measurement.
+_PACE_SAMPLES = 3
+_SAMPLE_GAP_FACTOR = 2.5
+_RESTART_FACTOR = 3.0
 _MAX_SAMPLE_GAP_S = 0.25
 # A sample whose X/Y rate passes this is a repositioning (reset, OSC snap), not
 # motion: twice the fastest speed a prediction is built from.
@@ -49,11 +52,14 @@ _ZERO: Vec3 = (0.0, 0.0, 0.0)
 
 @dataclass
 class SampleClock:
-    """When one group of axes last changed, and the interval that change closed."""
+    """When one group of axes last changed, the writer's last intervals, and the samples a rate spans."""
 
     prev: tuple[float, ...] | None = None
     since_sample_s: float = 0.0
-    sample_interval_s: float = 0.0
+    # The last few intervals, each with whether it was measured or a restart's pause.
+    intervals: tuple[tuple[float, bool], ...] = ()
+    # Each measured step since the last restart: the value it started from and its interval.
+    window: tuple[tuple[tuple[float, ...], float], ...] = ()
 
 
 @dataclass
@@ -67,30 +73,58 @@ class MarkerVelocityState:
     xy: SampleClock = field(default_factory=SampleClock)
     z: SampleClock = field(default_factory=SampleClock)
     velocity: Vec3 = _ZERO
-    # Seconds since a sample's X/Y rate passed ``REPOSITION_SPEED_MPS``.
+    # Seconds since an X/Y step faster than ``REPOSITION_SPEED_MPS``;
+    # a restart, or the step after it, counts only while moving.
     since_jump_s: float = math.inf
-    # The X/Y prediction last sent (``marker_prediction``), which grows from frame to frame.
+    # The X/Y prediction last sent (``marker_prediction``), which follows its target from frame to frame.
     prediction: tuple[float, float] = (0.0, 0.0)
 
 
-def _sample(clock: SampleClock, value: tuple[float, ...], seconds: float) -> tuple[tuple[float, ...], float] | None:
-    """Advance *clock*: the rate and the interval it covers, a zero rate over ``0`` to decay, ``None`` to hold."""
+_Sample = tuple[tuple[float, ...], float]
+
+
+def _sample(clock: SampleClock, value: tuple[float, ...], seconds: float) -> tuple[_Sample | None, float, bool]:
+    """Advance *clock*; return what to smooth towards, the step's speed, and whether it restarted the measurement.
+
+    The sample is the rate and the time it is smoothed over, a zero rate over ``0`` once the marker has
+    stopped, or ``None`` to hold the velocity. A step is judged against at least the writer's pace.
+    """
     prev = clock.prev
     if prev is None:
         clock.prev = value
-        return None
-    gap = min(_SAMPLE_GAP_FACTOR * clock.sample_interval_s, _MAX_SAMPLE_GAP_S)
-    pause = clock.since_sample_s
-    elapsed = pause + seconds
+        return None, 0.0, False
+    pace = max((interval for interval, measured in clock.intervals if measured), default=0.0)
+    reach = max((interval for interval, _ in clock.intervals), default=0.0)
+    elapsed = clock.since_sample_s + seconds
     clock.since_sample_s = elapsed
     if value == prev:
-        return None if elapsed <= gap else (tuple(0.0 for _ in value), 0.0)
+        stopped = elapsed > min(_SAMPLE_GAP_FACTOR * pace, _MAX_SAMPLE_GAP_S)
+        return ((tuple(0.0 for _ in value), 0.0) if stopped else None), 0.0, False
     clock.prev = value
     clock.since_sample_s = 0.0
-    clock.sample_interval_s = elapsed
-    if pause > gap:
-        return tuple(0.0 for _ in value), 0.0
-    return tuple((now - before) / elapsed for now, before in zip(value, prev, strict=True)), elapsed
+    step = math.dist(value, prev)
+    if elapsed - seconds > _RESTART_FACTOR * reach:
+        # After a stop, or from a new writer, when the step was taken is unknown: it gives no rate,
+        # and its pause, at most the gap ceiling, keeps the writer's next steps from restarting too.
+        clock.intervals = (*clock.intervals, (min(elapsed, _MAX_SAMPLE_GAP_S), False))[-_PACE_SAMPLES:]
+        clock.window = ()
+        return None, step / max(elapsed, pace), True
+    if clock.intervals and not clock.intervals[-1][1]:
+        # The step after a restart may be the rest of one snap (``/x`` then ``/y``): its pace counts, its rate not.
+        clock.intervals = (*clock.intervals, (elapsed, True))[-_PACE_SAMPLES:]
+        return None, step / max(elapsed, pace), True
+    clock.intervals = (*clock.intervals, (elapsed, True))[-_PACE_SAMPLES:]
+    clock.window = (*clock.window, (prev, elapsed))[-_PACE_SAMPLES:]
+    # Back to the first step that makes it a whole pace long, so the early sample after a late one
+    # reads as the pace the two kept.
+    span, start = 0.0, prev
+    for begun, interval in reversed(clock.window):
+        span, start = span + interval, begun
+        if span >= pace:
+            break
+    rate = tuple((now - before) / span for now, before in zip(value, start, strict=True))
+    # Smoothed per pace, not per span: the spans of consecutive steps overlap.
+    return (rate, max(elapsed, pace)), step / max(elapsed, reach), False
 
 
 def _clamped(rate: tuple[float, ...]) -> tuple[float, ...]:
@@ -100,9 +134,7 @@ def _clamped(rate: tuple[float, ...]) -> tuple[float, ...]:
     return tuple(r * _MAX_REPORTED_SPEED_MPS / magnitude for r in rate)
 
 
-def _smoothed(
-    current: tuple[float, ...], sample: tuple[tuple[float, ...], float] | None, dt: float
-) -> tuple[float, ...]:
+def _smoothed(current: tuple[float, ...], sample: _Sample | None, dt: float) -> tuple[float, ...]:
     if sample is None:
         return current
     rate, interval = sample
@@ -123,9 +155,10 @@ def estimate_marker_velocity(state: MarkerVelocityState, pos: Vec3, dt: float) -
     """
     seconds = max(dt, _MIN_SAMPLE_DT)
     state.since_jump_s += seconds
-    xy = _sample(state.xy, pos[:2], seconds)
-    z = _sample(state.z, pos[2:], seconds)
-    if xy is not None and math.hypot(*xy[0]) > REPOSITION_SPEED_MPS:
+    xy, step_speed, restarted = _sample(state.xy, pos[:2], seconds)
+    z, _, _ = _sample(state.z, pos[2:], seconds)
+    # From rest a restart leaves no velocity to throw the point, so only a moving marker's jump holds it.
+    if step_speed > REPOSITION_SPEED_MPS and (not restarted or any(state.velocity[:2])):
         state.since_jump_s = 0.0
     vx, vy = _smoothed(state.velocity[:2], xy, dt)
     (vz,) = _smoothed(state.velocity[2:], z, dt)

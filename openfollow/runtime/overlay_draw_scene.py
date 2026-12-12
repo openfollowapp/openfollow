@@ -591,13 +591,13 @@ def _draw_cone(
     cr.restore()
 
 
-def _draw_assist_ghost(
+def _draw_ghost(
     cr: Any, state: OverlayState, t: MarkerOverlayData, w: int, h: int, rgb: tuple[float, float, float]
 ) -> None:
-    """Draw the assist AI-corrected output: dim crosshair + ground ring, marker colour.
+    """Draw a ghost: dim crosshair + ground ring, marker colour.
 
     No filled ball, no Z line, no speed bar – it's a secondary indicator of
-    where the broadcast output sits, not the marker the operator steers.
+    where the outputs send the marker, not the marker the operator steers.
     Crosshair and ring always render (not gated on the marker's show-flags) so
     the output footprint is always visible.
     """
@@ -638,8 +638,8 @@ class ConeCache:
 
     @staticmethod
     def _slot(t: MarkerOverlayData) -> tuple[int, bool]:
-        # An assist marker draws its anchor and its ghost under one marker id.
-        return t.marker_id, t.is_assist_ghost
+        # A marker and its ghost share one id.
+        return t.marker_id, t.is_ghost
 
     def retain(self, markers: Iterable[MarkerOverlayData]) -> None:
         """Forget the cones of markers no longer drawn."""
@@ -745,7 +745,7 @@ def draw_marker(
     # not gated on the marker's own point the way the ball is.
     if state.marker_style == "cone":
         draw = _draw_cone if cone_cache is None else cone_cache.draw
-        if t.is_assist_ghost:
+        if t.is_ghost:
             draw(cr, state, t, w, h, (r, g, b), _GHOST_ALPHA, max(1.0, state.cone_thickness))
             return
         lw = float(state.cone_thickness)
@@ -756,9 +756,9 @@ def draw_marker(
         return
 
     lens = state.lens
-    if t.is_assist_ghost:
+    if t.is_ghost:
         if np.all(np.isfinite(project(cam, [(tx, ty, tz)], w, h, *lens)[0])):
-            _draw_assist_ghost(cr, state, t, w, h, (r, g, b))
+            _draw_ghost(cr, state, t, w, h, (r, g, b))
         return
 
     # Every point the marker is drawn from goes through one projection.

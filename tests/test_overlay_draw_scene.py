@@ -185,7 +185,7 @@ class TestAssistGhost:
 
     def test_ghost_draws_no_filled_ball(self) -> None:
         state = _state_with_grid_offset(0.0, 0.0, 0.0)
-        ghost = MarkerOverlayData(marker_id=1, x=1.0, y=1.0, z=0.0, color="#33ff99", is_assist_ghost=True)
+        ghost = MarkerOverlayData(marker_id=1, x=1.0, y=1.0, z=0.0, color="#33ff99", is_ghost=True)
         cr = FakeCairo()
         draw_marker(cr, state, ghost, 1920, 1080)
         # No filled ball and no ball arc – the ghost is outline-only.
@@ -206,7 +206,7 @@ class TestAssistGhost:
     def test_ghost_skips_ground_ring_without_grid_config(self) -> None:
         state = _state_with_grid_offset(0.0, 0.0, 0.0)
         state.grid_config = None  # no grid -> the ground ring is skipped
-        ghost = MarkerOverlayData(marker_id=1, x=1.0, y=1.0, z=0.0, color="#33ff99", is_assist_ghost=True)
+        ghost = MarkerOverlayData(marker_id=1, x=1.0, y=1.0, z=0.0, color="#33ff99", is_ghost=True)
         cr = FakeCairo()
         draw_marker(cr, state, ghost, 1920, 1080)
         # Crosshair still renders; no crash from the missing grid.
@@ -216,7 +216,7 @@ class TestAssistGhost:
         import openfollow.runtime.overlay_draw_scene as mod
 
         state = _state_with_grid_offset(0.0, 0.0, 0.0)
-        ghost = MarkerOverlayData(marker_id=1, x=1.0, y=1.0, z=0.0, color="#33ff99", is_assist_ghost=True)
+        ghost = MarkerOverlayData(marker_id=1, x=1.0, y=1.0, z=0.0, color="#33ff99", is_ghost=True)
 
         def _fake_project(_cam, pts, _w, _h, _k1=0.0, _k2=0.0, _cx=0.0, _cy=0.0):
             # Only the marker's own position lands on screen, so draw_marker reaches
@@ -238,7 +238,7 @@ class TestAssistGhost:
         state.show_ground_circle = True
         state.ground_circle_size = 3.0
         # Behind the camera at y = -6, its ground ring reaching in front of it.
-        ghost = MarkerOverlayData(marker_id=1, x=0.0, y=-9.0, z=0.0, color="#33ff99", is_assist_ghost=True)
+        ghost = MarkerOverlayData(marker_id=1, x=0.0, y=-9.0, z=0.0, color="#33ff99", is_ghost=True)
         cr = FakeCairo()
         draw_marker(cr, state, ghost, 1920, 1080)
         assert cr.strokes == 0
@@ -369,7 +369,7 @@ class TestLensDistortionWarp:
         assert len(cr.line_tos) == 3 * 24
 
     def test_assist_ghost_subdivides(self) -> None:
-        ghost = MarkerOverlayData(marker_id=1, x=1.0, y=1.0, z=0.0, color="#33ff99", is_assist_ghost=True)
+        ghost = MarkerOverlayData(marker_id=1, x=1.0, y=1.0, z=0.0, color="#33ff99", is_ghost=True)
         # grid_config=None skips the ghost ground ring, isolating the crosshair.
         off_state = _grid_state()
         off_state.grid_config = None

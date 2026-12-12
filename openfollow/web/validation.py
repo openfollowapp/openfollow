@@ -504,6 +504,7 @@ FIELD_RULES: dict[str, dict[str, FieldRule]] = {
         "ground_circle_size": FieldRule(_as_float, lo=0.0, human_error="Ground circle size must be ≥ 0."),
         "ground_circle_filled": FieldRule(_as_bool),
         "z_display_from_stage": FieldRule(_as_bool),
+        "predicted_position_visible": FieldRule(_as_bool),
     },
     "controller": {
         "enabled": FieldRule(_as_bool),

@@ -90,10 +90,9 @@ class MarkerOverlayData:
     control_conflict: bool = False
     # Per-controlled-marker gamepad fader value (0..1) or None.
     marker_fader: float | None = None
-    # Detection assist-mode "ghost": the AI-corrected PSN output, drawn as a dim
-    # crosshair + ground ring (no filled ball, no card) so it reads as secondary
-    # to the solid marker the operator steers (the manual anchor).
-    is_assist_ghost: bool = False
+    # A dim, cardless ghost where the outputs send a marker drawn elsewhere:
+    # the assist AI output, or the predicted position.
+    is_ghost: bool = False
     # A zone's lift, already in ``z``; the floor elements are drawn this much higher.
     lift: float = 0.0
 

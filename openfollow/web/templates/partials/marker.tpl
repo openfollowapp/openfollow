@@ -17,9 +17,9 @@
 %#      structure shifts again.
 %#
 %#   2. Marker Visuals – <form id="marker-section"> with the Style /
-%#      Cone / Body / Crosshair / Z Line / Ground Circle / Z Display
-%#      groups. Z Display is last because it shows in both styles: the
-%#      last visible group is what drops its bottom divider. Saves through /section/marker like every
+%#      Cone / Body / Crosshair / Z Line / Ground Circle / Prediction /
+%#      Z Display groups. Z Display is last because it shows in both styles
+%#      and with every feature: the last visible group drops its bottom divider. Saves through /section/marker like every
 %#      other dataclass-driven section.
 
 %# ------------------------------------------------------------------
@@ -250,6 +250,19 @@
                 <div class="checkbox-wrap checkbox-field inline">
                     <input type="checkbox" id="marker-ground-circle-filled" name="ground_circle_filled" {{'checked' if config.marker.ground_circle_filled else ''}}>
                     <label for="marker-ground-circle-filled">Fill the ground circle</label>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="group" data-feature="output_prediction">
+        <h3 class="group-title">Prediction</h3>
+        <div class="fields-grid">
+            <div class="field checkbox-field">
+                <label for="marker-predicted-position-visible">Predicted position</label>
+                <div class="checkbox-wrap checkbox-field inline">
+                    <input type="checkbox" id="marker-predicted-position-visible" name="predicted_position_visible" {{'checked' if config.marker.predicted_position_visible else ''}}>
+                    <label for="marker-predicted-position-visible">Show as a ghost marker</label>
                 </div>
             </div>
         </div>

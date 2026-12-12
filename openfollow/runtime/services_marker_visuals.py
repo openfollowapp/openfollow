@@ -73,6 +73,9 @@ def _port_suffix(port: int) -> str:
 # dataclass module's private helpers – the pattern itself is the contract.
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
+# A shorter lead would draw a second crosshair over the marker itself.
+_PREDICTION_GHOST_MIN_M = 0.01
+
 # Single source of truth for sync_grid_config fallbacks. Instantiated once at
 # module load so shim objects / in-place mutations that skip
 # ``GridConfig.__post_init__`` still fall back to whatever the dataclass
@@ -669,12 +672,11 @@ def build_marker_visual_state(
     # below; ``None`` → no marker-fader value on any card this frame.
     _runtime_services = getattr(app, "_runtime_services", None)
     _fader_bus = getattr(_runtime_services, "_virtual_faders", None) if _runtime_services is not None else None
-    # Assist mode renders each controlled marker's operator-steered manual anchor
-    # as the solid carded marker (what the operator moves) and the AI-corrected
-    # PSN output as a dim ghost below it. Assist refines every controlled marker,
-    # so one ghost is built per assist-controlled marker while iterating and they
-    # are appended after the loop.
+    # A ghost marks where the outputs send a marker drawn elsewhere: assist mode's
+    # AI-corrected output beside the operator-steered anchor, and, when shown, the
+    # predicted position. Built while iterating, appended after the loop.
     ghost_entries: list[MarkerOverlayData] = []
+    show_prediction = cfg.marker.predicted_position_visible
     for marker_id in app._viewer_ids:
         if marker_id in controlled_set:
             marker = app._server.get_marker(marker_id)
@@ -716,16 +718,17 @@ def build_marker_visual_state(
         # A zone's lift: the floor and Z are drawn where they are sent.
         lift = marker.lift
 
-        # Each assist-controlled marker's card sits at its operator-steered
-        # anchor, not the broadcast position. Capture the registered (AI-
-        # corrected) position as a dim ghost, then move the carded marker to the
-        # anchor. Until the anchor is seeded the two coincide.
-        if is_assist_controlled(app, marker_id):
+        # Zero for a received marker, with the feature off, or while not shown.
+        dx, dy = marker.prediction if show_prediction else (0.0, 0.0)
+
+        # An assist marker's card moves to its anchor; until it is seeded the two coincide.
+        assist = is_assist_controlled(app, marker_id)
+        if assist or math.hypot(dx, dy) >= _PREDICTION_GHOST_MIN_M:
             ghost_entries.append(
                 MarkerOverlayData(
                     marker_id=marker_id,
-                    x=px,
-                    y=py,
+                    x=px + dx,
+                    y=py + dy,
                     z=pz + lift,
                     lift=lift,
                     color=color,
@@ -734,9 +737,10 @@ def build_marker_visual_state(
                     online=True,
                     is_controlled=False,
                     name=name,
-                    is_assist_ghost=True,
+                    is_ghost=True,
                 )
             )
+        if assist:
             anchor = app._assist_manual.get(marker_id)
             if anchor is not None:
                 px, py, pz = anchor.pos
@@ -763,9 +767,7 @@ def build_marker_visual_state(
             )
         )
 
-    # The dim AI-output ghosts are scene-only (no card, filtered in the HUD loop);
-    # each marks where one marker's AI-corrected output is actually broadcast while
-    # its solid carded marker above sits at the operator-steered anchor.
+    # Ghosts are scene-only: no card, filtered in the HUD loop.
     state.markers.extend(ghost_entries)
 
     cam_cfg = app._camera.to_config()

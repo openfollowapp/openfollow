@@ -827,6 +827,8 @@ class MarkerConfig:
     ground_circle_size: float = 0.3
     ground_circle_filled: bool = False
     z_display_from_stage: bool = True
+    # Draws a ghost where the outputs send each controlled marker while output prediction is on.
+    predicted_position_visible: bool = False
 
     def __post_init__(self) -> None:
         # Speeds feed the motion integrator (bad types would crash the input
@@ -857,6 +859,7 @@ class MarkerConfig:
         self.ground_circle = _coerce_bool(self.ground_circle, True)
         self.ground_circle_filled = _coerce_bool(self.ground_circle_filled, False)
         self.z_display_from_stage = _coerce_bool(self.z_display_from_stage, True)
+        self.predicted_position_visible = _coerce_bool(self.predicted_position_visible, False)
         self.ball_size = _coerce_float(self.ball_size, 0.15, lo=0.0)
         self.transparency = _coerce_float(self.transparency, 0.3, lo=0.0, hi=1.0)
         self.crosshair_size = _coerce_float(self.crosshair_size, 0.3, lo=0.0)

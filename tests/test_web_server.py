@@ -5161,6 +5161,7 @@ _RESTORED_BY_A_FILE_ONLY = (
     "controller.button_name_style",
     "ui.developer_mode",
     "paths.show_paths",
+    "marker.predicted_position_visible",
     "network.backend",
     "update_include_prereleases",
     "auto_update_check",
@@ -8041,6 +8042,37 @@ def test_update_marker_post_persists_visual_booleans(live_server) -> None:
     assert saved.marker.crosshair_visible is True
     assert saved.marker.z_line is False
     assert saved.marker.ground_circle is False
+
+
+@pytest.mark.parametrize(("form", "want"), [({"predicted_position_visible": "on"}, True), ({}, False)])
+def test_marker_save_sets_the_predicted_position_ghost(live_server, form: dict[str, str], want: bool) -> None:
+    server, base = live_server
+    cfg = load_config(server.config_path)
+    cfg.marker.predicted_position_visible = not want
+    save_config(cfg, server.config_path)
+
+    status, _ = _post_form(base, "/section/marker", {"ball_visible": "on", **form})
+
+    assert status == 200
+    assert load_config(server.config_path).marker.predicted_position_visible is want
+
+
+@pytest.mark.parametrize("shown", [True, False])
+def test_marker_visuals_renders_the_predicted_position_group(live_server, shown: bool) -> None:
+    server, base = live_server
+    cfg = load_config(server.config_path)
+    cfg.marker.predicted_position_visible = shown
+    save_config(cfg, server.config_path)
+
+    status, body = _get(base, "/section/marker")
+
+    assert status == 200
+    group = re.search(
+        r'data-feature="output_prediction">.*?(<input[^>]*name="predicted_position_visible"[^>]*>)', body, re.S
+    )
+    assert group is not None
+    assert ("checked" in group.group(1)) is shown
+    assert "Show as a ghost marker" in body
 
 
 def test_marker_save_preserves_the_control_frame(live_server) -> None:

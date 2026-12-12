@@ -909,6 +909,20 @@ class TestApplyZones:
         assert len(cfg.trigger_zones.zones) == 1
         assert cfg.trigger_zones.zones[0].name == "Center"
 
+    def test_maps_a_zones_old_enabled_flag_onto_its_uses(self, live_server) -> None:
+        _, base, cfg_path = live_server
+        zone = {
+            "name": "Off",
+            "vertices": [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            "enabled": False,
+            "raise_markers": True,
+        }
+        write_user_template(_templates_root(cfg_path), "zones", "Old", {"zones": [zone]})
+        status, _ = _post_empty(base, "/api/templates/zones.old.oftemplate/apply?confirm=1")
+        assert status == 200
+        applied = load_config(cfg_path).trigger_zones.zones[0]
+        assert (applied.send_osc, applied.raise_markers) == (False, False)
+
     def test_requires_confirm(self, live_server) -> None:
         _, base, cfg_path = live_server
         write_user_template(

@@ -152,7 +152,7 @@ class ZoneEngine:
             if not zone.send_osc:
                 if occ.occupants:
                     occ.occupants.clear()
-                # Reset debounce so the next enable+enter is not silently
+                # Reset debounce so an entry after Send OSC is back on is not silently
                 # swallowed by the prior session's timestamp.
                 occ.last_event_time = 0.0
                 # Also clear the address so the Diagnostics tab doesn't

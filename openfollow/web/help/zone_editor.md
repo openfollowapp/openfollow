@@ -6,7 +6,7 @@ Zone polygons that fire OSC messages when tracked markers (or detected people) e
 
 - **Click a zone** to select it; drag its labelled handles (V1, V2, …) to reshape it.
 - **Click an edge** of the selected zone to add a corner there; keep the button down to drag it.
-- Occupied zones brighten and show the occupant count.
+- A zone that sends OSC brightens while occupied and shows the occupant count.
 - A zone that is not set up for what it is ticked for shows the first fault on its label in red, and in the details above the tabs. A zone ticked for nothing is drawn dashed and labelled **Not used**; one that sends OSC while **Trigger zones** is off is labelled **OSC off**.
 - **Top-down / Camera** switches to the camera picture, the zones on the stage floor as the saved camera sees them. **Refresh Image** takes a new snapshot.
 

@@ -185,7 +185,7 @@ from openfollow.web.latency_view import latency_dialog_view, latency_row_view, l
 from openfollow.web.live_alerts import diagnostics_alerts
 from openfollow.web.login_throttle import LoginThrottle
 from openfollow.web.whats_new import load_backup_note, load_whats_new
-from openfollow.zones.faults import zone_faults, zone_usage
+from openfollow.zones.faults import zone_faults, zone_in_use, zone_usage
 
 logger = logging.getLogger(__name__)
 
@@ -2538,9 +2538,9 @@ def _parse_triggered_by(value: Any, current: list[int]) -> list[int]:
     return cleaned
 
 
-def _apply_zone_fields(zone: TriggerZoneConfig, data: Mapping[str, Any]) -> None:
-    """Apply a subset of fields from ``data`` to ``zone`` (no validation beyond types)."""
-    data = migrate_zone_keys(data)
+def _apply_zone_fields(zone: TriggerZoneConfig, data: Mapping[str, Any], *, partial: bool = False) -> None:
+    """Apply a subset of fields from ``data`` to ``zone`` (no validation beyond types); *partial* for an update."""
+    data = migrate_zone_keys(data, partial=partial)
     for field_name, parser in _ZONE_FIELD_PARSERS.items():
         if field_name in data:
             current = getattr(zone, field_name)
@@ -10849,6 +10849,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
                     "diagnostics": diag,
                     "faults": [asdict(fault) for fault in zone_faults(z, destination_ids, heights_on=heights_on)],
                     "usage": zone_usage(z, osc_on=tz.enabled, heights_on=heights_on),
+                    "in_use": zone_in_use(z, heights_on=heights_on),
                 }
             )
         return json.dumps(
@@ -10912,7 +10913,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             if index < 0 or index >= len(zones):
                 response.status = 404
                 return json.dumps({"error": "Zone index out of range"})
-            _apply_zone_fields(zones[index], data)
+            _apply_zone_fields(zones[index], data, partial=True)
             save_config(cfg, server.config_path)
         return json.dumps({"success": True})
 

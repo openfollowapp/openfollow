@@ -1227,6 +1227,15 @@ def test_apply_import_data_preserves_psn_source_iface() -> None:
     assert new.psn_system_name == "Imported"
 
 
+def test_apply_import_data_maps_a_zones_old_enabled_flag_onto_its_uses() -> None:
+    from openfollow.web.routes import _apply_import_data
+
+    zone = {"vertices": [[0, 0], [1, 0], [1, 1]], "enabled": False, "raise_markers": True}
+    new = _apply_import_data(AppConfig(), {"trigger_zones": {"zones": [zone]}})
+    imported = new.trigger_zones.zones[0]
+    assert (imported.send_osc, imported.raise_markers) == (False, False)
+
+
 def test_apply_import_data_reads_the_control_direction_flip_as_heading_180() -> None:
     """An exported config carrying ``invert_control_direction = true`` imports as Fixed heading 180."""
     from openfollow.web.routes import _apply_import_data

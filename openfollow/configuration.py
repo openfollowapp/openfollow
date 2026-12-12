@@ -1134,6 +1134,14 @@ class TriggerZoneConfig:
         )
         self.send_osc = _coerce_bool(self.send_osc, True)
         self.raise_markers = _coerce_bool(self.raise_markers, False)
+        self.name = _coerce_str(self.name, "")
+        for address in (
+            "osc_address_first_entry",
+            "osc_address_additional_entry",
+            "osc_address_partial_exit",
+            "osc_address_final_exit",
+        ):
+            setattr(self, address, _coerce_str(getattr(self, address), ""))
         self.height_transition_s = (
             0.3
             if isinstance(self.height_transition_s, bool)
@@ -2890,16 +2898,19 @@ def migrate_ui_keys(ui_data: dict[str, Any]) -> None:
         ui_data["shown_features"] = list(OFFERED_FEATURES)
 
 
-def migrate_zone_keys(zone_data: Mapping[str, Any]) -> dict[str, Any]:
-    """*zone_data* with ``enabled`` mapped onto ``send_osc`` when that is absent: a zone that was off
-    uses neither OSC nor its Z offset, so no zone starts raising markers. ``enabled`` is dropped."""
+def migrate_zone_keys(zone_data: Mapping[str, Any], *, partial: bool = False) -> dict[str, Any]:
+    """*zone_data* with ``enabled`` mapped onto ``send_osc`` when that is absent; ``enabled`` is dropped.
+
+    A whole stored zone that was off uses neither OSC nor its Z offset, so no zone starts raising
+    markers. A *partial* update only switches OSC: toggling it must not lose the Z offset tick.
+    """
     data = dict(zone_data)
     if "enabled" not in data:
         return data
     used = _coerce_bool(data.pop("enabled"), True)
     if "send_osc" not in data:
         data["send_osc"] = used
-        if not used:
+        if not used and not partial:
             data["raise_markers"] = False
     return data
 

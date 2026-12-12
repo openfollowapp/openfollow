@@ -2533,7 +2533,7 @@ def test_a_fault_the_station_no_longer_reports_leaves_its_field() -> None:
     ("setup", "label", "dashed"),
     [
         (_NO_DESTINATION, "Square · No destination", False),
-        ("model.zones[0].usage = 'Not used';", "Square · Not used", True),
+        ("model.zones[0].usage = 'Not used'; model.zones[0].in_use = false;", "Square · Not used", True),
         ("model.zones[0].usage = 'OSC off';", "Square · OSC off", False),
         ("", "Square", False),
     ],
@@ -2570,3 +2570,59 @@ def test_the_uses_are_two_ticks_under_zone_and_saved_as_send_osc() -> None:
     assert out["none"] == "(none)"
     assert out["ticked"] is True
     assert out["sent"] is False
+
+
+_BLUR_FINDS = """
+var beforeBlurCheck = station;
+station = function (req) {
+    if (req.url.indexOf('/api/validate/zone/') === 0) return { body: model.blur || '' };
+    return beforeBlurCheck(req);
+};
+"""
+
+_LINE = """
+function line(name) {
+    return document.querySelector('#zone-details [data-zone-field-error="' + name + '"]');
+}
+async function poll() { intervals.forEach(function (f) { f(); }); await settle(); }
+"""
+
+
+def test_a_blur_checks_own_message_outlasts_the_poll() -> None:
+    out = _editor(
+        _CHOOSE_THE_ZONE
+        + _LINE
+        + """
+        model.blur = '<span class="field-error-msg">Unclosed quote.</span>';
+        var inp = field('osc_address_first_entry');
+        inp.value = '/cue "open';
+        inp.dispatchEvent(makeEvent('blur', {}));
+        await settle();
+        await poll();
+        out.held = [line('osc_address_first_entry').textContent, inp.getAttribute('aria-invalid')];
+        model.blur = '';
+        inp.value = '';
+        inp.dispatchEvent(makeEvent('blur', {}));
+        await settle();
+        await poll();
+        out.back = line('osc_address_first_entry').textContent;
+        """,
+        _NO_DESTINATION + _BLUR_FINDS,
+    )
+    assert out["held"] == ["Unclosed quote.", "true"]
+    assert out["back"] == "Set at least one address, or turn Send OSC off."
+
+
+def test_an_unchanged_fault_line_is_not_written_again() -> None:
+    out = _editor(
+        _CHOOSE_THE_ZONE
+        + _LINE
+        + """
+        var span = line('destination_id'), chips = document.getElementById('zone-detail-faults');
+        var shown = span.firstChild, chip = chips.firstChild;
+        await poll();
+        out.same = [span.firstChild === shown, chips.firstChild === chip];
+        """,
+        _NO_DESTINATION,
+    )
+    assert out["same"] == [True, True]

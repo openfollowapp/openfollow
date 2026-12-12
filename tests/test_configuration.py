@@ -5160,6 +5160,24 @@ def test_trigger_zone_accepts_known_trigger_sources(source: str) -> None:
     assert zone.trigger_source == source
 
 
+@pytest.mark.parametrize("bad", [5, None, 1.5, True, ["/a"]], ids=["int", "none", "float", "bool", "list"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "name",
+        "osc_address_first_entry",
+        "osc_address_additional_entry",
+        "osc_address_partial_exit",
+        "osc_address_final_exit",
+    ],
+)
+def test_a_zone_text_field_of_the_wrong_type_loads_blank(tmp_path, name: str, bad: object) -> None:
+    from openfollow.configuration import TriggerZonesConfig
+
+    zone = TriggerZonesConfig(zones=[{"vertices": [[0, 0], [1, 0], [1, 1]], name: bad}]).zones[0]
+    assert getattr(zone, name) == ""
+
+
 def test_trigger_zone_coerces_numeric_vertices() -> None:
     from openfollow.configuration import TriggerZoneConfig
 

@@ -497,7 +497,7 @@
         if (z.faults && z.faults.length) return 'error';
         return z.usage ? 'off' : '';
     }
-    function zoneUnused(z) { return z.usage === 'Not used'; }
+    function zoneUnused(z) { return z.in_use === false; }
     function token(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
     function zoneCentre(z) {
         var x = 0, y = 0;
@@ -591,19 +591,26 @@
             + '<span class="visually-hidden">' + escapeAttr(texts.join('. ')) + '.</span>';
     }
 
-    // Each fault's line under its field. Only lines this put there are replaced, so a blur check's
-    // own message stays until that field is checked again.
+    // Each fault's line under its field. A blur check's own message stays until that field is
+    // checked again; a line is rewritten only when it changes, since each is a live region.
     function syncFaults(z) {
         var box = document.getElementById('zone-detail-faults');
-        if (box) box.innerHTML = faultChips(z);
+        var chips = faultChips(z);
+        if (box && box.getAttribute('data-shown') !== chips) {
+            box.innerHTML = chips;
+            box.setAttribute('data-shown', chips);
+        }
         var byField = {};
         (z.faults || []).forEach(function(f) { if (!byField[f.field]) byField[f.field] = f.message; });
         detailsEl.querySelectorAll('[data-zone-field-error]').forEach(function(span) {
-            var message = byField[span.getAttribute('data-zone-field-error')];
+            var ours = span.hasAttribute('data-zone-fault');
+            if (!ours && span.textContent) return;
+            var message = byField[span.getAttribute('data-zone-field-error')] || '';
+            if (message === (ours ? span.getAttribute('data-zone-fault') : '')) return;
             if (message) {
                 span.innerHTML = '<span class="field-warn-msg">' + escapeAttr(message) + '</span>';
-                span.setAttribute('data-zone-fault', '1');
-            } else if (span.hasAttribute('data-zone-fault')) {
+                span.setAttribute('data-zone-fault', message);
+            } else {
                 span.innerHTML = '';
                 span.removeAttribute('data-zone-fault');
             }
@@ -1263,7 +1270,7 @@
             name: 'Zone ' + (state.zones.length + 1),
             color: pickZoneColor(),
             trigger_source: 'markers',
-            enabled: true,
+            send_osc: true,
             vertices: vertices,
         };
         zoneWrite(fetch('/api/zones', {

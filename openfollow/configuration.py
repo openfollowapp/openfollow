@@ -2907,7 +2907,11 @@ def migrate_zone_keys(zone_data: Mapping[str, Any], *, partial: bool = False) ->
     data = dict(zone_data)
     if "enabled" not in data:
         return data
-    used = _coerce_bool(data.pop("enabled"), True)
+    raw = data.pop("enabled")
+    used = _coerce_bool(raw, True)
+    # An update keeps the zone's value for a flag it cannot read, as for every other field.
+    if partial and _coerce_bool(raw, False) != used:
+        return data
     if "send_osc" not in data:
         data["send_osc"] = used
         if not used and not partial:

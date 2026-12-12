@@ -7264,6 +7264,14 @@ def test_api_list_zones_reports_faults_and_usage(live_server) -> None:
     assert (zones[broken["index"]]["in_use"], zones[idle["index"]]["in_use"]) == (True, False)
 
 
+@pytest.mark.parametrize("unreadable", [None, 42, "abc"], ids=["none", "number", "text"])
+def test_an_unreadable_old_flag_leaves_a_zones_osc_as_it_was(live_server, unreadable: object) -> None:
+    server, base = live_server
+    _, c = _post_json(base, "/api/zones", {"name": "Quiet", "send_osc": False})
+    _put_json(base, f"/api/zones/{c['index']}", {"enabled": unreadable})
+    assert load_config(server.config_path).trigger_zones.zones[c["index"]].send_osc is False
+
+
 def test_toggling_a_zone_with_the_old_flag_keeps_its_z_offset_tick(live_server) -> None:
     server, base = live_server
     _, c = _post_json(base, "/api/zones", {"name": "Riser", "raise_markers": True, "z_offset": 1.0})

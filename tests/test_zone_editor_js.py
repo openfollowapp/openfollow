@@ -2626,3 +2626,28 @@ def test_an_unchanged_fault_line_is_not_written_again() -> None:
         _NO_DESTINATION,
     )
     assert out["same"] == [True, True]
+
+
+def test_a_blur_check_that_cannot_reach_the_station_keeps_the_fault_line() -> None:
+    out = _editor(
+        _CHOOSE_THE_ZONE
+        + _LINE
+        + """
+        model.blur = 'unreachable';
+        var inp = field('osc_address_first_entry');
+        out.before = line('osc_address_first_entry').textContent;
+        inp.dispatchEvent(makeEvent('blur', {}));
+        await settle();
+        await poll();
+        out.line = line('osc_address_first_entry').textContent;
+        """,
+        _NO_DESTINATION
+        + """
+var beforeBlurCheck = station;
+station = function (req) {
+    if (req.url.indexOf('/api/validate/zone/') === 0) return model.blur;
+    return beforeBlurCheck(req);
+};
+""",
+    )
+    assert out["before"] == out["line"] == "Set at least one address, or turn Send OSC off."

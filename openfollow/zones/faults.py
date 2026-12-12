@@ -61,7 +61,7 @@ def zone_faults(zone: TriggerZoneConfig, destination_ids: Collection[str], *, he
                     "This destination was deleted. Choose another, or turn Send OSC off.",
                 )
             )
-        if not any(getattr(zone, name).strip() for name, _ in _ADDRESSES):
+        if not any(_address(getattr(zone, name)) for name, _ in _ADDRESSES):
             faults.append(
                 ZoneFault(
                     "No OSC addresses set",
@@ -78,5 +78,15 @@ def zone_faults(zone: TriggerZoneConfig, destination_ids: Collection[str], *, he
             except ValueError:
                 faults.append(ZoneFault(f"Unclosed quote in {label}", name, "Close the quote."))
     if zone.raise_markers and heights_on and zone.z_offset == 0:
-        faults.append(ZoneFault("No Z offset set", "z_offset", "Set a Z offset, or turn Add the Z offset off."))
+        faults.append(
+            ZoneFault("No Z offset set", "z_offset", "Set a Z offset, or untick Add the Z offset inside this zone.")
+        )
     return faults
+
+
+def _address(value: str) -> str:
+    """The OSC address *value* sends to, "" for none; an unclosed quote counts as one, reported apart."""
+    try:
+        return tokenize_osc_message(value)[0]
+    except ValueError:
+        return "?"

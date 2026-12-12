@@ -293,7 +293,8 @@
                 pv.polylines(run.points).forEach(function(points) {
                     pv.svg.appendChild(pv.el('polyline', {
                         points: points, stroke: zone.color || '#ff8000', 'vector-effect': 'non-scaling-stroke',
-                        'class': 'pv-zone-floor' + (run.post ? ' pv-zone-post' : '') + (run.behind ? ' pv-behind' : ''),
+                        'class': 'pv-zone-floor' + (run.post ? ' pv-zone-post' : '') + (run.behind ? ' pv-behind' : '')
+                            + (zoneUnused(zone) ? ' pv-zone-unused' : ''),
                     }));
                 });
             });
@@ -665,7 +666,7 @@
         // scope to swap panels in.
         html += '<div class="group" data-row-tabs-scope style="margin:0;">';
         html += '  <h3 class="group-title">Zone ' + (idx + 1) + ' Details</h3>';
-        html += '  <div class="zone-faults" id="zone-detail-faults">' + faultChips(z) + '</div>';
+        html += '  <div class="zone-faults" id="zone-detail-faults" aria-live="polite">' + faultChips(z) + '</div>';
         html += '  <div class="row-tab-bar" role="tablist">';
         html += '    <button type="button" class="row-tab-btn active" data-row-tab="zone-basic" role="tab" aria-selected="true" aria-controls="row-tab-zone-basic">Basic</button>';
         html += '    <button type="button" class="row-tab-btn" data-row-tab="zone-area" role="tab" aria-selected="false" aria-controls="row-tab-zone-area">Area</button>';
@@ -1059,10 +1060,10 @@
                 inp.setAttribute('aria-invalid', hasError ? 'true' : 'false');
             })
             .catch(function() {
-                // Network blip – clear error so stale message doesn't haunt
-                // field. Save path's silent-preserve fallback catches malformed.
-                errSpan.innerHTML = '';
+                // Network blip: drop the check's own message, keep a zone fault.
                 inp.setAttribute('aria-invalid', 'false');
+                if (errSpan.hasAttribute('data-zone-fault')) return;
+                errSpan.innerHTML = '';
             });
     }
 

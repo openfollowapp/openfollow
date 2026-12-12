@@ -38,8 +38,17 @@ def test_a_zone_set_up_for_osc_has_no_fault() -> None:
         ({"destination_id": "", "osc_address_first_entry": ""}, ["No destination", "No OSC addresses set"]),
         ({"osc_address_first_entry": '""'}, ["No OSC addresses set"]),
         ({"osc_address_partial_exit": '/cue "open'}, ["Unclosed quote in Partial Exit"]),
+        ({"osc_address_first_entry": '/cue "open'}, ["Unclosed quote in First Entry"]),
     ],
-    ids=["no-destination", "deleted-destination", "no-address", "both-in-fix-order", "empty-quotes", "unclosed-quote"],
+    ids=[
+        "no-destination",
+        "deleted-destination",
+        "no-address",
+        "both-in-fix-order",
+        "empty-quotes",
+        "unclosed-quote",
+        "only-address-unclosed",
+    ],
 )
 def test_osc_faults(kw: dict[str, object], faults: list[str]) -> None:
     assert _texts(_zone(**kw)) == faults

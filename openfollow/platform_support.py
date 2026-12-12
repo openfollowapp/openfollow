@@ -133,7 +133,7 @@ def stats_entry(config: Any) -> dict[str, Any]:
     return {
         "supported": support.supported,
         "name": support.name,
-        "step": support.step,
+        "step": "" if support.supported else support.step,
         "warning": warning_shown(config),
     }
 
@@ -158,9 +158,20 @@ def _display_manager_unit(link: Path) -> str | None:
         target = os.readlink(link)
     except OSError:
         return ""
-    if target == os.devnull or _masked(link.parent / Path(target).name):
+    if target == os.devnull or any(_masked(link.parent / name) for name in _alias_chain(link)):
         return None
     return Path(target).name.removesuffix(".service")
+
+
+def _alias_chain(link: Path) -> list[str]:
+    """Every unit name the link leads through, as systemd resolves an alias: gdm3.service, gdm.service."""
+    names: list[str] = []
+    path = str(link)
+    while os.path.islink(path) and len(names) < 8:
+        target = os.readlink(path)
+        names.append(Path(target).name)
+        path = os.path.join(os.path.dirname(path), target)
+    return names
 
 
 def _masked(unit: Path) -> bool:

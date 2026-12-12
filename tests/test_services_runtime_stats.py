@@ -27,7 +27,6 @@ import pytest
 
 import openfollow.input.mouse3d as mouse3d_module
 import openfollow.services as services_module
-from openfollow import platform_support
 from openfollow.configuration import AppConfig
 from openfollow.input.mouse3d_status import DeviceState, Mouse3DDeviceStatus, Mouse3DStatus
 from openfollow.marker_catalog.sync import PeerSelection
@@ -249,7 +248,7 @@ class TestDefaultRuntimeStatsSnapshot:
         assert snap["system"]["platform"] == {
             "supported": True,
             "name": "Raspberry Pi 5",
-            "step": platform_support.STEP,
+            "step": "",
             "warning": False,
         }
 

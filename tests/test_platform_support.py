@@ -177,7 +177,7 @@ def test_developer_mode_hides_the_warning(
     assert platform_support.stats_entry(cfg) == {
         "supported": support.supported,
         "name": support.name,
-        "step": support.step,
+        "step": "" if support.supported else support.step,
         "warning": shown,
     }
 
@@ -331,6 +331,18 @@ def test_a_display_manager_systemd_would_not_start_is_none(tmp_path: Path, kwarg
     assert _with(tmp_path, model=PI5, display_manager="gdm3.service", **kwargs) == PlatformSupport(
         True, "Raspberry Pi 5 Model B"
     )
+
+
+def test_a_display_manager_masked_at_the_end_of_its_alias_is_none(tmp_path: Path) -> None:
+    """Debian's gdm3.service aliases gdm.service, and ``systemctl mask gdm`` masks that name."""
+    etc, lib = tmp_path / "etc", tmp_path / "lib"
+    lib.mkdir()
+    (lib / "gdm.service").write_text("[Unit]\n", encoding="utf-8")
+    (lib / "gdm3.service").symlink_to("gdm.service")
+    etc.mkdir()
+    (etc / "gdm.service").symlink_to(os.devnull)
+    support = _with(tmp_path, model=PI5, display_manager="gdm3.service", unit_installed=False)
+    assert support == PlatformSupport(True, "Raspberry Pi 5 Model B")
 
 
 def test_a_relative_display_manager_link_is_named(tmp_path: Path) -> None:

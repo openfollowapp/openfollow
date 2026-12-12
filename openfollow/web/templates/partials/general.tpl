@@ -84,6 +84,8 @@
         </div>
     </form>
 
+    % include('partials/surface_lock_switch.tpl', surface_locked=get('surface_locked', False))
+
     %# Advanced Settings: the controls an operator sets once and then leaves
     %# alone. Deliberately carries no ``data-adv-key`` - that attribute is what
     %# persists a disclosure's open state, and this one opens closed on every load.

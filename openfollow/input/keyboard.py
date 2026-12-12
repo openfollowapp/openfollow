@@ -29,6 +29,7 @@ from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from openfollow import keyboard_layout
+from openfollow.surface_lock import is_surface_locked
 
 if TYPE_CHECKING:
     from openfollow.app import OpenFollowApp
@@ -861,7 +862,16 @@ class KeyboardHandler:
         return {key for key in POLLED_KEYS if self._held(key)}
 
     def _gated(self) -> bool:
-        return not self._is_fallback and text_entry_owns_input(self.app)
+        return is_surface_locked(self.app) or (not self._is_fallback and text_entry_owns_input(self.app))
+
+    def unlock_keys_held(self) -> int:
+        """How many of A and B are held, read past the gate: the Surface Lock's keyboard unlock."""
+        if isinstance(self._poller, MacOSKeyboardPoller):
+            # Quartz reads every app's keys: "ab" typed into a browser must not unlock.
+            canvas = getattr(self.app, "_canvas", None)
+            if canvas is not None and not canvas.is_active():
+                return 0
+        return sum(self._poller.is_key_pressed(key) for key in ("a", "b"))
 
     def _held(self, key: str) -> bool:
         """Whether ``key`` is held and not swallowed; callers check the gate first."""
@@ -988,14 +998,14 @@ class KeyboardHandler:
         later re-add re-sees the press edge instead of a phantom held state.
         """
         gated = self._gated()
+        held = self._poller.get_pressed_keys(POLLED_KEYS)
+        self._swallowed &= held
+        if gated or self._gated_last_poll:
+            # A screen closed by a GTK key event, or an unlock, leaves keys held: no press edge for them.
+            self._swallowed |= held
         if not self._is_fallback:
-            held = self._poller.get_pressed_keys(POLLED_KEYS)
-            self._swallowed &= held
-            if gated or self._gated_last_poll:
-                # A screen closed by a GTK key event leaves that key held: no press edge for it underneath.
-                self._swallowed |= held
             self._echoes = self._echoes & held if gated else held
-            self._gated_last_poll = gated
+        self._gated_last_poll = gated
         discrete = self._discrete_polled_keys()
         if self._event_bus is not None:
             # Physically held modifiers, swallowed or gated or not.

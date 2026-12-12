@@ -408,6 +408,21 @@ class TestPublishRuntimeStats:
         services.publish_runtime_stats(force=True)
         assert services.get_runtime_stats_snapshot()["mouse3d"] == status.to_dict()
 
+    @pytest.mark.parametrize("locked", [False, True])
+    def test_the_surface_lock_is_read_when_asked(
+        self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch, locked: bool
+    ) -> None:
+        """Overlaid at read time, so a lock shows even while the frame loop is stalled."""
+        import openfollow.video.detection as det
+        from openfollow.surface_lock import SurfaceLock
+
+        monkeypatch.setattr(det, "check_detection_dependencies", lambda cfg: [])
+        self._prime(services, input_manager=_FakeInputManager())
+        services._app._surface_lock = SurfaceLock()
+        services.publish_runtime_stats(force=True)
+        services._app._surface_lock.apply(locked)
+        assert services.get_runtime_stats_snapshot()["surface_lock"] == {"locked": locked}
+
     def test_the_keyboard_poller_is_the_input_managers_own(
         self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch
     ) -> None:

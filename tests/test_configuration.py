@@ -316,6 +316,21 @@ def test_auto_time_sync_coercion(value: object, expected: bool) -> None:
 
 @pytest.mark.parametrize(
     "value,expected",
+    [(True, True), (False, False), ("true", True), ("off", False), ("garbage", False), (None, False), (1, False)],
+)
+def test_surface_locked_coercion(value: object, expected: bool) -> None:
+    """Anything but a recognised true reads unlocked: a hand edit must never lock a station by accident."""
+    assert AppConfig(surface_locked=value).surface_locked is expected  # type: ignore[arg-type]
+
+
+def test_surface_locked_survives_a_save_and_load(tmp_path) -> None:  # noqa: ANN001
+    path = str(tmp_path / "config.toml")
+    save_config(AppConfig(surface_locked=True), path)
+    assert load_config(path).surface_locked is True
+
+
+@pytest.mark.parametrize(
+    "value,expected",
     [(True, True), (False, False), ("on", True), ("0", False), ("garbage", False), (None, False), (1, False)],
 )
 def test_update_include_prereleases_coercion(value: object, expected: bool) -> None:
@@ -2648,6 +2663,26 @@ def test_apply_runtime_stores_web_pin_change_without_restart() -> None:
 
     assert app._config.web_pin == "new-pin"
     assert app._web_commands.restart_requested is False
+
+
+@pytest.mark.parametrize("locked", [False, True])
+def test_a_hand_edited_surface_lock_is_asked_of_the_frame_loop(locked: bool) -> None:
+    from openfollow.surface_lock import SOURCE_CONFIG, SurfaceLock
+
+    app = _DummyApp(AppConfig(surface_locked=not locked))
+    app._surface_lock = SurfaceLock(not locked)
+    apply_runtime_config_changes(app, AppConfig(surface_locked=locked))
+    assert app._surface_lock.take_request() == (locked, SOURCE_CONFIG)
+    assert app._web_commands.restart_requested is False
+
+
+def test_an_unchanged_surface_lock_asks_nothing() -> None:
+    from openfollow.surface_lock import SurfaceLock
+
+    app = _DummyApp(AppConfig(surface_locked=True))
+    app._surface_lock = SurfaceLock(True)
+    apply_runtime_config_changes(app, AppConfig(surface_locked=True, psn_system_name="Stage"))
+    assert app._surface_lock.take_request() is None
 
 
 def test_apply_runtime_hands_new_interface_labels_to_the_running_station() -> None:

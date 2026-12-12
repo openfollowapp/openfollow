@@ -255,6 +255,7 @@ class TestUpdateSupportedFlag:
             get_update_status=lambda: {"state": "idle", "message": "", "error": ""},
             get_station_fqdn_problems=lambda: (),
             get_update_available=lambda: "",
+            surface_lock=None,
         )
         return routes._build_general_template_data(server, AppConfig())
 

@@ -55,6 +55,9 @@ class _FakeInputManager:
     def update_touch_remote(self, dt: float) -> None:
         self.path_frames.append(dt)
 
+    def forward_osc_surface(self) -> None:
+        pass
+
 
 class _FakeCanvas:
     def __init__(self) -> None:
@@ -172,6 +175,46 @@ def _make_fake_app(
 
 
 class TestAnimate:
+    def test_a_lock_asked_for_applies_before_the_keyboard_is_polled(self, tmp_path) -> None:  # noqa: ANN001
+        """So no key typed on the frame the lock arrives reaches the station."""
+        from openfollow.configuration import AppConfig
+        from openfollow.surface_lock import SOURCE_WEB, SurfaceLock
+
+        manager = _FakeInputManager()
+        manager.suspend_for_lock = lambda: None
+        manager.pin_capture_active = False
+        manager.cancel_pin_capture = lambda: None
+        app = _make_fake_app(input_manager=manager, config_path=str(tmp_path / "config.toml"))
+        app._config = AppConfig()
+        app._button_detection = None
+        lock = SurfaceLock()
+        app._surface_lock = lock
+        seen: list[bool] = []
+        manager.keyboard_handler.poll_discrete_keys = lambda: seen.append(lock.locked)
+        lock.request(True, SOURCE_WEB)
+        orch.animate(app)
+        assert seen == [True]
+
+    def test_keys_after_the_one_that_locked_do_nothing(self, tmp_path) -> None:  # noqa: ANN001
+        from openfollow.configuration import AppConfig
+        from openfollow.surface_lock import SurfaceLock
+
+        manager = _FakeInputManager(keys=["Enter", "x"])
+        app = _make_fake_app(input_manager=manager, config_path=str(tmp_path / "config.toml"))
+        app._config = AppConfig()
+        app._button_detection = None
+        app._surface_lock = SurfaceLock()
+        handled: list[str] = []
+
+        def _press(key: str) -> None:
+            handled.append(key)
+            if key == "Enter":  # the Settings row that locks
+                app._surface_lock.apply(True)
+
+        app._handle_key_press = _press
+        orch.animate(app)
+        assert handled == ["Enter"]
+
     def test_frame_loop_service_call_order_is_stable(self) -> None:
         app = _make_fake_app()
         orch.animate(app)

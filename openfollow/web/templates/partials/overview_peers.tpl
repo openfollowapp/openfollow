@@ -5,9 +5,10 @@
 %# there), so the row says the identity behind it is down rather than showing a
 %# number whose meaning changed with nothing to mark it.
 % station_down = get('station_down', False)
+% _LOCK_SIGN = '<svg class="peer-lock" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" role="img" aria-label="Surface locked"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>'
 <div class="peer-item local{{' offline' if station_down else ''}}">
     <span class="peer-status">{{'○' if station_down else '●'}}</span>
-    <span class="peer-name">{{local.name}} <em>(this station)</em></span>
+    <span class="peer-name">{{local.name}} <em>(this station)</em>{{!_LOCK_SIGN if get('surface_locked', False) else ''}}</span>
     % if station_down:
     <span class="peer-address">Station default interface down</span>
     % else:

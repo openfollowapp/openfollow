@@ -151,6 +151,7 @@ from openfollow.runtime.diagnostics_export import WEB, ExportStatus, status_line
 from openfollow.runtime.latency_probe import MEDIA_GALLERY, LatencyFailure
 from openfollow.scene.edge_snap import LumaBand, NearEdge
 from openfollow.station_fqdn import canonical_host, fqdn_problem
+from openfollow.surface_lock import SOURCE_API, SOURCE_WEB, SurfaceLock
 from openfollow.templates import (
     TEMPLATE_FILE_SUFFIX,
     TEMPLATE_LEGACY_SUFFIX,
@@ -1071,7 +1072,14 @@ def _page_update_context(server: ConfigWebServer) -> dict[str, Any]:
         "update_available": bool(latest),
         "latest_version": latest,
         "whats_new_pending": server.whats_new_pending(),
+        "surface_locked": _surface_locked(server),
     }
+
+
+def _surface_locked(server: ConfigWebServer) -> bool:
+    """The lock as last asked for, so a page rendered right after a change already shows it."""
+    lock = server.surface_lock
+    return bool(lock is not None and lock.wanted)
 
 
 def _build_general_template_data(
@@ -1084,6 +1092,7 @@ def _build_general_template_data(
     data: dict[str, Any] = {
         "config": cfg,
         "saved": saved,
+        "surface_locked": _surface_locked(server),
         "local_ips": _get_local_ips(),
         "update_status": server.get_update_status(),
         "fqdn_problems": server.get_station_fqdn_problems(),
@@ -1167,7 +1176,7 @@ _DEVICE_LOCAL_FIELDS_BY_SECTION: dict[str, frozenset[str]] = {
     # device-local: a peer push / import must never rewrite this station's PIN
     # or listen port, nor make it claim another station's FQDN. Stripped at both
     # broadcaster-forward and peer-receive.
-    "general": frozenset({"psn_source_iface", "web_pin", "web_port", "station_fqdn"}),
+    "general": frozenset({"psn_source_iface", "web_pin", "web_port", "station_fqdn", "surface_locked"}),
     # The OTP source interface pins THIS device's NIC by name – like
     # ``psn_source_iface``, it must not cross machines via broadcast/import.
     "otp_output": frozenset({"source_iface"}),
@@ -3339,6 +3348,8 @@ def _config_dict_redacted(cfg: AppConfig) -> dict[str, Any]:
     d.pop("interface_labels", None)
     # Two stations must never claim one name through a copied config.
     d.pop("station_fqdn", None)
+    # Locking is per station: a copied config must not lock or unlock another.
+    d.pop("surface_locked", None)
     # Each station's own choice: a Simple station would clear an Advanced one's pins.
     d.pop("network_mode", None)
     # A NIC name on this box: on a peer it would repin OTP to whatever shares it.
@@ -3455,6 +3466,7 @@ def restored_from_backup(restored: AppConfig, current: AppConfig) -> AppConfig:
     """*restored* with this station's identity, name and network access kept from *current*."""
     restore_device_identity(restored, capture_device_identity(current))
     restored.psn_system_name = current.psn_system_name
+    restored.surface_locked = current.surface_locked
     # The kept mode decides: a Simple station never takes a pin back from its past.
     enforce_network_mode(restored)
     return restored
@@ -6444,6 +6456,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             peers=peers,
             local=local,
             station_down=server.station_interface_down,
+            surface_locked=_surface_locked(server),
         )
 
     @app.get("/section/controller_slots")
@@ -7763,6 +7776,44 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
                 server.get_camera_setup(), banner={"kind": "error", "text": str(result.get("error", ""))}
             )
         return _render_camera_setup({}, mode="restarting", banner={"kind": "ok", "text": "Restarting the station."})
+
+    def _surface_lock_or_503() -> SurfaceLock:
+        lock = server.surface_lock
+        if lock is None:
+            raise HTTPResponse(status=503, body="The Surface Lock is not available yet.")
+        return lock
+
+    @app.post("/section/surface-lock")
+    def post_surface_lock() -> Any:
+        """Lock or unlock from the switch or the banner: the banner out of band, and the switch fetches itself."""
+        locked = _as_bool(request.forms.get("surface_locked"), False)
+        _surface_lock_or_503().request(locked, SOURCE_WEB)
+        response.set_header("HX-Trigger", "surface-lock-changed")
+        return template("partials/surface_lock_banner", surface_locked=locked, oob=True)
+
+    @app.get("/section/surface-lock/banner")
+    def get_surface_lock_banner() -> Any:
+        return template("partials/surface_lock_banner", surface_locked=_surface_locked(server))
+
+    @app.get("/section/surface-lock/switch")
+    def get_surface_lock_switch() -> Any:
+        return template("partials/surface_lock_switch", surface_locked=_surface_locked(server))
+
+    @app.get("/api/surface-lock")
+    def get_api_surface_lock() -> Any:
+        response.content_type = "application/json"
+        return json.dumps({"locked": _surface_lock_or_503().wanted})
+
+    @app.post("/api/surface-lock")
+    def post_api_surface_lock() -> Any:
+        """``{"locked": true}`` locks, ``{"locked": false}`` unlocks; anything else is refused."""
+        response.content_type = "application/json"
+        lock = _surface_lock_or_503()
+        data = _load_json_body()
+        if not isinstance(data, dict) or not isinstance(data.get("locked"), bool):
+            return _json_error(400, 'Send {"locked": true} or {"locked": false}.')
+        lock.request(data["locked"], SOURCE_API)
+        return json.dumps({"locked": data["locked"]})
 
     @app.get("/section/general/startup")
     def get_startup_section() -> Any:

@@ -20,6 +20,8 @@ from openfollow.configuration import (
 )
 from openfollow.psn.marker import MARKER_STALE_AFTER_S
 from openfollow.restore_hold import HeldForRestartError
+from openfollow.runtime.app_surface_lock import apply_surface_lock_request
+from openfollow.surface_lock import is_surface_locked
 
 if TYPE_CHECKING:
     from openfollow.app import OpenFollowApp
@@ -170,6 +172,8 @@ def animate(app: OpenFollowApp) -> None:
     dt = min(elapsed, _MAX_FRAME_DT)
     app._last_animate_time = frame_start
 
+    # Before the keyboard poll, so a lock gates this frame's keys.
+    apply_surface_lock_request(app)
     if app._input_manager is not None:
         app._input_manager.keyboard_handler.poll_discrete_keys()
         key_presses = app._input_manager.keyboard_handler.consume_key_presses()
@@ -177,6 +181,8 @@ def animate(app: OpenFollowApp) -> None:
         key_presses = []
 
     for key in key_presses:
+        if is_surface_locked(app):
+            break  # the press that locked was the last one acted on
         app._handle_key_press(key)
 
     # Update / config-reload / restart / button-detection run on the

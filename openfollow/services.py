@@ -70,6 +70,7 @@ from openfollow.runtime.services_marker_visuals import (
 )
 from openfollow.runtime_metrics import FrameMetrics
 from openfollow.scene.camera import Camera
+from openfollow.surface_lock import is_surface_locked
 from openfollow.system_stats import SystemStatsCollector
 from openfollow.video.failure import ConnectionPhase, VideoFailure, failure_action, failure_sentence
 from openfollow.video.hud_render import HudRenderThread
@@ -876,6 +877,7 @@ class AppRuntimeServices:
 
         self._midi: MidiSubsystem = MidiSubsystem(
             status_flags=self._status_flags,
+            locked=lambda: is_surface_locked(self._app),
         )
 
         # Virtual fader bus: eight normalised 0-1 faders bridging gamepad
@@ -3136,6 +3138,7 @@ class AppRuntimeServices:
             path_recorder=self._record_path,
             path_renamer=self._stage_path_rename,
             touch_remote=self._app._touch_remote,
+            surface_lock=self._app._surface_lock,
             # Live per-marker move speeds; the ``dict(...)`` copy is the
             # mutation-isolation boundary so the web thread never holds the live dict.
             marker_move_speeds_provider=lambda: dict(self._app._config.marker_move_speeds),
@@ -4600,6 +4603,7 @@ class AppRuntimeServices:
         # Published so the UI compares against the same threshold the outputs
         # use, rather than a literal that drifts when the constant moves.
         playback["stale_after_s"] = float(MARKER_STALE_AFTER_S)
+        snapshot["surface_lock"] = {"locked": is_surface_locked(self._app)}
         return snapshot
 
     def _safe_stop(self, name: str, fn: Callable[[], Any]) -> None:

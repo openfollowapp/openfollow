@@ -206,6 +206,7 @@ from openfollow.runtime.deb_update import (
     run_local_update as runtime_run_local_update,
 )
 from openfollow.services import AppRuntimeServices, WebCommandQueue
+from openfollow.surface_lock import SurfaceLock
 
 if TYPE_CHECKING:
     from openfollow.input import InputManager
@@ -265,6 +266,10 @@ class OpenFollowApp:
         self._paths.reload(self._config.paths, enabled=self._config.ui.feature_on("paths"))
         # Browser sessions of the web touch remote and the markers they hold.
         self._touch_remote: TouchRemote = TouchRemote()
+        # Survives a restart: a station locked backstage comes back locked.
+        self._surface_lock: SurfaceLock = SurfaceLock(self._config.surface_locked)
+        if self._surface_lock.locked:
+            logger.info("Surface locked (restored at startup).")
 
         self._canvas: GtkNativeSinkWindow | None = None
         self._camera: Camera | None = None
@@ -523,7 +528,7 @@ class OpenFollowApp:
                     f"auto-detected {resolved}" if resolved else "no usable IP",
                 )
                 # Prompt only when ambiguous (≥2 candidates); single-NIC has one answer.
-                if len(candidates) >= 2:
+                if len(candidates) >= 2 and not self._surface_lock.locked:
                     self._enter_settings_menu(banner=banner)
 
         # Arm disconnect-banner deadline for startup (prompts if receiver never connects).

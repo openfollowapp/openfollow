@@ -47,6 +47,8 @@ class OscMarkerAdapter:
     # Park state per address; arguments are ignored, so a press and its release land on one state.
     _PARK_PATTERNS: dict[str, bool] = {"/marker/*/park": True, "/marker/*/unpark": False}
     _PREDICTION_PATTERN = "/marker/*/prediction"
+    # Surface Lock per address; arguments are ignored like the park addresses'.
+    _SURFACE_PATTERNS: dict[str, bool] = {"/surface/lock": True, "/surface/unlock": False}
 
     # Alias kept for external callers that reference ``PATTERN``.
     PATTERN = _TRIPLE_PATTERN
@@ -75,6 +77,7 @@ class OscMarkerAdapter:
         self._pending: dict[int, dict[str, float]] = {}
         self._pending_parks: dict[int, bool] = {}
         self._pending_predictions: dict[int, float] = {}
+        self._pending_surface: bool | None = None
         self._started = False
 
     def _all_patterns(self) -> tuple[str, ...]:
@@ -83,6 +86,7 @@ class OscMarkerAdapter:
             *(self._AXIS_PATTERN_FMT.format(axis=a) for a in _AXES),
             *self._PARK_PATTERNS,
             self._PREDICTION_PATTERN,
+            *self._SURFACE_PATTERNS,
         )
 
     def start(self) -> None:
@@ -101,6 +105,8 @@ class OscMarkerAdapter:
         for pattern, parked in self._PARK_PATTERNS.items():
             self._service.subscribe(pattern, functools.partial(self._handle_park, parked))
         self._service.subscribe(self._PREDICTION_PATTERN, self._handle_prediction)
+        for pattern, locked in self._SURFACE_PATTERNS.items():
+            self._service.subscribe(pattern, functools.partial(self._handle_surface, locked))
         try:
             self._service.start_listener(
                 self._port,
@@ -144,6 +150,12 @@ class OscMarkerAdapter:
             parks = dict(self._pending_parks)
             self._pending_parks.clear()
         return parks
+
+    def flush_surface(self) -> bool | None:
+        """Return the latest Surface Lock state asked for (``None`` when none) and clear it."""
+        with self._lock:
+            locked, self._pending_surface = self._pending_surface, None
+        return locked
 
     def flush_predictions(self) -> dict[int, float]:
         """Return the latest prediction in ms per marker and clear them."""
@@ -235,6 +247,11 @@ class OscMarkerAdapter:
         with self._lock:
             self._pending_parks[marker_id] = parked
         logger.debug("OSC → marker %d %s", marker_id, parts[2])
+
+    def _handle_surface(self, locked: bool, address: str, *_args: Any) -> None:
+        with self._lock:
+            self._pending_surface = locked
+        logger.debug("OSC → %s", address)
 
     def _handle_prediction(self, address: str, *args: Any) -> None:
         parts = address.strip("/").split("/")

@@ -62,7 +62,7 @@ class MidiCaptureBroker:
             self._captured = None
             self._armed_at = time.monotonic()
             self._armed_by = row_id
-            self._unsubscribe = self._midi.subscribe(self._on_event)
+            self._unsubscribe = self._midi.subscribe(self._on_event, while_locked=True)
 
     def poll(self, row_id: str = "") -> dict[str, Any]:
         """Return the broker's current state as a JSON-serialisable

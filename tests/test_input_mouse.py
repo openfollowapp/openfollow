@@ -214,6 +214,20 @@ class TestGrab:
         assert consumed is True
         assert handler.active is False
 
+    def test_the_surface_lock_lets_go_of_a_grab(self, caplog: pytest.LogCaptureFixture) -> None:
+        app = _DummyApp()
+        handler = MouseHandler(app)
+        _grab(handler, app)
+        handler.note_locked_button(1, True)
+        with caplog.at_level("INFO"):
+            handler.release()
+        assert handler.active is False
+        assert handler.unlock_buttons_held == 0
+        assert "Mouse input deactivated (surface locked)" in caplog.messages
+        caplog.clear()
+        handler.release()
+        assert caplog.messages == []
+
     def test_right_click_when_inactive_not_consumed(self) -> None:
         handler = MouseHandler(_DummyApp())
         assert handler.on_pointer_down(640, 360, 3) is False

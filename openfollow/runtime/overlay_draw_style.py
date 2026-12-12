@@ -40,6 +40,10 @@ SUPPORT_DASH = (5.0, 4.0)
 # + every HUD panel). Marker cards paint their own opaque colour-coded chrome.
 CARD_BG_ALPHA = 0.9
 
+# Surface Lock: the cover over the whole HUD, and the unlock hold's ring track.
+COLOR_LOCK_SCRIM = (0.0, 0.0, 0.0, 0.62)  # (RGBA)
+COLOR_LOCK_RING_TRACK = (*COLOR_TEXT, 0.18)  # (RGBA)
+
 # Paths: scene geometry, not status. Grey while free, white while a marker is locked on.
 COLOR_PATH = (0.75, 0.75, 0.75, 0.45)  # (RGBA)
 COLOR_PATH_LOCKED = (1.0, 1.0, 1.0, 1.0)  # (RGBA)

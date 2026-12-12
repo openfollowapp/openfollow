@@ -8,6 +8,8 @@ This station's name, web access and display units, plus the settings you set onc
 
 **Displayed unit system** – choose if Metric (m, m/s) or Imperial (ft / in, ft/s) are used in the user interface. Output protocols and stored values always stay metric.
 
+**Surface Lock** – locks this station's own input devices. Applies at once.
+
 **mDNS address** – the station's `.local` name, which computers on the same network open it by. Read only; it follows the station name.
 
 **Custom domain name (FQDN)** – this station's name on a venue network with its own DNS, such as `of-1.stage.example.com`. It has to resolve to this station in the venue's DNS. The Operator Screen then shows it in place of the `.local` name, which keeps working. **Saving a changed name reconnects every network interface**: each link drops for a few seconds. **Remove FQDN** on the Operator Screen's Network screen clears it.
@@ -15,6 +17,25 @@ This station's name, web access and display units, plus the settings you set onc
 **Autostart** – whether OpenFollow starts when the station powers on. Switching it off leaves the running station untouched, but this web UI is gone after the next reboot, and switching it back on takes SSH or a keyboard on the station. Absent on macOS.
 
 **Save** – saves the station name, PIN, custom domain name and features. No restart is needed.
+
+### Surface Lock
+
+What it locks, what keeps working, and every way in and out.
+
+Locked: the keyboard, the mouse, gamepads, 3D Mice and MIDI devices plugged into this station, and OSC Output rows a key, a button or a MIDI event triggers. A marker held with the mouse is let go, and the Operator Screen's menus close.
+
+Still working: OSC input, the Touch Remote, person detection, every output and this web UI.
+
+It locks from **Lock Surface** at the top of the Operator Screen's Settings menu, from OSC `/surface/lock`, and from `POST /api/surface-lock` with `{"locked": true}`. It unlocks from this switch, **Unlock** on the banner, OSC `/surface/unlock`, `{"locked": false}`, or at the station:
+
+- a gamepad: A and B together
+- the keyboard: A and B together
+- the mouse: both buttons held for 3 seconds
+- a 3D Mouse: both buttons held for 3 seconds
+
+A device switched off in its own section cannot unlock. The presses that unlock do nothing else.
+
+The lock belongs to this station: it stays on through a restart, is left out of exported and pushed settings, is kept by an import and cleared by Restore defaults.
 
 ## Features
 

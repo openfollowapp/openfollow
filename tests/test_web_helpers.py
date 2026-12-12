@@ -4116,6 +4116,39 @@ def test_restoring_defaults_clears_the_interface_labels() -> None:
 
 
 # ---------------------------------------------------------------------------
+# The Surface Lock locks this station only: it never travels, and a reset clears it.
+# ---------------------------------------------------------------------------
+
+
+def test_the_surface_lock_is_not_exported() -> None:
+    assert "surface_locked" not in _config_dict_redacted(AppConfig(surface_locked=True))
+
+
+def test_a_pushed_general_section_cannot_lock_this_station() -> None:
+    from openfollow.web.routes import apply_section_data
+
+    data = strip_device_local_fields("general", {"surface_locked": True, "psn_system_name": "Stage"})
+    assert "surface_locked" not in data
+    cfg = AppConfig()
+    apply_section_data(cfg, "general", {"surface_locked": True})
+    assert cfg.surface_locked is False
+
+
+@pytest.mark.parametrize("locked", [False, True])
+def test_an_import_keeps_this_stations_surface_lock(locked: bool) -> None:
+    from openfollow.web.routes import _apply_import_data
+
+    new = _apply_import_data(AppConfig(surface_locked=locked), {"surface_locked": not locked})
+    assert new.surface_locked is locked
+
+
+def test_restoring_defaults_unlocks_the_surface() -> None:
+    from openfollow.web.routes import reset_config_to_defaults
+
+    assert reset_config_to_defaults(AppConfig(surface_locked=True)).surface_locked is False
+
+
+# ---------------------------------------------------------------------------
 # The keyboard layout names the keyboard plugged into this box: it never travels, and a reset clears it.
 # ---------------------------------------------------------------------------
 

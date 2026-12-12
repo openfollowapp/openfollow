@@ -1088,6 +1088,28 @@ class TestBuildMarkerVisualStateTornRead:
 
         assert state.lens == (-0.15, 0.04, 0.03, -0.02)
 
+    def test_the_surface_lock_and_its_hold_reach_the_overlay_state(self) -> None:
+        from openfollow.surface_lock import UNLOCK_HOLD_S, SurfaceLock
+
+        now = [10.0]
+        app = _make_visual_app(_TornMarker([(0.0, 0.0, 0.0)]), controlled=False)
+
+        def _state() -> OverlayState:
+            return build_marker_visual_state(
+                app, system_stats=None, person_detector=None, cam_params_buffer=np.zeros(7), dt=1.0 / 60.0
+            )
+
+        assert (_state().surface_locked, _state().surface_unlock_progress) == (False, None)
+        app._surface_lock = SurfaceLock(True, clock=lambda: now[0])
+        assert (_state().surface_locked, _state().surface_unlock_progress) == (True, None)
+        app._surface_lock.watch.step(pads={}, keyboard=None, mouse=0, pucks={})
+        app._surface_lock.watch.step(pads={}, keyboard=None, mouse=2, pucks={})
+        now[0] += UNLOCK_HOLD_S / 4
+        app._surface_lock.watch.step(pads={}, keyboard=None, mouse=2, pucks={})
+        assert _state().surface_unlock_progress == pytest.approx(0.25)
+        app._surface_lock.apply(False)
+        assert (_state().surface_locked, _state().surface_unlock_progress) == (False, None)
+
     @pytest.mark.parametrize("level", [None, 0.0, 1.0])
     def test_the_latency_probe_s_level_reaches_the_overlay_state(self, level: float | None) -> None:
         app = _make_visual_app(_TornMarker([(0.0, 0.0, 0.0)]), controlled=False)

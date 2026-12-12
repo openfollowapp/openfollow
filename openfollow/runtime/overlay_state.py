@@ -286,6 +286,9 @@ class OverlayState:
     button_detection: ButtonDetectionState | None = None
     # The latency probe's screen level (0 black, 1 white) covering the whole canvas; None draws the HUD.
     latency_flash: float | None = None
+    # Surface Lock: the cover over the HUD, and how far a held unlock has run (0 to 1, None when none is held).
+    surface_locked: bool = False
+    surface_unlock_progress: float | None = None
     # Configurable button labels for help overlay (action -> button name)
     button_labels: dict[str, str] = field(default_factory=dict)
     # Pad family the station names buttons after (controller.button_name_style)

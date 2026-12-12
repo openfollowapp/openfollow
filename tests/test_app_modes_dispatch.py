@@ -460,6 +460,17 @@ def test_on_pointer_move_routes_to_mouse_handler_when_mouse_enabled() -> None:
     assert mouse_calls == [(3, 4)]
 
 
+@pytest.mark.parametrize("handler", [app_modes.on_pointer_down, app_modes.on_pointer_move, app_modes.on_pointer_up])
+def test_a_pointer_event_before_the_input_manager_exists_does_nothing(handler) -> None:  # noqa: ANN001
+    """The Operator Screen takes pointer events while the startup network wait holds the input manager back."""
+    from openfollow.configuration import AppConfig
+
+    cfg = AppConfig()
+    cfg.controller.mouse_enabled = True
+    app = SimpleNamespace(_input_manager=None, _config=cfg, _browser_active=False)
+    handler(app, {"x": 1, "y": 2, "button": 1})
+
+
 def test_on_pointer_move_skipped_while_browser_active() -> None:
 
     class _MouseHandler:

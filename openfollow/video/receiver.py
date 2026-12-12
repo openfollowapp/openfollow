@@ -621,12 +621,13 @@ class GstNativeSinkReceiver:
         # same shared sink.
         self.play()
 
-    def drop_display(self) -> None:
+    def drop_display(self, *, play: bool = True) -> None:
         """Fall back from the GL display to the platform sink: rebuild the pipeline on it.
 
         The platform sink's widget replaces the display's in the window even when
         the old pipeline does not stop (``PipelineStuckError``); the next rebuild
-        then lands on the platform sink. GTK main thread only, like ``swap_input``.
+        then lands on the platform sink. With ``play`` False a receiver not yet
+        started stays so. GTK main thread only, like ``swap_input``.
         """
         if self._display is None:
             return
@@ -647,7 +648,8 @@ class GstNativeSinkReceiver:
             if self._on_widget_changed is not None and widget is not None:
                 self._on_widget_changed(widget)
         self._reset_video_flow_state()
-        self.play()
+        if play:
+            self.play()
 
     def swap_detection_branch(
         self,

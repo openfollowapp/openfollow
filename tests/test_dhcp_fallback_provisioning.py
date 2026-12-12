@@ -417,7 +417,7 @@ def test_wait_online_succeeds_once_every_activating_device_has_an_address(
     """A DHCP profile with no server stays activating beside its link-local
     fallback; the station is reachable there, so network-online is reached. A
     lease counts at once; the fallback only once held for the grace, so a lease
-    that arrives just after it is the address the station starts on."""
+    that arrives just after it is the address network-online is reached on."""
     assert _run_wait(tmp_path, polls, shell=shell) == (0, expected_polls)
 
 

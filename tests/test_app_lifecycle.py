@@ -55,6 +55,11 @@ class _FakeRuntimeServices:
     def init_video(self) -> None:
         self.calls.append("init_video")
 
+    def start_deferred_video(self) -> None:
+        self.calls.append("start_deferred_video")
+        if "video" in self.init_errors:
+            raise self.init_errors["video"]
+
     def init_web_server(self) -> None:
         self.calls.append("init_web_server")
         if "web_server" in self.init_errors:
@@ -106,6 +111,37 @@ class _FakeRuntimeServices:
         self.calls.append("shutdown")
 
 
+def _network_answers(
+    monkeypatch: pytest.MonkeyPatch, *answers: str | None, web: tuple[bool, ...] = (True,), expired: bool = False
+) -> list[dict[str, object]]:
+    """The startup wait answers *answers* poll by poll, and the web UI's readiness *web*, the last of each
+    repeating; returns what each wait was built with."""
+    from openfollow import net_utils
+
+    built: list[dict[str, object]] = []
+
+    def _next(pending: list) -> object:
+        return pending.pop(0) if len(pending) > 1 else pending[0]
+
+    def _wait(
+        iface: str = "", timeout_s: float = 0.0, *, web_bind: str = "", web_bind_iface: str = ""
+    ) -> SimpleNamespace:
+        built.append({"iface": iface, "timeout_s": timeout_s, "web_bind": web_bind, "web_bind_iface": web_bind_iface})
+        pending, web_pending = list(answers), list(web)
+        return SimpleNamespace(
+            poll=lambda: _next(pending), web_listener_ready=lambda: _next(web_pending), expired=expired
+        )
+
+    monkeypatch.setattr(net_utils, "SourceIpWait", _wait)
+    return built
+
+
+def _drive_network_wait(app: OpenFollowApp) -> None:
+    """Stand-in for the main loop: poll the startup wait until the network-bound parts have started."""
+    while app._poll_network_wait():
+        pass
+
+
 @pytest.fixture
 def patched_ctor(monkeypatch: pytest.MonkeyPatch, tmp_path):  # noqa: ANN001
     """Patch ``AppRuntimeServices`` + ``load_config`` + mtime + native loop.
@@ -118,13 +154,9 @@ def patched_ctor(monkeypatch: pytest.MonkeyPatch, tmp_path):  # noqa: ANN001
     monkeypatch.setattr(app_module, "load_config", lambda *a, **kw: cfg)
     # Don't instantiate the real services class (which fails without GStreamer).
     monkeypatch.setattr(app_module, "AppRuntimeServices", _FakeRuntimeServices)
-    # Suppress the GTK main loop.
-    monkeypatch.setattr(app_module, "runtime_run_native_loop", lambda app: None)
-    # run() waits (bounded) for a real IP before init; keep tests deterministic
-    # and free of real network I/O by returning an address immediately.
-    from openfollow import net_utils
-
-    monkeypatch.setattr(net_utils, "wait_for_source_ip", lambda **kw: "10.0.0.1")
+    # The GTK main loop's only startup duty here: the network wait, answered at once without real network I/O.
+    monkeypatch.setattr(app_module, "runtime_run_native_loop", _drive_network_wait)
+    _network_answers(monkeypatch, "10.0.0.1")
     # Config path needs to exist so os.path.getmtime doesn't fall back to 0.0
     # and surprise us – but the actual mtime is what it is.
     cfg_path = tmp_path / "config.toml"
@@ -338,6 +370,7 @@ class TestRun:
             "init_canvas",
             "init_camera",
             "init_video",
+            "start_deferred_video",
             "init_web_server",
             "init_psn",
             "init_markers",
@@ -432,14 +465,110 @@ class TestRun:
         """When the bounded IP wait times out (returns loopback), startup
         proceeds but logs a WARNING about degraded/no-recovery mode rather
         than the misleading "Network ready" INFO."""
-        from openfollow import net_utils
 
-        monkeypatch.setattr(net_utils, "wait_for_source_ip", lambda **kw: "")
+        _network_answers(monkeypatch, "")
         app = OpenFollowApp(config_path=patched_ctor.cfg_path)
         with caplog.at_level("INFO"):
             app.run()
-        assert any(r.levelname == "WARNING" and "usable network address" in r.message for r in caplog.records)
+        assert any(r.levelname == "WARNING" and "without a network address" in r.message for r in caplog.records)
         assert not any("Network ready" in r.message for r in caplog.records)
+
+    @pytest.mark.parametrize(
+        ("station_iface", "osc_listen_iface", "osc_input", "expected"),
+        [
+            ("eth0", "", "on", ""),
+            ("", "eth1", "on", ""),
+            ("", "", "off", ""),
+            ("", "", "no group", ""),
+            ("", "", "on", " Until a restart, OSC input stays out of multicast group 239.20.20.20."),
+        ],
+    )
+    def test_the_no_network_warning_names_only_what_waits_for_a_restart(
+        self,
+        patched_ctor,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog,  # noqa: ANN001
+        station_iface: str,
+        osc_listen_iface: str,
+        osc_input: str,
+        expected: str,
+    ) -> None:
+        """A pinned OSC membership follows the address like every plane; only what binds once is named."""
+        from dataclasses import replace
+
+        _network_answers(monkeypatch, "")
+        app = OpenFollowApp(config_path=patched_ctor.cfg_path)
+        app._config = replace(
+            app._config,
+            network_mode="advanced",
+            psn_source_iface=station_iface,
+            osc=replace(
+                app._config.osc,
+                enabled=osc_input != "off",
+                listen_iface=osc_listen_iface,
+                multicast_group="" if osc_input == "no group" else "239.20.20.20",
+            ),
+        )
+        monkeypatch.setattr(app, "_refresh_psn_source_advisory", lambda: "")
+        with caplog.at_level("WARNING"):
+            app.run()
+        (warning,) = [r.message for r in caplog.records if "without a network address" in r.message]
+        assert warning.endswith("follow one once it appears." + expected)
+
+    def test_the_web_ui_alone_waits_for_its_listen_address(
+        self,
+        patched_ctor,
+        monkeypatch: pytest.MonkeyPatch,  # noqa: ANN001
+    ) -> None:
+        """It binds once; everything else follows the address and starts with the station's."""
+        _network_answers(monkeypatch, "10.0.0.1", web=(False, False, True))
+        monkeypatch.setattr(app_module, "runtime_run_native_loop", lambda app: None)
+        app = OpenFollowApp(config_path=patched_ctor.cfg_path)
+        app.run()
+        svc = app._runtime_services
+        assert app._poll_network_wait() is False
+        assert "init_psn" in svc.calls
+        assert "init_web_server" not in svc.calls
+        app._canvas = SimpleNamespace(is_closing=False)
+        assert app._run_web_listener_wait() is True
+        assert "init_web_server" not in svc.calls
+        assert app._poll_web_listener_wait() is False
+        assert svc.calls.count("init_web_server") == 1
+        # Started once only.
+        app._poll_web_listener_wait()
+        assert svc.calls.count("init_web_server") == 1
+
+    @pytest.mark.parametrize(
+        ("web_bind", "web_bind_iface", "warning"),
+        [
+            (
+                "",
+                "eth9",
+                "Web UI interface eth9 has no settled address after 25 s. Until a restart, the web UI keeps",
+            ),
+            ("198.51.100.7", "", "Web UI address 198.51.100.7 is not on this station after 25 s."),
+        ],
+    )
+    def test_at_the_deadline_the_web_ui_starts_without_its_address_and_says_so(
+        self,
+        patched_ctor,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog,  # noqa: ANN001
+        web_bind: str,
+        web_bind_iface: str,
+        warning: str,
+    ) -> None:
+        from dataclasses import replace
+
+        _network_answers(monkeypatch, "10.0.0.1", web=(False,), expired=True)
+        monkeypatch.setattr(app_module, "runtime_run_native_loop", lambda app: None)
+        app = OpenFollowApp(config_path=patched_ctor.cfg_path)
+        app._config = replace(app._config, network_mode="advanced", web_bind=web_bind, web_bind_iface=web_bind_iface)
+        app.run()
+        with caplog.at_level("WARNING"):
+            assert app._poll_network_wait() is False
+        assert app._runtime_services.calls.count("init_web_server") == 1
+        assert any(r.message.startswith(warning) for r in caplog.records)
 
     def test_a_station_on_loopback_starts_ready(
         self,
@@ -450,36 +579,142 @@ class TestRun:
         """On a Mac, a lo0 pin resolves to 127.0.0.1: the station's address, which is no timeout."""
         from dataclasses import replace
 
-        from openfollow import net_utils
-
-        monkeypatch.setattr(net_utils, "wait_for_source_ip", lambda **kw: "127.0.0.1")
+        _network_answers(monkeypatch, "127.0.0.1")
         app = OpenFollowApp(config_path=patched_ctor.cfg_path)
         app._config = replace(app._config, psn_source_iface="lo0")
         with caplog.at_level("INFO"):
             app.run()
-        assert not any("usable network address" in r.message for r in caplog.records)
+        assert not any("without a network address" in r.message for r in caplog.records)
         assert any("Network ready for startup – local IP 127.0.0.1" in r.message for r in caplog.records)
 
-    def test_uses_short_bounded_ip_wait(
+    def test_the_window_and_video_start_before_the_network(
         self,
         patched_ctor,
         monkeypatch: pytest.MonkeyPatch,  # noqa: ANN001
     ) -> None:
-        """run() passes a short timeout so it doesn't stack a second full
-        network wait on top of systemd's NetworkManager-wait-online – the
-        app-side wait only covers the brief post-start race."""
-        from openfollow import net_utils
-
-        captured: dict[str, object] = {}
-
-        def _spy(**kwargs: object) -> str:
-            captured.update(kwargs)
-            return "10.0.0.1"
-
-        monkeypatch.setattr(net_utils, "wait_for_source_ip", _spy)
+        """Until an address arrives only the picture runs, and the HUD says why the rest has not started."""
+        _network_answers(monkeypatch, None, "10.0.0.1")
+        monkeypatch.setattr(app_module, "runtime_run_native_loop", lambda app: None)
         app = OpenFollowApp(config_path=patched_ctor.cfg_path)
         app.run()
-        assert captured["timeout_s"] == 10.0
+        svc = app._runtime_services
+        assert svc.calls == ["init_canvas", "init_camera", "init_video"]
+        assert svc._status_flags[app_module.NETWORK_WAIT_FLAG] == ("info", "Waiting for network…")
+
+        assert app._poll_network_wait() is True
+        assert svc.calls == ["init_canvas", "init_camera", "init_video"]
+        assert app._poll_network_wait() is False
+        assert svc.calls[3:5] == ["start_deferred_video", "init_web_server"]
+        assert svc._status_flags[app_module.NETWORK_WAIT_FLAG] is None
+        # Once started, a stray poll starts nothing twice.
+        started = list(svc.calls)
+        assert app._poll_network_wait() is False
+        assert svc.calls == started
+
+    def test_the_main_loop_tick_starts_housekeeping_once_the_network_is_up(
+        self,
+        patched_ctor,
+        monkeypatch: pytest.MonkeyPatch,  # noqa: ANN001
+    ) -> None:
+        import gi.repository as repo
+
+        timeouts: list[tuple[int, object]] = []
+        monkeypatch.setattr(
+            repo,
+            "GLib",
+            SimpleNamespace(timeout_add=lambda ms, cb: timeouts.append((ms, cb))),
+            raising=False,
+        )
+        _network_answers(monkeypatch, None, "10.0.0.1")
+        monkeypatch.setattr(app_module, "runtime_run_native_loop", lambda app: None)
+        app = OpenFollowApp(config_path=patched_ctor.cfg_path)
+        app.run()
+        app._canvas = SimpleNamespace(is_closing=False)
+        assert app._run_network_wait() is True
+        assert timeouts == []
+        assert app._run_network_wait() is False
+        assert [cb for _ms, cb in timeouts] == [app._run_housekeeping]
+
+    def test_the_disconnect_prompt_counts_from_the_network_start(
+        self,
+        patched_ctor,
+        monkeypatch: pytest.MonkeyPatch,  # noqa: ANN001
+    ) -> None:
+        """A camera reached over the network cannot connect before there is one."""
+        _network_answers(monkeypatch, None, "10.0.0.1")
+        monkeypatch.setattr(app_module, "runtime_run_native_loop", lambda app: None)
+        app = OpenFollowApp(config_path=patched_ctor.cfg_path)
+        app.run()
+        assert app._video_disconnect_deadline == float("inf")
+        app._poll_network_wait()
+        app._poll_network_wait()
+        assert app._video_disconnect_deadline != float("inf")
+
+    def test_the_disconnect_prompt_is_armed_when_the_pin_advisory_raises(
+        self,
+        patched_ctor,
+        monkeypatch: pytest.MonkeyPatch,  # noqa: ANN001
+    ) -> None:
+        """The main loop survives a failing advisory; the camera prompt must still be armed."""
+        from dataclasses import replace
+
+        _network_answers(monkeypatch, "10.0.0.1")
+        app = OpenFollowApp(config_path=patched_ctor.cfg_path)
+        app._config = replace(app._config, psn_source_iface="eth1")
+
+        def _raise() -> str:
+            raise RuntimeError("advisory failed")
+
+        monkeypatch.setattr(app, "_refresh_psn_source_advisory", _raise)
+        with pytest.raises(RuntimeError, match="advisory failed"):
+            app.run()
+        assert app._video_disconnect_deadline != float("inf")
+
+    def test_a_network_video_input_that_fails_to_start_ends_the_session(
+        self,
+        patched_ctor,
+        monkeypatch: pytest.MonkeyPatch,  # noqa: ANN001
+    ) -> None:
+        """As a local input failing in run(): the crash restart rebuilds the session, nothing else starts."""
+        _network_answers(monkeypatch, "10.0.0.1")
+        app = OpenFollowApp(config_path=patched_ctor.cfg_path)
+        app._runtime_services.init_errors["video"] = RuntimeError("receiver failed")
+        closed: list[bool] = []
+        app._canvas = SimpleNamespace(close=lambda: closed.append(True))
+        with pytest.raises(RuntimeError, match="receiver failed"):
+            app.run()
+        assert closed == [True]
+        assert app._runtime_services.calls[-1] == "start_deferred_video"
+
+    def test_the_wait_follows_the_station_pin_and_outlasts_the_stations_own(
+        self,
+        patched_ctor,
+        monkeypatch: pytest.MonkeyPatch,  # noqa: ANN001
+    ) -> None:
+        """The session starts beside network-online.target, so the app's wait must not give up first.
+
+        The web UI binds once, so the wait covers its address too."""
+        import re
+        from dataclasses import replace
+        from pathlib import Path
+
+        conf = Path(__file__).resolve().parent.parent / "packaging" / "debian" / "nm-wait-online-timeout.conf"
+        station_cap = float(re.findall(r"nm-wait-online\.sh (\d+)", conf.read_text(encoding="utf-8"))[-1])
+        built = _network_answers(monkeypatch, "10.0.0.1")
+        app = OpenFollowApp(config_path=patched_ctor.cfg_path)
+        app._config = replace(
+            app._config, network_mode="advanced", psn_source_iface="eth1", web_bind="", web_bind_iface="eth2"
+        )
+        app.run()
+        assert built == [
+            {
+                "iface": "eth1",
+                "timeout_s": app_module.STARTUP_NETWORK_WAIT_S,
+                "web_bind": "",
+                "web_bind_iface": "eth2",
+            }
+        ]
+        assert station_cap < app_module.STARTUP_NETWORK_WAIT_S
 
     @pytest.mark.parametrize("locked", [False, True])
     def test_stale_pin_with_multi_nic_opens_settings_with_banner(
@@ -620,7 +855,7 @@ class TestRun:
 
         from openfollow import net_utils
 
-        monkeypatch.setattr(net_utils, "wait_for_source_ip", lambda **kw: "")
+        _network_answers(monkeypatch, "")
         monkeypatch.setattr(net_utils, "list_iface_ipv4", lambda: [])
         monkeypatch.setattr(net_utils, "get_local_ipv4_addresses", lambda: {"127.0.0.1"})
         monkeypatch.setattr(net_utils, "get_primary_local_ipv4", lambda default="": "")

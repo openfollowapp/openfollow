@@ -137,6 +137,11 @@ def _make_fake_app(
         _canvas=canvas,
         _animate=lambda: None,
         _run_housekeeping=lambda: True,
+        # The startup network wait is over unless a test says otherwise.
+        _network_wait=None,
+        _poll_network_wait=lambda: False,
+        _web_listener_wait=None,
+        _poll_web_listener_wait=lambda: False,
         _config_path=config_path,
         _last_config_check=0.0,
         _config_mtime=100.0,
@@ -166,6 +171,8 @@ def _make_fake_app(
     )
     app._animate = lambda: orch.animate(app)
     app._run_frame = lambda: orch.run_frame(app)
+    app._run_network_wait = lambda: orch.network_wait_tick(app)
+    app._run_web_listener_wait = lambda: orch.web_listener_tick(app)
     return app
 
 
@@ -376,6 +383,17 @@ class TestHousekeeping:
             "check_frame_loop_stall",
             "observe_network_planes",
         ]
+
+    @pytest.mark.parametrize("canvas", ["closing", "none"])
+    def test_an_ended_app_drops_its_timeout(self, canvas: str) -> None:
+        """A crash restart runs the next app on the same main loop; the ended one's checks must not follow it."""
+        app = _make_fake_app()
+        if canvas == "none":
+            app._canvas = None
+        else:
+            app._canvas.is_closing = True
+        assert orch.housekeeping(app) is False
+        assert app._calls == []
 
     def test_swallows_check_exception_and_keeps_timer(self) -> None:
         # #553 Low (+ review on #608): one raising check must not tear down the
@@ -724,11 +742,14 @@ class TestRunNativeLoop:
         self._patch_gi(monkeypatch, glib, _FakeGtk())
         app = _make_fake_app()
         orch.run_native_loop(app)
-        # Both clocks are GLib timeouts, so neither depends on a display.
+        # The frame clock runs at once; housekeeping follows once the network wait ends.
         assert glib.timeouts == [
             (orch._FRAME_INTERVAL_MS, app._run_frame),
-            (orch._HOUSEKEEPING_INTERVAL_MS, app._run_housekeeping),
+            (orch._NETWORK_WAIT_POLL_MS, app._run_network_wait),
         ]
+        assert app._run_network_wait() is False
+        # Both clocks are GLib timeouts, so neither depends on a display.
+        assert glib.timeouts[-1] == (orch._HOUSEKEEPING_INTERVAL_MS, app._run_housekeeping)
 
     def test_calls_gtk_main(self, monkeypatch: pytest.MonkeyPatch) -> None:
         glib, gtk = _FakeGLib(), _FakeGtk()
@@ -751,6 +772,121 @@ class TestRunNativeLoop:
         with pytest.raises(KeyboardInterrupt):
             orch.run_native_loop(app)
         assert app._runtime_services.shutdown_calls == 1
+
+
+class TestNetworkWaitTick:
+    """The startup timeout that ends the network wait and then starts housekeeping."""
+
+    def _glib(self, monkeypatch: pytest.MonkeyPatch) -> _FakeGLib:
+        import gi.repository as repo
+
+        glib = _FakeGLib()
+        monkeypatch.setattr(repo, "GLib", glib, raising=False)
+        return glib
+
+    def test_while_waiting_it_keeps_polling_and_housekeeping_waits(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        glib = self._glib(monkeypatch)
+        app = _make_fake_app()
+        app._network_wait = object()
+        app._poll_network_wait = lambda: True
+        assert orch.network_wait_tick(app) is True
+        assert glib.timeouts == []
+
+    def test_once_the_wait_ends_housekeeping_starts_once(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        glib = self._glib(monkeypatch)
+        app = _make_fake_app()
+        assert orch.network_wait_tick(app) is False
+        assert glib.timeouts == [(orch._HOUSEKEEPING_INTERVAL_MS, app._run_housekeeping)]
+
+    def test_a_poll_that_raises_keeps_waiting(self, monkeypatch: pytest.MonkeyPatch, caplog) -> None:  # noqa: ANN001
+        glib = self._glib(monkeypatch)
+        app = _make_fake_app()
+        app._network_wait = object()
+
+        def _boom() -> bool:
+            raise OSError("no interface table")
+
+        app._poll_network_wait = _boom
+        with caplog.at_level("ERROR"):
+            assert orch.network_wait_tick(app) is True
+        assert glib.timeouts == []
+        assert any("network wait raised" in r.message for r in caplog.records)
+
+    def test_a_closing_window_ends_the_wait_without_starting_anything(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        glib = self._glib(monkeypatch)
+        app = _make_fake_app()
+        app._canvas.is_closing = True
+        app._network_wait = object()
+        app._poll_network_wait = lambda: pytest.fail("a closing window must not start the network services")
+        assert orch.network_wait_tick(app) is False
+        assert glib.timeouts == []
+
+    def test_a_web_ui_still_missing_its_address_gets_its_own_tick(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        glib = self._glib(monkeypatch)
+        app = _make_fake_app()
+        app._web_listener_wait = object()
+        assert orch.network_wait_tick(app) is False
+        assert glib.timeouts == [
+            (orch._HOUSEKEEPING_INTERVAL_MS, app._run_housekeeping),
+            (orch._NETWORK_WAIT_POLL_MS, app._run_web_listener_wait),
+        ]
+
+    def test_a_start_that_ends_the_session_arms_no_housekeeping(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        glib = self._glib(monkeypatch)
+        app = _make_fake_app()
+
+        def _fatal_start() -> bool:
+            app._canvas.is_closing = True
+            return False
+
+        app._poll_network_wait = _fatal_start
+        assert orch.network_wait_tick(app) is False
+        assert glib.timeouts == []
+
+    def test_a_start_that_raises_still_starts_housekeeping(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The wait ended, so what did start needs its web commands, reloads and observer."""
+        glib = self._glib(monkeypatch)
+        app = _make_fake_app()
+
+        def _boom() -> bool:
+            app._network_wait = None
+            raise RuntimeError("web server failed")
+
+        app._poll_network_wait = _boom
+        assert orch.network_wait_tick(app) is False
+        assert glib.timeouts == [(orch._HOUSEKEEPING_INTERVAL_MS, app._run_housekeeping)]
+
+
+class TestWebListenerTick:
+    """The startup timeout that starts the web UI once its listen address exists."""
+
+    def test_it_polls_until_the_web_ui_starts(self) -> None:
+        app = _make_fake_app()
+        answers = [True, False]
+        app._poll_web_listener_wait = lambda: answers.pop(0)
+        assert orch.web_listener_tick(app) is True
+        assert orch.web_listener_tick(app) is False
+
+    @pytest.mark.parametrize("canvas", ["closing", "none"])
+    def test_a_closing_window_starts_no_web_ui(self, canvas: str) -> None:
+        app = _make_fake_app()
+        if canvas == "none":
+            app._canvas = None
+        else:
+            app._canvas.is_closing = True
+        app._poll_web_listener_wait = lambda: pytest.fail("a closing window must not start the web UI")
+        assert orch.web_listener_tick(app) is False
+
+    def test_a_web_ui_that_fails_to_start_ends_the_tick(self, caplog) -> None:  # noqa: ANN001
+        app = _make_fake_app()
+
+        def _boom() -> bool:
+            raise OSError("port taken")
+
+        app._poll_web_listener_wait = _boom
+        with caplog.at_level("ERROR"):
+            assert orch.web_listener_tick(app) is False
+        assert any("Starting the web UI raised" in r.message for r in caplog.records)
 
 
 # --------------------------------------------------------------------------- #

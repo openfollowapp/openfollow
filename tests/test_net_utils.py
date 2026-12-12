@@ -707,143 +707,184 @@ class TestPlaneSourceIface:
         assert net_utils_module.plane_source_iface("", "") == ""
 
 
-class TestWaitForSourceIp:
-    """The startup wait now understands the iface-pin model – prefer
-    the pin (iface or explicit ip) while polling, fall back to the
-    primary only on timeout so the box doesn't stall forever."""
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
 
-    def test_returns_pinned_iface_ip_immediately(self, monkeypatch) -> None:
+    def __call__(self) -> float:
+        return self.now
+
+
+class TestSourceIpWait:
+    """The startup wait, polled from the main loop: a pin waits for its own
+    interface, unpinned the primary address will do, and at the deadline the
+    primary address (or nothing) lets the station start degraded."""
+
+    def test_a_live_pin_is_ready_on_the_first_poll(self, monkeypatch) -> None:
         monkeypatch.setattr(
             net_utils_module.psutil,
             "net_if_addrs",
             lambda: _fake_addrs({"eth0": [(socket.AF_INET, "192.168.1.50")]}),
         )
-        monkeypatch.setattr(net_utils_module.time, "sleep", lambda s: None)
-        assert (
-            net_utils_module.wait_for_source_ip(
-                iface="eth0",
-                timeout_s=5,
-                interval_s=1,
-            )
-            == "192.168.1.50"
-        )
+        assert net_utils_module.SourceIpWait("eth0", timeout_s=5, clock=_Clock()).poll() == "192.168.1.50"
 
-    def test_empty_iface_returns_primary_immediately(self, monkeypatch) -> None:
-        """Default auto-detect config: empty pin → primary IP wins
-        on the first poll, no waiting needed."""
-        monkeypatch.setattr(
-            net_utils_module.psutil,
-            "net_if_addrs",
-            lambda: _fake_addrs({}),
-        )
-        monkeypatch.setattr(
-            net_utils_module,
-            "get_primary_local_ipv4",
-            lambda default="": "10.0.0.5",
-        )
-        slept: list[float] = []
-        monkeypatch.setattr(net_utils_module.time, "sleep", lambda s: slept.append(s))
-        assert (
-            net_utils_module.wait_for_source_ip(
-                timeout_s=5,
-                interval_s=1,
-            )
-            == "10.0.0.5"
-        )
-        assert slept == []
+    def test_unpinned_the_primary_address_is_ready_at_once(self, monkeypatch) -> None:
+        monkeypatch.setattr(net_utils_module.psutil, "net_if_addrs", lambda: _fake_addrs({}))
+        monkeypatch.setattr(net_utils_module, "get_primary_local_ipv4", lambda default="": "10.0.0.5")
+        assert net_utils_module.SourceIpWait("", timeout_s=5, clock=_Clock()).poll() == "10.0.0.5"
 
-    def test_times_out_to_primary(self, monkeypatch) -> None:
-        """Pinned target never shows up, primary is available →
-        return the primary so the app proceeds (degraded)."""
-        monkeypatch.setattr(
-            net_utils_module.psutil,
-            "net_if_addrs",
-            lambda: _fake_addrs({}),
-        )
-        monkeypatch.setattr(
-            net_utils_module,
-            "get_local_ipv4_addresses",
-            lambda: set(),
-        )
-        monkeypatch.setattr(
-            net_utils_module,
-            "get_primary_local_ipv4",
-            lambda default="": "10.0.0.99",
-        )
-        monkeypatch.setattr(net_utils_module.time, "sleep", lambda s: None)
-        clock = iter([1000.0, 1100.0])  # deadline already past on first remaining check
-        monkeypatch.setattr(net_utils_module.time, "monotonic", lambda: next(clock))
-        assert (
-            net_utils_module.wait_for_source_ip(
-                iface="eth0",
-                timeout_s=30,
-                interval_s=1,
-            )
-            == "10.0.0.99"
-        )
+    def test_a_pin_ignores_other_interfaces_until_the_deadline(self, monkeypatch) -> None:
+        """Pinned target missing, another interface up: wait, then take the primary to start degraded."""
+        monkeypatch.setattr(net_utils_module.psutil, "net_if_addrs", lambda: _fake_addrs({}))
+        monkeypatch.setattr(net_utils_module, "get_local_ipv4_addresses", lambda: set())
+        monkeypatch.setattr(net_utils_module, "get_primary_local_ipv4", lambda default="": "10.0.0.99")
+        clock = _Clock()
+        wait = net_utils_module.SourceIpWait("eth0", timeout_s=30, clock=clock)
+        assert wait.poll() is None
+        clock.now += 29.9
+        assert wait.poll() is None
+        clock.now += 0.1
+        assert wait.poll() == "10.0.0.99"
 
-    def test_polls_until_iface_appears(self, monkeypatch) -> None:
-        """Pinned iface not live yet → poll, sleep, retry. Once the
-        iface materialises (e.g. cable plugged in, modem suspend
-        ended) the wait returns its current IPv4. Exercises the
-        poll-sleep branch the immediate-return paths skip."""
-        # First call to net_if_addrs: iface missing. Second call: it's up.
-        responses = iter(
-            [
-                _fake_addrs({}),
-                _fake_addrs({"eth0": [(socket.AF_INET, "10.0.0.7")]}),
-            ]
-        )
-        monkeypatch.setattr(
-            net_utils_module.psutil,
-            "net_if_addrs",
-            lambda: next(responses),
-        )
-        slept: list[float] = []
-        monkeypatch.setattr(net_utils_module.time, "sleep", lambda s: slept.append(s))
-        # Clock advances less than timeout so we don't time out;
-        # remaining stays positive so the sleep branch fires.
-        clock = iter([1000.0, 1001.0])
-        monkeypatch.setattr(net_utils_module.time, "monotonic", lambda: next(clock))
-        assert (
-            net_utils_module.wait_for_source_ip(
-                iface="eth0",
-                timeout_s=30,
-                interval_s=0.5,
-            )
-            == "10.0.0.7"
-        )
-        assert slept == [0.5]  # waited once between polls
+    def test_the_pinned_interface_arriving_ends_the_wait(self, monkeypatch) -> None:
+        """Cable plugged in or DHCP answered mid-wait: the next poll returns its address."""
+        addrs = {"eth0": _fake_addrs({})}
+        monkeypatch.setattr(net_utils_module.psutil, "net_if_addrs", lambda: addrs["eth0"])
+        clock = _Clock()
+        wait = net_utils_module.SourceIpWait("eth0", timeout_s=30, clock=clock)
+        assert wait.poll() is None
+        clock.now += 3
+        addrs["eth0"] = _fake_addrs({"eth0": [(socket.AF_INET, "10.0.0.7")]})
+        assert wait.poll() == "10.0.0.7"
 
-    def test_times_out_to_nothing_when_no_network(self, monkeypatch) -> None:
-        """No pin live and no primary: "" tells the caller there is no network. Not
-        127.0.0.1, which a station pinned to loopback on a Mac really has."""
-        monkeypatch.setattr(
-            net_utils_module.psutil,
-            "net_if_addrs",
-            lambda: _fake_addrs({}),
+    def test_the_station_s_address_ends_the_wait_while_the_web_ui_s_is_missing(self, monkeypatch) -> None:
+        """Only the web UI binds its listen address once, so only the web UI waits on for it."""
+        addrs = {"eth0": [(socket.AF_INET, "192.0.2.5")]}
+        monkeypatch.setattr(net_utils_module.psutil, "net_if_addrs", lambda: _fake_addrs(addrs))
+        wait = net_utils_module.SourceIpWait("eth0", timeout_s=30, web_bind_iface="eth1", clock=_Clock())
+        assert wait.poll() == "192.0.2.5"
+        assert wait.web_listener_ready() is False
+        addrs["eth1"] = [(socket.AF_INET, "198.51.100.7")]
+        assert wait.web_listener_ready() is True
+
+    def test_a_web_ui_interface_on_its_fallback_counts_only_once_held(self, monkeypatch) -> None:
+        """A lease often replaces the 169.254 fallback within seconds; a listener bound to it would be stranded."""
+        addrs = {"eth1": [(socket.AF_INET, "169.254.10.1")]}
+        monkeypatch.setattr(net_utils_module.psutil, "net_if_addrs", lambda: _fake_addrs(addrs))
+        clock = _Clock()
+        wait = net_utils_module.SourceIpWait("eth0", timeout_s=30, web_bind_iface="eth1", clock=clock)
+        assert wait.web_listener_ready() is False
+        clock.now += net_utils_module.LINK_LOCAL_HOLD_S - 0.1
+        assert wait.web_listener_ready() is False
+        # A different fallback address starts the hold again.
+        addrs["eth1"] = [(socket.AF_INET, "169.254.10.2")]
+        clock.now += 0.2
+        assert wait.web_listener_ready() is False
+        # So does the same one, once it was lost in between.
+        del addrs["eth1"]
+        clock.now += net_utils_module.LINK_LOCAL_HOLD_S
+        assert wait.web_listener_ready() is False
+        addrs["eth1"] = [(socket.AF_INET, "169.254.10.2")]
+        assert wait.web_listener_ready() is False
+        clock.now += net_utils_module.LINK_LOCAL_HOLD_S
+        assert wait.web_listener_ready() is True
+
+    def test_a_lease_on_the_web_ui_interface_counts_at_once(self, monkeypatch) -> None:
+        addrs = {"eth1": [(socket.AF_INET, "169.254.10.1")]}
+        monkeypatch.setattr(net_utils_module.psutil, "net_if_addrs", lambda: _fake_addrs(addrs))
+        wait = net_utils_module.SourceIpWait("eth0", timeout_s=30, web_bind_iface="eth1", clock=_Clock())
+        assert wait.web_listener_ready() is False
+        addrs["eth1"] = [(socket.AF_INET, "198.51.100.7")]
+        assert wait.web_listener_ready() is True
+
+    @pytest.mark.parametrize(
+        ("web_bind", "web_bind_iface", "local", "ready"),
+        [
+            ("198.51.100.7", "eth1", set(), False),
+            ("198.51.100.7", "eth1", {"198.51.100.7"}, True),
+            ("0.0.0.0", "eth1", set(), True),
+            ("127.0.0.1", "eth1", set(), True),
+            # A name or an IPv6 address is the server's to judge.
+            ("localhost", "eth1", set(), True),
+            ("::", "eth1", set(), True),
+            ("", "", set(), True),
+        ],
+    )
+    def test_an_explicit_web_bind_waits_until_the_station_holds_it(
+        self, monkeypatch, web_bind: str, web_bind_iface: str, local: set[str], ready: bool
+    ) -> None:
+        monkeypatch.setattr(net_utils_module.psutil, "net_if_addrs", lambda: _fake_addrs({}))
+        monkeypatch.setattr(net_utils_module, "get_local_ipv4_addresses", lambda: local)
+        wait = net_utils_module.SourceIpWait(
+            "eth0", timeout_s=30, web_bind=web_bind, web_bind_iface=web_bind_iface, clock=_Clock()
         )
-        monkeypatch.setattr(
-            net_utils_module,
-            "get_local_ipv4_addresses",
-            lambda: {"127.0.0.1"},
-        )
-        monkeypatch.setattr(
-            net_utils_module,
-            "get_primary_local_ipv4",
-            lambda default="": "",
-        )
-        monkeypatch.setattr(net_utils_module.time, "sleep", lambda s: None)
-        clock = iter([1000.0, 1100.0])
-        monkeypatch.setattr(net_utils_module.time, "monotonic", lambda: next(clock))
-        assert (
-            net_utils_module.wait_for_source_ip(
-                iface="eth0",
-                timeout_s=30,
-                interval_s=1,
-            )
-            == ""
-        )
+        assert wait.web_listener_ready() is ready
+
+    def test_a_web_ui_address_that_cannot_be_read_is_not_ready(self, monkeypatch) -> None:
+        def _broken() -> dict:
+            raise OSError("interface table unreadable")
+
+        monkeypatch.setattr(net_utils_module.psutil, "net_if_addrs", _broken)
+        wait = net_utils_module.SourceIpWait("eth0", timeout_s=30, web_bind_iface="eth1", clock=_Clock())
+        assert wait.web_listener_ready() is False
+
+    def test_the_wait_expires_at_its_deadline(self) -> None:
+        clock = _Clock()
+        wait = net_utils_module.SourceIpWait("eth0", timeout_s=30, clock=clock)
+        clock.now += 29.9
+        assert wait.expired is False
+        clock.now += 0.1
+        assert wait.expired is True
+
+    def test_a_failing_address_read_still_reaches_the_deadline(self, monkeypatch, caplog) -> None:
+        """An interface table that cannot be read must not hold the station's start back for ever."""
+
+        def _broken() -> dict:
+            raise OSError("interface table unreadable")
+
+        class _Offline:
+            def __init__(self, *a) -> None:
+                pass
+
+            def connect(self, addr) -> None:
+                raise OSError("No route")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a) -> None:
+                pass
+
+        monkeypatch.setattr(net_utils_module.psutil, "net_if_addrs", _broken)
+        monkeypatch.setattr(net_utils_module.socket, "socket", _Offline)
+        clock = _Clock()
+        wait = net_utils_module.SourceIpWait("eth0", timeout_s=30, clock=clock)
+        with caplog.at_level("WARNING", logger="openfollow.net_utils"):
+            assert wait.poll() is None
+            assert wait.poll() is None
+            clock.now += 30
+            assert wait.poll() == ""
+        assert len([r for r in caplog.records if "Reading the station's address failed" in r.message]) == 1
+
+    def test_no_network_at_the_deadline_is_nothing_not_loopback(self, monkeypatch) -> None:
+        """ "" tells the caller there is no network. Not 127.0.0.1, which a station pinned to loopback on a Mac
+        really has."""
+        monkeypatch.setattr(net_utils_module.psutil, "net_if_addrs", lambda: _fake_addrs({}))
+        monkeypatch.setattr(net_utils_module, "get_local_ipv4_addresses", lambda: {"127.0.0.1"})
+        monkeypatch.setattr(net_utils_module, "get_primary_local_ipv4", lambda default="": "")
+        clock = _Clock()
+        wait = net_utils_module.SourceIpWait("eth0", timeout_s=30, clock=clock)
+        clock.now += 30
+        assert wait.poll() == ""
+
+    def test_a_loopback_primary_at_the_deadline_is_nothing(self, monkeypatch) -> None:
+        monkeypatch.setattr(net_utils_module.psutil, "net_if_addrs", lambda: _fake_addrs({}))
+        monkeypatch.setattr(net_utils_module, "get_primary_local_ipv4", lambda default="": "127.0.0.1")
+        clock = _Clock()
+        wait = net_utils_module.SourceIpWait("", timeout_s=1, clock=clock)
+        assert wait.poll() is None
+        clock.now += 1
+        assert wait.poll() == ""
 
 
 class TestPrimaryAddressPrefersARealLease:

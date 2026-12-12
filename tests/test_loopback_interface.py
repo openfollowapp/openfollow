@@ -64,14 +64,9 @@ def test_automatic_never_picks_loopback_on_a_mac(on_a_mac: None, monkeypatch: py
     assert net_utils.resolve_source_ip("") == ("", "none")
 
 
-def test_a_loopback_pin_is_ready_at_startup(on_a_mac: None, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Resolved at once, without waiting for the timeout."""
-
-    def _no_wait(_seconds: float) -> None:
-        raise AssertionError("a loopback pin waited")
-
-    monkeypatch.setattr(net_utils.time, "sleep", _no_wait)
-    assert net_utils.wait_for_source_ip("lo0", timeout_s=5.0) == "127.0.0.1"
+def test_a_loopback_pin_is_ready_at_startup(on_a_mac: None) -> None:
+    """Resolved on the first poll, without waiting for the timeout."""
+    assert net_utils.SourceIpWait("lo0", timeout_s=5.0).poll() == "127.0.0.1"
 
 
 @pytest.mark.parametrize(

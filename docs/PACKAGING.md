@@ -342,12 +342,21 @@ against each other and asserts nothing in the app sets these properties at
 runtime; `tests/test_image_layer.py` fails if the image writes any file the
 `.deb` declares a conffile.
 
-**Boot wait for the network.** `openfollow.service` is ordered after
-`network-online.target`, so the app starts with a LAN address rather than
-loopback. The stock `NetworkManager-wait-online` runs `nm-online -s`, which
-waits for NetworkManager's *startup* to complete: every auto-activated profile
-activated or given up on. The infinite `dhcp-timeout` above means an unanswered
-DHCP activation never gives up, so on a LAN without DHCP startup never
+**Boot wait for the network.** `openfollow.service` pulls in
+`network-online.target` but is not ordered after it: Cage and the app start
+while the network wait runs, so the Operator Screen paints the first picture
+without waiting for an address. The app holds back what binds one (a network
+video input, the web UI, PSN, the outputs, discovery, catalog sync, input) until
+the station interface has an address, or for at most 25 s
+(`STARTUP_NETWORK_WAIT_S`), longer than this wait's own 20 s cap; the HUD says
+"Waiting for network…" meanwhile. The web UI binds once, so it alone waits on
+for its own listen address up to the same deadline: an interface pin needs an
+address there, a 169.254 fallback held for 3 s as below.
+
+The stock `NetworkManager-wait-online` runs `nm-online -s`, which waits for
+NetworkManager's *startup* to complete: every auto-activated profile activated
+or given up on. The infinite `dhcp-timeout` above means an unanswered DHCP
+activation never gives up, so on a LAN without DHCP startup never
 completes: that wait would run out on every boot, fail the unit and leave
 `systemctl is-system-running` at `degraded`, though the fallback address is up
 within seconds. Plain `nm-online` (without `-s`) does not help: it waits for an
@@ -361,13 +370,15 @@ at least one device is activating and every activating device (loopback aside)
 holds an IPv4 address. A lease counts at once. A device holding only its 169.254
 fallback counts once it has held it for 3 s, on the time since boot (`grace_ms`
 in the script), and starts over if it loses it, so a DHCP server that answers
-within 3 s of the fallback still gives the station its lease before the app
-starts. Requiring an activating device keeps the start of a boot, before any
-carrier, waiting for startup as before, so a NIC that will get a lease is not
-raced. After 20 s with a device still addressless, or on a fallback held for
-less than the grace, the unit fails, as it should: the station has no settled
-address there. On a cable-less boot nothing activates, and the wait passes as
-soon as startup completes.
+within 3 s of the fallback still gives the station its lease before
+`network-online.target` is reached. The app does not wait for that: its outputs
+take the first address they see and follow a later lease, as below. Requiring an
+activating device keeps the start of a boot, before any carrier, waiting for
+startup as before, so a NIC that will get a lease is not raced. After 20 s with
+a device still addressless, or on a fallback held for less than the grace, the
+unit fails, as it should: the station has no settled address there. On a
+cable-less boot nothing activates, and the wait passes as soon as startup
+completes.
 
 On a LAN whose DHCP answers later than the grace, the wait passes on the
 169.254 address. The app rebinds each plane when its address changes, so the

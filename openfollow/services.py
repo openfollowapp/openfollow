@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import functools
 import gc
 import json
 import logging
@@ -72,7 +73,7 @@ from openfollow.runtime_metrics import FrameMetrics
 from openfollow.scene.camera import Camera
 from openfollow.surface_lock import is_surface_locked
 from openfollow.system_stats import SystemStatsCollector
-from openfollow.video.failure import ConnectionPhase, VideoFailure, failure_action, failure_sentence
+from openfollow.video.failure import ConnectionPhase, SourceKind, VideoFailure, failure_action, failure_sentence
 from openfollow.video.hud_render import HudRenderThread
 from openfollow.video.overlay import CairoOverlayRenderer
 from openfollow.video.receiver import GstNativeSinkReceiver, gst_runtime_available
@@ -803,6 +804,7 @@ class AppRuntimeServices:
         self._monotonic_us: Callable[[], int] = monotonic_us
         self._system_stats: SystemStatsCollector | None = None  # set in init_video
         self._person_detector: PersonDetector | None = None  # set in init_video if enabled
+        self._deferred_video: tuple[GstNativeSinkReceiver, PersonDetector | None, Callable[[], None]] | None = None
         # A detector is built off the frame loop and wired back on it; tests run both in place.
         self._off_main_thread: Callable[[Callable[[], None]], None] = _start_daemon
         self._on_main_thread: Callable[[Callable[[], None]], None] = _idle_add_once
@@ -1138,7 +1140,8 @@ class AppRuntimeServices:
         if receiver is None:
             return
         try:
-            receiver.drop_display()
+            # A held network input is still waiting for the station's address.
+            receiver.drop_display(play=self._deferred_video is None)
         except PipelineStuckError:
             logger.error(
                 "GL display fallback: the video pipeline did not stop; its next rebuild uses the platform sink"
@@ -1151,7 +1154,7 @@ class AppRuntimeServices:
 
         # System stats collector (CPU, RAM, temperature). Pass the
         # resolved-source-IP as a callable, not a literal: ``init_video``
-        # runs BEFORE the startup ``wait_for_source_ip``, so a literal
+        # runs BEFORE the startup network wait ends, so a literal
         # would often capture ``""`` (DHCP pending) or a transient fallback
         # and stick with it for the whole session. The lazy form
         # re-resolves on each ~1 s update tick.
@@ -1171,8 +1174,11 @@ class AppRuntimeServices:
 
         input_cls = get_input_class(cfg.video_source_type)
         input_config = input_cls.runtime_config(cfg) if input_cls else {}
+        # A network input would look up, check its pin and dial before the station has an address,
+        # so it is built and started with the network services.
+        held = input_cls is not None and input_cls.source_kind is not SourceKind.LOCAL
         # Resolves while detection and the display are set up, so the first build reads the answer.
-        if input_cls is not None:
+        if input_cls is not None and not held:
             input_cls.prefetch(input_config)
 
         # Seed the pre-shipped quality-tier models into the storage folder so
@@ -1224,7 +1230,8 @@ class AppRuntimeServices:
 
         # Create pipeline - may fail if no source, but receiver handles this gracefully
         try:
-            receiver.create_pipeline()
+            if not held:
+                receiver.create_pipeline()
             widget = receiver.get_sink_widget()
             if widget is not None:
                 canvas.embed_widget(widget)
@@ -1247,8 +1254,26 @@ class AppRuntimeServices:
             receiver.set_display_frame_listener(self._hud_render.video_frame)
 
         self._app._video_receiver = receiver
-        # Critical phase: a raise skips shutdown(), so tear the already-started
-        # receiver/detector down before re-raising to avoid leaking threads.
+        if held:
+            assert input_cls is not None
+            self._deferred_video = (receiver, detector, functools.partial(input_cls.prefetch, input_config))
+        else:
+            self._start_video(receiver, detector)
+        # Started only once nothing above can raise: a failed start would strand the thread.
+        if self._hud_render is not None:
+            self._hud_render.start()
+
+    def start_deferred_video(self) -> None:
+        """Start the network video input ``init_video`` held back; a no-op when it held none."""
+        deferred, self._deferred_video = self._deferred_video, None
+        if deferred is not None:
+            receiver, detector, prefetch = deferred
+            prefetch()
+            # play() builds the pipeline it was not given.
+            self._start_video(receiver, detector)
+
+    def _start_video(self, receiver: GstNativeSinkReceiver, detector: PersonDetector | None) -> None:
+        # Tear the already-started receiver/detector down before re-raising, so a failed start leaks no threads.
         try:
             receiver.start()
             self._app._video_logged = False
@@ -1267,9 +1292,6 @@ class AppRuntimeServices:
             self._app._video_receiver = None
             self._person_detector = None
             raise
-        # Started only once nothing above can raise: a failed start would strand the thread.
-        if self._hud_render is not None:
-            self._hud_render.start()
 
     def _init_overlay_state(self, overlay: CairoOverlayRenderer) -> None:
         """Populate initial overlay state from config."""
@@ -1637,6 +1659,12 @@ class AppRuntimeServices:
         sync = getattr(self._app, "_marker_catalog_sync", None)
         if sync is not None:
             sync.update_iface_ip(address, iface=self._app._config.psn_source_iface, force=recovered)
+        # The startup advisory names a pin that was missing; recheck it once one resolves.
+        app = self._app
+        stale = getattr(app, "_psn_source_banner", "")
+        if stale and not app._refresh_psn_source_advisory() and getattr(app, "_settings_menu_banner", "") == stale:
+            app._settings_menu_banner = ""
+            app._settings_menu_banner_action = ""
 
     def network_alerts(self) -> list[str]:
         """Planes not sending: an interface without an address, or a rebind or suspend that failed."""
@@ -1671,9 +1699,9 @@ class AppRuntimeServices:
     def _online_sync_status_provider(self) -> dict[str, Any]:
         """Uplink observation for the diagnostics bundle.
 
-        Dereferenced lazily: ``init_web_server`` runs before
-        ``init_online_sync``, so the worker does not exist yet when the web
-        server is constructed. ``{}`` reads as "not wired" in the bundle.
+        Dereferenced lazily: the web server may be built before
+        ``init_online_sync``, so the worker need not exist yet when it is
+        constructed. ``{}`` reads as "not wired" in the bundle.
         """
         worker = getattr(self, "_online_sync", None)
         if worker is None:
@@ -3148,8 +3176,8 @@ class AppRuntimeServices:
             ),
             full_snapshot_provider=self._snapshot_provider.get_snapshot,
             mouse3d_button_provider=self._mouse3d_latest_button,
-            # Diagnostics + conflict-probe hooks. ``init_web_server`` runs
-            # before ``init_osc_transmitters``, so the manager is ``None``
+            # Diagnostics + conflict-probe hooks. The web server may be built
+            # before ``init_osc_transmitters``, so the manager can be ``None``
             # at construction time. These providers dereference
             # ``self._osc_transmitter_manager`` lazily on each call so they
             # pick it up once initialised and report ``None`` (not raise)
@@ -3229,9 +3257,8 @@ class AppRuntimeServices:
         server.start()
 
     def _psn_source_advisory(self) -> dict[str, str]:
-        """Web provider: the startup PSN-source advisory recorded by
-        ``OpenFollowApp.run()`` when the pinned ``psn_source_iface`` could
-        not be honoured. Read live (not snapshotted) so the PSN section
+        """Web provider: the PSN-source advisory recorded by the network start
+        when the pinned ``psn_source_iface`` could not be honoured. Read live (not snapshotted) so the PSN section
         reflects the current degraded state.
         """
         return {

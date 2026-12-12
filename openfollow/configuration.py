@@ -4015,16 +4015,21 @@ def predictions_applied(predictions: Mapping[int, int], changes: Mapping[int, fl
     return coerce_marker_prediction_ms({**predictions, **changes})
 
 
-def save_prediction_changes(config: AppConfig, path: str, changes: Mapping[int, float]) -> None:
+def save_prediction_changes(config: AppConfig, path: str, changes: Mapping[int, float]) -> bool:
     """Apply *changes* to the predictions in the file at *path* in one read-modify-write under the lock.
 
     The file is the base, as in :func:`save_park_changes`, so a prediction the web UI saved since survives.
+    Returns whether the file was written.
     """
     with config_write_lock:
         on_disk = read_config_whole(path)
         target = copy.deepcopy(config) if on_disk is None else on_disk
-        target.marker_prediction_ms = predictions_applied(target.marker_prediction_ms, changes)
+        predictions = predictions_applied(target.marker_prediction_ms, changes)
+        if on_disk is not None and predictions == on_disk.marker_prediction_ms:
+            return False
+        target.marker_prediction_ms = predictions
         save_config(target, path)
+        return True
 
 
 # ---------------------------------------------------------------------------

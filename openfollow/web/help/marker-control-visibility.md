@@ -33,9 +33,9 @@ Each controlled marker can be sent ahead of where it is: **Prediction (ms)**, `0
 - `0` (or an empty field) sends the real position. The prediction is this station's setting, like its marker selection: it travels with export and import, not with a push to other stations, and a marker that leaves View & Control loses its prediction. OSC sets it too: `/marker/{id}/prediction <ms>`.
 - Only X and Y are predicted; Z is sent as it is.
 - Every output carries the predicted position: PSN, OTP, RTTrPM and OSC. Other OpenFollow stations that receive this station's PSN see it too. The PSN speed field stays the real speed.
-- The Operator Screen, zones, paths and person detection keep working on the real position.
-- The prediction builds up over about a quarter of a second and drops as soon as the marker slows down, so a short nudge or a wobbling stick barely moves the sent point.
+- On this station the Operator Screen, zones, paths and person detection keep working on the real position. Another OpenFollow station only has the predicted position it receives, so its Operator Screen and its zones use that.
+- The prediction builds up and turns over about a quarter of a second and drops as soon as the marker slows down, so a short nudge, a wobbling stick or a turn barely moves the sent point.
 - Below 0.2 m/s there is no prediction; it fades in up to full at 0.5 m/s, so a marker standing still is sent where it is.
 - When a performer stops abruptly after a steady move, the sent point overshoots by up to speed × prediction and comes back as the speed settles. It is not clipped to the grid.
-- The speed used is capped at 5 m/s. A jump faster than 10 m/s (reset, OSC snap to a preset) sends no prediction for half a second, so lights go straight to the new position. A shorter snap still throws the point briefly past its target.
+- The speed used is capped at 5 m/s. A jump faster than 10 m/s (reset, OSC snap to a preset) sends no prediction for half a second, so lights go straight to the new position, and a jump from standstill sends none at all. A shorter snap while the marker moves still throws the point briefly past its target.
 - Noisy positions (person detection, an external tracker over OSC) are multiplied by the prediction too: a marker that jitters faster than a slow walk swings its lights at long predictions. Use a short prediction for those markers.

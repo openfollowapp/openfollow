@@ -26,7 +26,7 @@ Locked: the keyboard, the mouse, gamepads, 3D Mice and MIDI devices plugged into
 
 Still working: OSC input, the Touch Remote, person detection, every output and this web UI.
 
-It locks from **Lock Surface** at the top of the Operator Screen's Settings menu, from OSC `/surface/lock`, and from `POST /api/surface-lock` with `{"locked": true}`. It unlocks from this switch, **Unlock** on the banner, OSC `/surface/unlock`, `{"locked": false}`, or at the station:
+It locks from **Locked** here, from **Lock Surface** at the top of the Operator Screen's Settings menu, from OSC `/surface/lock`, and from `POST /api/surface-lock` with `{"locked": true}`. It unlocks from **Unlocked** here, **Unlock** on the banner, OSC `/surface/unlock`, `{"locked": false}`, or at the station:
 
 - a gamepad: A and B together
 - the keyboard: A and B together

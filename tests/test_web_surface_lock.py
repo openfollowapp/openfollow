@@ -25,6 +25,9 @@ from tests.test_web_server import (
 
 pytestmark = pytest.mark.integration
 
+_LOCKED_CHECKED = 'name="surface_locked" value="true" checked'
+_UNLOCKED_CHECKED = 'name="surface_locked" value="false" checked'
+
 __all__ = ["live_server", "pin_protected_server"]
 
 
@@ -44,9 +47,9 @@ def _swap_ids(body: str) -> list[str]:
 # -- The switch and the banner -------------------------------------------------
 
 
-def test_the_switch_asks_for_a_lock_and_the_page_follows(station) -> None:  # noqa: ANN001
+def test_locked_asks_for_a_lock_and_the_page_follows(station) -> None:  # noqa: ANN001
     server, base = station
-    status, body, headers = _post_form_full(base, "/section/surface-lock", {"surface_locked": "on"})
+    status, body, headers = _post_form_full(base, "/section/surface-lock", {"surface_locked": "true"})
     assert status == 200
     assert server.surface_lock.take_request() == (True, SOURCE_WEB)
     # Only the banner, which every page has; the switch, on one page only, fetches itself on the event.
@@ -55,10 +58,11 @@ def test_the_switch_asks_for_a_lock_and_the_page_follows(station) -> None:  # no
     assert {k.lower(): v for k, v in headers.items()}.get("hx-trigger") == "surface-lock-changed"
 
 
-def test_an_unticked_switch_or_the_banners_unlock_asks_for_an_unlock(station) -> None:  # noqa: ANN001
+@pytest.mark.parametrize("form", [{"surface_locked": "false"}, {}], ids=["unlocked", "banner-unlock"])
+def test_unlocked_or_the_banners_unlock_asks_for_an_unlock(station, form: dict[str, str]) -> None:  # noqa: ANN001
     server, base = station
     server.surface_lock.apply(True)
-    status, body = _post_form(base, "/section/surface-lock", {})
+    status, body = _post_form(base, "/section/surface-lock", form)
     assert status == 200
     assert server.surface_lock.take_request() == (False, SOURCE_WEB)
     assert "Surface locked" not in body
@@ -67,10 +71,12 @@ def test_an_unticked_switch_or_the_banners_unlock_asks_for_an_unlock(station) ->
 def test_the_switch_follows_a_lock_made_elsewhere(station) -> None:  # noqa: ANN001
     server, base = station
     _status, body = _get(base, "/section/surface-lock/switch")
-    assert 'name="surface_locked" checked' not in body
+    assert _LOCKED_CHECKED not in body
+    assert _UNLOCKED_CHECKED in body
     server.surface_lock.request(True, SOURCE_API)
     _status, body = _get(base, "/section/surface-lock/switch")
-    assert 'name="surface_locked" checked' in body
+    assert _LOCKED_CHECKED in body
+    assert _UNLOCKED_CHECKED not in body
     assert (
         'hx-trigger="every 5s [pollShown(this)], poll-shown[pollShown(this)] from:body, surface-lock-changed from:body"'
         in body
@@ -115,20 +121,29 @@ def test_the_switch_sits_in_station_settings_outside_advanced(station) -> None: 
     box = body[start : body.index('data-fold-key="general-network-interface"', start)]
     switch = box.index('id="general-surface-lock"')
     assert switch < box.index('<details class="inline-advanced">')
-    assert 'name="surface_locked" checked' in box
+    assert _LOCKED_CHECKED in box
 
 
 def test_the_general_section_draws_the_switch_as_it_is(station) -> None:  # noqa: ANN001
     server, base = station
     server.surface_lock.apply(True)
     _status, body = _get(base, "/section/general")
-    assert 'name="surface_locked" checked' in body
+    assert _LOCKED_CHECKED in body
 
 
 def test_the_switch_poll_lets_the_newest_answer_win(station) -> None:  # noqa: ANN001
     _server, base = station
     _status, body = _get(base, "/section/surface-lock/switch")
-    assert 'hx-sync="this:replace"' in body
+    assert '<div id="general-surface-lock-section" hx-get' in body
+    assert body.index('hx-sync="this:replace"') < body.index("<form")
+
+
+def test_the_post_is_not_aborted_by_the_refetch_it_starts(station) -> None:  # noqa: ANN001
+    """htmx inherits hx-sync: the form needs its own, or the wrapper's refetch aborts it before the banner swap."""
+    _server, base = station
+    _status, body = _get(base, "/section/surface-lock/switch")
+    form = body[body.index("<form") : body.index(">", body.index("<form"))]
+    assert 'hx-sync="this:replace"' in form
 
 
 def test_the_station_list_marks_only_this_station(station) -> None:  # noqa: ANN001

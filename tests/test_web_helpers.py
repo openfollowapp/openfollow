@@ -161,6 +161,12 @@ def test_strip_device_local_fields_drops_slot_pins(section: str) -> None:
     assert scrubbed == {"deadzone": 0.2}
 
 
+@pytest.mark.parametrize("section", ["marker", "movement"])
+def test_a_push_never_carries_the_predicted_position_ghost(section: str) -> None:
+    scrubbed = strip_device_local_fields(section, {"predicted_position_visible": True, "ball_size": 0.2})
+    assert scrubbed == {"ball_size": 0.2}
+
+
 def test_interface_assignment_is_device_local_in_full() -> None:
     """Every row names a NIC on this box. A pin copied to a peer would repin
     that peer's PSN and OTP to an interface it may not even have."""

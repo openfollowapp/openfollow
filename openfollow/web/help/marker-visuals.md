@@ -52,6 +52,12 @@ A circle on the stage plane at the marker's ground position.
 - **Circle Size** – radius in metres. Default `0.3`.
 - **Circle fill** – a solid disc or an outline ring.
 
+## Prediction
+
+Shown while **Output prediction** is on under Features.
+
+**Predicted position** – a dim crosshair and ground ring (a dim cone in the cone style) where the outputs send each controlled marker while its prediction leads it by 1 cm or more. In AI Assisted the dim AI-corrected output moves there instead. Kept by export and import, never pushed.
+
 ## Z Display
 
 **Z readout** – which height the marker card shows. **Show Z relative to the Reference Point** shows Z as it is sent. **Show Z relative to the grid** subtracts the grid's **Z Offset**, so a marker on the stage floor reads 0.

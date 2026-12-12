@@ -4601,6 +4601,18 @@ def test_marker_config_coerces_ball_visible_strings(value: str, expected: bool) 
     assert cfg.ball_visible is expected
 
 
+@pytest.mark.parametrize(
+    ("raw", "want"),
+    [(True, True), ("yes", True), (False, False), ("off", False), ("junk", False), (None, False), (1, False)],
+)
+def test_marker_config_predicted_position_takes_booleans_only(raw: object, want: bool) -> None:
+    assert MarkerConfig(predicted_position_visible=raw).predicted_position_visible is want  # type: ignore[arg-type]
+
+
+def test_marker_config_hides_the_predicted_position_by_default() -> None:
+    assert MarkerConfig().predicted_position_visible is False
+
+
 def test_marker_config_coerces_all_boolean_flags() -> None:
     # Hand-edited TOML smuggled as strings for every boolean field.
     cfg = MarkerConfig(

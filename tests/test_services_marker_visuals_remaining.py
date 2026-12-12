@@ -41,7 +41,7 @@ from openfollow.psn.receiver import PsnReceiver
 from openfollow.runtime.marker_velocity import _MAX_REPORTED_SPEED_MPS
 from openfollow.runtime.overlay_draw_hud import draw_marker_card
 from openfollow.runtime.overlay_draw_style import COLOR_BG_BASE, COLOR_WARNING_FILL
-from openfollow.runtime.overlay_state import OverlayState
+from openfollow.runtime.overlay_state import MarkerOverlayData, OverlayState
 from openfollow.runtime.overlay_status_badge import draw_status_badge
 from openfollow.runtime.services_detection_pin import get_or_create_manual_marker
 from openfollow.runtime.services_marker_visuals import build_marker_visual_state
@@ -1921,7 +1921,7 @@ class TestZoneLiftOnTheScreen:
         app._config.detection.pin_mode = "assist"
         get_or_create_manual_marker(app, 1).set_pos(7.0, 8.0, 1.0)
         state = _build(app)
-        drawn = {m.is_assist_ghost: m for m in state.markers}
+        drawn = {m.is_ghost: m for m in state.markers}
         assert (drawn[False].z, drawn[False].lift) == (pytest.approx(1.4), 0.4)
         assert (drawn[True].z, drawn[True].lift) == (pytest.approx(0.4), 0.4)
 
@@ -2056,6 +2056,86 @@ class TestOutputPrediction:
         assert _shift(received) == (0.0, 0.0)
 
 
+class TestPredictedPositionGhost:
+    """Predicted position: a ghost where the outputs send each controlled marker."""
+
+    @staticmethod
+    def _app(*, horizon_ms: int = 500, shown: bool = True, feature: bool = True) -> tuple[SimpleNamespace, Marker]:
+        app, marker = TestOutputPrediction._app(horizon_ms=horizon_ms, feature=feature)
+        app._config.marker.predicted_position_visible = shown
+        return app, marker
+
+    @staticmethod
+    def _ghosts(state: OverlayState) -> list[MarkerOverlayData]:
+        return [m for m in state.markers if m.is_ghost]
+
+    def test_a_moving_marker_has_a_ghost_where_it_is_sent(self) -> None:
+        app, marker = self._app()
+        state = TestOutputPrediction._walk(app, marker, vx=1.5)
+        (ghost,) = self._ghosts(state)
+        (solid,) = [m for m in state.markers if not m.is_ghost]
+        assert (ghost.x, ghost.y, ghost.z) == pytest.approx(marker.sent_pos)
+        assert ghost.x - solid.x == pytest.approx(0.75, abs=1e-3)
+        assert (solid.x, solid.y, solid.z) == pytest.approx(marker.pos)
+        assert (ghost.marker_id, ghost.is_controlled, ghost.speed) == (1, False, None)
+
+    def test_the_ghost_carries_a_zones_lift(self) -> None:
+        app, marker = self._app()
+        marker.set_lift(0.5)
+        state = TestOutputPrediction._walk(app, marker, vx=1.5)
+        (ghost,) = self._ghosts(state)
+        assert (ghost.z, ghost.lift) == pytest.approx((marker.pos[2] + 0.5, 0.5))
+
+    def test_no_ghost_while_the_setting_is_off(self) -> None:
+        app, marker = self._app(shown=False)
+        state = TestOutputPrediction._walk(app, marker, vx=1.5)
+        assert _shift(marker)[0] > 0.5
+        assert self._ghosts(state) == []
+
+    def test_no_ghost_while_the_feature_is_off(self) -> None:
+        app, marker = self._app(feature=False)
+        assert self._ghosts(TestOutputPrediction._walk(app, marker, vx=1.5)) == []
+
+    def test_a_marker_at_rest_has_no_ghost(self) -> None:
+        app, marker = self._app()
+        TestOutputPrediction._walk(app, marker, vx=1.5)
+        for _ in range(30):
+            state = _build(app)
+        assert self._ghosts(state) == []
+
+    @pytest.mark.parametrize(("horizon_ms", "drawn"), [(20, False), (40, True)])
+    def test_a_lead_under_a_centimetre_draws_no_ghost(self, horizon_ms: int, drawn: bool) -> None:
+        app, marker = self._app(horizon_ms=horizon_ms)
+        state = TestOutputPrediction._walk(app, marker, vx=0.45)
+        lead = math.hypot(*_shift(marker))
+        assert (lead >= 0.01) is drawn
+        assert 0.005 < lead < 0.02
+        assert len(self._ghosts(state)) == int(drawn)
+
+    def _assist(self, *, shown: bool) -> tuple[SimpleNamespace, Marker]:
+        app, marker = self._app(shown=shown)
+        app._config.detection.enabled = True
+        app._config.detection.pin_mode = "assist"
+        get_or_create_manual_marker(app, 1).set_pos(-4.0, 1.0, 1.0)
+        return app, marker
+
+    def test_in_ai_assisted_the_one_ghost_moves_to_where_it_is_sent(self) -> None:
+        app, marker = self._assist(shown=True)
+        state = TestOutputPrediction._walk(app, marker, vx=1.5)
+        (ghost,) = self._ghosts(state)
+        (solid,) = [m for m in state.markers if not m.is_ghost]
+        assert (ghost.x, ghost.y) == pytest.approx(marker.sent_pos[:2])
+        assert ghost.x - marker.pos[0] == pytest.approx(0.75, abs=1e-3)
+        assert (solid.x, solid.y) == (-4.0, 1.0)
+
+    def test_in_ai_assisted_without_the_setting_the_ghost_stays_on_the_ai_output(self) -> None:
+        app, marker = self._assist(shown=False)
+        state = TestOutputPrediction._walk(app, marker, vx=1.5)
+        (ghost,) = self._ghosts(state)
+        assert _shift(marker)[0] > 0.5
+        assert (ghost.x, ghost.y) == pytest.approx(marker.pos[:2])
+
+
 class TestAssistGhostOverlay:
     def _assist_app(self, anchor_pos: tuple[float, float, float]) -> SimpleNamespace:
         app = _build_app(
@@ -2073,8 +2153,8 @@ class TestAssistGhostOverlay:
         app = self._assist_app((7.0, 8.0, 0.0))
         state = _build(app)
 
-        normals = [m for m in state.markers if not m.is_assist_ghost]
-        ghosts = [m for m in state.markers if m.is_assist_ghost]
+        normals = [m for m in state.markers if not m.is_ghost]
+        ghosts = [m for m in state.markers if m.is_ghost]
         # The solid carded marker sits at the operator-steered anchor…
         assert len(normals) == 1
         assert normals[0].marker_id == 1
@@ -2093,7 +2173,7 @@ class TestAssistGhostOverlay:
             server_markers={1: _FakeMarker(1, pos=(2.0, 3.0, 0.0))},
         )  # default AppConfig detection is disabled → assist inactive
         state = _build(app)
-        assert all(not m.is_assist_ghost for m in state.markers)
+        assert all(not m.is_ghost for m in state.markers)
 
     def test_ghost_at_broadcast_position_when_anchor_unseeded(self) -> None:
         # Assist resolves a pinned id but the anchor isn't seeded yet (the
@@ -2110,8 +2190,8 @@ class TestAssistGhostOverlay:
         app._assist_manual.clear()  # assist active, but no anchor seeded yet
         state = _build(app)
 
-        ghosts = [m for m in state.markers if m.is_assist_ghost]
-        normals = [m for m in state.markers if not m.is_assist_ghost]
+        ghosts = [m for m in state.markers if m.is_ghost]
+        normals = [m for m in state.markers if not m.is_ghost]
         assert len(ghosts) == 1
         assert (ghosts[0].x, ghosts[0].y) == (2.0, 3.0)
         # Solid marker falls back to the broadcast position, coinciding.
@@ -2136,8 +2216,8 @@ class TestAssistGhostOverlay:
 
         state = _build(app)
 
-        ghosts = {m.marker_id: m for m in state.markers if m.is_assist_ghost}
-        normals = {m.marker_id: m for m in state.markers if not m.is_assist_ghost}
+        ghosts = {m.marker_id: m for m in state.markers if m.is_ghost}
+        normals = {m.marker_id: m for m in state.markers if not m.is_ghost}
         # One ghost per controlled marker, each at its broadcast position…
         assert set(ghosts) == {1, 2}
         assert (ghosts[1].x, ghosts[1].y) == (2.0, 3.0)

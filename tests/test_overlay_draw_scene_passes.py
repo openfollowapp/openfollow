@@ -796,7 +796,7 @@ class TestDrawMarkerConeStyle:
     def test_assist_ghost_is_a_dim_cone(self) -> None:
         state = self._state(cone_thickness=3)
         cr = FakeCairo()
-        draw_marker(cr, state, self._marker(is_assist_ghost=True), 1920, 1080)
+        draw_marker(cr, state, self._marker(is_ghost=True), 1920, 1080)
         assert cr.closes == 2
         assert len(cr.move_tos) == 4
         assert cr.fills == 0
@@ -1019,7 +1019,7 @@ class TestDrawMarkerConeStyle:
     def test_assist_ghost_is_never_shaded(self) -> None:
         state = self._state(cone_filled=True, cone_opacity=0.9, cone_shaded=True)
         cr = FakeCairo()
-        draw_marker(cr, state, self._marker(is_assist_ghost=True), 1920, 1080)
+        draw_marker(cr, state, self._marker(is_ghost=True), 1920, 1080)
         assert cr.fills == 0
         assert cr.patterns == []
 
@@ -1098,7 +1098,7 @@ class TestDrawMarkerConeStyle:
     def test_assist_ghost_is_never_filled(self) -> None:
         state = self._state(cone_filled=True, cone_opacity=0.9)
         cr = FakeCairo()
-        draw_marker(cr, state, self._marker(is_assist_ghost=True), 1920, 1080)
+        draw_marker(cr, state, self._marker(is_ghost=True), 1920, 1080)
         assert cr.fills == 0
         assert cr.closes == 2
 
@@ -1268,7 +1268,7 @@ class TestConeCache:
             {"marker": {"y": 0.7}},
             {"marker": {"z": 2.0}},
             {"marker": {"color": "#33aaff"}},
-            {"marker": {"is_assist_ghost": True}},
+            {"marker": {"is_ghost": True}},
             {"state": {"selected_id": 1}},
             {"state": {"camera_params": np.array([0.2, -6.0, 2.5, -15.0, 0.0, 0.0, 60.0])}},
             {"state": {"lens_k1": 0.05}},
@@ -1315,7 +1315,7 @@ class TestConeCache:
         from openfollow.runtime.overlay_draw_scene import ConeCache
 
         cache, state = ConeCache(), self._state()
-        anchor, ghost = self._marker(), self._marker(x=1.3, is_assist_ghost=True)
+        anchor, ghost = self._marker(), self._marker(x=1.3, is_ghost=True)
         for _ in range(3):
             for marker in (anchor, ghost):
                 draw_marker(FakeCairo(), state, marker, 1920, 1080, cache)

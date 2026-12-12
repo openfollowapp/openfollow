@@ -282,15 +282,16 @@ def test_the_key_changes_when_the_source_comes_within_the_limits() -> None:
     assert diagnostics_alerts(_stats(video={"connected": True, "limits": limits_snapshot(None)})).key() != over
 
 
-def _platform(warning: bool) -> dict[str, Any]:
-    return _stats(system={"platform": {"supported": False, "name": "Windows", "warning": warning}})
+def _platform(warning: bool, **extra: Any) -> dict[str, Any]:
+    return _stats(system={"platform": {"supported": False, "name": "Windows", "warning": warning, **extra}})
 
 
 def test_an_unsupported_platform_is_an_error_box_and_spoken_first() -> None:
     stats = _platform(True)
     stats["controllers"] = {"items": [_MISSING_PAD]}
     alerts = diagnostics_alerts(stats)
-    assert alerts.platform == "Unsupported platform: Windows"
+    assert alerts.platform is not None
+    assert alerts.platform[0] == "Unsupported platform: Windows"
     assert alerts.spoken()[0] == (
         "Unsupported platform: Windows. OpenFollow is not developed to work on this platform and errors are "
         "expected. No support is provided. Never use this setup in a show!"
@@ -311,6 +312,14 @@ def test_an_unsupported_platform_is_an_error_box_and_spoken_first() -> None:
 def test_no_platform_alert_while_the_warning_is_hidden(stats: dict[str, Any]) -> None:
     assert diagnostics_alerts(stats).platform is None
     assert "Unsupported platform" not in render_boxes(stats)
+
+
+def test_the_platform_box_carries_the_step_the_stats_publish() -> None:
+    step = "GDM holds the display, so the Operator Screen can't start. Turn GDM off over SSH and restart the station."
+    name = "Debian GNU/Linux 13 (trixie) with a desktop"
+    stats = _platform(True, name=name, step=step)
+    assert diagnostics_alerts(stats).spoken()[0] == f"Unsupported platform: {name}. {step}"
+    assert f'<div class="notice-sub">{html_escape(step)}</div>' in render_boxes(stats)
 
 
 def test_the_key_changes_when_the_warning_shows() -> None:

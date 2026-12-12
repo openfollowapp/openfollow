@@ -48,6 +48,9 @@ STEP = (
 # The Operator Screen's corner row holds two lines.
 SHORT_STEP = "Errors are expected. Never use this setup in a show!"
 
+# Display manager units by the name an operator knows them under.
+_DISPLAY_MANAGER_NAMES = {"gdm": "GDM", "gdm3": "GDM", "lightdm": "LightDM", "sddm": "SDDM"}
+
 FIRST_SUPPORTED_PI = 5
 FIRST_SUPPORTED_DEBIAN = 13
 
@@ -61,10 +64,22 @@ class PlatformSupport:
     supported: bool
     # What the station runs on, as the operator would name it: "Raspberry Pi 4 Model B", "macOS".
     name: str
+    # The display manager that holds the display ("GDM"), "" when its unit can't be read, None without one.
+    display_manager: str | None = None
 
     @property
     def title(self) -> str:
         return f"Unsupported platform: {self.name}"
+
+    @property
+    def step(self) -> str:
+        if self.display_manager is None:
+            return STEP
+        subject, obj = (self.display_manager,) * 2 if self.display_manager else ("A display manager", "it")
+        return (
+            f"{subject} holds the display, so the Operator Screen can't start. "
+            f"Turn {obj} off over SSH and restart the station."
+        )
 
 
 def detect(
@@ -91,7 +106,7 @@ def detect(
         return PlatformSupport(False, f"{support.name} with a 32-bit OS")
     # A dangling link still means a display manager is enabled.
     if os.path.lexists(display_manager):
-        return PlatformSupport(False, f"{support.name} with a desktop")
+        return PlatformSupport(False, f"{support.name} with a desktop", _display_manager_name(display_manager))
     return support
 
 
@@ -108,7 +123,12 @@ def warning_shown(config: Any) -> bool:
 def stats_entry(config: Any) -> dict[str, Any]:
     """The ``system.platform`` entry of the runtime stats snapshot."""
     support = current()
-    return {"supported": support.supported, "name": support.name, "warning": warning_shown(config)}
+    return {
+        "supported": support.supported,
+        "name": support.name,
+        "step": support.step,
+        "warning": warning_shown(config),
+    }
 
 
 def _first_text(paths: Sequence[Path]) -> str:
@@ -120,6 +140,15 @@ def _first_text(paths: Sequence[Path]) -> str:
         if text:
             return text
     return ""
+
+
+def _display_manager_name(link: Path) -> str:
+    try:
+        unit = Path(os.readlink(link)).name
+    except OSError:
+        return ""
+    stem = unit.removesuffix(".service")
+    return _DISPLAY_MANAGER_NAMES.get(stem, stem)
 
 
 def _pi_support(model: str) -> PlatformSupport:

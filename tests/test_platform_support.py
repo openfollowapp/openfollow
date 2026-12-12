@@ -173,7 +173,12 @@ def test_developer_mode_hides_the_warning(
     cfg = AppConfig()
     cfg.ui.developer_mode = developer_mode
     assert platform_support.warning_shown(cfg) is shown
-    assert platform_support.stats_entry(cfg) == {"supported": support.supported, "name": support.name, "warning": shown}
+    assert platform_support.stats_entry(cfg) == {
+        "supported": support.supported,
+        "name": support.name,
+        "step": support.step,
+        "warning": shown,
+    }
 
 
 def test_an_empty_model_file_falls_through_to_the_next(tmp_path: Path) -> None:
@@ -222,11 +227,15 @@ def _with(
 @pytest.mark.parametrize(
     ("model", "kwargs", "expected"),
     [
-        (PI5, {"display_manager": "lightdm.service"}, PlatformSupport(False, "Raspberry Pi 5 Model B with a desktop")),
+        (
+            PI5,
+            {"display_manager": "lightdm.service"},
+            PlatformSupport(False, "Raspberry Pi 5 Model B with a desktop", "LightDM"),
+        ),
         (
             None,
             {"display_manager": "gdm3.service"},
-            PlatformSupport(False, "Debian GNU/Linux 13 (trixie) with a desktop"),
+            PlatformSupport(False, "Debian GNU/Linux 13 (trixie) with a desktop", "GDM"),
         ),
         (PI5, {"bits": 32}, PlatformSupport(False, "Raspberry Pi 5 Model B with a 32-bit OS")),
         (None, {"bits": 32}, PlatformSupport(False, "Debian GNU/Linux 13 (trixie) with a 32-bit OS")),
@@ -247,6 +256,44 @@ def test_a_desktop_or_a_32_bit_os_is_unsupported_on_supported_hardware(
 def test_a_dangling_display_manager_link_still_counts(tmp_path: Path) -> None:
     """The link names a unit that may not be readable; enabled is enough."""
     assert _with(tmp_path, model=PI5, display_manager="removed.service").supported is False
+
+
+@pytest.mark.parametrize(
+    ("unit", "name"),
+    [
+        ("gdm3.service", "GDM"),
+        ("gdm.service", "GDM"),
+        ("lightdm.service", "LightDM"),
+        ("sddm.service", "SDDM"),
+        ("xdm.service", "xdm"),
+    ],
+)
+def test_the_display_manager_is_named_from_its_unit(tmp_path: Path, unit: str, name: str) -> None:
+    assert _with(tmp_path, model=PI5, display_manager=unit).display_manager == name
+
+
+def test_a_display_manager_file_that_is_no_link_is_unnamed(tmp_path: Path) -> None:
+    link = tmp_path / "display-manager.service"
+    link.write_text("[Unit]\n", encoding="utf-8")
+    release = tmp_path / "os-release"
+    release.write_text(DEBIAN_13, encoding="utf-8")
+    support = detect("linux", model_paths=(), os_release_paths=(release,), display_manager=link, bits=64)
+    assert support.display_manager == ""
+    assert support.step == (
+        "A display manager holds the display, so the Operator Screen can't start. "
+        "Turn it off over SSH and restart the station."
+    )
+
+
+def test_a_desktop_names_its_display_manager_in_the_step() -> None:
+    support = PlatformSupport(False, "Debian GNU/Linux 13 (trixie) with a desktop", "GDM")
+    assert support.step == (
+        "GDM holds the display, so the Operator Screen can't start. Turn GDM off over SSH and restart the station."
+    )
+
+
+def test_any_other_unsupported_platform_keeps_the_general_step() -> None:
+    assert PlatformSupport(False, "Windows").step == platform_support.STEP
 
 
 def test_unsupported_hardware_keeps_its_own_name(tmp_path: Path) -> None:

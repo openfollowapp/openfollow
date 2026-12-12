@@ -27,6 +27,7 @@ import pytest
 
 import openfollow.input.mouse3d as mouse3d_module
 import openfollow.services as services_module
+from openfollow import platform_support
 from openfollow.configuration import AppConfig
 from openfollow.input.mouse3d_status import DeviceState, Mouse3DDeviceStatus, Mouse3DStatus
 from openfollow.marker_catalog.sync import PeerSelection
@@ -245,7 +246,12 @@ class TestDefaultRuntimeStatsSnapshot:
         # Nothing read yet: not available, never healthy.
         assert snap["system"]["power"]["available"] is False
         assert snap["system"]["power"]["under_voltage"] is None
-        assert snap["system"]["platform"] == {"supported": True, "name": "Raspberry Pi 5", "warning": False}
+        assert snap["system"]["platform"] == {
+            "supported": True,
+            "name": "Raspberry Pi 5",
+            "step": platform_support.STEP,
+            "warning": False,
+        }
 
     def test_reflects_video_source_type_from_config(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(services_module, "gst_runtime_available", lambda: True)
@@ -906,8 +912,13 @@ class TestPublishRuntimeStats:
 
         services.publish_runtime_stats(force=True)
         snap = services.get_runtime_stats_snapshot()
-        assert snap["system"]["platform"] == {"supported": False, "name": "Windows", "warning": not developer_mode}
-        expected = None if developer_mode else "Unsupported platform: Windows"
+        assert snap["system"]["platform"] == {
+            "supported": False,
+            "name": "Windows",
+            "step": platform_support.STEP,
+            "warning": not developer_mode,
+        }
+        expected = None if developer_mode else ("Unsupported platform: Windows", platform_support.STEP)
         assert diagnostics_alerts(snap).platform == expected
 
     def test_system_stats_with_none_temperature(

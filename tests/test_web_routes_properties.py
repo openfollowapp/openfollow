@@ -192,7 +192,6 @@ _VIDEO_DATA = st.dictionaries(
                 "picam_width",
                 "v4l2_device",
                 "avf_device_index",
-                "avf_unique_id",
                 "testpattern_selected_media",
             ]
         ),

@@ -8,11 +8,9 @@ from __future__ import annotations
 
 import logging
 import os
-import re
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -402,65 +400,6 @@ def test_stream_credentials_coerce_non_string_to_blank(field: str, bad: object) 
 
 def test_rtsp_user_is_stripped_on_load() -> None:
     assert AppConfig(rtsp_user="  operator  ").rtsp_user == "operator"
-
-
-@pytest.mark.parametrize("bad", [336592896, True, None, ["0x14100000"], {"a": 1}, 3.5])
-def test_avf_unique_id_coerces_non_string_to_blank(bad: object) -> None:
-    """A non-string matches no camera, so it would refuse every build as not found."""
-    assert AppConfig(avf_unique_id=bad).avf_unique_id == ""  # type: ignore[arg-type]
-
-
-@pytest.mark.parametrize(
-    ("raw", "expected"),
-    [(" 0x14100000", "0x14100000"), ("0x14100000 \n", "0x14100000"), ("   ", "")],
-    ids=["leading", "trailing", "only-whitespace"],
-)
-def test_avf_unique_id_is_stripped_on_load(raw: str, expected: str) -> None:
-    assert AppConfig(avf_unique_id=raw).avf_unique_id == expected
-
-
-@pytest.mark.parametrize(
-    ("raw", "expected"),
-    [
-        ("0x1410\x00\x070000", "0x14100000"),
-        ("0x1410\u202e0000\u2066", "0x14100000"),
-        ("\u200e", ""),
-    ],
-    ids=["control", "bidi", "only-direction-marks"],
-)
-def test_avf_unique_id_is_cleaned_on_load(raw: str, expected: str) -> None:
-    """A camera not listed this run and stored without a name shows its ID on the HUD."""
-    assert AppConfig(avf_unique_id=raw).avf_unique_id == expected
-
-
-@pytest.mark.parametrize("bad", ["abc", "1.5", None, True, [1], {"a": 1}])
-def test_avf_device_index_coerces_wrong_type_to_default(bad: object) -> None:
-    assert AppConfig(avf_device_index=bad).avf_device_index == -1  # type: ignore[arg-type]
-
-
-@pytest.mark.parametrize(("raw", "expected"), [(-5, -1), (-1, -1), (0, 0), (2, 2), ("3", 3)])
-def test_avf_device_index_keeps_the_unset_sentinel_as_its_floor(raw: object, expected: int) -> None:
-    assert AppConfig(avf_device_index=raw).avf_device_index == expected  # type: ignore[arg-type]
-
-
-def test_a_hand_edited_avf_camera_loads_clean(tmp_path: Path) -> None:
-    path = tmp_path / "config.toml"
-    path.write_text('video_source_type = "avf"\navf_unique_id = " 0x14100000 "\navf_device_index = "abc"\n')
-
-    cfg = load_config(str(path))
-
-    assert (cfg.avf_unique_id, cfg.avf_device_index) == ("0x14100000", -1)
-
-
-def test_a_hand_edited_avf_device_index_renders_the_video_source_page(tmp_path: Path) -> None:
-    from openfollow.video.inputs.avf import AvfInput
-
-    path = tmp_path / "config.toml"
-    path.write_text('video_source_type = "avf"\navf_device_index = "abc"\n')
-
-    html = AvfInput.web_ui_html(AvfInput.get_config_field_values(load_config(str(path))))
-
-    assert re.search(r'name="avf_device_index"\s+value="-1"', html)
 
 
 @pytest.mark.parametrize("field", ["rtsp_password", "srt_passphrase"])
@@ -2973,16 +2912,6 @@ def test_apply_runtime_swaps_video_on_plugin_field_change() -> None:
     assert app._config.srt_host == "srt://192.168.0.10:1600"
     assert app._web_commands.restart_requested is False
     assert app._runtime_services.video_swaps == [new_config]
-
-
-def test_choosing_another_usb_camera_still_swaps_video() -> None:
-    app = _DummyApp(AppConfig(video_source_type="avf", avf_unique_id="0x14100000"))
-    new_config = AppConfig(video_source_type="avf", avf_unique_id="47B4B64B")
-
-    apply_runtime_config_changes(app, new_config)
-
-    assert app._runtime_services.video_swaps == [new_config]
-    assert app._config.avf_unique_id == "47B4B64B"
 
 
 @pytest.mark.parametrize("station", ["eth1", ""], ids=["moved", "auto-detect"])

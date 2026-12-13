@@ -1179,9 +1179,6 @@ class TestProcessInputAndKeyDispatchShortCircuit:
             def is_late_echo(self, _ev) -> bool:
                 return False
 
-            def take_text_key(self, _key) -> bool:  # noqa: ANN001
-                return True
-
         class _IM:
             keyboard_handler = _KB()
 

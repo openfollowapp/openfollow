@@ -11,15 +11,12 @@ RenderCanvas-compatible event API and a display-tick animation loop.
 
 from __future__ import annotations
 
-import ctypes
 import logging
 import sys
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from openfollow.logging_setup import ThrottledExceptionLogger
-from openfollow.runtime.overlay_layout import PictureGeometry, VideoRect, video_rect
-from openfollow.video import gl_display
 
 if TYPE_CHECKING:
     from openfollow.app import OpenFollowApp
@@ -42,23 +39,6 @@ def operator_screen_size(app: OpenFollowApp) -> tuple[int, int]:
     except Exception:
         logger.debug("Operator Screen size unavailable", exc_info=True)
         return 0, 0
-
-
-def operator_scene_view(app: OpenFollowApp) -> VideoRect:
-    """Where the scene sits on the Operator Screen: the box the active display letterboxes the picture into.
-
-    The last source picture (``picture_geometry``) on the canvas of
-    ``operator_screen_size``; the whole canvas before any picture. The GL
-    display rounds its box to whole pixels, gtksink truncates. Main thread: the
-    frame loop hands it to the renderer, and the mouse and the control frame
-    read the screen through the same box.
-    """
-    width, height = operator_screen_size(app)
-    receiver = app._video_receiver
-    picture = PictureGeometry() if receiver is None else receiver.picture_geometry
-    if getattr(app._canvas, "gl_display_attached", False):
-        return gl_display.scene_view(picture.width, picture.height, width, height)
-    return video_rect(width, height, picture.width, picture.height)
 
 
 # GDK key name → rendercanvas-style key name
@@ -136,146 +116,6 @@ _GDK_KEY_MAP: dict[str, str] = {
 # event; the size of a single event says how fast the wheel turned, not how far.
 _SCROLL_UNIT_QUARTZ = 100.0
 
-_LIBOBJC = "/usr/lib/libobjc.A.dylib"
-_APPKIT = "/System/Library/Frameworks/AppKit.framework/AppKit"
-
-
-class _NSPoint(ctypes.Structure):
-    _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
-
-
-class _AppKit:
-    """libobjc with AppKit loaded, sending typed messages."""
-
-    def __init__(self) -> None:
-        objc = ctypes.cdll.LoadLibrary(_LIBOBJC)
-        ctypes.cdll.LoadLibrary(_APPKIT)
-        objc.objc_getClass.restype = ctypes.c_void_p
-        objc.objc_getClass.argtypes = [ctypes.c_char_p]
-        objc.sel_registerName.restype = ctypes.c_void_p
-        objc.sel_registerName.argtypes = [ctypes.c_char_p]
-        self._objc = objc
-
-    def _message(self, selector: bytes, restype: Any, *argtypes: Any) -> Callable[..., Any]:
-        # Indexing returns a new function object, so each message keeps its own C signature.
-        send = self._objc["objc_msgSend"]
-        send.restype = restype
-        send.argtypes = [ctypes.c_void_p, ctypes.c_void_p, *argtypes]
-        sel = self._objc.sel_registerName(selector)
-        return lambda receiver, *args: send(receiver, sel, *args)
-
-
-class _AppKitPointerProbe(_AppKit):
-    """macOS: whether a mouse-down at the pointer would land on the key window.
-
-    Asked only while the Operator Screen is key, so that is its own window.
-    AppKit's hit-test sees every app's windows; GDK's sees only this app's.
-    """
-
-    def __init__(self) -> None:
-        super().__init__()
-        objc = self._objc
-        self._event = objc.objc_getClass(b"NSEvent")
-        self._ns_window = objc.objc_getClass(b"NSWindow")
-        application = objc.objc_getClass(b"NSApplication")
-        if not (self._event and self._ns_window and application):
-            raise OSError("AppKit classes unavailable")
-        self._app = self._message(b"sharedApplication", ctypes.c_void_p)(application)
-        self._mouse_location = self._message(b"mouseLocation", _NSPoint)
-        self._number_at = self._message(
-            b"windowNumberAtPoint:belowWindowWithWindowNumber:", ctypes.c_long, _NSPoint, ctypes.c_long
-        )
-        self._key_window = self._message(b"keyWindow", ctypes.c_void_p)
-        self._window_number = self._message(b"windowNumber", ctypes.c_long)
-
-    def __call__(self) -> bool:
-        number = self._number_at(self._ns_window, self._mouse_location(self._event), 0)
-        # With no key window the message goes to nil and answers 0, no window's number.
-        return bool(number > 0 and number == self._window_number(self._key_window(self._app)))
-
-
-_NS_EVENT_TYPE_SCROLL_WHEEL = 22
-_NS_EVENT_PHASE_BEGAN = 1
-_NS_EVENT_PHASE_ENDS = 8 | 16  # Ended, Cancelled
-_MS_WRAP = 0xFFFFFFFF
-# How long after the last momentum seen a running momentum still sends scrolls.
-_MOMENTUM_LAG_MS = 250
-
-
-class _AppKitScrollMomentum(_AppKit):
-    """macOS: whether a GDK scroll event is trackpad momentum, sent after the fingers lift.
-
-    GDK keeps no scroll phase, but it translates one NSEvent per main-loop
-    pass, so the application's current event is mostly the scroll's own; the
-    GDK event's time (the NSEvent timestamp in ms) tells. While GDK's queue
-    lags, the current event is a later scroll or another event (a main-loop
-    wake-up), so each call also records the span of momentum it has seen, and
-    a scroll it cannot match is momentum when its time lies in that span.
-    """
-
-    def __init__(self) -> None:
-        super().__init__()
-        application = self._objc.objc_getClass(b"NSApplication")
-        if not application:
-            raise OSError("AppKit classes unavailable")
-        self._app = self._message(b"sharedApplication", ctypes.c_void_p)(application)
-        self._current_event = self._message(b"currentEvent", ctypes.c_void_p)
-        self._type = self._message(b"type", ctypes.c_ulong)
-        self._timestamp = self._message(b"timestamp", ctypes.c_double)
-        self._momentum_phase = self._message(b"momentumPhase", ctypes.c_ulong)
-        # First and last momentum time seen, and whether that momentum has not ended yet.
-        self._span: tuple[int, int, bool] | None = None
-
-    def __call__(self, event_time: int) -> bool:
-        event = self._current_event(self._app)
-        if event and self._type(event) == _NS_EVENT_TYPE_SCROLL_WHEEL:
-            stamp = int(self._timestamp(event) * 1000.0) & _MS_WRAP
-            phase = self._momentum_phase(event)
-            self._record(stamp, phase)
-            if stamp == event_time:
-                return bool(phase)
-        if self._span is None:
-            return False
-        first, last, running = self._span
-        if not _not_before(event_time, first):
-            return False
-        if running:
-            return _not_before(last + _MOMENTUM_LAG_MS, event_time)
-        return _not_before(last, event_time)
-
-    def _record(self, stamp: int, phase: int) -> None:
-        if not phase:
-            self._span = None  # fingers on the trackpad, or a wheel: no momentum runs
-            return
-        running = not phase & _NS_EVENT_PHASE_ENDS
-        if phase & _NS_EVENT_PHASE_BEGAN or self._span is None or not self._span[2]:
-            self._span = (stamp, stamp, running)
-        else:
-            self._span = (self._span[0], stamp, running)
-
-
-def _not_before(time_ms: int, other_ms: int) -> bool:
-    """Whether 32-bit wrapping ``time_ms`` is at or after ``other_ms``."""
-    return (time_ms - other_ms) & _MS_WRAP < 1 << 31
-
-
-def _pointer_probe() -> Callable[[], bool]:
-    try:
-        return _AppKitPointerProbe()
-    except (OSError, AttributeError):
-        logger.warning(
-            "Window under the pointer unknown: clicks in a window over the Operator Screen reach it", exc_info=True
-        )
-        return lambda: True
-
-
-def _scroll_momentum() -> Callable[[int], bool]:
-    try:
-        return _AppKitScrollMomentum()
-    except (OSError, AttributeError):
-        logger.warning("Scroll phase unknown: trackpad momentum keeps changing marker height", exc_info=True)
-        return lambda _time: False
-
 
 class GtkNativeSinkWindow:
     """GTK 3 window for GStreamer native sink mode.
@@ -337,19 +177,13 @@ class GtkNativeSinkWindow:
         # sends one event per click instead.
         self._scroll_is_batched = sys.platform == "darwin"
         self._pointer_device: Any = None  # lazily acquired on the first poll
-        self._pointer_probe: Callable[[], bool] | None = None  # built on first use
-        self._scroll_momentum: Callable[[int], bool] | None = None  # built on first use
         self._poll_last_pos: tuple[int, int] | None = None
-        # Held buttons, each with whether its press was the Operator Screen's.
-        self._poll_held: dict[int, bool] = {}
-        self._poll_was_key = True
-        self._poll_ctrl_click = False
+        self._poll_btn1 = False
+        self._poll_btn3 = False
         # The pointer poll runs every frame; throttle its failure log so a
         # persistent error can't flood the journal at the display tick rate.
         self._poll_err_log = ThrottledExceptionLogger(logger, "Pointer poll failed")
         self._hud_tick_err_log = ThrottledExceptionLogger(logger, "HUD tick failed")
-        # A resize asked for while the window is fullscreen waits here.
-        self._pending_size: tuple[int, int] | None = None
         self._setup_events()
         self._window.show_all()
 
@@ -367,11 +201,6 @@ class GtkNativeSinkWindow:
         self.stop_hud_tick()
         self._Gtk.main_quit()
 
-    def request_quit(self) -> None:
-        """Quit as the close button and Cmd+Q do, unless the window is already closing."""
-        if not self._closing:
-            self._on_delete(None, None)
-
     @property
     def is_closing(self) -> bool:
         """True once the window is tearing down, before ``Gtk.main()`` returns.
@@ -381,11 +210,6 @@ class GtkNativeSinkWindow:
         half-torn-down app.
         """
         return self._closing
-
-    @property
-    def has_keyboard_focus(self) -> bool:
-        """True while this is the key window, the one the keyboard types into."""
-        return bool(self._window.has_toplevel_focus())
 
     # -- Extended API ---------------------------------------------------------
 
@@ -553,11 +377,6 @@ class GtkNativeSinkWindow:
         self._hud_drawing_area.set_no_show_all(False)
         self._hud_drawing_area.show()
 
-    @property
-    def gl_display_attached(self) -> bool:
-        """Whether the GL display shows the video and the HUD, in place of gtksink and the Cairo HUD."""
-        return self._gl_display is not None
-
     def gdk_window(self) -> Any:
         """The realized toplevel's GDK window, for probing a GL context before the GL display is chosen."""
         self._window.realize()
@@ -578,28 +397,19 @@ class GtkNativeSinkWindow:
     def set_title(self, title: str) -> None:
         self._window.set_title(title)
 
+    def set_aspect_ratio(self, w: int, h: int) -> None:
+        geometry = self._Gdk.Geometry()
+        geometry.min_aspect = w / h
+        geometry.max_aspect = w / h
+        self._window.set_geometry_hints(None, geometry, self._Gdk.WindowHints.ASPECT)
+
     def fullscreen(self) -> None:
         self._window.fullscreen()
 
     def apply_window_size(self, width: int, height: int) -> None:
-        """Resize the live window to (width, height) pixels.
-
-        Deferred while the window is fullscreen: Quartz refuses a resize there
-        and sends no configure event back, and GTK then freezes the frame clock
-        waiting for one, which stops the HUD redraw and the pointer poll. The
-        size lands when the window leaves fullscreen.
-        """
+        """Resize live window to (width, height) pixels."""
         self._window.set_default_size(width, height)
-        if self._is_fullscreen():
-            self._pending_size = (width, height)
-            return
-        self._pending_size = None
         self._window.resize(width, height)
-
-    def _is_fullscreen(self) -> bool:
-        """Read from GDK, which records the OS's fullscreen (the green button) as well as ``fullscreen()``."""
-        gdk_window = self._window.get_window()
-        return gdk_window is not None and bool(gdk_window.get_state() & self._Gdk.WindowState.FULLSCREEN)
 
     def get_canvas_size(self) -> tuple[int, int]:
         """Return current window client-area size in pixels."""
@@ -638,6 +448,40 @@ class GtkNativeSinkWindow:
         """Whether a press over the window was meant for it: the macOS poll also sees clicks into other apps."""
         return not self._pointer_poll or self.is_active()
 
+    @staticmethod
+    def _poll_pointer_events(
+        state: tuple[tuple[int, int] | None, bool, bool],
+        x: int,
+        y: int,
+        b1: bool,
+        b3: bool,
+        within: bool,
+    ) -> tuple[list[tuple[str, dict[str, Any]]], tuple[tuple[int, int], bool, bool]]:
+        """Pure edge-detection for the macOS pointer poll.
+
+        Given the previous ``(last_pos, last_b1, last_b3)`` and the freshly polled
+        position / button state, return the pointer events to emit and the new
+        state. Grab / release / reset all happen on a button *press*, so down
+        edges are emitted only over the canvas (``within``); a move on the same
+        frame as a grab is suppressed so the grab seeds its baseline without
+        yanking the marker. Up edges are emitted anywhere, so a button the Surface
+        Lock counts as held is never left held.
+        """
+        last_pos, last_b1, last_b3 = state
+        events: list[tuple[str, dict[str, Any]]] = []
+        b1_grab = b1 and not last_b1 and within
+        if b1_grab:
+            events.append(("pointer_down", {"x": x, "y": y, "button": 1}))
+        if b3 and not last_b3 and within:
+            events.append(("pointer_down", {"x": x, "y": y, "button": 3}))
+        if within and (x, y) != last_pos and not b1_grab:
+            events.append(("pointer_move", {"x": x, "y": y}))
+        if last_b1 and not b1:
+            events.append(("pointer_up", {"x": x, "y": y, "button": 1}))
+        if last_b3 and not b3:
+            events.append(("pointer_up", {"x": x, "y": y, "button": 3}))
+        return events, ((x, y), b1, b3)
+
     def _acquire_pointer_device(self) -> Any:
         try:
             seat = self._Gdk.Display.get_default().get_default_seat()
@@ -646,12 +490,11 @@ class GtkNativeSinkWindow:
         return seat.get_pointer() if seat is not None else None
 
     def poll_pointer(self) -> None:
-        """macOS: synthesise the GTK pointer events from a per-frame poll; a no-op on Linux/Pi.
+        """macOS: synthesise pointer events from a per-frame position/button poll.
 
-        Only presses this window takes act: one that starts on the canvas where a
-        mouse-down lands on this window, while it is key and not on the frame it
-        became key. Each keeps its owner until released, and moves follow that
-        owner (see the input guide).
+        No-op where GTK delivers pointer events (Linux/Pi). The emitted events go
+        through the same ``_emit`` path as the GTK signal handlers, so all
+        downstream gating and ``MouseHandler`` behaviour is unchanged.
         """
         if not self._pointer_poll:
             return
@@ -664,45 +507,17 @@ class GtkNativeSinkWindow:
         if gwin is None:
             return
         _w, x, y, mask = gwin.get_device_position(self._pointer_device)
-        m = self._Gdk.ModifierType
-        bits = (m.BUTTON1_MASK, m.BUTTON2_MASK, m.BUTTON3_MASK, m.BUTTON4_MASK, m.BUTTON5_MASK)
-        down = [button for button, bit in enumerate(bits, 1) if mask & bit]
-        # Control at the press makes it the macOS right-click, latched until the button is let go.
-        was_b1 = 1 in self._poll_held or self._poll_ctrl_click
-        self._poll_ctrl_click = 1 in down and (self._poll_ctrl_click if was_b1 else bool(mask & m.CONTROL_MASK))
-        if self._poll_ctrl_click:
-            down = sorted({3 if button == 1 else button for button in down})
+        Gdk = self._Gdk
+        b1 = bool(mask & Gdk.ModifierType.BUTTON1_MASK)
+        b3 = bool(mask & Gdk.ModifierType.BUTTON3_MASK)
         cw, ch = self.get_canvas_size()
         within = 0 <= x < cw and 0 <= y < ch
-        key = bool(self._window.has_toplevel_focus())
-        regained = key and not self._poll_was_key
-        self._poll_was_key = key
-        held = {button: ours for button, ours in self._poll_held.items() if button in down}
-        released = [button for button, ours in self._poll_held.items() if ours and button not in held]
-        pressed = [button for button in down if button not in held]
-        moved = within and (x, y) != self._poll_last_pos
-        self._poll_last_pos = (x, y)
-        # AppKit's hit-test is a WindowServer round trip: asked only when its answer decides an event.
-        over = key and within and bool(pressed or (moved and not held)) and self._pointer_over_window()
-        for button in pressed:
-            held[button] = over and not regained
-        self._poll_held = held
-        # Reported anywhere, so a button the Surface Lock counts as held is never left held.
-        for button in released:
-            self._emit("pointer_up", x=x, y=y, button=button)
-        for button in pressed:
-            if held[button]:
-                self._emit("pointer_down", x=x, y=y, button=button)
-        # A grab seeds its baseline from the press, so its own frame moves nothing.
-        grabbed = held.get(1, False) and 1 in pressed
-        steers = all(held.values()) if held else over
-        if moved and key and steers and not grabbed:
-            self._emit("pointer_move", x=x, y=y)
-
-    def _pointer_over_window(self) -> bool:
-        if self._pointer_probe is None:
-            self._pointer_probe = _pointer_probe()
-        return self._pointer_probe()
+        events, new_state = self._poll_pointer_events(
+            (self._poll_last_pos, self._poll_btn1, self._poll_btn3), x, y, b1, b3, within
+        )
+        self._poll_last_pos, self._poll_btn1, self._poll_btn3 = new_state
+        for etype, kwargs in events:
+            self._emit(etype, **kwargs)
 
     def _on_tick(self, widget: Any, frame_clock: Any, user_data: Any) -> bool:
         """GTK tick callback – runs once per display frame."""
@@ -758,7 +573,6 @@ class GtkNativeSinkWindow:
         self._window.connect("button-release-event", self._on_button_release)
         self._window.connect("motion-notify-event", self._on_motion)
         self._window.connect("configure-event", self._on_configure)
-        self._window.connect("window-state-event", self._on_window_state)
         self._window.connect("delete-event", self._on_delete)
         self._window.connect("focus-out-event", self._on_focus_out)
 
@@ -834,11 +648,6 @@ class GtkNativeSinkWindow:
             return True
 
     def _on_scroll(self, widget: Any, event: Any) -> bool:
-        if self._pointer_poll and not self._window.has_toplevel_focus():
-            # macOS scrolls the window under the pointer even while another one is key.
-            return True
-        if self._pointer_poll and self._is_scroll_momentum(event):
-            return True
         Gdk = self._Gdk
         ok, _dx, dy = event.get_scroll_deltas()
         if ok:
@@ -873,14 +682,6 @@ class GtkNativeSinkWindow:
             self._emit("wheel", dy=-1.0)
         return True
 
-    def _is_scroll_momentum(self, event: Any) -> bool:
-        event_time = getattr(event, "time", None)
-        if not isinstance(event_time, int):
-            return False
-        if self._scroll_momentum is None:
-            self._scroll_momentum = _scroll_momentum()
-        return self._scroll_momentum(event_time)
-
     def _on_button_press(self, widget: Any, event: Any) -> bool:
         if self._pointer_poll:
             return True  # macOS: poll is authoritative – see _on_motion
@@ -904,16 +705,6 @@ class GtkNativeSinkWindow:
 
     def _on_configure(self, widget: Any, event: Any) -> bool:
         self._emit("resize", width=event.width, height=event.height)
-        return False
-
-    def _on_window_state(self, widget: Any, event: Any) -> bool:
-        fullscreen = self._Gdk.WindowState.FULLSCREEN
-        left_fullscreen = bool(event.changed_mask & fullscreen) and not (event.new_window_state & fullscreen)
-        if left_fullscreen and self._pending_size is not None:
-            width, height = self._pending_size
-            self._pending_size = None
-            self._window.resize(width, height)
-        # GTK's own handler records the state too; stopping emission would desync it.
         return False
 
     def _on_delete(self, widget: Any, event: Any) -> bool:

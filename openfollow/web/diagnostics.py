@@ -37,8 +37,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import openfollow
-from openfollow import keyboard_layout, net_utils, optional_packages, platform_support
-from openfollow.logging_setup import RingBufferLogHandler, read_log_file
+from openfollow import keyboard_layout, optional_packages, platform_support
+from openfollow.logging_setup import RingBufferLogHandler
 from openfollow.net_utils import HOST_RESOLVER, read_ipv4_routes
 from openfollow.network.validate import is_link_local
 from openfollow.power_health import THROTTLE_BIT_LABELS, parse_throttled
@@ -811,8 +811,7 @@ def describe_address_reachability(address: str, route_path: Path | None = None) 
     iface, network, gateway, metric = best.iface, best.network, best.gateway, best.metric
     if gateway == "0.0.0.0":  # noqa: S104 - comparison, not a bind
         return [f"{indent}not on this station's own subnet, but {network} is directly connected on {iface}"]
-    rank = _route_rank(metric, route_path)
-    return [f"{indent}not on any local subnet; routed via {gateway} on {iface} (route {network}, {rank})"]
+    return [f"{indent}not on any local subnet; routed via {gateway} on {iface} (route {network}, metric {metric})"]
 
 
 # What a blank pin means, by the panel row's ``blank`` kind, as the panel's picker offers it.
@@ -1213,30 +1212,6 @@ def _is_failure_line(line: str) -> bool:
     return not any(rx.search(line) for rx in _BENIGN_FAILURE_RES)
 
 
-_LOG_FILE_SOURCE = "log file"
-# A log file record opens on its ``logging_setup.LOG_FILE_DATEFMT`` stamp.
-_LOG_FILE_RECORD_RE = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} ")
-# Output the log file takes from stderr that is a failure on its own: a
-# faulthandler crash dump and an uncaught thread exception.
-_STDERR_FAILURE_HEADS = ("Fatal Python error:", "Exception in thread ")
-
-
-def _log_file_failures(lines: list[str]) -> list[str]:
-    """The lines of every failing record, each record kept whole with its traceback."""
-    records: list[list[str]] = []
-    for line in lines:
-        if not records or _LOG_FILE_RECORD_RE.match(line) or line.startswith(_STDERR_FAILURE_HEADS):
-            records.append([line])
-        else:
-            records[-1].append(line)
-    return [
-        line
-        for record in records
-        if _is_failure_line(record[0]) or record[0].startswith(_STDERR_FAILURE_HEADS)
-        for line in record
-    ]
-
-
 # Journal noise stripped before two log lines are compared for repetition:
 # the ``MMM DD HH:MM:SS`` prefix journalctl adds, the ``[pid]`` of the emitting
 # process, and the application's own ``HH:MM:SS``. Everything else - including
@@ -1497,12 +1472,7 @@ def collect_recent_failures(
         else:
             # The 24h window only applies to journald; the ring fallback
             # covers the current process lifetime / ring capacity.
-            if fsrc == "journalctl":
-                window = "last 24h"
-            elif fsrc.startswith(_LOG_FILE_SOURCE):
-                window = "all kept log files"
-            else:
-                window = "this process (ring buffer)"
+            window = "last 24h" if fsrc == "journalctl" else "this process (ring buffer)"
             rows.append(f"  Failure extract (WARNING+, {window}, source: {fsrc}):")
             rows.append("  ----- begin failure extract -----")
             if failure_lines:
@@ -1551,11 +1521,10 @@ def collect_log_tail(
     ring: RingBufferLogHandler | None,
     *,
     update_service_name: str | None = None,
-    log_file: Path | None = None,
     last_n: int = 500,
     timeout_s: float = _DEFAULT_SUBPROCESS_TIMEOUT_S,
 ) -> tuple[str, list[str]]:
-    """Read up to ``last_n`` log lines: journalctl, else ``log_file``, else the ring.
+    """Read up to ``last_n`` log lines, preferring journalctl and falling back to the ring.
 
     Returns ``(source_label, lines)`` where the label describes the source.
     """
@@ -1567,11 +1536,6 @@ def collect_log_tail(
         fallback_label = "in-memory ring buffer (journalctl unavailable)"
     else:
         fallback_label = "in-memory ring buffer (no journald service name configured)"
-    if log_file is not None:
-        try:
-            return f"{_LOG_FILE_SOURCE} {log_file}", read_log_file(log_file, last_n=last_n)
-        except OSError as exc:
-            fallback_label = f"in-memory ring buffer (log file unreadable: {exc})"
     if ring is None:
         return (
             "no log source available (ring not initialised)",
@@ -1584,7 +1548,6 @@ def collect_failure_extract(
     ring: RingBufferLogHandler | None,
     *,
     update_service_name: str | None = None,
-    log_file: Path | None = None,
     since: str = _FAILURE_EXTRACT_SINCE,
     last_n: int = _FAILURE_EXTRACT_LINES,
     timeout_s: float = _FAILURE_EXTRACT_TIMEOUT_S,
@@ -1592,8 +1555,7 @@ def collect_failure_extract(
     """Severity-filtered log extract; WARNING/ERROR lines only.
 
     Over a longer window than the raw tail to prevent WARNING/ERROR lines
-    from being evicted during an INFO flood: journalctl's last 24h, else every
-    kept copy of ``log_file``, else the ring. Returns ``(source_label, lines)``.
+    from being evicted during an INFO flood. Returns ``(source_label, lines)``.
     """
     if update_service_name:
         rc, out = _run(
@@ -1624,13 +1586,6 @@ def collect_failure_extract(
             fallback_label = "in-memory ring buffer (journalctl unavailable)"
     else:
         fallback_label = "in-memory ring buffer (no journald service name configured)"
-    if log_file is not None:
-        try:
-            failures = _log_file_failures(read_log_file(log_file))
-        except OSError as exc:
-            fallback_label = f"in-memory ring buffer (log file unreadable: {exc})"
-        else:
-            return f"{_LOG_FILE_SOURCE} {log_file}", failures[-last_n:] if last_n > 0 else []
     if ring is None:
         return (
             "no log source available (ring not initialised)",
@@ -2452,29 +2407,16 @@ def netmask_prefix_len(netmask: str) -> int | None:
     return prefix
 
 
-def _from_netstat(route_path: Path | None) -> bool:
-    return route_path is None and net_utils.ROUTES_FROM_NETSTAT
-
-
-def _route_rank(metric: int, route_path: Path | None) -> str:
-    """A route's metric; netstat prints none, so there it says whether the route is interface-scoped."""
-    if _from_netstat(route_path):
-        return "scoped" if metric else "primary"
-    return f"metric {metric}"
-
-
 def read_default_routes(route_path: Path | None = None) -> list[tuple[str, str, int]] | None:
     """``(interface, gateway, metric)`` per IPv4 default route, best first.
 
     Sorted by metric, the order the kernel would try them: a multi-homed
-    station has several and they are not a set of equals. From netstat a
-    default with no gateway (a tunnel's) is kept, gateway ``0.0.0.0``.
+    station has several and they are not a set of equals.
     """
     routes = read_ipv4_routes(route_path)
     if routes is None:
         return None
-    keep_direct = _from_netstat(route_path)
-    defaults = [r for r in routes if r.network.prefixlen == 0 and (keep_direct or r.gateway != "0.0.0.0")]
+    defaults = [r for r in routes if r.network.prefixlen == 0 and r.gateway != "0.0.0.0"]
     return [(r.iface, r.gateway, r.metric) for r in sorted(defaults, key=lambda r: r.metric)]
 
 
@@ -2598,8 +2540,7 @@ def collect_network_interfaces(
         rows.append("  Default route:  none (nothing routes off-subnet)")
     else:
         for iface, gateway, metric in routes:
-            via = f"on {iface} (no gateway, " if gateway == "0.0.0.0" else f"via {gateway} on {iface} ("  # noqa: S104
-            rows.append(f"  Default route:  {via}{_route_rank(metric, route_path)})")
+            rows.append(f"  Default route:  via {gateway} on {iface} (metric {metric})")
     if sources_note:
         rows.append(f"  Address source: {sources_note}")
     return rows
@@ -3376,7 +3317,6 @@ def collect_bundle(
     *,
     log_ring: RingBufferLogHandler | None = None,
     update_service_name: str | None = None,
-    log_file: Path | None = None,
     repo_root: Path | None = None,
     extra_storage_paths: list[Path] | None = None,
     config_path: Path | None = None,
@@ -3395,9 +3335,6 @@ def collect_bundle(
 
     ``config_path`` is the station's config file; E5c lists the web UI's
     settings backups kept beside it.
-
-    ``log_file`` is the file the station logs to when it has no journal (the
-    macOS app); section D reads it before the ring.
 
     ``budget_s`` is the whole-assembly wall-clock budget; sections not reached
     before it expires are listed as skipped rather than run. ``None`` reads
@@ -3418,7 +3355,6 @@ def collect_bundle(
         return collect_log_tail(
             log_ring,
             update_service_name=update_service_name,
-            log_file=log_file,
             last_n=_BUNDLE_LOG_TAIL_LINES,
             timeout_s=remaining(_DEFAULT_SUBPROCESS_TIMEOUT_S),
         )
@@ -3427,7 +3363,6 @@ def collect_bundle(
         return collect_failure_extract(
             log_ring,
             update_service_name=update_service_name,
-            log_file=log_file,
             timeout_s=remaining(_FAILURE_EXTRACT_TIMEOUT_S),
         )
 

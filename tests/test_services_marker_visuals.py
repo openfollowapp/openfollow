@@ -23,7 +23,6 @@ from openfollow.configuration import Mouse3DConfig
 from openfollow.power_health import WARNING_HOLD_S, PowerMonitor
 from openfollow.psn.marker import Marker, marker_age_s
 from openfollow.runtime.overlay_draw_style import COLOR_WARNING_FILL
-from openfollow.runtime.overlay_layout import PictureGeometry
 from openfollow.runtime.overlay_state import OverlayState
 from openfollow.runtime.overlay_status_badge import draw_status_badge
 from openfollow.runtime.services_marker_visuals import (
@@ -469,7 +468,6 @@ class TestBuildInitialOverlayState:
         state = build_initial_overlay_state(cfg)
 
         assert state.video_connected is False
-        assert state.scene_view is None
         assert state.source_label == ""
         assert state.reconnect_attempt == 0
         assert state.error_message == ""
@@ -1010,13 +1008,11 @@ def _make_visual_app(marker: object, *, controlled: bool) -> SimpleNamespace:
             )
         ),
         source_name="",
-        picture_geometry=PictureGeometry(1920, 1080),
         source_selection_active=False,
         showing_last_frame=False,
         awaiting_new_source=False,
         connected=False,
         discovered_sources=[],
-        discovered_source_labels=[],
         selected_source_index=0,
         source_selection_title="",
     )
@@ -1034,7 +1030,6 @@ def _make_visual_app(marker: object, *, controlled: bool) -> SimpleNamespace:
         _viewer_ids=[1],
         _input_manager=None,
         _video_receiver=video_receiver,
-        _canvas=SimpleNamespace(get_canvas_size=lambda: (1920, 1080)),
         _source_type_selection_active=False,
         _available_source_types=[],
         _selected_source_type_index=0,
@@ -1211,9 +1206,6 @@ class TestVideoFailureReachesTheTopRightBadge:
 
     def test_the_row_names_the_failure_not_just_that_there_is_one(self) -> None:
         assert self._flags_after(VideoFailure.UNAUTHORIZED)["video_failure"] == ("error", "Video: Login rejected")
-
-    def test_a_camera_the_system_will_not_open_is_not_a_login(self) -> None:
-        assert self._flags_after(VideoFailure.ACCESS_DENIED)["video_failure"] == ("error", "Video: Access denied")
 
     def test_a_healthy_feed_clears_the_row(self) -> None:
         assert self._flags_after(VideoFailure.NONE)["video_failure"] is None

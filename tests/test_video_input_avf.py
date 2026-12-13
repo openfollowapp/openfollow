@@ -1,13 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 OpenFollow Project
 # Copyright (C) 2026 Paul Hermann, Michel Honold, and Vinzenz Schultz
-# Copyright (C) 2026 Paul Hermann and Michel Honold
 """Tests for the AVFoundation (macOS USB camera) video input plugin."""
 
 from __future__ import annotations
 
 import sys
-from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -35,11 +33,9 @@ class _FakeDevice:
         *,
         props: dict[str, str] | None,
         display_name: str = "",
-        classes: str = "Video/Source",
     ) -> None:
         self._props = _FakeProps(props) if props is not None else None
         self._name = display_name
-        self._classes = classes
 
     def get_properties(self) -> _FakeProps | None:
         return self._props
@@ -47,13 +43,26 @@ class _FakeDevice:
     def get_display_name(self) -> str:
         return self._name
 
-    def has_classes(self, classes: str) -> bool:
-        return set(classes.split("/")) <= set(self._classes.split("/"))
 
-
-class _FakeProvider:
-    def __init__(self, devices: list[_FakeDevice]) -> None:
+class _FakeMonitor:
+    def __init__(
+        self,
+        devices: list[_FakeDevice],
+        *,
+        start_ok: bool = True,
+    ) -> None:
         self._devices = devices
+        self._start_ok = start_ok
+        self.filters: list[tuple[str, object]] = []
+
+    def add_filter(self, classification: str, caps: object) -> None:
+        self.filters.append((classification, caps))
+
+    def start(self) -> bool:
+        return self._start_ok
+
+    def stop(self) -> None:
+        pass
 
     def get_devices(self) -> list[_FakeDevice]:
         return list(self._devices)
@@ -63,51 +72,19 @@ def _make_fake_gst_with_devices(
     devices: list[_FakeDevice],
     *,
     start_ok: bool = True,
-    asked: list[str] | None = None,
 ):
-    """A Gst whose AVF provider lists *devices*; without it (``start_ok`` False) none is installed.
-
-    It has no ``DeviceMonitor``: a monitor would start every provider, NDI's included.
-    """
     fake = make_fake_gst()
 
-    class _DeviceProviderFactoryNs:
+    class _DeviceMonitorNs:
         @staticmethod
-        def get_by_name(name: str) -> _FakeProvider | None:
-            if asked is not None:
-                asked.append(name)
-            return _FakeProvider(devices) if start_ok and name == "avfdeviceprovider" else None
+        def new() -> _FakeMonitor:
+            return _FakeMonitor(devices, start_ok=start_ok)
 
-    fake.DeviceProviderFactory = _DeviceProviderFactoryNs  # type: ignore[attr-defined]
+    fake.DeviceMonitor = _DeviceMonitorNs  # type: ignore[attr-defined]
     return fake
 
 
 pytestmark = pytest.mark.unit
-
-
-@pytest.fixture(autouse=True)
-def _no_cameras_listed_yet(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
-    """Each test starts as a fresh run that has listed no camera."""
-    names: dict[str, str] = {}
-    monkeypatch.setattr(avf_module, "_camera_names", names)
-    monkeypatch.setattr(avf_module, "_checked_index", {})
-    # A listing nothing stubs never reaches this machine's cameras; a test of the
-    # real listing sets darwin itself.
-    monkeypatch.setattr(sys, "platform", "linux")
-    return names
-
-
-def _cameras(monkeypatch: pytest.MonkeyPatch, *cameras: tuple[str, str]) -> list[int]:
-    """Have the AVF device provider list *cameras* (unique ID, name) in order; one entry per listing."""
-    listings: list[int] = []
-
-    def _list() -> list[dict[str, str]]:
-        listings.append(1)
-        avf_module._camera_names.update(dict(cameras))
-        return [{"unique_id": uid, "name": name, "index": str(i)} for i, (uid, name) in enumerate(cameras)]
-
-    monkeypatch.setattr(avf_module, "_list_avf_devices", _list)
-    return listings
 
 
 class TestAvfRegistration:
@@ -137,10 +114,6 @@ class TestAvfConfig:
             "avf_height",
             "avf_framerate",
         }
-
-    def test_the_unique_id_stays_the_stored_key(self) -> None:
-        """The first field is what the picker selects and the receiver clears."""
-        assert AvfInput.config_fields()[0].name == "avf_unique_id"
 
     def test_config_defaults(self) -> None:
         fields = {f.name: f.default for f in AvfInput.config_fields()}
@@ -235,29 +208,7 @@ class TestDiscoverAvfDevices:
         monkeypatch.setattr("builtins.__import__", _fail_gi)
         assert _discover_avf_devices() == []
 
-    def test_only_the_avf_provider_is_probed(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """A device monitor would start NDI's provider too, whose runtime keeps the Mac awake."""
-        monkeypatch.setattr(sys, "platform", "darwin")
-        asked: list[str] = []
-        camera = _FakeDevice(
-            props={"device.api": "avf", "avf.unique_id": "47B4B64B"}, display_name="FaceTime HD Camera"
-        )
-        with patch("gi.repository.Gst", _make_fake_gst_with_devices([camera], asked=asked)):
-            devices = avf_module._list_avf_devices()
-
-        assert asked == ["avfdeviceprovider"]
-        assert [d["unique_id"] for d in devices] == ["47B4B64B"]
-
-    def test_skips_devices_that_are_no_video_source(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(sys, "platform", "darwin")
-        microphone = _FakeDevice(props={"device.api": "avf", "avf.unique_id": "MIC"}, classes="Audio/Source")
-        camera = _FakeDevice(props={"device.api": "avf", "avf.unique_id": "CAM"}, display_name="Camera")
-        with patch("gi.repository.Gst", _make_fake_gst_with_devices([microphone, camera])):
-            devices = avf_module._list_avf_devices()
-
-        assert devices == [{"unique_id": "CAM", "name": "Camera", "index": "0"}]
-
-    def test_a_missing_avf_provider_returns_empty(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_monitor_start_failure_returns_empty(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(sys, "platform", "darwin")
         fake = _make_fake_gst_with_devices([], start_ok=False)
         with patch("gi.repository.Gst", fake):
@@ -341,72 +292,6 @@ class TestDiscoverAvfDevices:
         with patch("gi.repository.Gst", _BoomGst):
             assert _discover_avf_devices() == []
 
-    def test_a_listing_remembers_each_cameras_name(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Labels name a camera without listing again, which stalls and can ask for camera access."""
-        monkeypatch.setattr(sys, "platform", "darwin")
-        fake = _make_fake_gst_with_devices(
-            [
-                _FakeDevice(
-                    props={"device.api": "avf", "avf.unique_id": "47B4B64B"}, display_name="FaceTime HD Camera"
-                ),
-                _FakeDevice(props={"device.api": "avf", "avf.unique_id": ""}, display_name="No ID"),
-            ]
-        )
-        with patch("gi.repository.Gst", fake):
-            _discover_avf_devices()
-
-        assert avf_module._camera_names == {"47B4B64B": "FaceTime HD Camera"}
-
-    def test_a_listed_name_is_cleaned(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Drawn on the HUD and in the web UI."""
-        from openfollow.configuration import AVF_DEVICE_NAME_MAX_LEN
-
-        monkeypatch.setattr(sys, "platform", "darwin")
-        fake = _make_fake_gst_with_devices(
-            [
-                _FakeDevice(props={"device.api": "avf", "avf.unique_id": "A"}, display_name="Capture\u202e Card\n"),
-                _FakeDevice(props={"device.api": "avf", "avf.unique_id": "B"}, display_name="C" * 1000),
-                _FakeDevice(props={"device.api": "avf", "avf.unique_id": "C"}, display_name="\u200e"),
-                _FakeDevice(props={"device.api": "avf", "avf.unique_id": "D"}, display_name=None),  # type: ignore[arg-type]
-            ]
-        )
-        with patch("gi.repository.Gst", fake):
-            names = [dev["name"] for dev in avf_module._list_avf_devices()]
-
-        assert names == ["Capture Card", "C" * AVF_DEVICE_NAME_MAX_LEN, "C", "D"]
-        assert avf_module._camera_names == dict(zip("ABCD", names, strict=True))
-
-    @pytest.mark.parametrize(
-        "listed",
-        ["0x1410\x00\x070000", "0x1410‮0000⁦", " 0x14100000\n"],
-        ids=["control", "bidi", "whitespace"],
-    )
-    def test_a_listed_id_is_cleaned_as_a_stored_one_is(self, monkeypatch: pytest.MonkeyPatch, listed: str) -> None:
-        """The preflight and the names compare it with the stored (cleaned) ID."""
-        from openfollow.configuration import AppConfig
-
-        monkeypatch.setattr(sys, "platform", "darwin")
-        camera = _FakeDevice(props={"device.api": "avf", "avf.unique_id": listed}, display_name="Capture Card")
-        stored = AvfInput.runtime_config(AppConfig(video_source_type="avf", avf_unique_id=listed))
-        with patch("gi.repository.Gst", _make_fake_gst_with_devices([camera])):
-            refusal = AvfInput.preflight(stored)
-
-        assert refusal is None
-        assert avf_module._camera_names == {"0x14100000": "Capture Card"}
-
-    def test_a_listing_that_cannot_be_read_says_so(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """The build must not read a broken listing as "no camera"; the lists an
-        operator reads still show none."""
-        monkeypatch.setattr(sys, "platform", "darwin")
-        with patch("gi.repository.Gst", _make_fake_gst_with_devices([], start_ok=False)):
-            with pytest.raises(RuntimeError, match="device provider is not installed"):
-                avf_module._list_avf_devices()
-            assert _discover_avf_devices() == []
-
-    def test_off_darwin_the_listing_is_empty_not_failed(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(sys, "platform", "linux")
-        assert avf_module._list_avf_devices() == []
-
 
 class TestAvfConfigChanged:
     """config_changed detects field modifications."""
@@ -453,20 +338,9 @@ class TestAvfWebUI:
         assert len(routes) == 1
         assert routes[0].path == "/video-input/avf/devices"
 
-    def test_the_stored_camera_shows_by_name_until_the_list_loads(self, _no_cameras_listed_yet) -> None:
-        _no_cameras_listed_yet["47B4B64B"] = "FaceTime HD Camera"
-
-        html = AvfInput.web_ui_html({"avf_unique_id": "47B4B64B"})
-
-        assert '<option value="47B4B64B">' in html
-        assert "FaceTime HD Camera" in html
-
-    def test_no_stored_camera_shows_loading(self) -> None:
-        assert "-- Loading... --" in AvfInput.web_ui_html({"avf_unique_id": ""})
-
 
 class TestAvfSourceLabel:
-    def test_a_camera_not_listed_this_run_reads_as_its_unique_id(self) -> None:
+    def test_label_uses_unique_id_and_resolution(self) -> None:
         label = AvfInput.get_source_label(
             {
                 "avf_unique_id": "ABCD-1234",
@@ -477,39 +351,7 @@ class TestAvfSourceLabel:
         )
         assert label == "ABCD-1234 (1280x720@60)"
 
-    def test_a_listed_camera_reads_as_its_name(self, _no_cameras_listed_yet) -> None:
-        _no_cameras_listed_yet["47B4B64B"] = "FaceTime HD Camera"
-
-        label = AvfInput.get_source_label(
-            {"avf_unique_id": "47B4B64B", "avf_width": 1920, "avf_height": 1080, "avf_framerate": 30}
-        )
-
-        assert label == "FaceTime HD Camera (1920x1080@30)"
-
-    def test_a_camera_unplugged_after_it_was_listed_keeps_its_name(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """The failure sentence for a camera that dropped out names the camera."""
-        monkeypatch.setattr(sys, "platform", "darwin")
-        card = _FakeDevice(props={"device.api": "avf", "avf.unique_id": "0x1410"}, display_name="Capture Card")
-        with patch("gi.repository.Gst", _make_fake_gst_with_devices([card])):
-            _discover_avf_devices()
-        with patch("gi.repository.Gst", _make_fake_gst_with_devices([])):
-            assert AvfInput.preflight({"avf_unique_id": "0x1410"}) is not None
-
-        label = AvfInput.get_source_label({"avf_unique_id": "0x1410"})
-
-        assert label.startswith("Capture Card (")
-
-    def test_two_listed_cameras_of_one_name_are_told_apart(self, _no_cameras_listed_yet) -> None:
-        """The source line, the failure sentence and /api/stats read the label,
-        so it numbers them the way the picker and the web list do."""
-        _no_cameras_listed_yet.update({"A": "USB Capture", "B": "FaceTime HD Camera", "C": "USB Capture"})
-
-        assert AvfInput.get_source_label({"avf_unique_id": "C"}).startswith("USB Capture (2) (")
-        assert AvfInput.get_source_label({"avf_unique_id": "B"}).startswith("FaceTime HD Camera (")
-
-    def test_no_camera_chosen_reads_as_no_source(self) -> None:
-        """An empty label makes the receiver ask for a camera rather than open
-        whichever camera the system offers, the built-in one on a laptop."""
+    def test_label_falls_back_to_default_when_no_unique_id(self) -> None:
         label = AvfInput.get_source_label(
             {
                 "avf_unique_id": "",
@@ -518,10 +360,14 @@ class TestAvfSourceLabel:
                 "avf_framerate": 30,
             }
         )
-        assert label == ""
+        assert label == "default (1920x1080@30)"
 
-    def test_label_never_lists_cameras(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        listings = _cameras(monkeypatch, ("ABCD-1234", "Capture Card"))
+    def test_label_does_not_invoke_device_discovery(self, monkeypatch: pytest.MonkeyPatch) -> None:
+
+        def _boom() -> list[dict[str, str]]:
+            raise AssertionError("get_source_label must not call discovery")
+
+        monkeypatch.setattr(avf_module, "_discover_avf_devices", _boom)
 
         label = AvfInput.get_source_label(
             {
@@ -532,7 +378,6 @@ class TestAvfSourceLabel:
             }
         )
         assert label == "ABCD-1234 (1280x720@60)"
-        assert listings == []
 
 
 class TestAvfResolveDeviceIndex:
@@ -557,119 +402,16 @@ class TestAvfResolveDeviceIndex:
         assert _resolve_device_index("FT", -1) == 1
         assert _resolve_device_index("FX30", -1) == 0
 
-    @pytest.mark.parametrize("fallback", [3, 0, -1])
-    def test_a_remembered_camera_that_is_missing_resolves_to_no_device(
-        self, monkeypatch: pytest.MonkeyPatch, fallback: int
-    ) -> None:
-        """Any index would open another camera and report it connected: on a
-        laptop, a capture card that dropped out would open as the built-in one."""
+    def test_unknown_unique_id_falls_back(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(
             avf_module,
             "_discover_avf_devices",
             lambda: [{"unique_id": "FX30", "name": "Sony", "index": "0"}],
         )
-        assert _resolve_device_index("missing", fallback) is None
-
-
-class TestAvfPreflight:
-    """The receiver builds nothing for a remembered camera that is absent and
-    retries, so the camera is reported not found rather than replaced."""
-
-    def test_a_missing_camera_is_not_found(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from openfollow.video.failure import VideoFailure
-        from openfollow.video.inputs._pin import PinRefusal
-
-        _cameras(monkeypatch, ("47B4B64B", "FaceTime HD Camera"))
-
-        assert AvfInput.preflight({"avf_unique_id": "0x14100000"}) == PinRefusal(
-            VideoFailure.STREAM_NOT_FOUND, "no camera with unique ID 0x14100000 is connected"
-        )
-
-    def test_a_connected_camera_is_built(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        _cameras(monkeypatch, ("47B4B64B", "FaceTime HD Camera"), ("0x14100000", "Capture Card"))
-
-        assert AvfInput.preflight({"avf_unique_id": "0x14100000"}) is None
-
-    def test_a_hand_edited_id_finds_its_connected_camera(self, monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
-        from openfollow.configuration import load_config
-
-        _cameras(monkeypatch, ("0x14100000", "Capture Card"))
-        path = tmp_path / "config.toml"
-        path.write_text('video_source_type = "avf"\navf_unique_id = " 0x14100000"\n')
-
-        assert AvfInput.preflight(AvfInput.runtime_config(load_config(str(path)))) is None
-
-    @pytest.mark.parametrize("config", [{}, {"avf_unique_id": ""}, {"avf_unique_id": None}])
-    def test_no_stored_camera_lists_nothing(self, monkeypatch: pytest.MonkeyPatch, config: dict[str, Any]) -> None:
-        listings = _cameras(monkeypatch)
-
-        assert AvfInput.preflight(config) is None
-        assert listings == []
-
-    @pytest.mark.parametrize("reason", ["the AVFoundation device provider is not installed", "device provider broke"])
-    def test_a_list_that_cannot_be_read_is_not_a_missing_camera(
-        self, monkeypatch: pytest.MonkeyPatch, reason: str
-    ) -> None:
-        """Read as "not found", a connected camera would be reported missing and,
-        once the retries ran out, dropped for the picker."""
-        from openfollow.video.failure import VideoFailure
-        from openfollow.video.inputs._pin import PinRefusal
-
-        def _broken() -> list[dict[str, str]]:
-            raise RuntimeError(reason)
-
-        monkeypatch.setattr(avf_module, "_list_avf_devices", _broken)
-
-        assert AvfInput.preflight({"avf_unique_id": "47B4B64B"}) == PinRefusal(
-            VideoFailure.UNKNOWN, f"the camera list could not be read: {reason}"
-        )
-
-    @pytest.mark.parametrize("start_ok", [False, None], ids=["no-avf-provider", "gst-init-raises"])
-    def test_a_broken_device_provider_is_not_a_missing_camera(
-        self, monkeypatch: pytest.MonkeyPatch, start_ok: bool | None
-    ) -> None:
-        from openfollow.video.failure import VideoFailure
-
-        monkeypatch.setattr(sys, "platform", "darwin")
-
-        class _BoomGst:
-            @staticmethod
-            def init(_):
-                raise RuntimeError("device provider broke")
-
-        fake = _BoomGst if start_ok is None else _make_fake_gst_with_devices([], start_ok=start_ok)
-        with patch("gi.repository.Gst", fake):
-            refusal = AvfInput.preflight({"avf_unique_id": "47B4B64B"})
-
-        assert refusal is not None
-        assert refusal.failure is VideoFailure.UNKNOWN
-
-    def test_the_build_uses_the_index_the_check_found(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """One listing per build: the camera cannot move between a check and a second listing."""
-        listings = _cameras(monkeypatch, ("47B4B64B", "FaceTime HD Camera"), ("0x14100000", "Capture Card"))
-        config = {"avf_unique_id": "0x14100000"}
-
-        assert AvfInput.preflight(config) is None
-        pipeline = _build_avf(config)
-
-        assert pipeline.get_by_name("avfvideosrc").properties["device-index"] == 1
-        assert listings == [1]
-
-    def test_a_build_without_a_check_looks_the_camera_up_and_never_replaces_it(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        _cameras(monkeypatch, ("47B4B64B", "FaceTime HD Camera"))
-
-        with pytest.raises(RuntimeError, match="0x14100000"):
-            _build_avf({"avf_unique_id": "0x14100000"})
-
-    def test_a_check_for_another_camera_is_not_used(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        _cameras(monkeypatch, ("47B4B64B", "FaceTime HD Camera"), ("0x14100000", "Capture Card"))
-        AvfInput.preflight({"avf_unique_id": "0x14100000"})
-
-        pipeline = _build_avf({"avf_unique_id": "47B4B64B"})
-
-        assert pipeline.get_by_name("avfvideosrc").properties["device-index"] == 0
+        # fallback >= 0 is honored
+        assert _resolve_device_index("missing", 3) == 3
+        # fallback negative -> default to 0
+        assert _resolve_device_index("missing", -1) == 0
 
 
 # --------------------------------------------------------------------------- #
@@ -691,7 +433,7 @@ def _build_avf(
         monkeypatch.setattr(
             avf_module,
             "_resolve_device_index",
-            lambda uid, fb: fb,
+            lambda uid, fb: fb if fb >= 0 else 0,
         )
     with patch("gi.repository.Gst", fake):
         return AvfInput().create_pipeline(
@@ -764,9 +506,9 @@ class TestAvfPipeline:
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """A hand-edited non-int ``avf_device_index`` must not raise during a
-        build – it coerces to the -1 default. With no camera chosen such a
-        build is never played: the receiver opens the picker instead."""
+        """A hand-edited non-int ``avf_device_index`` must not raise during
+        pipeline build – it coerces to the -1 default, which resolves to
+        device-index 0 rather than dropping the camera to the placeholder."""
         pipeline = _build_avf(
             {
                 "avf_unique_id": "",
@@ -777,7 +519,7 @@ class TestAvfPipeline:
             },
             monkeypatch=monkeypatch,
         )
-        assert pipeline.get_by_name("avfvideosrc").properties["device-index"] == -1
+        assert pipeline.get_by_name("avfvideosrc").properties["device-index"] == 0
 
     def test_prepare_sink_none_raises(
         self,
@@ -860,120 +602,36 @@ class TestAvfLinkFailures:
 
 class TestHandleListDevices:
     def test_no_devices_returns_fallback_option(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        _cameras(monkeypatch)
+        monkeypatch.setattr(
+            avf_module,
+            "_discover_avf_devices",
+            lambda: [],
+        )
         html = AvfInput().handle_list_devices({"avf_unique_id": ""})
         assert "-- No devices found --" in html
 
     def test_current_device_is_selected(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        _cameras(monkeypatch, ("FX30", "Sony"), ("FT", "FaceTime"))
+        monkeypatch.setattr(
+            avf_module,
+            "_discover_avf_devices",
+            lambda: [
+                {"unique_id": "FX30", "name": "Sony", "index": "0"},
+                {"unique_id": "FT", "name": "FaceTime", "index": "1"},
+            ],
+        )
         html = AvfInput().handle_list_devices({"avf_unique_id": "FT"})
-        assert '<option value="FT" selected>FaceTime</option>' in html
-        assert '<option value="FX30">Sony</option>' in html
+        assert 'value="FT" selected' in html
+        assert 'value="FX30">' in html
 
     def test_device_names_are_escaped(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        _cameras(monkeypatch, ("x", "<evil>"))
+        monkeypatch.setattr(
+            avf_module,
+            "_discover_avf_devices",
+            lambda: [{"unique_id": "x", "name": "<evil>", "index": "0"}],
+        )
         html = AvfInput().handle_list_devices({})
         assert "<evil>" not in html
         assert "&lt;evil&gt;" in html
-
-    def test_two_cameras_of_one_name_are_numbered_as_everywhere_else(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """From 1, as on the picker, the source line and the failure sentence."""
-        _cameras(monkeypatch, ("A", "USB Capture"), ("B", "FaceTime HD Camera"), ("C", "USB Capture"))
-
-        html = AvfInput().handle_list_devices({"avf_unique_id": "C"})
-
-        assert html.split("\n") == [
-            '<option value="A">USB Capture (1)</option>',
-            '<option value="B">FaceTime HD Camera</option>',
-            '<option value="C" selected>USB Capture (2)</option>',
-        ]
-
-    def test_a_camera_without_a_unique_id_shows_its_listed_name(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(avf_module, "_list_avf_devices", lambda: [{"unique_id": "", "name": "avf0", "index": "0"}])
-
-        assert ">avf0</option>" in AvfInput().handle_list_devices({})
-
-    def test_a_remembered_camera_that_is_missing_stays_selected(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Otherwise the browser selects the first camera listed, and any save
-        of the section replaces the remembered one for good."""
-        _cameras(monkeypatch, ("47B4B64B", "FaceTime HD Camera"))
-
-        html = AvfInput().handle_list_devices({"avf_unique_id": "0x14100000"})
-
-        options = html.split("\n")
-        assert options[0] == '<option value="0x14100000" selected>0x14100000 (unavailable)</option>'
-        assert options[1] == '<option value="47B4B64B">FaceTime HD Camera</option>'
-
-    def test_a_missing_camera_listed_earlier_is_named(
-        self, monkeypatch: pytest.MonkeyPatch, _no_cameras_listed_yet
-    ) -> None:
-        _no_cameras_listed_yet["0x14100000"] = "Capture <Card>"
-        _cameras(monkeypatch)
-
-        html = AvfInput().handle_list_devices({"avf_unique_id": "0x14100000"})
-
-        assert html == '<option value="0x14100000" selected>Capture &lt;Card&gt; (unavailable)</option>'
-
-    def test_a_remembered_camera_hides_the_empty_list_marker(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """An empty value would clear the remembered camera on the next save."""
-        _cameras(monkeypatch)
-
-        html = AvfInput().handle_list_devices({"avf_unique_id": "0x14100000"})
-
-        assert "No devices found" not in html
-        assert 'value=""' not in html
-
-    def test_a_remembered_value_is_escaped(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        _cameras(monkeypatch)
-
-        html = AvfInput().handle_list_devices({"avf_unique_id": '"><script>'})
-
-        assert "<script>" not in html
-
-    def test_a_list_that_cannot_be_read_does_not_call_the_camera_unavailable(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """ "(unavailable)" means not connected, which a list that was never read
-        cannot tell; the camera stays selected, as the build refuses as unknown."""
-
-        def _broken() -> list[dict[str, str]]:
-            raise RuntimeError("the AVFoundation device provider is not installed")
-
-        monkeypatch.setattr(avf_module, "_list_avf_devices", _broken)
-
-        html = AvfInput().handle_list_devices({"avf_unique_id": "0x14100000"})
-
-        assert html.split("\n")[0] == '<option value="0x14100000" selected>0x14100000</option>'
-
-    def test_a_list_that_cannot_be_read_says_so_beside_a_remembered_camera(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Otherwise the remembered camera reads as the only one connected. Not
-        selectable, so a save keeps the remembered camera."""
-
-        def _broken() -> list[dict[str, str]]:
-            raise RuntimeError("the AVFoundation device provider is not installed")
-
-        monkeypatch.setattr(avf_module, "_list_avf_devices", _broken)
-
-        html = AvfInput().handle_list_devices({"avf_unique_id": "0x14100000"})
-
-        assert html.split("\n") == [
-            '<option value="0x14100000" selected>0x14100000</option>',
-            '<option value="" disabled>-- Camera list could not be read --</option>',
-        ]
-
-    def test_a_list_that_cannot_be_read_with_no_camera_chosen_says_so(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Not "No devices found": that sends the operator to a cable, not to the listing."""
-
-        def _broken() -> list[dict[str, str]]:
-            raise RuntimeError("the AVFoundation device provider is not installed")
-
-        monkeypatch.setattr(avf_module, "_list_avf_devices", _broken)
-
-        assert AvfInput().handle_list_devices({"avf_unique_id": ""}) == (
-            '<option value="">-- Camera list could not be read --</option>'
-        )
 
 
 # --------------------------------------------------------------------------- #
@@ -992,66 +650,3 @@ class TestDiscoverSources:
             ],
         )
         assert AvfInput.discover_sources() == ["FX30", "FT"]
-
-    def test_the_picker_names_each_camera(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """The unique ID stays the key; the operator reads the camera's name."""
-        monkeypatch.setattr(sys, "platform", "darwin")
-        cameras = [
-            _FakeDevice(props={"device.api": "avf", "avf.unique_id": "47B4B64B"}, display_name="FaceTime HD Camera"),
-            _FakeDevice(props={"device.api": "avf", "avf.unique_id": "7626645E"}, display_name="OBS Virtual Camera"),
-        ]
-        with patch("gi.repository.Gst", _make_fake_gst_with_devices(cameras)):
-            sources = AvfInput.discover_sources()
-
-        assert sources == ["47B4B64B", "7626645E"]
-        assert AvfInput.source_labels(sources) == ["FaceTime HD Camera", "OBS Virtual Camera"]
-
-    def test_two_cameras_of_one_name_are_told_apart(self, _no_cameras_listed_yet) -> None:
-        _no_cameras_listed_yet.update({"A": "USB Capture", "B": "FaceTime HD Camera", "C": "USB Capture"})
-
-        assert AvfInput.source_labels(["A", "B", "C"]) == ["USB Capture (1)", "FaceTime HD Camera", "USB Capture (2)"]
-
-    def test_a_camera_keeps_its_number_while_its_twin_is_unplugged(self, _no_cameras_listed_yet) -> None:
-        """Its number names it on every surface; it must not change under the operator."""
-        _no_cameras_listed_yet.update({"A": "USB Capture", "C": "USB Capture"})
-
-        assert AvfInput.source_labels(["C"]) == ["USB Capture (2)"]
-
-
-class TestTheCameraIsSavedClean:
-    """A crafted camera ID is cleaned on save as a load would clean it."""
-
-    def _saved(self, data: dict[str, Any], **stored: Any) -> Any:
-        from openfollow.configuration import AppConfig
-        from openfollow.web.routes import apply_section_data
-
-        cfg = AppConfig(video_source_type="avf", **stored)
-        apply_section_data(cfg, "video_source", data)
-        return cfg
-
-    @pytest.mark.parametrize(
-        "posted",
-        ["0x1410\x00\x070000", "0x1410\u202e0000\u2066", "  0x14100000\n"],
-        ids=["control", "bidi", "whitespace"],
-    )
-    def test_a_crafted_id_is_cleaned_as_a_load_would(self, posted: str) -> None:
-        cfg = self._saved({"avf_unique_id": posted})
-
-        assert cfg.avf_unique_id == "0x14100000"
-
-    def test_an_id_the_hud_shows_is_clean(self) -> None:
-        """A camera not listed this run is shown by its ID."""
-        from openfollow.configuration import AppConfig
-
-        cfg = AppConfig(video_source_type="avf", avf_unique_id="0x1410\u202e0000")
-
-        assert AvfInput.get_source_label(AvfInput.runtime_config(cfg)).startswith("0x14100000 (")
-
-    def test_a_camera_never_listed_reads_as_its_unique_id(self) -> None:
-        assert AvfInput.source_labels(["47B4B64B"]) == ["47B4B64B"]
-
-    def test_naming_never_lists_cameras(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        listings = _cameras(monkeypatch, ("47B4B64B", "FaceTime HD Camera"))
-
-        assert AvfInput.source_labels(["47B4B64B"]) == ["47B4B64B"]
-        assert listings == []

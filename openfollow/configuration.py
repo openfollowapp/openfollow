@@ -2822,23 +2822,6 @@ _DEFAULT_PSN_MCAST_IP = "236.10.10.10"
 # default and the ``__post_init__`` fallback.
 _DEFAULT_SELECTED_MEDIA = "default:stage"
 
-# A camera's name as macOS reports it; anything longer is not one.
-AVF_DEVICE_NAME_MAX_LEN = 128
-
-
-def clean_avf_device_name(raw: object) -> str:
-    """A listed camera name: text only, no control or direction characters, at most ``AVF_DEVICE_NAME_MAX_LEN``."""
-    if not isinstance(raw, str):
-        return ""
-    return CONTROL_CHARS_RE.sub("", raw).strip()[:AVF_DEVICE_NAME_MAX_LEN].strip()
-
-
-def clean_avf_unique_id(raw: object) -> str:
-    """A stored camera ID: text only, trimmed, no control or direction characters."""
-    if not isinstance(raw, str):
-        return ""
-    return CONTROL_CHARS_RE.sub("", raw).strip()
-
 
 @dataclass
 class NetworkConfig:
@@ -3125,10 +3108,10 @@ class AppConfig:
     # Media Gallery selection; see ``_DEFAULT_SELECTED_MEDIA`` above.
     testpattern_selected_media: str = _DEFAULT_SELECTED_MEDIA
 
-    # Video recovery. ``stall_timeout`` is the silent-stall watchdog of every
-    # input – seconds an established stream may deliver no frames before it's
-    # torn down and reconnected (0 = off). ``heal_interval`` is how often an
-    # RTSP/SRT/RTP feed parked on the no-signal placeholder re-probes its URL
+    # Video recovery (network inputs: RTSP/SRT/RTP). ``stall_timeout`` is the
+    # silent-stall watchdog – seconds an established stream may deliver no
+    # frames before it's torn down and reconnected (0 = off). ``heal_interval``
+    # is how often a feed parked on the no-signal placeholder re-probes its URL
     # so it recovers on its own after the source/network returns (0 = off).
     stall_timeout: float = 3.0
     heal_interval: float = 5.0
@@ -3305,10 +3288,6 @@ class AppConfig:
             self.rtsp_password = ""
         if not isinstance(self.srt_passphrase, str):
             self.srt_passphrase = ""
-        # The build refuses an ID no listed camera matches, and an unnamed camera shows its ID on
-        # the HUD; the USB camera's web-save path cleans both fields the same way.
-        self.avf_unique_id = clean_avf_unique_id(self.avf_unique_id)
-        self.avf_device_index = _coerce_int(self.avf_device_index, -1, lo=-1)
         self.normalise_startup_settings()
         self.parked_marker_ids = parked_within(self.controlled_marker_ids, self.parked_marker_ids)
         # TOML produces ``dict[str, Any]``; the runtime contract is

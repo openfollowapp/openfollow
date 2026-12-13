@@ -83,8 +83,7 @@ from openfollow.runtime.overlay_draw_scene import (
 )
 from openfollow.runtime.overlay_draw_zones import ZoneCache
 from openfollow.runtime.overlay_draw_zones import draw_zones as draw_zones_pass
-from openfollow.runtime.overlay_layers import LayerContext, box, cairo_context, cut, mark_top
-from openfollow.runtime.overlay_layout import VideoRect
+from openfollow.runtime.overlay_layers import LayerContext, cairo_context, cut, mark_top
 from openfollow.runtime.overlay_picture import PanelCache
 from openfollow.runtime.overlay_state import MarkerOverlayData, OverlayState
 
@@ -326,17 +325,17 @@ class CairoOverlayRenderer:
             cr.save()
             mark_top(cr)
             try:
-                # The scene sits on the video, boxed as the sink letterboxes it;
-                # the HUD below belongs to the screen.
-                rect = VideoRect(0, 0, width, height) if state.scene_view is None else state.scene_view
-                if rect.width > 0 and rect.height > 0:
-                    with box(cr, *rect):
-                        self._draw_scene(cr, state, rect.width, rect.height)
-                else:
-                    self._grid_cache.clear()
-                    self._zone_cache.clear()
-                    self._path_cache.clear()
+                self._grid_cache.draw(self, cr, state, width, height)
+                self._draw_origin(cr, state, width, height)
+                self._draw_zones(cr, state, width, height)
+                draw_paths_pass(self, cr, state, width, height, self._path_cache)
+                cut(cr)
+                for t in state.markers:
+                    self._draw_marker(cr, state, t, width, height)
+                    cut(cr)
                 self._cone_cache.retain(state.markers)
+                if state.detections and state.detection_show_boxes:
+                    self._draw_detections(cr, state, width, height)
                 self._draw_hud(cr, state, width, height)
             finally:
                 # Balance the save even if a draw raised, so the "Overlay
@@ -355,19 +354,6 @@ class CairoOverlayRenderer:
                 cr.show_text("Overlay Error - See Logs")
             except Exception:
                 pass  # If even basic drawing fails, just give up
-
-    def _draw_scene(self, cr: Any, state: OverlayState, w: int, h: int) -> None:
-        """Grid, origin, zones, paths, markers and detections, on a ``w`` x ``h`` picture."""
-        self._grid_cache.draw(self, cr, state, w, h)
-        self._draw_origin(cr, state, w, h)
-        self._draw_zones(cr, state, w, h)
-        draw_paths_pass(self, cr, state, w, h, self._path_cache)
-        cut(cr)
-        for t in state.markers:
-            self._draw_marker(cr, state, t, w, h)
-            cut(cr)
-        if state.detections and state.detection_show_boxes:
-            self._draw_detections(cr, state, w, h)
 
     def _draw_menu_screen(self, cr: Any, state: OverlayState, width: int, height: int) -> bool:
         """Draw the open menu screen, if any; True when one was drawn."""

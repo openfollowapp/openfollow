@@ -28,8 +28,6 @@ from typing import Any
 
 import pytest
 
-from tests._fake_gtk import FakeGdkWindowState
-
 pytestmark = pytest.mark.unit
 
 # --------------------------------------------------------------------------- #
@@ -69,10 +67,17 @@ class FakeGdkModifierType:
     MOD2_MASK = 1 << 4  # Command on Quartz (NumLock on X11)
     META_MASK = 1 << 28
     BUTTON1_MASK = 256  # GDK_BUTTON1_MASK
-    BUTTON2_MASK = 512
-    BUTTON3_MASK = 1024
-    BUTTON4_MASK = 2048
-    BUTTON5_MASK = 4096
+    BUTTON3_MASK = 1024  # GDK_BUTTON3_MASK
+
+
+class FakeGdkWindowHints:
+    ASPECT = 1
+
+
+class FakeGdkGeometry:
+    def __init__(self) -> None:
+        self.min_aspect = 0.0
+        self.max_aspect = 0.0
 
 
 # Lookup table consulted by the fake ``Gdk.keyval_name``. Tests can
@@ -138,20 +143,17 @@ class FakeGdkSurface:
 
     def __init__(self) -> None:
         self.cursor_calls: list[Any] = []
-        self.state = 0
 
     def set_cursor(self, cursor: Any) -> None:
         self.cursor_calls.append(cursor)
-
-    def get_state(self) -> int:
-        return self.state
 
 
 class FakeGdk:
     EventMask = FakeGdkEventMask
     ScrollDirection = FakeGdkScrollDirection
     ModifierType = FakeGdkModifierType
-    WindowState = FakeGdkWindowState
+    WindowHints = FakeGdkWindowHints
+    Geometry = FakeGdkGeometry
     Cursor = FakeGdkCursor
     CursorType = FakeGdkCursorType
     ModifierType = FakeGdkModifierType
@@ -492,7 +494,6 @@ class TestConstructor:
             "button-release-event",
             "motion-notify-event",
             "configure-event",
-            "window-state-event",
             "delete-event",
         }
         assert expected.issubset(signal_names)
@@ -547,39 +548,6 @@ class TestPublicApi:
         assert window._tick_callback_id is None
         assert FakeGtk.main_quit_calls == 1
 
-    def test_request_quit_closes_as_the_close_button_does(self, window) -> None:
-        closes: list[dict[str, Any]] = []
-        window.add_event_handler(closes.append, "close")
-        window.start_hud_tick()
-
-        window.request_quit()
-
-        assert closes == [{}]
-        assert window.is_closing is True
-        assert window._tick_callback_id is None
-        assert FakeGtk.main_quit_calls == 1
-
-    def test_request_quit_twice_shuts_down_once(self, window) -> None:
-        closes: list[dict[str, Any]] = []
-        window.add_event_handler(closes.append, "close")
-
-        window.request_quit()
-        window.request_quit()
-
-        assert closes == [{}]
-        assert FakeGtk.main_quit_calls == 1
-
-    def test_request_quit_after_close_does_nothing(self, window) -> None:
-        """A restart closes the window after its own shutdown; a quit then has nothing left to do."""
-        closes: list[dict[str, Any]] = []
-        window.add_event_handler(closes.append, "close")
-        window.close()
-
-        window.request_quit()
-
-        assert closes == []
-        assert FakeGtk.main_quit_calls == 1
-
     def test_set_title_propagates_to_window(self, window) -> None:
         window.set_title("New Title")
         assert window._window.set_title_calls == ["New Title"]
@@ -588,107 +556,19 @@ class TestPublicApi:
         window.fullscreen()
         assert window._window.fullscreen_calls == 1
 
+    def test_set_aspect_ratio_writes_geometry_hint(self, window) -> None:
+        window.set_aspect_ratio(16, 9)
+        assert len(window._window.set_geometry_hints_calls) == 1
+        _widget, geom, mask = window._window.set_geometry_hints_calls[0]
+        assert geom.min_aspect == pytest.approx(16 / 9)
+        assert geom.max_aspect == pytest.approx(16 / 9)
+        assert mask == FakeGdkWindowHints.ASPECT
+
     def test_apply_window_size_updates_default_and_resizes(self, window) -> None:
         """Live-resize updates default size and realised window geometry."""
         window.apply_window_size(1920, 1080)
         assert window._window.default_size == (1920, 1080)
         assert window._window.resize_calls == [(1920, 1080)]
-
-
-def _set_window_state(window: Any, new_state: int) -> Any:
-    """Move GDK's window state to ``new_state`` and deliver its event, as GDK does."""
-    surface = window._window._gdk_window
-    event = SimpleNamespace(new_window_state=new_state, changed_mask=surface.state ^ new_state)
-    surface.state = new_state
-    return window._window.fire("window-state-event", event)
-
-
-class TestFullscreenResize:
-    """The window never asks for a size while it is fullscreen.
-
-    On Quartz a resize is refused while the window is fullscreen and no
-    configure event comes back; GTK then freezes the frame clock waiting for
-    one, which stops the HUD redraw and the pointer poll.
-    """
-
-    def test_window_state_handler_returns_false(self, window) -> None:
-        # GTK's own handler records the state; stopping emission would desync it.
-        assert _set_window_state(window, FakeGdkWindowState.FULLSCREEN) is False
-
-    def test_apply_window_size_while_fullscreen_defers_the_resize(self, window) -> None:
-        _set_window_state(window, FakeGdkWindowState.FULLSCREEN)
-        window.apply_window_size(1920, 1080)
-        assert window._window.resize_calls == []
-        assert window._window.default_size == (1920, 1080)
-
-    def test_deferred_size_is_applied_once_when_fullscreen_ends(self, window) -> None:
-        _set_window_state(window, FakeGdkWindowState.FULLSCREEN)
-        window.apply_window_size(1920, 1080)
-        _set_window_state(window, 0)
-        assert window._window.resize_calls == [(1920, 1080)]
-        _set_window_state(window, FakeGdkWindowState.MAXIMIZED)
-        assert window._window.resize_calls == [(1920, 1080)]
-
-    def test_latest_pending_size_wins(self, window) -> None:
-        _set_window_state(window, FakeGdkWindowState.FULLSCREEN)
-        window.apply_window_size(1920, 1080)
-        window.apply_window_size(1280, 720)
-        _set_window_state(window, 0)
-        assert window._window.resize_calls == [(1280, 720)]
-
-    def test_leaving_fullscreen_with_nothing_pending_does_not_resize(self, window) -> None:
-        _set_window_state(window, FakeGdkWindowState.FULLSCREEN)
-        _set_window_state(window, 0)
-        assert window._window.resize_calls == []
-
-    def test_os_driven_fullscreen_is_read_without_a_fullscreen_call(self, window) -> None:
-        # The green button never goes through fullscreen(); GDK's state alone counts.
-        assert window._window.fullscreen_calls == 0
-        window._window._gdk_window.state = FakeGdkWindowState.FULLSCREEN
-        window.apply_window_size(1920, 1080)
-        assert window._window.resize_calls == []
-
-    def test_a_resize_after_fullscreen_ended_is_immediate_again(self, window) -> None:
-        _set_window_state(window, FakeGdkWindowState.FULLSCREEN)
-        _set_window_state(window, 0)
-        window.apply_window_size(1920, 1080)
-        assert window._window.resize_calls == [(1920, 1080)]
-
-    def test_a_missed_leave_event_never_holds_a_later_resize(self, window) -> None:
-        _set_window_state(window, FakeGdkWindowState.FULLSCREEN)
-        window.apply_window_size(1280, 720)
-        window._window._gdk_window.state = 0  # left fullscreen, its event never seen
-        window.apply_window_size(1920, 1080)
-        assert window._window.resize_calls == [(1920, 1080)]
-
-    def test_an_unrealised_window_resizes_at_once(self, window) -> None:
-        window._window._gdk_window = None
-        window.apply_window_size(1920, 1080)
-        assert window._window.resize_calls == [(1920, 1080)]
-
-    def test_other_state_bits_do_not_defer(self, window) -> None:
-        _set_window_state(window, FakeGdkWindowState.MAXIMIZED)
-        window.apply_window_size(1920, 1080)
-        assert window._window.resize_calls == [(1920, 1080)]
-
-    def test_a_fullscreen_window_is_never_hinted_or_resized(self, window) -> None:
-        """Regression for the macOS fullscreen freeze.
-
-        Fullscreen on the built-in display hands the window the screen's
-        shape; a geometry hint or a resize in answer to it is what Quartz
-        refuses and GTK then waits on forever. Neither may happen, and the
-        display tick must keep running.
-        """
-        window.attach_hud(lambda cr, w, h: None)
-        window.start_hud_tick()
-        assert window._window.tick() is True
-        _set_window_state(window, FakeGdkWindowState.FULLSCREEN)
-        window._window.fire("configure-event", SimpleNamespace(width=1512, height=982))
-        window.apply_window_size(1920, 1080)
-        window._window.fire("configure-event", SimpleNamespace(width=1512, height=982))
-        assert window._window.tick() is True
-        assert window._window.set_geometry_hints_calls == []
-        assert window._window.resize_calls == []
 
 
 # --------------------------------------------------------------------------- #
@@ -1367,9 +1247,7 @@ class TestHudTick:
         renders: list[Any] = []
         ticks: list[int] = []
         display = SimpleNamespace(queue_render=renders.append)
-        assert window.gl_display_attached is False
         window.attach_gl_display(display, tick=lambda: ticks.append(1) or False)
-        assert window.gl_display_attached is True
         window.start_hud_tick()
         clocks = [object() for _ in range(3)]
         for clock in clocks:
@@ -1387,7 +1265,6 @@ class TestHudTick:
         before = window._hud_drawing_area.queue_draw_calls
         window._window.tick(object())
 
-        assert window.gl_display_attached is False
         assert renders == []
         assert window._hud_drawing_area.hidden is False and window._hud_drawing_area.no_show_all is False
         assert window._hud_drawing_area.queue_draw_calls == before + 1
@@ -1425,11 +1302,6 @@ class TestHudTick:
         assert window.is_closing is False
         window.close()
         assert window.is_closing is True
-
-    def test_has_keyboard_focus_follows_the_key_window(self, window) -> None:
-        assert window.has_keyboard_focus is True
-        window._window.toplevel_focus = False
-        assert window.has_keyboard_focus is False
 
 
 # --------------------------------------------------------------------------- #
@@ -1621,27 +1493,6 @@ class TestEventDispatch:
                 ),
             )
         assert [r["dy"] for r in received] == [1.0, 1.0, -1.0, 3.0, 8.0]
-
-    @pytest.mark.parametrize(
-        ("polled", "key", "ticks"),
-        [
-            (True, True, [-1.0]),
-            (True, False, []),  # macOS: scrolled while another window is key
-            (False, True, [-1.0]),
-            (False, False, [-1.0]),  # Linux/Pi: GTK scrolls only this window, as before
-        ],
-    )
-    def test_scroll_needs_the_key_window_only_on_macos(self, window, polled: bool, key: bool, ticks) -> None:
-        window._pointer_poll = polled
-        window._scroll_is_batched = False
-        window._window.toplevel_focus = key
-        received = self._handler_list(window, "wheel")
-        handled = window._window.fire(
-            "scroll-event",
-            SimpleNamespace(get_scroll_deltas=lambda: (True, 0.0, 1.0), direction=FakeGdkScrollDirection.SMOOTH),
-        )
-        assert [r["dy"] for r in received] == ticks
-        assert handled is True
 
     def test_scroll_one_notch_pair_emits_single_tick(self, window) -> None:
         # Real devices emit a legacy discrete UP/DOWN event AND a smooth event
@@ -1929,44 +1780,7 @@ class _PollSurface:
 
 
 _B1 = FakeGdkModifierType.BUTTON1_MASK
-_B2 = FakeGdkModifierType.BUTTON2_MASK
 _B3 = FakeGdkModifierType.BUTTON3_MASK
-_B4 = FakeGdkModifierType.BUTTON4_MASK
-_B5 = FakeGdkModifierType.BUTTON5_MASK
-_CTRL = FakeGdkModifierType.CONTROL_MASK
-
-
-class _PointerFrames:
-    """Drives ``poll_pointer`` one frame at a time on a 1280x720 canvas.
-
-    Each frame sets the pointer, the buttons, whether the Operator Screen is the
-    key window, and whether a mouse-down at the pointer would land on it.
-    """
-
-    def __init__(self, window: Any) -> None:
-        self._window = window
-        self._sample = (0, 0, 0)
-        self._over = True
-        self.probes = 0
-        self.events: list[tuple[str, dict[str, Any]]] = []
-        window._pointer_poll = True
-        window._pointer_device = object()
-        window._pointer_probe = self._probe
-        window._box._alloc_w = 1280
-        window._box._alloc_h = 720
-        window._window._gdk_window = SimpleNamespace(get_device_position=lambda _device: (None, *self._sample))
-        for kind in ("pointer_down", "pointer_move", "pointer_up"):
-            window.add_event_handler(lambda payload, kind=kind: self.events.append((kind, payload)), kind)
-
-    def _probe(self) -> bool:
-        self.probes += 1
-        return self._over
-
-    def poll(self, x: int, y: int, mask: int = 0, *, key: bool = True, over: bool = True) -> None:
-        self._sample = (x, y, mask)
-        self._over = over
-        self._window._window.toplevel_focus = key
-        self._window.poll_pointer()
 
 
 class TestPointerPoll:
@@ -1978,331 +1792,51 @@ class TestPointerPoll:
         window.add_event_handler(collected.append, event)
         return collected
 
-    # --- edge detection -------------------------------------------------
+    # --- pure edge-detection helper -------------------------------------
 
     def test_left_press_over_canvas_grabs(self, window) -> None:
-        frames = _PointerFrames(window)
-        frames.poll(100, 200, _B1)
-        assert frames.events == [("pointer_down", {"x": 100, "y": 200, "button": 1})]
+        events, state = window._poll_pointer_events((None, False, False), 100, 200, True, False, True)
+        assert events == [("pointer_down", {"x": 100, "y": 200, "button": 1})]
+        assert state == ((100, 200), True, False)
 
-    @pytest.mark.parametrize(("x", "y"), [(-5, 200), (1280, 200), (100, -1), (100, 720)])
-    def test_press_outside_canvas_does_not_grab(self, window, x: int, y: int) -> None:
-        frames = _PointerFrames(window)
-        frames.poll(x, y, _B1)
-        assert frames.events == []
+    def test_press_outside_canvas_does_not_grab(self, window) -> None:
+        events, _ = window._poll_pointer_events((None, False, False), 5, 5, True, False, False)
+        assert events == []
 
     def test_right_press_over_canvas_emits_button3(self, window) -> None:
-        frames = _PointerFrames(window)
-        frames.poll(10, 10)
-        frames.poll(10, 10, _B3)
-        assert frames.events == [
-            ("pointer_move", {"x": 10, "y": 10}),
-            ("pointer_down", {"x": 10, "y": 10, "button": 3}),
-        ]
+        events, _ = window._poll_pointer_events(((10, 10), False, False), 10, 10, False, True, True)
+        assert events == [("pointer_down", {"x": 10, "y": 10, "button": 3})]
 
     def test_position_change_emits_move(self, window) -> None:
-        frames = _PointerFrames(window)
-        frames.poll(10, 10)
-        frames.poll(30, 40)
-        assert frames.events == [
-            ("pointer_move", {"x": 10, "y": 10}),
-            ("pointer_move", {"x": 30, "y": 40}),
-        ]
+        events, _ = window._poll_pointer_events(((10, 10), False, False), 30, 40, False, False, True)
+        assert events == [("pointer_move", {"x": 30, "y": 40})]
 
     def test_unchanged_position_emits_nothing(self, window) -> None:
-        frames = _PointerFrames(window)
-        frames.poll(30, 40)
-        frames.events.clear()
-        frames.poll(30, 40)
-        assert frames.events == []
+        events, _ = window._poll_pointer_events(((30, 40), False, False), 30, 40, False, False, True)
+        assert events == []
 
     def test_no_move_on_grab_frame(self, window) -> None:
         # Cursor moved AND left-pressed in one frame: only the grab is emitted
         # so it seeds its baseline without yanking the marker.
-        frames = _PointerFrames(window)
-        frames.poll(10, 10)
-        frames.events.clear()
-        frames.poll(50, 60, _B1)
-        assert frames.events == [("pointer_down", {"x": 50, "y": 60, "button": 1})]
+        events, _ = window._poll_pointer_events((None, False, False), 50, 60, True, False, True)
+        assert events == [("pointer_down", {"x": 50, "y": 60, "button": 1})]
 
     def test_no_move_when_outside_canvas(self, window) -> None:
-        frames = _PointerFrames(window)
-        frames.poll(10, 10)
-        frames.events.clear()
-        frames.poll(1300, 99)
-        assert frames.events == []
+        events, _ = window._poll_pointer_events(((10, 10), False, False), 99, 99, False, False, False)
+        assert events == []
 
     def test_held_button_is_not_a_new_press(self, window) -> None:
-        frames = _PointerFrames(window)
-        frames.poll(10, 10, _B1)
-        frames.events.clear()
-        frames.poll(10, 10, _B1)
-        assert frames.events == []
-
-    def test_both_buttons_pressed_together_both_count(self, window) -> None:
-        frames = _PointerFrames(window)
-        frames.poll(10, 10, _B1 | _B3)
-        assert frames.events == [
-            ("pointer_down", {"x": 10, "y": 10, "button": 1}),
-            ("pointer_down", {"x": 10, "y": 10, "button": 3}),
-        ]
-
-    def test_press_whose_handler_raised_is_not_emitted_again(self, window) -> None:
-        frames = _PointerFrames(window)
-
-        def _boom(_payload: dict[str, Any]) -> None:
-            raise RuntimeError("handler boom")
-
-        window.add_event_handler(_boom, "pointer_down")
-        with pytest.raises(RuntimeError):
-            frames.poll(100, 200, _B1)
-        frames.poll(100, 200, _B1)
-        assert frames.events == [("pointer_down", {"x": 100, "y": 200, "button": 1})]
-
-    # --- ownership: only the Operator Screen's own presses act -----------
-
-    def test_click_in_a_window_over_the_screen_grabs_nothing(self, window) -> None:
-        frames = _PointerFrames(window)
-        frames.poll(100, 200, _B1, over=False)
-        frames.poll(100, 200, over=False)
-        assert frames.events == []
-
-    def test_double_right_click_in_a_window_over_the_screen_does_nothing(self, window) -> None:
-        frames = _PointerFrames(window)
-        for mask in (_B3, 0, _B3, 0):
-            frames.poll(100, 200, mask, over=False)
-        assert frames.events == []
-
-    def test_moves_in_a_window_over_the_screen_do_not_steer(self, window) -> None:
-        frames = _PointerFrames(window)
-        frames.poll(100, 200, _B1)
-        frames.events.clear()
-        frames.poll(100, 200)  # released: the grab stays, the marker follows moves
-        frames.events.clear()
-        frames.poll(140, 260, over=False)
-        frames.poll(180, 300, over=False)
-        assert frames.events == []
-        frames.poll(200, 320)
-        assert frames.events == [("pointer_move", {"x": 200, "y": 320})]
-
-    def test_nothing_acts_while_another_window_is_key(self, window) -> None:
-        frames = _PointerFrames(window)
-        frames.poll(10, 10)
-        frames.events.clear()
-        frames.poll(100, 200, _B1, key=False)
-        frames.poll(100, 200, key=False)
-        frames.poll(140, 260, key=False)
-        frames.poll(140, 260, _B3, key=False)
-        assert frames.events == []
-
-    def test_press_that_started_while_another_window_was_key_stays_ignored(self, window) -> None:
-        frames = _PointerFrames(window)
-        frames.poll(100, 200, _B1, key=False)
-        frames.poll(100, 200, _B1)
-        frames.poll(140, 260, _B1)
-        assert frames.events == []
-        frames.poll(140, 260)
-        frames.poll(140, 260, _B1)
-        assert frames.events == [("pointer_down", {"x": 140, "y": 260, "button": 1})]
-
-    def test_press_on_the_frame_the_screen_becomes_key_is_ignored(self, window) -> None:
-        # The click that brings the Operator Screen to the front only activates it.
-        frames = _PointerFrames(window)
-        frames.poll(100, 200, key=False)
-        frames.poll(100, 200, _B1)
-        frames.poll(100, 200)
-        assert frames.events == []
-        frames.poll(100, 200, _B1)
-        assert frames.events == [("pointer_down", {"x": 100, "y": 200, "button": 1})]
-
-    def test_drag_started_on_the_screen_keeps_steering_over_a_window_above_it(self, window) -> None:
-        frames = _PointerFrames(window)
-        frames.poll(100, 200, _B1)
-        frames.poll(140, 260, _B1, over=False)
-        assert frames.events == [
-            ("pointer_down", {"x": 100, "y": 200, "button": 1}),
-            ("pointer_move", {"x": 140, "y": 260}),
-        ]
-
-    def test_drag_started_in_a_window_above_the_screen_steers_nothing(self, window) -> None:
-        frames = _PointerFrames(window)
-        frames.poll(100, 200, _B1)
-        frames.poll(100, 200)
-        frames.events.clear()
-        frames.poll(120, 220, _B1, over=False)
-        frames.poll(140, 260, _B1)
-        frames.poll(180, 300, _B1)
-        assert frames.events == []
-        frames.poll(180, 300)
-        frames.poll(200, 320)
-        assert frames.events == [("pointer_move", {"x": 200, "y": 320})]
-
-    def test_press_outside_the_canvas_dragged_onto_it_steers_nothing(self, window) -> None:
-        frames = _PointerFrames(window)
-        frames.poll(100, 200, _B1)
-        frames.poll(100, 200)
-        frames.events.clear()
-        frames.poll(100, -10, _B1)  # the title bar
-        frames.poll(140, 260, _B1)
-        assert frames.events == []
-
-    def test_drag_stops_steering_once_another_window_is_key(self, window) -> None:
-        frames = _PointerFrames(window)
-        frames.poll(100, 200, _B1)
-        frames.events.clear()
-        frames.poll(140, 260, _B1, key=False)
-        assert frames.events == []
-
-    def test_press_the_window_did_not_take_stops_a_drag_it_took(self, window) -> None:
-        frames = _PointerFrames(window)
-        frames.poll(100, 200, _B1)
-        frames.events.clear()
-        frames.poll(140, 260, _B1 | _B3, over=False)
-        frames.poll(160, 280, _B1 | _B3)
-        assert frames.events == []
-        frames.poll(180, 300, _B1)
-        assert frames.events == [("pointer_move", {"x": 180, "y": 300})]
-
-    @pytest.mark.parametrize(("mask", "button"), [(_B2, 2), (_B4, 4), (_B5, 5)])
-    def test_every_button_keeps_its_owner(self, window, mask: int, button: int) -> None:
-        frames = _PointerFrames(window)
-        frames.poll(100, 200, _B1)
-        frames.poll(100, 200)
-        frames.events.clear()
-        frames.poll(120, 220, mask, over=False)
-        frames.poll(140, 260, mask)
-        assert frames.events == []
-        frames.poll(140, 260)
-        frames.poll(140, 260, mask)
-        assert frames.events == [("pointer_down", {"x": 140, "y": 260, "button": button})]
-
-    def test_control_click_is_a_right_click_latched_until_release(self, window) -> None:
-        frames = _PointerFrames(window)
-        frames.poll(100, 200)
-        frames.events.clear()
-        frames.poll(100, 200, _B1 | _CTRL)
-        frames.poll(120, 220, _B1)  # Control let go first: still the same right press
-        frames.poll(120, 220)
-        frames.poll(130, 230, _B1)  # a plain click afterwards grabs
-        assert frames.events == [
-            ("pointer_down", {"x": 100, "y": 200, "button": 3}),
-            ("pointer_move", {"x": 120, "y": 220}),
-            ("pointer_up", {"x": 120, "y": 220, "button": 3}),
-            ("pointer_down", {"x": 130, "y": 230, "button": 1}),
-        ]
-
-    def test_control_during_a_drag_keeps_the_grab(self, window) -> None:
-        frames = _PointerFrames(window)
-        frames.poll(100, 200, _B1)
-        frames.poll(120, 220, _B1 | _CTRL)
-        frames.poll(140, 240, _B1)
-        assert frames.events == [
-            ("pointer_down", {"x": 100, "y": 200, "button": 1}),
-            ("pointer_move", {"x": 120, "y": 220}),
-            ("pointer_move", {"x": 140, "y": 240}),
-        ]
-
-    @pytest.mark.parametrize(
-        ("key", "over"), [(False, True), (True, False)], ids=["another-window-key", "window-above"]
-    )
-    def test_control_click_the_screen_did_not_take_does_nothing(self, window, key: bool, over: bool) -> None:
-        frames = _PointerFrames(window)
-        frames.poll(100, 200, key=key, over=over)
-        frames.events.clear()
-        frames.poll(100, 200, _B1 | _CTRL, key=key, over=over)
-        frames.poll(100, 200, _B1, key=key, over=over)
-        assert frames.events == []
-
-    def test_control_click_that_activates_the_screen_releases_nothing(self, window) -> None:
-        frames = _PointerFrames(window)
-        frames.poll(100, 200, key=False)
-        frames.poll(100, 200, _B1 | _CTRL)  # the frame the Operator Screen becomes key
-        frames.poll(100, 200, _B1)  # Control let go: still not a grab
-        frames.poll(100, 200)
-        frames.poll(100, 200, _B1 | _CTRL)
-        assert frames.events == [("pointer_down", {"x": 100, "y": 200, "button": 3})]
-
-    def test_drag_the_window_took_is_not_hit_tested(self, window) -> None:
-        frames = _PointerFrames(window)
-        frames.poll(100, 200, _B1)
-        asked = frames.probes
-        frames.poll(140, 260, _B1)
-        frames.poll(180, 300, _B1)
-        assert frames.probes == asked
-        assert frames.events == [
-            ("pointer_down", {"x": 100, "y": 200, "button": 1}),
-            ("pointer_move", {"x": 140, "y": 260}),
-            ("pointer_move", {"x": 180, "y": 300}),
-        ]
-
-    def test_still_pointer_is_not_hit_tested(self, window) -> None:
-        frames = _PointerFrames(window)
-        frames.poll(100, 200)
-        asked = frames.probes
-        frames.poll(100, 200)
-        frames.poll(1300, 200)
-        frames.poll(1300, 200, _B1)
-        frames.poll(100, 200, key=False)
-        assert frames.probes == asked
-
-    # --- the hit-test behind it -------------------------------------------
-
-    def test_hit_test_is_built_on_first_use(self, window, monkeypatch) -> None:
-        import openfollow.window as window_module
-
-        built: list[bool] = []
-
-        class _Probe:
-            def __init__(self) -> None:
-                built.append(True)
-
-            def __call__(self) -> bool:
-                return False
-
-        monkeypatch.setattr(window_module, "_AppKitPointerProbe", _Probe)
-        frames = _PointerFrames(window)
-        window._pointer_probe = None
-        frames.poll(100, 200)
-        frames.poll(100, 200, _B1)
-        assert built == [True]
-        assert frames.events == []
-
-    def test_without_a_hit_test_the_canvas_counts_as_the_screen(self, window, monkeypatch, caplog) -> None:
-        import logging
-
-        import openfollow.window as window_module
-
-        def _unavailable() -> Any:
-            raise OSError("no AppKit")
-
-        monkeypatch.setattr(window_module, "_AppKitPointerProbe", _unavailable)
-        frames = _PointerFrames(window)
-        window._pointer_probe = None
-        with caplog.at_level(logging.WARNING, logger="openfollow.window"):
-            frames.poll(100, 200, _B1)
-            frames.poll(140, 260, _B1)
-        assert frames.events == [
-            ("pointer_down", {"x": 100, "y": 200, "button": 1}),
-            ("pointer_move", {"x": 140, "y": 260}),
-        ]
-        assert [r.levelname for r in caplog.records] == ["WARNING"]
+        events, _ = window._poll_pointer_events(((10, 10), True, False), 10, 10, True, False, True)
+        assert events == []
 
     def test_a_release_is_reported_even_outside_the_canvas(self, window) -> None:
         # The Surface Lock counts held buttons: a release it never hears would keep one held for good.
-        frames = _PointerFrames(window)
-        frames.poll(100, 200, _B1 | _B3)
-        frames.events.clear()
-        frames.poll(1300, -10, key=False, over=False)
-        assert frames.events == [
-            ("pointer_up", {"x": 1300, "y": -10, "button": 1}),
-            ("pointer_up", {"x": 1300, "y": -10, "button": 3}),
+        events, state = window._poll_pointer_events(((10, 10), True, True), 99, 99, False, False, False)
+        assert events == [
+            ("pointer_up", {"x": 99, "y": 99, "button": 1}),
+            ("pointer_up", {"x": 99, "y": 99, "button": 3}),
         ]
-
-    def test_a_press_the_window_did_not_take_reports_no_release(self, window) -> None:
-        frames = _PointerFrames(window)
-        frames.poll(100, 200, _B1, over=False)
-        frames.poll(100, 200)
-        assert frames.events == []
+        assert state == ((99, 99), False, False)
 
     # --- poll_pointer integration (GDK read -> emit) --------------------
 
@@ -2315,14 +1849,13 @@ class TestPointerPoll:
     def test_poll_pointer_emits_grab_then_move(self, window) -> None:
         window._pointer_poll = True
         window._pointer_device = object()  # skip the lazy Gdk.Display acquire
-        window._pointer_probe = lambda: True
         window._box._alloc_w = 1280
         window._box._alloc_h = 720
         window._window._gdk_window = _PollSurface(
             [
                 (100, 200, _B1),  # left button down over canvas -> grab
                 (140, 260, _B1),  # held + moved -> move
-                (140, 260, 0),  # released
+                (140, 260, 0),  # released -> no event (pointer_up is a no-op)
             ]
         )
         downs = self._handler_list(window, "pointer_down")
@@ -2363,7 +1896,6 @@ class TestPointerPoll:
         monkeypatch.setattr(window._Gdk, "Display", _Display, raising=False)
         window._pointer_poll = True
         window._pointer_device = None
-        window._pointer_probe = lambda: True
         window._box._alloc_w = 1280
         window._box._alloc_h = 720
         window._window._gdk_window = _PollSurface([(100, 200, _B1)])
@@ -2386,383 +1918,6 @@ class TestPointerPoll:
         with caplog.at_level(logging.ERROR):
             assert window._window.tick() is True
         assert any("Pointer poll failed" in rec.message for rec in caplog.records)
-
-
-# --------------------------------------------------------------------------- #
-# macOS: which window a mouse-down at the pointer lands on
-# --------------------------------------------------------------------------- #
-
-
-class _FakeCFunction:
-    """A ctypes function stand-in: settable ``restype`` / ``argtypes``, scripted reply."""
-
-    def __init__(self, reply: Callable[..., Any]) -> None:
-        self.restype: Any = None
-        self.argtypes: Any = None
-        self.selectors: list[bytes] = []
-        self._reply = reply
-
-    def __call__(self, *args: Any) -> Any:
-        return self._reply(self, *args)
-
-
-class _FakeObjc:
-    """libobjc stand-in: classes and selectors are their names, messages answer from ``replies``."""
-
-    def __init__(self, replies: dict[bytes, Callable[..., Any]], missing: frozenset[bytes]) -> None:
-        self.objc_getClass = _FakeCFunction(lambda _fn, name: None if name in missing else name)
-        self.sel_registerName = _FakeCFunction(lambda _fn, name: name)
-        self.sends: list[_FakeCFunction] = []
-        self.messages: list[tuple[Any, bytes, tuple[Any, ...]]] = []
-        self._replies = replies
-
-    def __getitem__(self, name: str) -> _FakeCFunction:
-        assert name == "objc_msgSend"
-        fn = _FakeCFunction(self._send)
-        self.sends.append(fn)
-        return fn
-
-    def _send(self, fn: _FakeCFunction, receiver: Any, selector: bytes, *args: Any) -> Any:
-        fn.selectors.append(selector)
-        self.messages.append((receiver, selector, args))
-        if receiver is None:
-            return 0  # a message to nil answers 0
-        return self._replies[selector](*args)
-
-
-_POINT = object()
-
-
-def _appkit(
-    hit: int = 42, key_window: Any = "screen", key_number: int = 42, missing: frozenset[bytes] = frozenset()
-) -> _FakeObjc:
-    return _FakeObjc(
-        {
-            b"sharedApplication": lambda: "app",
-            b"mouseLocation": lambda: _POINT,
-            b"windowNumberAtPoint:belowWindowWithWindowNumber:": lambda _point, _below: hit,
-            b"keyWindow": lambda: key_window,
-            b"windowNumber": lambda: key_number,
-        },
-        missing,
-    )
-
-
-class TestAppKitPointerProbe:
-    """AppKit's hit-test sees every app's windows, GDK's only this one's."""
-
-    @pytest.fixture
-    def load(self, monkeypatch) -> Callable[[_FakeObjc], list[str]]:
-        import ctypes
-
-        import openfollow.window as window_module
-
-        loaded: list[str] = []
-
-        def install(objc: _FakeObjc) -> list[str]:
-            def load_library(path: str) -> Any:
-                loaded.append(path)
-                return objc if path == window_module._LIBOBJC else object()
-
-            monkeypatch.setattr(ctypes.cdll, "LoadLibrary", load_library)
-            return loaded
-
-        return install
-
-    def test_true_when_the_window_at_the_pointer_is_the_key_window(self, load) -> None:
-        from openfollow.window import _AppKitPointerProbe
-
-        objc = _appkit()
-        load(objc)
-        assert _AppKitPointerProbe()() is True
-        assert (b"NSWindow", b"windowNumberAtPoint:belowWindowWithWindowNumber:", (_POINT, 0)) in objc.messages
-        assert ("app", b"keyWindow", ()) in objc.messages
-        assert ("screen", b"windowNumber", ()) in objc.messages
-
-    @pytest.mark.parametrize(
-        ("hit", "key_window", "key_number"),
-        [
-            (42, "screen", 7),  # another window is under the pointer
-            (42, None, 0),  # no key window
-            (0, None, 0),  # no window under the pointer, no key window
-        ],
-    )
-    def test_false_when_it_is_another_window(self, load, hit: int, key_window: Any, key_number: int) -> None:
-        from openfollow.window import _AppKitPointerProbe
-
-        load(_appkit(hit, key_window, key_number))
-        assert _AppKitPointerProbe()() is False
-
-    def test_each_message_has_its_own_signature(self, load) -> None:
-        import ctypes
-
-        from openfollow.window import _AppKitPointerProbe, _NSPoint
-
-        objc = _appkit()
-        load(objc)
-        _AppKitPointerProbe()()
-        receiver = [ctypes.c_void_p, ctypes.c_void_p]
-        signatures = {fn.selectors[0]: (fn.restype, fn.argtypes) for fn in objc.sends}
-        assert signatures == {
-            b"sharedApplication": (ctypes.c_void_p, receiver),
-            b"mouseLocation": (_NSPoint, receiver),
-            b"windowNumberAtPoint:belowWindowWithWindowNumber:": (ctypes.c_long, [*receiver, _NSPoint, ctypes.c_long]),
-            b"keyWindow": (ctypes.c_void_p, receiver),
-            b"windowNumber": (ctypes.c_long, receiver),
-        }
-
-    def test_loads_appkit_with_the_runtime(self, load) -> None:
-        import openfollow.window as window_module
-
-        loaded = load(_appkit())
-        window_module._AppKitPointerProbe()
-        assert loaded == [window_module._LIBOBJC, window_module._APPKIT]
-
-    @pytest.mark.parametrize("missing", [b"NSEvent", b"NSWindow", b"NSApplication"])
-    def test_refuses_without_appkit(self, load, missing: bytes) -> None:
-        from openfollow.window import _AppKitPointerProbe
-
-        load(_appkit(missing=frozenset({missing})))
-        with pytest.raises(OSError, match="AppKit"):
-            _AppKitPointerProbe()
-
-
-class _CurrentEvent:
-    """AppKit's current event, changed between calls the way the main loop dequeues."""
-
-    def __init__(self, *, event: Any = "scroll", kind: int = 22, timestamp: float = 12.345, phase: int = 4) -> None:
-        self.set(event=event, kind=kind, timestamp=timestamp, phase=phase)
-
-    def set(self, *, event: Any = "scroll", kind: int = 22, timestamp: float = 12.345, phase: int = 4) -> None:
-        self.event, self.kind, self.timestamp, self.phase = event, kind, timestamp, phase
-
-
-def _momentum_appkit(current: _CurrentEvent | None = None, missing=frozenset()) -> _FakeObjc:
-    current = current or _CurrentEvent()
-    return _FakeObjc(
-        {
-            b"sharedApplication": lambda: "app",
-            b"currentEvent": lambda: current.event,
-            b"type": lambda: current.kind,
-            b"timestamp": lambda: current.timestamp,
-            b"momentumPhase": lambda: current.phase,
-        },
-        missing,
-    )
-
-
-class TestAppKitScrollMomentum:
-    """GDK keeps no scroll phase, so AppKit's current event says whether a scroll is momentum."""
-
-    @pytest.fixture
-    def load(self, monkeypatch) -> Callable[[_FakeObjc], None]:
-        import ctypes
-
-        import openfollow.window as window_module
-
-        def install(objc: _FakeObjc) -> None:
-            monkeypatch.setattr(
-                ctypes.cdll, "LoadLibrary", lambda path: objc if path == window_module._LIBOBJC else object()
-            )
-
-        return install
-
-    @pytest.fixture
-    def reader(self, load) -> tuple[Any, _CurrentEvent]:
-        from openfollow.window import _AppKitScrollMomentum
-
-        current = _CurrentEvent()
-        load(_momentum_appkit(current))
-        return _AppKitScrollMomentum(), current
-
-    @pytest.mark.parametrize("phase", [1, 4, 8])
-    def test_the_scrolls_own_event_is_momentum_in_any_phase(self, reader, phase: int) -> None:
-        read, current = reader
-        current.set(timestamp=12.345, phase=phase)
-        assert read(12345) is True
-
-    def test_the_scrolls_own_event_with_the_fingers_down_is_not(self, reader) -> None:
-        read, current = reader
-        current.set(timestamp=12.345, phase=0)
-        assert read(12345) is False
-
-    @pytest.mark.parametrize("current_event", [{"event": None}, {"kind": 1}])
-    def test_with_no_momentum_seen_an_unmatched_scroll_counts(self, reader, current_event: dict[str, Any]) -> None:
-        read, current = reader
-        current.set(**current_event)
-        assert read(12345) is False
-
-    def test_a_scroll_queued_behind_momentum_it_belongs_to_is_momentum(self, reader) -> None:
-        read, current = reader
-        current.set(timestamp=1.000, phase=1)
-        assert read(1000) is True
-        current.set(timestamp=1.032, phase=4)
-        assert read(1016) is True
-
-    def test_a_finger_scroll_queued_before_the_momentum_seen_counts(self, reader) -> None:
-        read, current = reader
-        current.set(timestamp=1.032, phase=4)  # momentum first seen here, the swipe's own scrolls still queued
-        assert read(1016) is False
-
-    def test_a_wake_up_as_current_event_is_judged_by_the_momentum_seen(self, reader) -> None:
-        read, current = reader
-        current.set(timestamp=1.000, phase=1)
-        read(1000)
-        current.set(timestamp=1.032, phase=4)
-        read(1032)
-        current.set(kind=15)  # an application-defined main-loop wake-up
-        assert read(1040) is True
-        assert read(1032 + 250) is True
-        assert read(1032 + 251) is False
-        assert read(990) is False
-
-    def test_ended_momentum_covers_only_its_own_span(self, reader) -> None:
-        read, current = reader
-        current.set(timestamp=1.000, phase=1)
-        read(1000)
-        current.set(timestamp=1.100, phase=8)
-        assert read(1100) is True
-        current.set(kind=15)
-        assert read(1090) is True
-        assert read(1110) is False
-
-    def test_a_finger_scroll_ends_the_momentum_seen(self, reader) -> None:
-        read, current = reader
-        current.set(timestamp=1.000, phase=1)
-        read(1000)
-        current.set(timestamp=2.000, phase=0)
-        assert read(2000) is False
-        current.set(kind=15)
-        assert read(1050) is False
-
-    def test_new_momentum_starts_a_new_span(self, reader) -> None:
-        read, current = reader
-        current.set(timestamp=1.000, phase=1)
-        read(1000)
-        current.set(timestamp=1.100, phase=8)
-        read(1100)
-        current.set(timestamp=3.000, phase=4)  # a later swipe's momentum, its Began not seen
-        read(3000)
-        current.set(kind=15)
-        assert read(1050) is False
-        assert read(3010) is True
-
-    def test_the_timestamp_wraps_like_gdks_32_bit_time(self, reader) -> None:
-        read, current = reader
-        current.set(timestamp=(2**32 + 7) / 1000.0, phase=4)
-        assert read(7) is True
-        current.set(kind=15)
-        assert read(2**32 - 5) is False  # just before the wrap, so before the momentum seen
-        assert read(20) is True
-
-    def test_each_message_has_its_own_signature(self, load) -> None:
-        import ctypes
-
-        from openfollow.window import _AppKitScrollMomentum
-
-        objc = _momentum_appkit()
-        load(objc)
-        _AppKitScrollMomentum()(12345)
-        receiver = [ctypes.c_void_p, ctypes.c_void_p]
-        signatures = {fn.selectors[0]: (fn.restype, fn.argtypes) for fn in objc.sends}
-        assert signatures == {
-            b"sharedApplication": (ctypes.c_void_p, receiver),
-            b"currentEvent": (ctypes.c_void_p, receiver),
-            b"type": (ctypes.c_ulong, receiver),
-            b"timestamp": (ctypes.c_double, receiver),
-            b"momentumPhase": (ctypes.c_ulong, receiver),
-        }
-
-    def test_refuses_without_appkit(self, load) -> None:
-        from openfollow.window import _AppKitScrollMomentum
-
-        load(_momentum_appkit(missing=frozenset({b"NSApplication"})))
-        with pytest.raises(OSError, match="AppKit"):
-            _AppKitScrollMomentum()
-
-
-class TestScrollMomentum:
-    """Trackpad momentum after the fingers lift never changes marker height."""
-
-    @staticmethod
-    def _scroll(window, dy: float = -13.0, time: Any = 500) -> bool:
-        event = SimpleNamespace(get_scroll_deltas=lambda: (True, 0.0, dy), direction=FakeGdkScrollDirection.SMOOTH)
-        if time is not None:
-            event.time = time
-        return window._window.fire("scroll-event", event)
-
-    @staticmethod
-    def _wheel(window) -> list[dict[str, Any]]:
-        received: list[dict[str, Any]] = []
-        window.add_event_handler(received.append, "wheel")
-        return received
-
-    @pytest.fixture
-    def mac(self, window):
-        window._pointer_poll = True
-        window._scroll_is_batched = True
-        window._window.toplevel_focus = True
-        return window
-
-    def test_momentum_is_dropped_on_macos(self, mac) -> None:
-        mac._scroll_momentum = lambda time: time == 501
-        received = self._wheel(mac)
-        assert self._scroll(mac, time=500) is True
-        assert self._scroll(mac, time=501) is True
-        assert self._scroll(mac, time=502) is True
-        assert [r["dy"] for r in received] == [1.0, 1.0]
-
-    def test_linux_never_asks(self, window) -> None:
-        window._pointer_poll = False
-        window._scroll_is_batched = False
-        asked: list[int] = []
-        window._scroll_momentum = lambda time: asked.append(time) or True
-        received = self._wheel(window)
-        self._scroll(window)
-        assert asked == []
-        assert [r["dy"] for r in received] == [1.0]
-
-    @pytest.mark.parametrize("time", [None, "abc"])
-    def test_an_event_without_a_time_counts(self, mac, time: Any) -> None:
-        mac._scroll_momentum = lambda _time: True
-        received = self._wheel(mac)
-        self._scroll(mac, time=time)
-        assert [r["dy"] for r in received] == [1.0]
-
-    def test_the_phase_reader_is_built_on_first_use(self, mac, monkeypatch) -> None:
-        import openfollow.window as window_module
-
-        built: list[bool] = []
-
-        class _Reader:
-            def __init__(self) -> None:
-                built.append(True)
-
-            def __call__(self, _time: int) -> bool:
-                return False
-
-        monkeypatch.setattr(window_module, "_AppKitScrollMomentum", _Reader)
-        received = self._wheel(mac)
-        self._scroll(mac)
-        self._scroll(mac)
-        assert built == [True]
-        assert len(received) == 2
-
-    def test_without_appkit_every_scroll_counts(self, mac, monkeypatch, caplog) -> None:
-        import logging
-
-        import openfollow.window as window_module
-
-        def _unavailable() -> Any:
-            raise OSError("no AppKit")
-
-        monkeypatch.setattr(window_module, "_AppKitScrollMomentum", _unavailable)
-        received = self._wheel(mac)
-        with caplog.at_level(logging.WARNING, logger="openfollow.window"):
-            self._scroll(mac)
-            self._scroll(mac)
-        assert len(received) == 2
-        assert [r.levelname for r in caplog.records] == ["WARNING"]
 
 
 @pytest.mark.parametrize("active", [True, False])

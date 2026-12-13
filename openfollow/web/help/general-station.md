@@ -10,7 +10,7 @@ This station's name, web access and display units, plus the settings you set onc
 
 **Surface Lock** – locks this station's own input devices. Applies at once.
 
-**mDNS address** – the station's `.local` name, which computers on the same network open it by. Read only. On a Raspberry Pi it follows the station name; on a Mac it is the Local hostname set under System Settings → General → Sharing.
+**mDNS address** – the station's `.local` name, which computers on the same network open it by. Read only; it follows the station name.
 
 **Custom domain name (FQDN)** – this station's name on a venue network with its own DNS, such as `of-1.stage.example.com`. It has to resolve to this station in the venue's DNS. The Operator Screen then shows it in place of the `.local` name, which keeps working. **Saving a changed name reconnects every network interface**: each link drops for a few seconds. **Remove FQDN** on the Operator Screen's Network screen clears it.
 

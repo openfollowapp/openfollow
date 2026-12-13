@@ -110,33 +110,11 @@ def _forget_shared_dns_answers() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
-def _no_host_bonjour_name() -> Iterator[None]:
-    """No test may read the Mac's own Bonjour name: every test sees a host that
-    publishes its kernel host name, as on Linux; a test that cares installs a
-    reader of its own."""
-    from openfollow import mdns_host
-
-    def _no_subprocess(*_args: object, **_kwargs: object) -> object:
-        raise OSError("no subprocess in tests")
-
-    previous = mdns_host.set_reader(mdns_host.LocalHostNameReader(platform="linux", run=_no_subprocess))
-    yield
-    mdns_host.set_reader(previous)
-
-
-@pytest.fixture(autouse=True)
 def _no_shared_port_binds(monkeypatch: pytest.MonkeyPatch) -> None:
     """No test probes the host's own addresses for a shared web port: every test
     sees a kernel that refuses such a bind itself, as Linux does; a test that
     cares installs macOS's semantics with ``tests._port_sharing``."""
     monkeypatch.setattr("openfollow.net_utils.BINDS_SHARE_PORTS", False)
-
-
-@pytest.fixture(autouse=True)
-def _routes_from_proc(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every test reads the route table from ``/proc/net/route``, as on Linux; a test
-    about macOS's table installs it with ``tests._netstat_routes``."""
-    monkeypatch.setattr("openfollow.net_utils.ROUTES_FROM_NETSTAT", False)
 
 
 @pytest.fixture(autouse=True)
@@ -167,19 +145,6 @@ def _no_host_adapters(tmp_path: Path) -> Iterator[None]:
     )
     yield
     net_adapters.set_reader(previous)
-
-
-@pytest.fixture(autouse=True)
-def _no_coreml_host(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No test compiles a model in a child process: every test sees a host
-    without the CoreML provider, as the Pi; a test that cares installs its own."""
-    monkeypatch.setattr("openfollow.video.coreml_compile.coreml_available", lambda: False)
-
-
-@pytest.fixture(autouse=True)
-def _no_station_dir(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No test inherits the config directory an earlier test's app anchored the device-local stores to."""
-    monkeypatch.setattr("openfollow.station_dir._config_dir", None)
 
 
 @pytest.fixture(autouse=True)

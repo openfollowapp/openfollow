@@ -112,15 +112,13 @@ from openfollow.configuration import (
     stage_config,
     viewed_with_controlled,
 )
-from openfollow.first_run import first_run_config
 from openfollow.input.midi import bound_identifiers
 from openfollow.input.mouse3d_status import status_key
 from openfollow.lens_model import pull_back_to_valid
-from openfollow.logging_setup import active_log_file
 
 # Module-level so handler closures resolve ``save_catalog`` from this
 # namespace at call time (tests monkeypatch it for persist-failure paths).
-from openfollow.marker_catalog import save_catalog
+from openfollow.marker_catalog import derive_station_name, save_catalog
 from openfollow.net_egress import LOOPBACK_ONLY
 from openfollow.net_utils import (
     HOST_RESOLVER,
@@ -152,7 +150,7 @@ from openfollow.privilege.camera_config import AUTOMATIC
 from openfollow.runtime.diagnostics_export import WEB, ExportStatus, status_lines
 from openfollow.runtime.latency_probe import MEDIA_GALLERY, LatencyFailure
 from openfollow.scene.edge_snap import LumaBand, NearEdge
-from openfollow.station_fqdn import canonical_host, fqdn_problem, mdns_name
+from openfollow.station_fqdn import canonical_host, fqdn_problem
 from openfollow.surface_lock import SOURCE_API, SOURCE_WEB, SurfaceLock
 from openfollow.templates import (
     TEMPLATE_FILE_SUFFIX,
@@ -476,24 +474,18 @@ def _is_on_device_request() -> bool:
 # CSRF / DNS-rebind defence. State-changing methods only –
 # safe methods carry no side effects.
 _SAFE_HTTP_METHODS: frozenset[str] = frozenset({"GET", "HEAD", "OPTIONS"})
-# How long a request waits for macOS's first read of the name mDNS publishes.
-_MDNS_NAME_WAIT_S = 2.0
 
 
 def _allowed_request_hosts(fqdn: str = "") -> set[str]:
     """Host names this device legitimately answers to: loopback, its own LAN
-    IPs, its hostname, the name mDNS publishes for it and the FQDN configured
-    for it. A state-changing request whose ``Origin`` names anything else is a
-    cross-origin / DNS-rebound forgery."""
+    IPs, its (mDNS) hostname and the FQDN configured for it. A state-changing
+    request whose ``Origin`` names anything else is a cross-origin / DNS-rebound forgery."""
     hosts = {"127.0.0.1", "::1", "localhost"}
     hosts.update(_get_local_ips())
     host = socket.gethostname().strip().lower()
     if host:
         hosts.add(host)
         hosts.add(f"{host}.local")
-    mdns = mdns_name(_MDNS_NAME_WAIT_S)
-    if mdns:
-        hosts.add(canonical_host(mdns))
     if fqdn:
         hosts.add(canonical_host(fqdn))
     return hosts
@@ -720,7 +712,7 @@ def _resolved_models_dir(storage_path: str) -> Path:
     """The ``<storage>/models`` directory the runtime loads from.
 
     Storage always resolves to an absolute path (NVMe when mounted, else a
-    ``yolo`` folder beside the config file – see ``resolve_detection_storage_path``),
+    ``yolo`` folder under the working dir – see ``resolve_detection_storage_path``),
     so this is always a concrete path even on a unit without an NVMe.
     """
     from openfollow.video.detection import resolve_detection_storage_path
@@ -1193,7 +1185,7 @@ _DEVICE_LOCAL_FIELDS_BY_SECTION: dict[str, frozenset[str]] = {
     # different network here and take the receiver off the one it was on.
     "osc": frozenset({"listen_iface"}),
     # ``storage_path`` is an absolute filesystem path on THIS device (NVMe
-    # mount or a local folder). A path from another machine is invalid
+    # mount or a local working dir). A path from another machine is invalid
     # here – it must never cross via broadcast/import. Blank means auto-resolve.
     "detection": frozenset({"storage_path"}),
     # ``testpattern_selected_media`` is a device-local gallery item id; the media
@@ -3481,13 +3473,15 @@ def restored_from_backup(restored: AppConfig, current: AppConfig) -> AppConfig:
 
 
 def reset_config_to_defaults(current_cfg: AppConfig) -> AppConfig:
-    """Return the config a first run starts with, carrying this device's identity and name over.
+    """Return a fresh ``AppConfig()`` carrying this device's identity over.
 
-    That is the macOS app's bundled seed there, else ``AppConfig()``.
+    The station name follows the preserved ``station_id`` the way a first run
+    seeds it, so a reset leaves the name a fresh install would have shown
+    instead of ``OpenFollow`` until the next restart re-derives it.
     """
-    fresh = first_run_config()
+    fresh = AppConfig()
     restore_device_identity(fresh, capture_device_identity(current_cfg))
-    fresh.psn_system_name = current_cfg.psn_system_name
+    fresh.psn_system_name = derive_station_name(fresh.station_id)
     return fresh
 
 
@@ -4209,7 +4203,6 @@ def build_diagnostics_bundle(server: ConfigWebServer, cfg: AppConfig | None = No
         providers=_build_diagnostics_providers(server, cfg),
         log_ring=server.log_ring,
         update_service_name=cfg.update_service_name or None,
-        log_file=active_log_file(),
         repo_root=_repo_root_for_diagnostics(),
         extra_storage_paths=extra_storage or None,
         config_path=Path(server.config_path),
@@ -5248,13 +5241,13 @@ def _register_input_plugin_routes(
 _GALLERY_PREFIX = "/video-input/testpattern"
 
 
-def _render_gallery_grid(server: ConfigWebServer, *, error: str = "", action: str = "") -> str:
+def _render_gallery_grid(server: ConfigWebServer, *, error: str = "") -> str:
     """Render the thumbnail grid for the Media Gallery as an HTMX partial.
 
     The selected tile gets the ``selected`` class (amber border in CSS); each
     user tile carries download + delete overlay actions, defaults do not. An
     optional error banner lives *inside* the grid container so the next render
-    clears it; *action* is its next step, on a line of its own.
+    clears it.
     """
     from openfollow.video import media_store
 
@@ -5292,10 +5285,7 @@ def _render_gallery_grid(server: ConfigWebServer, *, error: str = "", action: st
             f"{actions}"
             "</div>"
         )
-    banner = ""
-    if error:
-        step = f'<div class="notice-sub">{html_mod.escape(action)}</div>' if action else ""
-        banner = f'<div class="gallery-error" role="alert"><div>{html_mod.escape(error)}</div>{step}</div>'
+    banner = f'<div class="gallery-error" role="alert">{html_mod.escape(error)}</div>' if error else ""
     return f'<div id="gallery-grid" class="gallery-grid">{banner}{"".join(tiles)}</div>'
 
 
@@ -5348,7 +5338,7 @@ def _register_gallery_routes(app: Bottle, server: ConfigWebServer) -> None:
             _stream_to_file(request.environ["wsgi.input"], staged, total)
             media_store.save_upload(Path(staged))
         except MediaStoreError as exc:
-            return _render_gallery_grid(server, error=exc.message, action=exc.action)
+            return _render_gallery_grid(server, error=exc.message)
         except HTTPResponse:  # the station's own answer, e.g. 408 for a body that stopped arriving
             raise
         except Exception:
@@ -5362,16 +5352,13 @@ def _register_gallery_routes(app: Bottle, server: ConfigWebServer) -> None:
     def gallery_capture() -> Any:
         response.content_type = "application/json"
         jpeg = server.get_full_snapshot()
-        # A refusal answers 200 so the page reports it beside the Capture button, not under Save.
         if jpeg is None:
-            return json.dumps({"ok": False, "error": "No video frame available to capture.", "action": ""})
+            response.status = 503
+            return json.dumps({"ok": False, "error": "No video frame available to capture."})
         try:
             item = media_store.save_captured_frame(jpeg)
         except MediaStoreError as exc:
-            return json.dumps({"ok": False, "error": exc.message, "action": exc.action})
-        except Exception:
-            logger.exception("Frame capture failed")
-            return json.dumps({"ok": False, "error": "Capture failed.", "action": ""})
+            return json.dumps({"ok": False, "error": exc.message})
         return json.dumps({"ok": True, "media_id": item.media_id})
 
     @app.get(_GALLERY_PREFIX + "/download/<media_id>")
@@ -8617,9 +8604,6 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             target.unlink()
         except OSError as exc:
             return _render_detection(cfg, install_feedback=f"Could not delete `{name}`: {exc}.", install_error=True)
-        from openfollow.video.detection import detection_cache_dir, remove_coreml_compiles
-
-        remove_coreml_compiles(detection_cache_dir(cfg.detection.storage_path), name)
         logger.info("Deleted detection model %s", name)
         return _render_detection(cfg, install_feedback=f"Deleted `{name}`.")
 
@@ -11390,7 +11374,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
     def api_wizard_lens_edges() -> Any:
         """Suggest the snapshot's edges a Lens line could be traced along, from its scaled luma."""
         response.content_type = "application/json"
-        # Read before refusing: a client still sending its snapshot would get a reset, not the answer.
+        # Read before refusing: a refusal that leaves the body unread closes the connection mid-upload.
         data = _load_json_body()
         if not _request_config(server).ui.feature_on("lens_suggestions"):
             return _json_error(403, "Lens line suggestions are switched off on this station.")

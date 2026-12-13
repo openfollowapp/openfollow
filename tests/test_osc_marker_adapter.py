@@ -716,15 +716,33 @@ def test_a_lone_z_is_no_split() -> None:
     assert a.flush_updates() == {1: {"x": 1.0}}
 
 
-def test_a_triple_replaces_a_held_axis_and_ends_the_split() -> None:
+def test_a_triple_replaces_a_held_axis() -> None:
     a, _ = _clocked()
     _split_seen(a)
     a._handle_axis("x", "/marker/1/x", 1.0)
     assert a.flush_updates() == {}
     a._handle_triple("/marker/1", 4.0, 5.0, 6.0)
     assert a.flush_updates() == {1: {"x": 4.0, "y": 5.0, "z": 6.0}}
-    a._handle_axis("x", "/marker/1/x", 7.0)
-    assert a.flush_updates() == {1: {"x": 7.0}}
+
+
+def test_both_axes_in_one_flush_after_a_split_are_not_held() -> None:
+    a, _ = _clocked()
+    _split_seen(a)
+    a._handle_axis("x", "/marker/1/x", 1.0)
+    a._handle_axis("y", "/marker/1/y", 2.0)
+    assert a.flush_updates() == {1: {"x": 1.0, "y": 2.0}}
+
+
+def test_a_held_axis_answered_with_z_keeps_the_split() -> None:
+    a, _ = _clocked()
+    _split_seen(a)
+    a._handle_axis("x", "/marker/1/x", 1.0)
+    assert a.flush_updates() == {}
+    a._handle_axis("y", "/marker/1/y", 2.0)
+    a._handle_axis("z", "/marker/1/z", 3.0)
+    assert a.flush_updates() == {1: {"x": 1.0, "y": 2.0, "z": 3.0}}
+    a._handle_axis("x", "/marker/1/x", 4.0)
+    assert a.flush_updates() == {}
 
 
 def test_a_triple_after_a_lone_axis_is_no_split() -> None:

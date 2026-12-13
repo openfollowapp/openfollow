@@ -22,8 +22,8 @@ logger = logging.getLogger(__name__)
 # String axis keys so the queue JSON round-trips.
 _AXES: tuple[str, ...] = ("x", "y", "z")
 _OTHER_PLANAR_AXIS = {"x": "y", "y": "x"}
-# A sender that wrote the other planar axis this recently writes both, so a lone /x or /y waits a frame for its pair.
-_PAIR_WINDOW_S = 1.0
+# How long a sender seen splitting /x and /y across two flushes is still taken to split them.
+_SPLIT_MEMORY_S = 1.0
 
 
 def _number(arg: Any) -> float:
@@ -82,9 +82,12 @@ class OscMarkerAdapter:
         self._multicast_iface_name = multicast_iface_name
         self._lock = threading.Lock()
         self._pending: dict[int, dict[str, float]] = {}
-        # When each marker's /x and /y last arrived, and the markers whose lone axis a flush held back.
-        self._axis_arrived: dict[tuple[int, str], float] = {}
-        self._held: set[int] = set()
+        # Per marker: the planar axes arrived since the last flush, the lone axis the last flush
+        # sent unpaired, when a lone /x and a lone /y last came a flush apart, and the axis held back.
+        self._arrived: dict[int, set[str]] = {}
+        self._open: dict[int, str] = {}
+        self._split_at: dict[int, float] = {}
+        self._held: dict[int, str] = {}
         self._pending_parks: dict[int, bool] = {}
         self._pending_predictions: dict[int, float] = {}
         self._pending_surface: bool | None = None
@@ -142,39 +145,49 @@ class OscMarkerAdapter:
         self._started = False
 
     def flush_updates(self) -> dict[int, dict[str, float]]:
-        """Return all pending position updates and clear the queue.
+        """Return the pending position updates and clear the queue.
 
         Sparse: each marker id maps to a dict carrying only the axes
         written in this window (a subset of ``{'x', 'y', 'z'}``); the
         consumer merges missing axes against the marker's current
         position before applying.
 
-        A lone ``x`` or ``y`` from a sender that writes both waits one flush
-        for the other, so the two land as one step and the velocity estimate
-        sees the motion they describe.
+        A sender seen writing a lone ``x`` and a lone ``y`` a flush apart
+        has its next lone ``x`` or ``y`` held one flush for the other, so the
+        two land as one step and the velocity estimate sees the motion they
+        describe.
         """
         now = self._clock()
         with self._lock:
+            arrived_lone = {mid: next(iter(axes)) for mid, axes in self._arrived.items() if len(axes) == 1}
+            # A held axis is answered by the other one, or the sender no longer splits.
+            for marker_id, axis in self._held.items():
+                if arrived_lone.get(marker_id) == _OTHER_PLANAR_AXIS[axis]:
+                    self._split_at[marker_id] = now
+                else:
+                    self._split_at.pop(marker_id, None)
+            self._split_at = {mid: at for mid, at in self._split_at.items() if now - at <= _SPLIT_MEMORY_S}
             updates: dict[int, dict[str, float]] = {}
-            held: dict[int, dict[str, float]] = {}
+            held: dict[int, str] = {}
+            opened: dict[int, str] = {}
             for marker_id, axes in self._pending.items():
-                axes = dict(axes)
-                lone = self._lone_planar_axis(marker_id, axes, now)
-                if lone is not None:
-                    held[marker_id] = {lone: axes.pop(lone)}
-                if axes:
-                    updates[marker_id] = axes
-            self._pending = held
-            self._held = set(held)
-            self._axis_arrived = {key: at for key, at in self._axis_arrived.items() if now - at <= _PAIR_WINDOW_S}
+                planar = [axis for axis in _OTHER_PLANAR_AXIS if axis in axes]
+                if len(planar) == 1:
+                    axis = planar[0]
+                    if self._open.get(marker_id) == _OTHER_PLANAR_AXIS[axis]:
+                        self._split_at[marker_id] = now
+                    elif marker_id in self._split_at and marker_id not in self._held:
+                        held[marker_id] = axis
+                    else:
+                        opened[marker_id] = axis
+                rest = {axis: value for axis, value in axes.items() if axis != held.get(marker_id)}
+                if rest:
+                    updates[marker_id] = rest
+            self._pending = {mid: {axis: self._pending[mid][axis]} for mid, axis in held.items()}
+            self._held = held
+            self._open = opened
+            self._arrived = {}
         return updates
-
-    def _lone_planar_axis(self, marker_id: int, axes: dict[str, float], now: float) -> str | None:
-        planar = [axis for axis in _OTHER_PLANAR_AXIS if axis in axes]
-        if len(planar) != 1 or marker_id in self._held:
-            return None
-        other = self._axis_arrived.get((marker_id, _OTHER_PLANAR_AXIS[planar[0]]))
-        return planar[0] if other is not None and now - other <= _PAIR_WINDOW_S else None
 
     def flush_parks(self) -> dict[int, bool]:
         """Return the latest park (``True``) or unpark (``False``) per marker and clear them."""
@@ -238,6 +251,7 @@ class OscMarkerAdapter:
         with self._lock:
             # Triple replaces any per-axis writes in the same window.
             self._pending[marker_id] = {"x": x, "y": y, "z": z}
+            self._arrived[marker_id] = {"x", "y"}
         logger.debug("OSC → marker %d  (%.3f, %.3f, %.3f)", marker_id, x, y, z)
 
     def _handle_axis(self, axis: str, address: str, *args: Any) -> None:
@@ -264,10 +278,10 @@ class OscMarkerAdapter:
         if not math.isfinite(value):
             logger.debug("OSC %s: non-finite arg %r – ignoring", address, args[0])
             return
-        now = self._clock()
         with self._lock:
             self._pending.setdefault(marker_id, {})[axis] = value
-            self._axis_arrived[(marker_id, axis)] = now
+            if axis in _OTHER_PLANAR_AXIS:
+                self._arrived.setdefault(marker_id, set()).add(axis)
         logger.debug("OSC → marker %d  %s=%.3f", marker_id, axis, value)
 
     def _handle_park(self, parked: bool, address: str, *_args: Any) -> None:

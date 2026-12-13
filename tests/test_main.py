@@ -91,6 +91,12 @@ class _FakeClock:
         self._sleeps.append(seconds)
 
 
+@pytest.fixture(autouse=True)
+def _no_instance_lock(monkeypatch):
+    """The real lock sits beside the config, so a test would take it in the working directory."""
+    monkeypatch.setattr(main_module, "acquire_instance_lock", lambda path: None)
+
+
 @pytest.fixture
 def patched_main(monkeypatch):
     """Install a scripted ``OpenFollowApp`` and deterministic clock.
@@ -117,7 +123,6 @@ def patched_main(monkeypatch):
             "setup_logging",
             lambda **kw: None,
         )
-        monkeypatch.setattr(main_module, "acquire_instance_lock", lambda path: None)
         return call_log, clock, fake_app
 
     return _install
@@ -413,25 +418,29 @@ def test_an_alert_that_cannot_open_still_exits(patched_main, monkeypatch, tmp_pa
     held.close()
 
 
-def test_a_lock_that_cannot_be_taken_is_logged_once_logging_is_set_up(patched_main, monkeypatch, tmp_path) -> None:
+def test_a_lock_that_cannot_be_taken_is_logged_once_logging_is_set_up(
+    patched_main, monkeypatch, tmp_path, caplog
+) -> None:
     """A Finder launch has no stderr: the warning has to reach the log the station writes."""
+    import logging
+
     from openfollow.instance_lock import InstanceLockUnavailableError
 
-    events: list[str] = []
+    logged_before_setup: list[int] = []
 
     def _unavailable(_config):
         raise InstanceLockUnavailableError(tmp_path / "config.toml.lock", OSError(13, "Permission denied"))
 
     call_log, _clock, _fake_app = patched_main(behaviours=[lambda: None], times=[0.0])
     monkeypatch.setattr(main_module, "acquire_instance_lock", _unavailable)
-    monkeypatch.setattr(main_module, "setup_logging", lambda **kw: events.append("logging set up"))
-    monkeypatch.setattr(main_module.logger, "warning", lambda msg, *args: events.append(msg % args))
+    monkeypatch.setattr(main_module, "setup_logging", lambda **kw: logged_before_setup.append(len(caplog.records)))
 
-    main_module.main()
+    with caplog.at_level(logging.WARNING, logger=main_module.logger.name):
+        main_module.main()
 
     assert len(call_log) == 1
-    assert events[0] == "logging set up"
-    assert "would not be refused" in events[1]
+    assert logged_before_setup == [0]
+    assert [r.message for r in caplog.records if "would not be refused" in r.message] != []
 
 
 def test_the_lock_is_held_for_the_whole_run(patched_main, monkeypatch, tmp_path) -> None:
@@ -461,5 +470,4 @@ def test_the_lock_is_held_for_the_whole_run(patched_main, monkeypatch, tmp_path)
     assert call_log == [str(config), str(config)]
     assert seen == [True]
     again = acquire_instance_lock(config)
-    again.close()
     again.close()

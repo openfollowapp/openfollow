@@ -48,6 +48,15 @@ def _holder_pid(handle: IO[str]) -> int | None:
     return int(text) if text.isdigit() else None
 
 
+def _open_lock_file(lock_path: Path) -> IO[str]:
+    try:
+        # "a+" never truncates the holder's PID before the lock is ours.
+        return open(lock_path, "a+", encoding="ascii", errors="replace")  # noqa: SIM115 - held for the process lifetime
+    except PermissionError:
+        # flock needs no write access: a lock file another user left still guards, unrecorded.
+        return open(lock_path, encoding="ascii", errors="replace")  # noqa: SIM115 - held for the process lifetime
+
+
 def acquire_instance_lock(config_path: str | os.PathLike[str]) -> IO[str]:
     """Take the lock for ``config_path``; the caller keeps the handle open.
 
@@ -58,8 +67,7 @@ def acquire_instance_lock(config_path: str | os.PathLike[str]) -> IO[str]:
     """
     lock_path = lock_path_for(config_path)
     try:
-        # "a+" never truncates the holder's PID before the lock is ours.
-        handle = open(lock_path, "a+", encoding="ascii", errors="replace")  # noqa: SIM115 - held for the process lifetime
+        handle = _open_lock_file(lock_path)
     except OSError as exc:
         raise InstanceLockUnavailableError(lock_path, exc) from None
     try:

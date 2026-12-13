@@ -105,11 +105,33 @@ def test_a_holder_whose_file_is_not_ascii_is_still_refused(tmp_path) -> None:
     held.close()
 
 
-def test_the_lock_is_not_inherited_by_an_exec(tmp_path) -> None:
-    held = acquire_instance_lock(tmp_path / "config.toml")
+def test_the_lock_is_not_inherited_by_a_child_process(tmp_path) -> None:
+    """A restart through ``os.execv`` must hand the lock to the new image, never keep it in a child."""
+    import subprocess
+    import sys
 
-    assert held is not None
-    assert os.get_inheritable(held.fileno()) is False
+    config = tmp_path / "config.toml"
+    held = acquire_instance_lock(config)
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], close_fds=False)  # noqa: S603
+    try:
+        held.close()
+        again = acquire_instance_lock(config)
+        again.close()
+    finally:
+        child.kill()
+        child.wait()
+
+
+def test_a_lock_file_this_user_cannot_write_still_guards(tmp_path) -> None:
+    config = tmp_path / "config.toml"
+    lock_path_for(config).write_text("4242\n")
+    lock_path_for(config).chmod(0o444)
+
+    held = acquire_instance_lock(config)
+    with pytest.raises(AlreadyRunningError) as excinfo:
+        acquire_instance_lock(config)
+
+    assert excinfo.value.pid == 4242
     held.close()
 
 

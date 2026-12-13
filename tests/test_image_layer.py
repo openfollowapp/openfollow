@@ -224,4 +224,5 @@ def test_an_image_whose_sudo_configuration_fails_its_check_fails_the_build(tmp_p
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
 
-    assert _run_sudoers_hook(root, bin_dir, visudo_status=1).returncode != 0
+    assert _run_sudoers_hook(root, bin_dir, visudo_status=3).returncode == 3
+    assert (bin_dir / "chroot-calls").read_text().splitlines() == [str(root), "visudo", "-c"]

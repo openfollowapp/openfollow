@@ -28,7 +28,7 @@ from __future__ import annotations
 import logging
 import math
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 
@@ -50,7 +50,7 @@ from openfollow.scene.solver import (
     project_points,
     unproject_to_plane,
 )
-from openfollow.window import operator_screen_size
+from openfollow.window import operator_scene_view
 from openfollow.zones.geometry import point_in_polygon
 
 if TYPE_CHECKING:
@@ -89,6 +89,16 @@ _WHEEL_CLICKS_PER_S = 10.0
 # of the first counts as a double right-click (reset to default).
 _DOUBLE_CLICK_S = 0.4
 _DOUBLE_CLICK_PX = 8.0
+
+
+class _PointerView(NamedTuple):
+    """The camera and the pointer in the scene box's pixels."""
+
+    cam: npt.NDArray[np.float64]
+    x: float
+    y: float
+    width: int
+    height: int
 
 
 class MouseHandler:
@@ -410,29 +420,34 @@ class MouseHandler:
             return None
         return app._server.get_marker(target)
 
-    def _view_inputs(self) -> tuple[npt.NDArray[np.float64], int, int] | None:
-        """Build the 7-float camera buffer + canvas size, or None if unusable."""
+    def _view_inputs(self, x: float, y: float) -> _PointerView | None:
+        """The camera and the pointer in scene-box pixels, or None off the picture.
+
+        Pointer events arrive in window pixels and are read through the scene
+        view the HUD draws in (``operator_scene_view``). A pointer outside that
+        picture (a letterbox bar, or past the window's edge during a drag) is
+        no point on the stage.
+        """
         app = self._app
         if app._camera is None:  # pragma: no cover
             # Mouse events only flow once the canvas (and camera) are wired up;
             # the None arm is unreachable at runtime but keeps the type checker
             # honest – treat it as a defensive no-op rather than ``assert``.
             return None
-        # Canvas size must match the coordinate space of pointer events
-        # (window client pixels), not the video's native resolution.
-        w, h = operator_screen_size(app)
-        if w <= 0 or h <= 0:
+        rect = operator_scene_view(app)
+        px, py = x - rect.x, y - rect.y
+        if not (0.0 <= px < rect.width and 0.0 <= py < rect.height):
             return None
-        return camera_params(app._camera.to_config()), w, h
+        return _PointerView(camera_params(app._camera.to_config()), px, py, rect.width, rect.height)
 
     def _unproject(self, x: float, y: float) -> tuple[float, float] | None:
-        """Unproject a screen point onto the stage plane; None if off-plane."""
-        view = self._view_inputs()
+        """Unproject a window point onto the stage plane; None if off-plane."""
+        view = self._view_inputs(x, y)
         if view is None:
             return None
-        buf, w, h = view
-        self._screen_buffer[0, 0] = x
-        self._screen_buffer[0, 1] = y
+        buf, px, py, w, h = view
+        self._screen_buffer[0, 0] = px
+        self._screen_buffer[0, 1] = py
         # The cursor lands on the (lens-distorted) video, so undistort it back to
         # the pinhole frame before unprojecting. Identity when no lens distortion
         # is configured. The lens lives on the config (the Camera object is pinhole).
@@ -454,10 +469,10 @@ class MouseHandler:
         app = self._app
         if app._server is None:
             return None
-        view = self._view_inputs()
+        view = self._view_inputs(x, y)
         if view is None:
             return None
-        buf, w, h = view
+        buf, px, py, w, h = view
         cfg = app._config
         # The grab area is the ring that is drawn, on the floor it is drawn on:
         # the cone's base ring in cone style, else the ground circle.
@@ -491,7 +506,7 @@ class MouseHandler:
             if not np.all(np.isfinite(center)):
                 continue
             cx, cy = float(center[0]), float(center[1])
-            dist = math.hypot(x - cx, y - cy)
+            dist = math.hypot(px - cx, py - cy)
             hit = False
             if gc_on and gc_size > 0.0:
                 ring = ground_circle_world_ring(mx, my, z_off, gc_size, segments=ring_segments)
@@ -503,8 +518,8 @@ class MouseHandler:
                 )
                 finite = ring_scr[np.all(np.isfinite(ring_scr), axis=1)]
                 if len(finite) >= 3:
-                    polygon = [(float(px), float(py)) for px, py in finite]
-                    hit = point_in_polygon(x, y, polygon)
+                    polygon = [(float(rx), float(ry)) for rx, ry in finite]
+                    hit = point_in_polygon(px, py, polygon)
             if not hit and dist <= _MIN_GRAB_PX:
                 hit = True
             if hit and dist < best_dist:

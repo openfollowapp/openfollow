@@ -9,6 +9,8 @@ v0.5.0
 
 **Zones on the camera picture.** The **Zone Editor**'s Camera view moves a zone's corners on the picture.
 
+**The Operator Screen fits any window.** Video and overlay share a box of the video's shape whatever the window or screen, so a 4:3 camera or a portrait stream keeps its overlay in place, and the macOS app keeps running in fullscreen.
+
 **And more:** cone markers, settings backups, parking a marker so controllers skip it, the camera's latency measured from **Video Source**, and a **Features** table under **General → Station Settings → Advanced Settings**.
 
 ## Before the next show

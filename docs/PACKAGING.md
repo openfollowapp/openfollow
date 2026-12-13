@@ -467,7 +467,7 @@ configuration:
 On a mounted drive the hook creates `/mnt/nvme/openfollow/yolo/{models,cache}`
 owned by the `openfollow` service user. Detection storage auto-resolves to
 `/mnt/nvme/openfollow/yolo` whenever `/mnt/nvme` is mounted, else to a `yolo`
-folder under the service working directory (`/var/lib/openfollow/yolo`) – see
+folder beside `config.toml` (`/var/lib/openfollow/yolo`) – see
 `resolve_detection_storage_path`. There is no per-unit config edit and no web
 field: storage is fully automatic (an absolute `detection.storage_path` in
 `config.toml` still overrides). This mirrors the Ansible deploy's mount layout
@@ -557,11 +557,12 @@ Everything lives under [`packaging/macos/`](../packaging/macos/):
 
 | File | Role |
 | --- | --- |
-| `build-dmg.sh` | Orchestrates icon → quality-tier models → PyInstaller → ad-hoc sign → self-check → DMG. |
+| `build-dmg.sh` | Orchestrates icon → quality-tier models → PyInstaller → macOS minimum check → ad-hoc sign → self-check → DMG. |
 | `openfollow.spec` | PyInstaller spec (collects the native stack + detection/export extras + every bundled `models/*.onnx`). |
 | `launcher.py` | Bundle entry point: `--export` re-exec, `OPENFOLLOW_SELFCHECK`, and the GUI (seeds per-user config + all quality-tier models on first run). |
+| `check_macos_minimum.py` | Build-time check: fails when a bundled Mach-O needs a newer macOS than the Info.plist's `LSMinimumSystemVersion`. |
 | `runtime_hook.py` | Points `GI_TYPELIB_PATH` / `GST_PLUGIN_PATH` / GdkPixbuf / GTK theme paths at the bundle before `gi` loads. |
-| `config.seed.toml` | First-run config (binds the web UI to port 8080, enables detection). |
+| `config.seed.toml` | First-run config (binds the web UI to port 8080, starts on the test pattern, detection off). |
 | `make-icns.sh` | Renders the `.icns` from `openfollow/web/static/icon.svg`. |
 
 ### Build it (macOS)
@@ -575,15 +576,56 @@ make dmg            # -> dist/OpenFollow-<version>-<arch>.dmg
 
 `make dmg` is macOS-only, installs the optional `package-macos` Poetry group plus
 the `detection` + `export` extras, then runs `build-dmg.sh`. The build host needs
-an uplink (torch / ultralytics wheels + the five YOLO26 tier weights). The output is
-**single-arch** (matches the build host; an Intel `.dmg` needs an Intel build
-host). It is **large** because of torch – on Apple Silicon the `.app` is ~900 MB
-and the compressed `.dmg` ~350 MB.
+an uplink (torch / ultralytics wheels + the five YOLO26 tier weights). It is
+**large** because of torch – on Apple Silicon the `.app` is ~900 MB and the
+compressed `.dmg` ~350 MB.
 
-A post-build self-check runs the frozen app with a scrubbed environment
-(`env -i HOME=$HOME OPENFOLLOW_SELFCHECK=1 …`) and fails the build unless the
-bundled `gi` / GStreamer elements and the detection deps all resolve from inside
-the `.app`.
+The app is **Apple Silicon only** and needs **macOS 15.0 or later**.
+`build-dmg.sh` refuses any other host and the spec freezes for `arm64`. The
+bundled native stack comes from Homebrew bottles, which target the build host's
+macOS: today they declare `minos 15.0`. The spec writes that value as
+`LSMinimumSystemVersion`, so an older Mac refuses the app with a message instead
+of quitting at launch. After the freeze, `check_macos_minimum.py` reads every
+bundled Mach-O's minimum (`otool -l`, `LC_BUILD_VERSION`) and fails the build
+when one is newer than the declared value. On success it prints the newest
+minimum it found, so a declared value above what the libraries need shows in the
+build log. When a newer build host's bottles move up, raise
+`LSMinimumSystemVersion` in `openfollow.spec` and the version stated here and in
+`DEVELOPMENT.md`.
+
+A post-build self-check runs the frozen app with a scrubbed environment (`env -i
+HOME=$HOME OPENFOLLOW_SELFCHECK=1 …`) and fails the build unless the bundled
+`gi` / GStreamer elements and the detection deps all resolve from inside the
+`.app` (every typelib the app pins, the `typefindfunctions` plugin and a
+`GstPbutils` Discoverer included) and the app exits cleanly; a failure prints
+the exit status and everything the app wrote, such as the missing elements or a
+crash. The scrubbed environment does not stop the bundled libgirepository from
+falling back to the build host's Homebrew typelibs. So once the check has loaded
+the pinned typelibs and imported `GLib` and `Gio`, whose overrides load
+`GLibUnix` / `GioUnix` (no typelib depends on them), it reads the path of every
+typelib loaded so far. It fails on one whose path, normalised without resolving
+links, lies outside `sys._MEIPASS` (`Contents/Frameworks`, into which
+PyInstaller links `gi_typelibs` from `Contents/Resources`). The elements it
+requires (`REQUIRED_GST_ELEMENTS` in `launcher.py`) are every one the app builds
+on macOS: those its pipelines create by name, and those `decodebin` plugs for
+Media Gallery uploads and clips and for H.264 / H.265 / MPEG-TS streams.
+`tests/test_macos_bundle_contract.py` fails when an element the sources create
+by name, or one the diagnostics bundle checks, is missing from that list, and
+pins each listed element to a plugin the allowlist keeps.
+
+The About page's **License**, **Third-party notices** and **Written offer** read
+`LICENSE`, `THIRD_PARTY_NOTICES.md` and `WRITTEN_OFFER.md` from beside the
+`openfollow` package, as in a checkout. The spec bundles them there, so the app
+shows them offline, as the `.deb` does from `/usr/share/openfollow`.
+The repository's notices and offer describe the Pi image and the `.deb`, so after
+the freeze `build-dmg.sh` runs `packaging/macos/bundle_notices.py`, which writes
+the macOS app's own over the bundled copies: every native library in the `.app`
+matched to the Homebrew formula whose keg ships it (`brew info --json=v2
+--installed`, with version, license and homepage), every Python package
+PyInstaller froze (`PYZ-00.toc` and `COLLECT-00.toc`) matched to its
+distribution in the build venv, and any other library by name; the written offer
+is `packaging/macos/WRITTEN_OFFER.md`, which covers the DMG. The build fails
+when the bundle holds neither document to replace.
 
 ### Build internals (when the native stack breaks)
 
@@ -648,6 +690,29 @@ regresses one is caught at build time:
   `run_export` `chdir`s into the writable storage root
   (`~/Library/Application Support/OpenFollow/yolo/`) and pins
   `YOLO_CONFIG_DIR` / `MPLCONFIGDIR` / `XDG_CACHE_HOME` under it before exporting.
+
+### Logs
+
+The app logs to `~/Library/Logs/OpenFollow/openfollow.log`, which Console lists
+under Log Reports. A Finder launch has no terminal, so the file takes over the
+process's stdout and stderr, as the journal does on a Pi. Beside every record at
+INFO and above it holds what is written there directly, such as GLib, GTK and
+GStreamer warnings and an uncaught exception in a thread. The launcher enables
+`faulthandler` on stderr, so a native crash (GStreamer, GTK, Cocoa) leaves every
+thread's Python traceback at the end of the file.
+
+- **Size:** the file rotates at 5 MB and keeps four copies (`openfollow.log.1`
+  the newest), 25 MB at most. Native output counts towards the size, and the
+  next record rotates a file it has filled.
+- **Restarts:** each process start logs `Process <pid> logging to <path>`, so the
+  file shows where a restart or a relaunch begins.
+- **Failure:** a file that cannot be opened leaves the log on stderr, with a
+  warning in the in-memory ring.
+- **Diagnostics:** the bundle reads the file and its copies where a Pi reads the
+  journal ([diagnostics](architecture/diagnostics.md#log-sources)).
+
+Only the bundled app writes the file. A source checkout run
+(`poetry run openfollow`) logs to its terminal.
 
 ### Signing / Gatekeeper
 

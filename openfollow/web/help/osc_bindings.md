@@ -18,7 +18,7 @@ Outbound OSC messages for consoles, media servers and show control. Each transmi
 - **MIDI message** – **Type**, **Patch**, **Channel**, **Number**, **Value**; blank matches anything. **Capture** fills them from the next MIDI message.
 - **Fader on change** – fires when the **Fader** changes, at most **Rate (Hz)** times per second.
 
-An orange outline means a keyboard or gamepad action uses the same key or button: one press does both.
+An orange outline means a keyboard or gamepad action uses the same key or button: one press does both. On a Mac, a press with Command held, or Control or Option when no keyboard action uses them, fires only the trigger, and a hotkey never fires from keys typed into another window.
 
 ## Settings
 

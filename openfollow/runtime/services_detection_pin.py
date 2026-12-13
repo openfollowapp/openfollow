@@ -18,6 +18,7 @@ from openfollow.input.parking import is_parked
 from openfollow.input.touch_remote import holds
 from openfollow.runtime.frame_timing import NOMINAL_FRAME_DT, dt_steps, ema_factor
 from openfollow.runtime.state_maps import get_or_create, prune_to_keep
+from openfollow.runtime.still_image import showing_last_frame
 from openfollow.scene.solver import invert_overlay_distortion, unproject_to_plane
 from openfollow.zones.heights import height_at, raising_zones, zone_outlines
 
@@ -524,30 +525,26 @@ def _apply_assist_all(
         return
 
     paths = getattr(app, "_paths", None)
-    w, h = app._video_receiver.resolution
-    if w <= 0 or h <= 0:
-        # No feed to place anyone on: an output locked onto a path is still held on it where it stands.
-        for mid in target_ids:
-            out = app._server.get_marker(mid)
-            on_path = paths.constrain(mid, out.pos[0], out.pos[1]) if paths is not None and out is not None else None
-            if on_path is not None:
-                out.set_pos(*on_path)
-        return
-
     steps = dt_steps(dt)  # shared by the inner smoothing and the outer glide
     use_bottom = cfg.detection.pin_point == "bottom"
-    view = _view(app, cfg, w, h, unproject_cache, unproject_cam_buffer, screen_point_buffer)
-
-    # No live detector (deps missing) → no detections, so each output simply
-    # glides to its manual anchor; the operator keeps control.
+    w, h = app._video_receiver.resolution
+    # No feed places nobody, so each output glides to its manual anchor; so does a missing detector.
+    feed = w > 0 and h > 0 and not showing_last_frame(app)
+    view = _view(app, cfg, w, h, unproject_cache, unproject_cam_buffer, screen_point_buffer) if feed else None
     detections = person_detector.detections if person_detector is not None else []
     # Each detection's zone height is read from its feet; its pin point is unprojected on
     # the marker's plane (the anchor's Z for the head, the stage for the feet) raised by it.
     # ``unproject_cache`` makes both once per question, across markers and frames alike.
-    found = [(box.track_id, _feet_height(view, (box.x1 + box.x2) / 2.0 * w, box.y2 * h)) for box in detections]
+    found = (
+        [(box.track_id, _feet_height(view, (box.x1 + box.x2) / 2.0 * w, box.y2 * h)) for box in detections]
+        if view is not None
+        else []
+    )
 
     def _det_worlds_for(base_z: float, heights: list[float]) -> list[_DetWorld]:
         worlds: list[_DetWorld] = []
+        if view is None:
+            return worlds
         for box, height in zip(detections, heights, strict=True):
             x, y = (box.x1 + box.x2) / 2.0 * w, (box.y2 if use_bottom else box.y1) * h
             point = _unproject_point(view, x, y, base_z + height)

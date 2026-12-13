@@ -289,6 +289,17 @@ Each of these has broken before or would break silently. The guides hold the why
   `ReceiverStateMachine.phase` is the feed's furthest phase, cleared only by
   `forget_video_history`; only `DECODING` is evidence video arrived.
 - Placeholder caps are never published as source state.
+- Once a frame of the current source was decoded (`video_seen`), its stand-in
+  is `create_hold_pipeline`, which feeds no sink: the display keeps the last
+  picture for the whole outage, under the lost-video card (`still_image.py`),
+  and an input with a picker does not open it by itself. Only a source never
+  seen gets the black placeholder. `set_source` / `swap_input` forget the old
+  video only when the source actually changes; a held picture then stays,
+  card and all, until the new source's first frame (`awaiting_new_source`:
+  the card says it waits for it). `video_lost` is whether the display shows a
+  picture no feed updates (`picture_on_sink`); a new display sink
+  (`drop_display`) has drawn none. A reconnect or heal due while the
+  operator's picker is open waits for it to close.
 - Media Gallery loops by SEGMENT seek; `SEGMENT_DONE` comes from the pipeline,
   so don't filter it by sink, and don't revert to a flushing EOS seek.
 - SRT `decodebin` pads are `src_0`: don't filter by pad name.

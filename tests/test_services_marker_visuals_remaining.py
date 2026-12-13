@@ -152,6 +152,9 @@ class _FakeVideoReceiver:
         )
         self.source_name = "NDI://CAM"
         self.source_selection_active = False
+        self.showing_last_frame = False
+        self.awaiting_new_source = False
+        self.connected = False
         self.discovered_sources = ["CAM1", "CAM2"]
         self.selected_source_index = 1
         self.source_selection_title = "SELECT NDI"
@@ -2514,3 +2517,86 @@ class TestUnsupportedPlatform:
 
     def test_a_closed_menu_carries_no_title(self) -> None:
         assert _build(_build_app()).settings_platform_warning == ""
+
+
+class TestTheLastPicture:
+    """While the display holds a lost source's last picture the HUD says so, and says when video is back."""
+
+    @staticmethod
+    def _held_app(*, held: bool = True) -> SimpleNamespace:
+        app = _build_app()
+        app._video_receiver.showing_last_frame = held
+        return app
+
+    def test_the_card_names_the_bound_settings_key_and_button(self) -> None:
+        app = self._held_app()
+        app._config.controller.key_settings = "m"
+        app._config.controller.btn_settings = "BACK"
+        app._config.controller.button_name_style = "playstation"
+        state = _build(app)
+        assert state.video_still is True
+        assert state.video_still_keys == ("M", "Create")
+
+    def test_under_the_surface_lock_no_key_is_offered(self) -> None:
+        app = self._held_app()
+        app._surface_lock = SimpleNamespace(locked=True, watch=SimpleNamespace(progress=0.0))
+        state = _build(app)
+        assert state.video_still is True
+        assert state.video_still_keys == ()
+
+    @pytest.mark.parametrize("waiting", [True, False])
+    def test_a_picture_held_for_a_new_source_says_so(self, waiting: bool) -> None:
+        app = self._held_app()
+        app._video_receiver.awaiting_new_source = waiting
+        assert _build(app).video_still_waiting is waiting
+
+    def test_while_video_arrives_there_is_no_card(self) -> None:
+        state = _build(self._held_app(held=False))
+        assert (state.video_still, state.video_still_keys) == (False, ())
+
+    def test_the_still_picture_shows_no_detection_boxes(self) -> None:
+        state = _build(self._held_app(), person_detector=SimpleNamespace(detections=[object()]))
+        assert state.detections == []
+
+    def test_video_recovered_is_a_success_row_from_the_frame_that_ends_the_still_picture(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from openfollow.runtime import services_marker_visuals as visuals
+        from openfollow.runtime.still_image import RecoveryNotice
+
+        now = [100.0]
+        monkeypatch.setattr(visuals.time, "monotonic", lambda: now[0])
+        app = self._held_app()
+        app._runtime_services = SimpleNamespace(_status_flags={}, video_recovery=RecoveryNotice())
+        assert ("video_recovered", "Video recovered", "success") not in _build(app).status_flags
+        app._video_receiver.showing_last_frame = False
+        assert ("video_recovered", "Video recovered", "success") not in _build(app).status_flags
+        app._video_receiver.connected = True
+        assert ("video_recovered", "Video recovered", "success") in _build(app).status_flags
+        now[0] = 110.0
+        assert ("video_recovered", "Video recovered", "success") not in _build(app).status_flags
+
+    def test_a_source_cleared_over_the_still_picture_owes_the_next_source_no_recovered_row(self) -> None:
+        from openfollow.runtime.still_image import RecoveryNotice
+
+        app = self._held_app()
+        app._runtime_services = SimpleNamespace(_status_flags={}, video_recovery=RecoveryNotice())
+        _build(app)
+        receiver = app._video_receiver
+        receiver.showing_last_frame = False
+        cleared = SimpleNamespace(
+            is_connected=False,
+            reconnect_attempt=0,
+            error_message="",
+            failure=VideoFailure.NOT_CONFIGURED,
+            source_name="",
+        )
+        receiver.status_marker = SimpleNamespace(snapshot=lambda: cleared)
+        _build(app)
+        receiver.status_marker = SimpleNamespace(
+            snapshot=lambda: SimpleNamespace(
+                is_connected=True, reconnect_attempt=0, error_message="", failure=VideoFailure.NONE, source_name=""
+            )
+        )
+        receiver.connected = True
+        assert ("video_recovered", "Video recovered", "success") not in _build(app).status_flags

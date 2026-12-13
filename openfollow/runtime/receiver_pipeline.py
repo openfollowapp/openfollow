@@ -121,6 +121,22 @@ class ReceiverPipelineAssembler:
         self.build_overlay_tail(pipeline, convert, sink)
         return pipeline
 
+    def create_hold_pipeline(self) -> Any:
+        """Build a placeholder that feeds no sink, so the display keeps the last picture it drew."""
+        pipeline = self._gst.Pipeline.new("placeholder-pipeline")
+        videotestsrc = self._gst.ElementFactory.make("videotestsrc", "videotestsrc")
+        videotestsrc.set_property("is-live", True)
+        caps_filter = self._gst.ElementFactory.make("capsfilter", "caps")
+        caps_filter.set_property("caps", self._gst.Caps.from_string("video/x-raw,width=16,height=16,framerate=1/1"))
+        sink = self._gst.ElementFactory.make("fakesink", "hold_sink")
+        for elem in (videotestsrc, caps_filter, sink):
+            pipeline.add(elem)
+        if not videotestsrc.link(caps_filter):
+            raise RuntimeError("Failed to link videotestsrc → capsfilter")
+        if not caps_filter.link(sink):
+            raise RuntimeError("Failed to link capsfilter → fakesink")
+        return pipeline
+
     def _add_detection_branch(self, pipeline: Any, tee: Any, request_pad: Any) -> None:
         """Wire a detection appsink branch off the shared tee.
 

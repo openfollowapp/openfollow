@@ -46,6 +46,7 @@ from openfollow.runtime.overlay_state import (
 from openfollow.runtime.paths_runtime import RECORDING_FLAG, recording_row
 from openfollow.runtime.services_detection_pin import is_assist_controlled
 from openfollow.runtime.state_maps import get_or_create, prune_to_keep
+from openfollow.runtime.still_image import RECOVERED_FLAG, settings_keys
 from openfollow.station_fqdn import web_ui_host
 from openfollow.units import UnitSystem
 from openfollow.video.failure import SourceKind, VideoFailure, failure_action, failure_chip, failure_sentence
@@ -617,6 +618,11 @@ def build_marker_visual_state(
             simple=simple,
         )
     )
+    state.video_still = bool(video_receiver.showing_last_frame)
+    state.video_still_waiting = bool(video_receiver.awaiting_new_source)
+    if state.video_still and not state.surface_locked:
+        controller = app._config.controller
+        state.video_still_keys = settings_keys(controller, name_style(controller.button_name_style))
     state.source_selection_active = video_receiver.source_selection_active
     state.discovered_sources = video_receiver.discovered_sources
     state.selected_source_index = video_receiver.selected_source_index
@@ -794,7 +800,8 @@ def build_marker_visual_state(
     sync_ui_config(state, cfg)
 
     if person_detector is not None:
-        state.detections = person_detector.detections
+        # The still picture has nobody on it to box.
+        state.detections = [] if state.video_still else person_detector.detections
         dc = cfg.detection
         state.detection_show_boxes = dc.show_boxes
         state.detection_show_labels = dc.show_labels
@@ -939,6 +946,14 @@ def build_marker_visual_state(
             if status.failure not in (VideoFailure.NONE, VideoFailure.NOT_CONFIGURED)
             else None
         )
+        recovery = getattr(runtime_services, "video_recovery", None)
+        if recovery is not None:
+            flags_dict[RECOVERED_FLAG] = recovery.row(
+                held=state.video_still,
+                live=bool(video_receiver.connected),
+                cleared=status.failure is VideoFailure.NOT_CONFIGURED,
+                now=time.monotonic(),
+            )
         limits = limits_row(getattr(video_receiver, "source_limits", None))
         flags_dict["video_limits"] = ("error", limits) if limits else None
         flags_dict[RECORDING_FLAG] = recording_row(app) if paths_on else None

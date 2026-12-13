@@ -382,7 +382,8 @@ attributes, so it spells the token's value.
 - A status row takes its level's chip colours from `STATUS_LEVEL_COLORS`,
   led by its level's off-white sign (`draw_level_sign`): the warning sign for
   an error, the "i" for caution and info, the off-white check for a success
-  ("Diagnostics saved to …"). A level the HUD does not know draws as an
+  ("Diagnostics saved to …", "Video recovered" for 10 s after a lost source
+  returns). A level the HUD does not know draws as an
   error. Rows are listed gravest first, each level in the order raised, so a
   notice held until someone acts never pushes a fault out of sight. The "+N
   more" row takes the gravest level among the rows it hides, in the order
@@ -411,6 +412,15 @@ attributes, so it spells the token's value.
   `COLOR_CAUTION_FILL` here) with off-white text, like a HUD status row. A
   warning the station raises reads as a warning, not as a cue someone sent; a
   card from OSC never carries one.
+- While the display holds a lost source's last picture, the same card at 1.8
+  times its size (never smaller than the station's own cards) leads the top
+  edge, centred: an error bar "LIVE VIDEO LOST: SHOWING LAST RECEIVED IMAGE"
+  and one muted line naming the bound Settings key and button as keycaps
+  ("Press M / Back to open video source menu"), left out under the Surface
+  Lock. After a switch to another source the picture and card stay until that
+  source's first image, with a muted line above the keys: "Waiting for the
+  first image from the new source". It has no countdown and cannot be
+  dismissed; the cards at the top edge move in below it.
 - Settings another station pushed here are an info row naming the newest push
   ("Settings pushed from Stage Left (+1 more)"), held until the warning is
   removed, on the web UI or from the Settings menu, whose first entry is

@@ -221,6 +221,10 @@ class OverlayState:
     # wording.
     video_failure_text: str = ""
     video_failure_action: str = ""
+    # The display holds the lost source's last picture; the keycaps that open its menu.
+    video_still: bool = False
+    video_still_keys: tuple[str, ...] = ()
+    video_still_waiting: bool = False
     # Source selection (generic – driven by plugin capabilities)
     source_selection_active: bool = False
     source_selection_title: str = "SELECT SOURCE"

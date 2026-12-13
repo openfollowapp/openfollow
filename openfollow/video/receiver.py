@@ -52,6 +52,8 @@ _NULL_CONFIRM_TIMEOUT_NS: int = 2_000_000_000  # 2 s in nanoseconds
 # How many discovery passes may list an awaited source that sent no video before
 # it is tried again: about 30 s at the 5 s interval, so the picker stays usable.
 _LISTED_RETRY_PASSES = 6
+# How often a reconnect due while the operator's picker is open looks again.
+_PICKER_RECHECK_MS = 1000
 
 
 def gst_runtime_available() -> bool:
@@ -157,6 +159,8 @@ class GstNativeSinkReceiver:
         self._awaited_source = ""
         # Listed passes to let by before returning to it; a pass that does not list it clears them.
         self._passes_before_return = 0
+        # Reconnected on its return and no frame since: held back again like a source never seen.
+        self._back_without_video = False
         # Why the last build was refused under the interface pin, if it was.
         self._pin_refusal: PinRefusal | None = None
         # How a refusal names the pinned interface: "Lighting (eth1)" when labelled.
@@ -365,6 +369,12 @@ class GstNativeSinkReceiver:
         value = self._input_config.get(primary_field, "")
         return bool(str(value).strip())
 
+    def _is_current_source(self, name: str) -> bool:
+        """Whether *name* is the source playing now, or the one awaited since it was lost."""
+        fields = self._input.config_fields()
+        current = str(self._input_config.get(fields[0].name) or "").strip() if fields else ""
+        return name == (self._awaited_source or current)
+
     def _reset_video_flow_state(self) -> None:
         self._state.reset_video_flow()
         self._pin_refusal = None
@@ -377,6 +387,7 @@ class GstNativeSinkReceiver:
         connections from sticky CAPS re-delivery on the shared sink.
         """
         self._cancel_connection_timeout()
+        self._back_without_video = False
         self._status_marker.set_connected(self.source_name)
         width, height = self._state.resolution
         logger.info("Video flowing – marking as connected (%dx%d)", width, height)
@@ -396,6 +407,16 @@ class GstNativeSinkReceiver:
     def source_selection_active(self) -> bool:
         return self._state.source_selection_active
 
+    @property
+    def showing_last_frame(self) -> bool:
+        """Whether the display holds a last picture because a failure ended its video."""
+        return self._state.video_lost
+
+    @property
+    def awaiting_new_source(self) -> bool:
+        """Whether the held picture is an earlier source's, kept until the new one's first frame."""
+        return self._state.video_lost and not self._state.video_seen
+
     def start(self) -> None:
         self.play()
 
@@ -406,6 +427,7 @@ class GstNativeSinkReceiver:
 
     def stop(self) -> None:
         self._awaited_source = ""
+        self._state.video_lost = False
         self._cancel_connection_timeout()
         self._cancel_reconnect()
         self._cancel_heal()
@@ -542,6 +564,7 @@ class GstNativeSinkReceiver:
     def release_for_pin(self, detail: str) -> None:
         """Stop the input because its pinned interface has no address; the network plane rebuilds it."""
         self.release_source(detail, failure=VideoFailure.INTERFACE_DOWN)
+        self._state.mark_video_lost()
 
     def swap_input(
         self,
@@ -572,7 +595,10 @@ class GstNativeSinkReceiver:
         self._stop_discovery_thread("swap_input")
         self._null_transition_current_pipeline(swap_label="swap_input")
         self._reset_video_flow_state()
-        self._state.forget_video_history()
+        fields = self._input.config_fields()
+        primary = str(input_config.get(fields[0].name) or "").strip() if fields else ""
+        if source_type != self._source_type or not self._is_current_source(primary):
+            self._state.forget_video_history()
         self._state.reset_reconnect_backoff()
         self._state.deactivate_source_selection()
         self._input.cleanup()
@@ -643,6 +669,8 @@ class GstNativeSinkReceiver:
         try:
             self._null_transition_current_pipeline(swap_label="drop_display")
         finally:
+            # Once the old pipeline is down: a last frame through the old sink would mark the new one drawn.
+            self._state.replace_sink()
             # ``play`` embeds a widget only for a placeholder; a configured source keeps the display's.
             widget = self.get_sink_widget()
             if self._on_widget_changed is not None and widget is not None:
@@ -897,6 +925,7 @@ class GstNativeSinkReceiver:
             if not source_configured:
                 # Recorded even though nothing dials, or the network plane rebuilds this forever.
                 self._note_pin()
+                self._state.video_lost = False
                 self._status_marker.set_disconnected(
                     f"No {self._input.display_name} URL configured", failure=VideoFailure.NOT_CONFIGURED
                 )
@@ -939,10 +968,13 @@ class GstNativeSinkReceiver:
         # Input with source selection (e.g. NDI)
         if not source_label:
             # No source configured – show placeholder and start discovery
-            self._state.activate_source_selection()
-            self._status_marker.set_disconnected(
-                f"Select a {self._input.display_name} source", failure=VideoFailure.NOT_CONFIGURED
-            )
+            if not (self._state.video_seen or (self._awaited_source and self._state.video_lost)):
+                # A source awaited on a held picture keeps it, and the verdict that lost it.
+                self._state.video_lost = False
+                self._state.activate_source_selection()
+                self._status_marker.set_disconnected(
+                    f"Select a {self._input.display_name} source", failure=VideoFailure.NOT_CONFIGURED
+                )
             self._create_placeholder_pipeline()
 
             widget = self.get_sink_widget()
@@ -979,14 +1011,15 @@ class GstNativeSinkReceiver:
                         self._start_connection_timeout()
                     logger.info("Native sink pipeline started – waiting for first frame.")
 
-    def set_source(self, source_name: str) -> None:
-        """Change the source and attempt to connect."""
+    def set_source(self, source_name: str, *, returning: bool = False) -> None:
+        """Change the source and attempt to connect; *returning* when it is the awaited source announced again."""
         source_name = source_name.strip()
+        same_source = self._is_current_source(source_name)
         self._awaited_source = ""
+        self._back_without_video = returning
         # Update the primary config field
-        if self._input.config_fields():
-            primary_field = self._input.config_fields()[0].name
-            self._input_config[primary_field] = source_name
+        if fields := self._input.config_fields():
+            self._input_config[fields[0].name] = source_name
 
         self._state.reset_reconnect_backoff()
         self._state.deactivate_source_selection()
@@ -1009,7 +1042,8 @@ class GstNativeSinkReceiver:
             logger.warning("set_source: prior pipeline did not reach NULL – aborting source change")
             return
         self._reset_video_flow_state()
-        self._state.forget_video_history()
+        if not same_source:
+            self._state.forget_video_history()
 
         source_label = self._input.get_source_label(self._input_config)
         if self._has_configured_source():
@@ -1090,8 +1124,12 @@ class GstNativeSinkReceiver:
             # would publish "Reconnecting to previous source" as the terminal
             # reason - saying it is still trying at the moment it gave up. A
             # classification would be just as wrong: nothing has been tried yet,
-            # so there is nothing to diagnose.
-            self._schedule_reconnect(failure=VideoFailure.NONE)
+            # so there is nothing to diagnose. Over a held picture the failure that lost it still stands.
+            prior = self._status_marker.snapshot()
+            if self._state.video_lost:
+                self._schedule_reconnect(prior.error_message, failure=prior.failure, lost=False)
+            else:
+                self._schedule_reconnect(failure=VideoFailure.NONE, lost=False)
         else:
             self._status_marker.set_disconnected("Source selection cancelled")
 
@@ -1104,7 +1142,7 @@ class GstNativeSinkReceiver:
     # -- Placeholder pipeline -------------------------------------------------
 
     def _create_placeholder_pipeline(self) -> None:
-        """Build a black-frame pipeline for the 'No Signal' overlay."""
+        """Build the pipeline that stands in for the source: black frames, or none once its video was seen."""
         # Only the fallback parks a feed, and it marks it after this.
         self._parked = False
         # Dispose any live pipeline first: ``self._pipeline`` is overwritten
@@ -1122,7 +1160,12 @@ class GstNativeSinkReceiver:
             logger.warning("placeholder: prior pipeline did not reach NULL – aborting placeholder creation")
             return
 
-        pipeline = self._pipeline_assembler.create_placeholder_pipeline()
+        if self._state.picture_on_sink:
+            # Standing in for a source while the display shows a picture is losing it, however it came about.
+            self._state.mark_video_lost()
+            pipeline = self._pipeline_assembler.create_hold_pipeline()
+        else:
+            pipeline = self._pipeline_assembler.create_placeholder_pipeline()
         if pipeline is None:
             return
 
@@ -1223,6 +1266,7 @@ class GstNativeSinkReceiver:
         error: BusError | None = None,
         *,
         failure: VideoFailure | None = None,
+        lost: bool = True,
     ) -> None:
         # Classify first: ``_reset_video_flow_state`` below clears the phase and
         # flow flag this reads. An explicit *failure* is for faults on this
@@ -1250,6 +1294,9 @@ class GstNativeSinkReceiver:
                 logger.exception("Error setting pipeline to NULL during reconnect")
             finally:
                 self._pipeline = None
+        # Only once the pipeline is down, or a last buffer would end the loss as it starts.
+        if lost:
+            self._state.mark_video_lost()
 
         # Looked up again during the backoff when the answer has expired.
         self._input.__class__.prefetch(self._input_config)
@@ -1342,6 +1389,7 @@ class GstNativeSinkReceiver:
             # out of two different ones.
             prior = self._status_marker.snapshot()
             reason = prior.error_message or f"No {self._input.display_name} connection"
+            held = self._state.video_seen
             if self._input_caps.has_source_selection:
                 # Clear primary config field for selection-based inputs.
                 if self._input.config_fields():
@@ -1349,10 +1397,12 @@ class GstNativeSinkReceiver:
                     lost = str(self._input_config.get(primary_field) or "")
                     if self._input_caps.has_source_discovery and lost:
                         self._awaited_source = lost
-                        video_seen = self._state.phase >= ConnectionPhase.DECODING
-                        self._passes_before_return = 0 if video_seen else _LISTED_RETRY_PASSES
+                        at_once = self._state.video_seen and not self._back_without_video
+                        self._passes_before_return = 0 if at_once else _LISTED_RETRY_PASSES
                     self._input_config[primary_field] = ""
-                self._state.activate_source_selection()
+                # A source lost mid-show is waited for on its last picture; the picker opens only on request.
+                if not held:
+                    self._state.activate_source_selection()
             else:
                 self._state.deactivate_source_selection()
             # Carry the classification for the same reason ``reason`` is carried:
@@ -1361,9 +1411,9 @@ class GstNativeSinkReceiver:
             self._status_marker.set_disconnected(reason, failure=prior.failure, phase=prior.phase)
 
             self._create_placeholder_pipeline()
-            if self._input_caps.has_source_discovery:
+            if self._input_caps.has_source_discovery and (self._awaited_source or not held):
                 self._schedule_discovery()
-            elif self._has_configured_source():
+            elif held or self._has_configured_source():
                 # Fixed-URL input with no discovery: keep probing the URL
                 # in the background so the feed self-heals when it returns.
                 self._parked = True
@@ -1377,9 +1427,17 @@ class GstNativeSinkReceiver:
                 result = self._pipeline.set_state(Gst.State.PLAYING)
                 if result == Gst.StateChangeReturn.FAILURE:
                     logger.error("Failed to start placeholder pipeline")
+                elif self._state.video_lost:
+                    logger.info("Placeholder pipeline started - holding the last picture")
                 else:
                     logger.info("Placeholder pipeline started - showing 'No Signal' overlay")
 
+            return False
+
+        if self._state.source_selection_active:
+            # The operator is choosing; a build would close the picker under them.
+            again = self._recheck_name if quiet else self._do_reconnect
+            self._state.reconnect_source_id = GLib.timeout_add(_PICKER_RECHECK_MS, again)
             return False
 
         source_label = self._input.get_source_label(self._input_config)
@@ -1447,7 +1505,12 @@ class GstNativeSinkReceiver:
 
         if not self._state.is_placeholder_pipeline:
             return False
-        if not self._has_configured_source():
+        if self._state.source_selection_active:
+            # The operator is choosing; a rebuild would close the picker under them.
+            self._schedule_heal()
+            return False
+        # A camera on its default device has no name, and is built all the same.
+        if not (self._input_caps.has_source_selection or self._has_configured_source()):
             self._schedule_heal()
             return False
 
@@ -1643,7 +1706,7 @@ class GstNativeSinkReceiver:
             self._passes_before_return -= 1
         elif self._state.is_placeholder_pipeline:
             logger.info("%s source '%s' is back – reconnecting", self._input.display_name, source)
-            self.set_source(source)
+            self.set_source(source, returning=True)
         return False
 
 

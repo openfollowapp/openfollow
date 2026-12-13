@@ -375,7 +375,7 @@ def test_docs_state_the_declared_minimum(spec_tree, doc_name) -> None:
     minimum = _info_plist_value(spec_tree, "LSMinimumSystemVersion")
     doc = " ".join((_REPO / "docs" / doc_name).read_text(encoding="utf-8").split())
     assert f"macOS {minimum} or later" in doc
-    assert "Apple Silicon only" in doc
+    assert "Apple silicon only" in doc
 
 
 @pytest.fixture(scope="module")
@@ -508,7 +508,7 @@ def test_check_usage(checker, argv, capsys) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Apple Silicon only
+# Apple silicon only
 # ---------------------------------------------------------------------------
 
 
@@ -540,7 +540,7 @@ def test_build_runs_on_an_apple_silicon_mac(tmp_path) -> None:
 @pytest.mark.parametrize(
     ("system", "machine", "message"),
     [
-        pytest.param("Darwin", "x86_64", "The macOS app is Apple Silicon only; this host is x86_64.", id="intel"),
+        pytest.param("Darwin", "x86_64", "The macOS app is Apple silicon only; this host is x86_64.", id="intel"),
         pytest.param("Linux", "aarch64", "The macOS DMG build must run on macOS.", id="not-macos"),
     ],
 )

@@ -24,7 +24,7 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
   exit 1
 fi
 if [[ "$(uname -m)" != "arm64" ]]; then
-  echo "The macOS app is Apple Silicon only; this host is $(uname -m)." >&2
+  echo "The macOS app is Apple silicon only; this host is $(uname -m)." >&2
   exit 1
 fi
 

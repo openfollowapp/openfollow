@@ -576,10 +576,10 @@ make dmg            # -> dist/OpenFollow-<version>-<arch>.dmg
 `make dmg` is macOS-only, installs the optional `package-macos` Poetry group plus
 the `detection` + `export` extras, then runs `build-dmg.sh`. The build host needs
 an uplink (torch / ultralytics wheels + the five YOLO26 tier weights). It is
-**large** because of torch – on Apple Silicon the `.app` is ~900 MB and the
+**large** because of torch – on Apple silicon the `.app` is ~900 MB and the
 compressed `.dmg` ~350 MB.
 
-The app is **Apple Silicon only** and needs **macOS 15.0 or later**.
+The app is **Apple silicon only** and needs **macOS 15.0 or later**.
 `build-dmg.sh` refuses any other host and the spec freezes for `arm64`. The
 bundled native stack comes from Homebrew bottles, which target the build host's
 macOS: today they declare `minos 15.0`. The spec writes that value as

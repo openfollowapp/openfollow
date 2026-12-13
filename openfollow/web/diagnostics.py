@@ -1920,20 +1920,26 @@ _DETECTION_DISTRIBUTIONS: tuple[tuple[str, str], ...] = (
 
 
 def collect_detection_stack(p: DiagnosticsProviders | None = None) -> list[str]:
-    rows: list[str] = []
-    found: set[str] = set()
-    for dist, module in _DETECTION_DISTRIBUTIONS:
+    versions: dict[str, str | None] = {}
+    for dist, _module in _DETECTION_DISTRIBUTIONS:
         try:
-            v = importlib.metadata.version(dist)
+            versions[dist] = importlib.metadata.version(dist)
         except importlib.metadata.PackageNotFoundError:
-            rows.append(f"  {dist:<29}[not installed]")
-            continue
-        found.add(module)
-        rows.append(f"  {dist:<29}installed ({v})")
+            versions[dist] = None
     # A frozen app carries the modules without their dist metadata, which cannot say which opencv build it is.
-    for module in dict.fromkeys(module for _dist, module in _DETECTION_DISTRIBUTIONS):
-        if module not in found and (version := _module_version(module)):
-            rows.append(f"  {module:<29}loaded ({version})")
+    reported = {module for dist, module in _DETECTION_DISTRIBUTIONS if versions[dist]}
+    unreported = {
+        module: version
+        for _dist, module in _DETECTION_DISTRIBUTIONS
+        if module not in reported and (version := _module_version(module))
+    }
+    rows: list[str] = []
+    for dist, module in _DETECTION_DISTRIBUTIONS:
+        if version := versions[dist]:
+            rows.append(f"  {dist:<29}installed ({version})")
+        else:
+            rows.append(f"  {dist:<29}{'[no package metadata]' if module in unreported else '[not installed]'}")
+    rows.extend(f"  {module:<29}importable ({version})" for module, version in unreported.items())
     if importlib.util.find_spec("onnxruntime") is not None:
         try:
             ort = importlib.import_module("onnxruntime")

@@ -3881,7 +3881,7 @@ def test_collect_detection_stack_missing_distribution_reports_not_installed(monk
         monkeypatch.setitem(sys.modules, module, None)
     rows = diag.collect_detection_stack()
     assert rows[:4] == [f"  {dist:<29}[not installed]" for dist, _m in diag._DETECTION_DISTRIBUTIONS]
-    assert not any("loaded (" in r for r in rows)
+    assert not any("importable (" in r or "no package metadata" in r for r in rows)
 
 
 def test_collect_detection_stack_names_the_modules_a_frozen_app_loaded(monkeypatch) -> None:
@@ -3891,9 +3891,15 @@ def test_collect_detection_stack_names_the_modules_a_frozen_app_loaded(monkeypat
     _fake_module(monkeypatch, "cv2", __version__="4.10.0")
     _fake_module(monkeypatch, "onnxruntime", __version__="1.20.1")
     monkeypatch.setitem(sys.modules, "mediapipe", None)
-    rows = diag.collect_detection_stack()
-    loaded = [r for r in rows if "loaded (" in r]
-    assert loaded == [f"  {'onnxruntime':<29}loaded (1.20.1)", f"  {'cv2':<29}loaded (4.10.0)"]
+    monkeypatch.setattr(diag, "_collect_detection_models", lambda _p: [])
+    assert diag.collect_detection_stack() == [
+        f"  {'onnxruntime':<29}[no package metadata]",
+        f"  {'mediapipe':<29}[not installed]",
+        f"  {'opencv-python':<29}[no package metadata]",
+        f"  {'opencv-python-headless':<29}[no package metadata]",
+        f"  {'onnxruntime':<29}importable (1.20.1)",
+        f"  {'cv2':<29}importable (4.10.0)",
+    ]
 
 
 def test_collect_detection_stack_names_no_module_its_distribution_already_reports(monkeypatch) -> None:
@@ -3911,7 +3917,7 @@ def test_collect_detection_stack_names_no_module_its_distribution_already_report
         monkeypatch.setitem(sys.modules, module, None)
     rows = diag.collect_detection_stack()
     assert f"  {'opencv-python':<29}installed (4.9.0)" in rows
-    assert not any("loaded (" in r for r in rows)
+    assert not any("importable (" in r or "no package metadata" in r for r in rows)
 
 
 def test_collect_os_unsupported_platform(monkeypatch) -> None:

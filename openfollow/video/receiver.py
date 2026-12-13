@@ -1275,6 +1275,9 @@ class GstNativeSinkReceiver:
         # reason, and published with the verdict it explains.
         failure = self._classify(error) if failure is None else failure
         phase = self._state.phase
+        if self._state.video_flow_detected:
+            # This attempt delivered video, so this is a new outage with the policy's full budget.
+            self._state.reset_reconnect_backoff()
         if error is not None:
             try:
                 self._input.on_bus_error(error)

@@ -1810,6 +1810,50 @@ class TestReconnect:
         assert result is False
 
 
+class TestEveryOutageGetsTheFullReconnectBudget:
+    """A feed that delivered video starts its next outage at attempt 1, not where its last one stopped."""
+
+    def _fail_twice(self, r: Any, fake_glib: Any) -> int:
+        """Two failed attempts before the feed ever delivers; returns the base delay."""
+        r._schedule_reconnect("refused")
+        base_delay = list(fake_glib.timers.values())[-1][0]
+        r._schedule_reconnect("refused")
+        assert r.status_marker.reconnect_attempt == 2
+        return base_delay
+
+    def test_a_frame_after_failed_attempts_resets_the_count_for_the_next_outage(
+        self, fake_gst, fake_glib, fake_input_cls
+    ) -> None:
+        r = _make_receiver(input_config={"fake_source": "cam-1"})
+        base_delay = self._fail_twice(r, fake_glib)
+
+        r._on_sink_buffer(object(), object())
+        assert r.connected is True
+        r._schedule_reconnect("cable pulled")
+
+        assert r.status_marker.reconnect_attempt == 1
+        assert list(fake_glib.timers.values())[-1][0] == base_delay
+
+    def test_failed_attempts_without_video_keep_counting(self, fake_gst, fake_glib, fake_input_cls) -> None:
+        r = _make_receiver(input_config={"fake_source": "cam-1"})
+        self._fail_twice(r, fake_glib)
+
+        r._schedule_reconnect("refused")
+
+        assert r.status_marker.reconnect_attempt == 3
+
+    def test_a_placeholder_frame_is_not_video(self, fake_gst, fake_glib, fake_input_cls) -> None:
+        r = _make_receiver(input_config={"fake_source": "cam-1"})
+        self._fail_twice(r, fake_glib)
+
+        r._state.set_placeholder_pipeline(True)
+        r._on_sink_buffer(object(), object())
+        r._state.set_placeholder_pipeline(False)
+        r._schedule_reconnect("refused")
+
+        assert r.status_marker.reconnect_attempt == 3
+
+
 class TestSourceLabel:
     """The label the Operator Screen reads every frame, worked out only when what it names changes."""
 

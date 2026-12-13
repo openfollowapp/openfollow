@@ -150,8 +150,15 @@ def test_an_apple_silicon_mac_is_supported() -> None:
     assert detect("darwin", machine="arm64") == PlatformSupport(True, "macOS")
 
 
-def test_an_intel_mac_is_unsupported() -> None:
-    assert detect("darwin", machine="x86_64") == PlatformSupport(False, "macOS on Intel")
+def test_an_x86_64_mac_is_unsupported() -> None:
+    assert detect("darwin", machine="x86_64") == PlatformSupport(False, "macOS on x86_64")
+
+
+def test_a_mac_is_judged_by_the_running_build_by_default() -> None:
+    import inspect
+    import platform
+
+    assert inspect.signature(detect).parameters["machine"].default == platform.machine()
 
 
 @pytest.mark.parametrize(
@@ -169,8 +176,8 @@ def test_the_title_names_the_platform() -> None:
 @pytest.mark.parametrize(
     ("support", "developer_mode", "shown"),
     [
-        (PlatformSupport(False, "macOS on Intel"), False, True),
-        (PlatformSupport(False, "macOS on Intel"), True, False),
+        (PlatformSupport(False, "macOS on x86_64"), False, True),
+        (PlatformSupport(False, "macOS on x86_64"), True, False),
         (PlatformSupport(True, "Raspberry Pi 5"), False, False),
     ],
     ids=["unsupported", "developer-mode", "supported"],

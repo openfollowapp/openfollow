@@ -74,15 +74,16 @@ OpenFollow targets **Raspberry Pi 5 class hardware or better**, driving a **Full
 display**. Earlier Raspberry Pi models do not keep up with the video pipeline.
 
 - **Hardware:** Raspberry Pi 5, Compute Module 5, or Pi 500 – or a 4-core x86_64 PC
-  (Intel Core 8th gen / N100 / AMD Zen or newer) with a graphics output
+  (Intel Core 8th gen / N100 / AMD Zen or newer) with a graphics output – or an
+  Apple silicon Mac
 - **Memory and storage:** 4 GB RAM and 16 GB storage minimum; 8 GB RAM and 32 GB
   recommended. Person detection needs 8 GB (and AVX2 on x86_64)
 - **Display:** 1920×1080, connected at all times – OpenFollow runs as a fullscreen kiosk
 - **Network:** wired Gigabit Ethernet – Wi-Fi does not carry the 60 Hz PSN multicast stream reliably
 - **Operating system:** Raspberry Pi OS Lite (64-bit, Trixie) or Debian 13 (Trixie); the
-  `.deb` needs **Python 3.13** on the host
+  `.deb` needs **Python 3.13** on the host. On a Mac, macOS 15 or later
 
-**Not supported:** Raspberry Pi 4 and earlier, 32-bit operating systems, Raspberry Pi OS
+**Not supported:** Raspberry Pi 4 and earlier, Intel Macs, 32-bit operating systems, Raspberry Pi OS
 with Desktop, headless servers and virtual machines without a GPU, and Wi-Fi as the only
 network connection.
 
@@ -102,6 +103,7 @@ artifact for your hardware:
 | Compute Module 5 (eMMC) | Flash `openfollow-cm5_<version>.img.xz` – [steps](https://openfollow.app/docs/installation.html#cm5) |
 | Pi 5 or CM5 with Raspberry Pi OS Lite already installed | Install the `.deb` package – [steps](https://openfollow.app/docs/installation.html#deb) |
 | x86_64 PC running Debian 13 | Install the `.deb` package – [steps](https://openfollow.app/docs/installation.html#amd64) |
+| Apple silicon Mac | Open `OpenFollow-<version>-arm64.dmg` and drag OpenFollow to Applications |
 | Other Debian machine | Build from source – [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) (development only) |
 
 The image is Raspberry Pi OS Lite with OpenFollow pre-installed. Flash it with

@@ -2547,12 +2547,12 @@ class TestControlConflictSurfaces:
 class TestUnsupportedPlatform:
     """The warning's two Operator Screen surfaces: the corner row and the Settings menu's box."""
 
-    _ROW = "Unsupported platform: macOS on Intel. Errors are expected. Never use this setup in a show!"
+    _ROW = "Unsupported platform: macOS on x86_64. Errors are expected. Never use this setup in a show!"
 
     @pytest.fixture(autouse=True)
-    def _on_an_intel_mac(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def _on_an_x86_64_mac(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(
-            platform_support, "current", lambda: platform_support.PlatformSupport(False, "macOS on Intel")
+            platform_support, "current", lambda: platform_support.PlatformSupport(False, "macOS on x86_64")
         )
 
     @staticmethod
@@ -2583,7 +2583,7 @@ class TestUnsupportedPlatform:
 
     def test_the_settings_menu_carries_the_title(self, monkeypatch: pytest.MonkeyPatch) -> None:
         state = self._menu(_build_app(settings_menu_active=True), monkeypatch)
-        assert state.settings_platform_warning == "Unsupported platform: macOS on Intel"
+        assert state.settings_platform_warning == "Unsupported platform: macOS on x86_64"
 
     def test_developer_mode_hides_the_settings_box(self, monkeypatch: pytest.MonkeyPatch) -> None:
         app = _build_app(settings_menu_active=True)

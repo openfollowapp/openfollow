@@ -3720,3 +3720,65 @@ def test_the_operator_screen_offers_loopback_on_a_mac_only(monkeypatch, tmp_path
         assert [(r["label"], r["value"]) for r in loopback] == [("Loopback (lo0)", "127.0.0.1")]
     else:
         assert loopback == []
+
+
+class TestNetworkManagerMissing:
+    """A Linux station that reads its network because NetworkManager is not installed names that, with the next
+    step, where the screen says addresses can't be set."""
+
+    _CAUSE = "NetworkManager is not installed. Install it over SSH: openfollow.app/docs/install-packages"
+
+    @staticmethod
+    def _no_nmcli(monkeypatch) -> None:
+        from openfollow import optional_packages
+
+        real = optional_packages.network_manager_missing
+        monkeypatch.setattr(optional_packages, "_has_command", lambda _name: False)
+        monkeypatch.setattr(
+            optional_packages, "network_manager_missing", lambda *, writable: real(writable=writable, platform="linux")
+        )
+
+    @staticmethod
+    def _notices(app: SimpleNamespace) -> list[tuple[object, object]]:
+        return [(r.get("level"), r.get("label")) for r in anm.build_pi_network_rows(app) if r.get("kind") == "notice"]
+
+    def test_the_interface_screen_names_the_missing_package(self, monkeypatch) -> None:
+        self._no_nmcli(monkeypatch)
+        app = _make_app(_FakeAdapter(writable=False))
+        anm.enter_pi_network(app)
+        _open_iface(app, "eth0")
+        notices = self._notices(app)
+        reason = ("info", "This station's addressing cannot be changed from here.")
+        assert notices[notices.index(reason) + 1] == ("caution", self._CAUSE)
+
+    def test_simple_names_the_missing_package(self, monkeypatch, tmp_path) -> None:
+        self._no_nmcli(monkeypatch)
+        app = _simple_app(monkeypatch, tmp_path, adapter=_FakeAdapter(writable=False))
+        assert ("caution", self._CAUSE) in self._notices(app)
+
+    def test_with_networkmanager_installed_only_the_read_only_line_shows(self, monkeypatch, tmp_path) -> None:
+        app = _simple_app(monkeypatch, tmp_path, adapter=_FakeAdapter(writable=False))
+        notices = self._notices(app)
+        assert ("info", "This station's addressing cannot be changed from here.") in notices
+        assert ("caution", self._CAUSE) not in notices
+
+    def test_a_host_that_sets_addresses_without_it_shows_neither(self, monkeypatch) -> None:
+        """dhcpcd writes the network, so no NetworkManager is needed."""
+        self._no_nmcli(monkeypatch)
+        app = _make_app(_FakeAdapter(writable=True))
+        anm.enter_pi_network(app)
+        _open_iface(app, "eth0")
+        assert self._notices(app) == []
+        assert app._pi_network_nm_missing is False
+
+    def test_a_later_reading_with_it_installed_drops_the_cause(self, monkeypatch, tmp_path) -> None:
+        """Installed over SSH while the screen is open: the next visit reads it."""
+        from openfollow import optional_packages
+
+        self._no_nmcli(monkeypatch)
+        app = _simple_app(monkeypatch, tmp_path, adapter=_FakeAdapter(writable=False))
+        assert ("caution", self._CAUSE) in self._notices(app)
+        monkeypatch.setattr(optional_packages, "_has_command", lambda _name: True)
+        anm.exit_pi_network(app)
+        anm.enter_pi_network(app)
+        assert ("caution", self._CAUSE) not in self._notices(app)

@@ -638,6 +638,37 @@ class TestPlaceholderPipeline:
             assembler.create_placeholder_pipeline()
 
 
+class TestHoldPipeline:
+    """The stand-in for a source whose video was seen feeds nothing, so the display keeps the last picture."""
+
+    def test_it_never_takes_the_shared_sink_nor_feeds_detection(self) -> None:
+        asked: list[str] = []
+        assembler = ReceiverPipelineAssembler(
+            gst=_make_fake_gst(),
+            logger=logging.getLogger("test"),
+            overlay_renderer=object(),
+            detector=FakeDetector(),
+            prepare_sink=lambda: asked.append("sink") or FakeElement("videosink"),
+            preview_provider=FakePreviewProvider(),
+            snapshot_provider=FakeSnapshotProvider(),
+        )
+        pipeline = assembler.create_hold_pipeline()
+        assert asked == []
+        assert [e.name for e in pipeline.elements] == ["videotestsrc", "caps", "hold_sink"]
+        src, caps, sink = pipeline.elements
+        assert src.links == [caps] and caps.links == [sink]
+        assert src.properties["is-live"] is True
+
+    @pytest.mark.parametrize(
+        ("name", "message"),
+        [("videotestsrc", "videotestsrc → capsfilter"), ("caps", "capsfilter → fakesink")],
+    )
+    def test_a_refused_link_raises(self, name: str, message: str) -> None:
+        gst = _make_fake_gst(element_factory_overrides={name: FakeElement(name, link_ok=False)})
+        with pytest.raises(RuntimeError, match=message):
+            _make_assembler(gst=gst).create_hold_pipeline()
+
+
 class TestCombinedBranches:
     def test_detection_plus_preview_plus_snapshot_all_wired(self) -> None:
         detector = FakeDetector()

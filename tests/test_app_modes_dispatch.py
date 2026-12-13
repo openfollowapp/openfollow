@@ -926,6 +926,26 @@ def test_process_input_settings_open_pressed_via_gamepad_enters_menu() -> None:
     assert entered == [True]
 
 
+@pytest.mark.parametrize("held", [True, False])
+@pytest.mark.parametrize("via", ["key", "gamepad"])
+def test_over_a_lost_source_s_last_picture_the_settings_press_opens_its_video_source_screen(
+    via: str, held: bool
+) -> None:
+    from openfollow.input.gamepad import GamepadUpdate
+
+    opened: list[str] = []
+    app = (
+        _make_process_input_app(keys=["m"])
+        if via == "key"
+        else _make_process_input_app(update_result=GamepadUpdate(settings_open_pressed=True))
+    )
+    app._video_receiver = SimpleNamespace(showing_last_frame=held, source_selection_active=False)
+    app._enter_settings_menu = lambda: opened.append("settings")
+    app._enter_source_type_selection = lambda: opened.append("video source")
+    app_modes.process_input(app, 0.01)
+    assert opened == (["video source"] if held else ["settings"])
+
+
 def test_process_input_toggle_zones_pressed_flips_overlay(tmp_path) -> None:
     """`result.toggle_zones_pressed` invokes `_toggle_zone_overlay`, which
     flips and persists `trigger_zones.show_overlay`."""

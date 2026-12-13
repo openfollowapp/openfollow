@@ -69,6 +69,7 @@ from openfollow.runtime.services_marker_visuals import (
     build_initial_overlay_state,
     build_marker_visual_state,
 )
+from openfollow.runtime.still_image import RecoveryNotice
 from openfollow.runtime_metrics import FrameMetrics
 from openfollow.scene.camera import Camera
 from openfollow.surface_lock import is_surface_locked
@@ -872,6 +873,7 @@ class AppRuntimeServices:
         # The badge consumer filters falsy values. Created eagerly so
         # subsystem constructors can write into it before init_* runs.
         self._status_flags: dict[str, StatusFlagValue] = {}
+        self.video_recovery = RecoveryNotice()
 
         # MIDI subsystem. Constructed eagerly (no I/O); ``init_midi``
         # opens listener ports for each configured alias later.

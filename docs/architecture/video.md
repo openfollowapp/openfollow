@@ -43,7 +43,7 @@ Each plugin declares:
 ## Receiver (`video/receiver.py`) – generic orchestrator
 Delegates protocol-specific work to the active plugin. Retains shared infrastructure:
 - `_build_overlay_tail()` – links the plugin tail directly to `shared_videosink` (no `cairooverlay`; the HUD is drawn apart from the pipeline – see [hud](hud.md#hud-rendering-decoupled-from-buffer-flow))
-- `_create_placeholder_pipeline()` – black-frame "No Signal" fallback
+- `_create_placeholder_pipeline()` – the stand-in for a source: the black "No Signal" frame, or, while the display shows a picture (`picture_on_sink`), `create_hold_pipeline`, which feeds no sink so the last picture stays up under the lost-video card
 - Shared sink management (detach/reattach across pipeline switches, `_prepare_sink`). The shared sink is `gtksink`, or with the GL display the display's own sink bin, whose widget is the GL area (see [hud](hud.md#the-gl-display)): the receiver calls `release_frames` before every NULL transition, `accept_frames` in `_prepare_sink`, and falls back to `gtksink` through `drop_display`
 - Connection timeout, reconnection scheduling (driven by plugin's `ReconnectPolicy`)
 - First-frame / caps detection via downstream pad probes (`_on_pad_event` for the caps event, `_on_sink_buffer` → `_handle_video_connected` on the first buffer)
@@ -51,7 +51,7 @@ Delegates protocol-specific work to the active plugin. Retains shared infrastruc
 - Source-byte observation: `_attach_source_probe()` puts a one-shot buffer probe on the plugin's `source_element_name`. Attached **per pipeline** (the source element is rebuilt on every reconnect), unlike the sink probes which attach once for the shared sink's lifetime. A source with no static `src` pad (`rtspsrc`) is followed via `pad-added`. The same first buffer records `source_format` from that pad's caps (a pixel format for raw video, else the media type), read from the caps **string** because the structure getters are what GStreamer 1.26.2 broke; the sink probe sits after `videoconvert` and never sees it. It is logged once per connection and published as `video.source_format`
 - Source discovery scheduling (calls plugin's `discover_sources()`)
 - Source selection state management (generic, checks `InputCapabilities.has_source_selection`)
-- A lost source comes back by itself: when an input with a picker and discovery gives up, it clears its source field but keeps the name in `_awaited_source`. Discovery keeps running, with the picker open or closed with BACK (which keeps the verdict), and each pass is handed to the main loop (`_on_awaited_pass`): the first that lists the name reconnects to it. A source that sent no video since it was set (announced but unreachable, or a camera that is listed but will not start) is retried only after `_LISTED_RETRY_PASSES` listed passes, or on the first listing after a pass that missed it, so the picker stays usable between tries. Picking another source (`set_source`), a new input or config (`swap_input`), `release_source` and `stop` end the wait; a pass queued before that is dropped. NDI, USB camera, Pi Camera and the macOS camera share this path; a Pi Camera or macOS camera left on the default camera (empty name) has no name to wait for.
+- A lost source comes back by itself: when an input with a picker and discovery gives up, it clears its source field but keeps the name in `_awaited_source`. Discovery keeps running, and each pass is handed to the main loop (`_on_awaited_pass`): the first that lists the name reconnects to it. A source that showed video waits on its last picture and opens no picker by itself; one that never did opens it. Either way a picker open or closed with BACK (which keeps the verdict) does not stop the wait. A source that sent no video since it was set, or since it was last reconnected on its return (`_back_without_video`), is retried only after `_LISTED_RETRY_PASSES` listed passes, or on the first listing after a pass that missed it, so the picker stays usable between tries. Reconnects and heals due while the operator's picker is open wait for it to close. Picking another source (`set_source`), a new input or config (`swap_input`), `release_source` and `stop` end the wait; a pass queued before that is dropped. NDI, USB camera, Pi Camera and the macOS camera share this path; a Pi Camera or macOS camera left on the default camera (empty name) has no name to wait for: after it showed video it is parked and rebuilt every Heal Interval, before that it opens the picker.
 - `source_name`, read every frame for the Operator Screen, keeps the plugin's `get_source_label` until the input, its config or the pipeline changes; `create_pipeline` drops it, since an input resolves what it plays as it builds (the Media Gallery its selection, on disk)
 
 ## NDI plugin (`video/inputs/ndi.py`)
@@ -61,7 +61,7 @@ ndisrc → ndisrcdemux → ndi_video_queue (leaky) → videoconvert → shared_v
 - Source discovery via ctypes → libndi SDK
 - Source selection overlay activated by N key or controller back button
 - Forces pipeline latency to 0 on ASYNC_DONE
-- Reconnect: max 1 attempt, then fallback to source selection; the source is reconnected once discovery announces it again
+- Reconnect: max 1 attempt, then it waits for the source (on its last picture once it showed video, else in the source picker); the source is reconnected once discovery announces it again
 
 ## SRT plugin (`video/inputs/srt.py`)
 ```
@@ -300,6 +300,8 @@ The "No Signal" placeholder is a black `videotestsrc` pinned at 1920x1080 @ 30 t
 
 `update_video` applies the aspect-ratio hint whenever the real resolution changes (tracked in `app._video_aspect`), **not** once per session: the HUD projects across the canvas while calibration is solved against the input, so a window left at a previous source's aspect ratio slides the overlay off the video with nothing in the UI to explain it. `app._video_logged` stays a one-shot latch for its log line only.
 
+Once the display shows a picture, the stand-in is `create_hold_pipeline` (`videotestsrc ! capsfilter ! fakesink`), which never takes the shared sink: the display keeps that picture, and the receiver publishes no caps for it either. `ReceiverStateMachine.video_lost` says the display holds a picture no feed updates; a source change keeps it until the new source's first frame (`awaiting_new_source`), and a new display sink (`drop_display`) has drawn none (`sink_undrawn`).
+
 ## Source limits (`video/source_limits.py`)
 A station is sized for Full HD at 30 fps. `over_limits(width, height, fps)` is the **one** rule, called by the Media Gallery's upload check (`validate_video_probe`) and by the live meter, so the two cannot disagree: the longer side at most `MAX_LONG_SIDE` (1920), the shorter at most `MAX_SHORT_SIDE` (1080), so a 1080x1920 portrait passes and a 2560x1080 ultrawide does not; the rate at most `MAX_FPS` + `FPS_TOLERANCE` (30.5, which absorbs a declared 30000/1001). A zero, negative or NaN value is unknown and exceeds nothing (a variable-rate clip declares 0 fps); a non-number raises `TypeError`.
 
@@ -327,7 +329,7 @@ The live feed is judged from the frames that **arrive**, never from caps a sourc
 - `play()` → `_start_connection_timeout()` (uses plugin's `connection_timeout`)
 - On error: `_schedule_reconnect()` with exponential backoff (plugin's `ReconnectPolicy`)
 - `_is_placeholder_pipeline`: True when showing "No Signal" placeholder
-- Recovery timers (`set_recovery_timers`, from a saved `stall_timeout` / `heal_interval`) act on the feed as it is now: a running feed of any input gets the stall watchdog at the new timeout, armed if it was off (judged by the frame clock every buffer stamps, never reseeded); a fixed-URL feed parked on the placeholder with no reconnect or connection timeout pending (`_parked`) heals at a changed interval, and `0` stops it; any placeholder built for another reason clears the mark
+- Recovery timers (`set_recovery_timers`, from a saved `stall_timeout` / `heal_interval`) act on the feed as it is now: a running feed of any input gets the stall watchdog at the new timeout, armed if it was off (judged by the frame clock every buffer stamps, never reseeded); a fixed-URL feed parked on the placeholder with no reconnect or connection timeout pending (`_parked`) heals at a changed interval, and `0` stops it; so is a held default-device camera; any placeholder built for another reason clears the mark
 - `STATE_CHANGED` check: sink name is `"shared_videosink"` (not `"videosink"`); connected status is set on first frame/caps, not on PLAYING alone
 
 ## GStreamer SRT gotchas

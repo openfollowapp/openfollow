@@ -25,6 +25,7 @@ from openfollow.input.slot_pin_capture import CAPTURE_TIMEOUT_S, PINNED
 from openfollow.input.touch_remote import holds
 from openfollow.restore_hold import is_held
 from openfollow.runtime import paths_runtime
+from openfollow.runtime.still_image import showing_last_frame
 from openfollow.surface_lock import is_surface_locked
 from openfollow.video.failure import SourceKind, VideoFailure, failure_action, failure_sentence
 
@@ -125,6 +126,14 @@ def _settings_button_closes(app: OpenFollowApp, keys: set[str]) -> bool:
     manager = app._input_manager
     handler = getattr(manager, "gamepad_handler", None) if manager is not None else None
     return bool(handler is not None and handler.read_settings_toggle())
+
+
+def _open_settings(app: OpenFollowApp) -> None:
+    """The Settings key: the Settings menu, or its Video Source screen over a lost source's last picture."""
+    if showing_last_frame(app):
+        app._enter_source_type_selection()
+    else:
+        app._enter_settings_menu()
 
 
 def process_input(app: OpenFollowApp, dt: float) -> None:
@@ -241,14 +250,14 @@ def process_input(app: OpenFollowApp, dt: float) -> None:
     key_settings = app._config.controller.key_settings
     if key_settings and key_settings in keys and not app._settings_key_pressed:
         app._settings_key_pressed = True
-        app._enter_settings_menu()
+        _open_settings(app)
         return
     elif not key_settings or key_settings not in keys:
         app._settings_key_pressed = False
 
     result = app._input_manager.update(dt)
     if result.settings_open_pressed:
-        app._enter_settings_menu()
+        _open_settings(app)
         return
     if result.toggle_help_pressed:
         app._show_hud_help = not app._show_hud_help

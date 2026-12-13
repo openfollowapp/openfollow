@@ -12,6 +12,7 @@ colour with the marker name on it; a station-made card with a ``headline`` gets
 the same bar in its status level's chip fill; broadcast cards have neither. Below that:
 bold message, optional muted detail line, and a shrinking countdown bar for
 timed messages (forever ones have no footer). A ``+N more`` line caps the stack.
+While the display holds a lost source's last picture, its card leads the top edge.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from openfollow.runtime.overlay_draw_hud import _wrap_error_message
+from openfollow.runtime.overlay_draw_hud import _wrap_error_message, draw_keycaps, keycaps_width
 from openfollow.runtime.overlay_draw_style import (
     COLOR_ACCENT,
     COLOR_BORDER,
@@ -31,6 +32,7 @@ from openfollow.runtime.overlay_draw_style import (
     parse_hex,
 )
 from openfollow.runtime.overlay_state import OperatorMessageView, OverlayState
+from openfollow.runtime.still_image import CARD_SCALE, HEADLINE, KEYS_LEAD, KEYS_TAIL, WAITING
 
 # Layout constants (px).
 _MARGIN = 24.0  # gap from the top/bottom screen edge
@@ -60,18 +62,95 @@ def _contrast_ink(rgb: tuple[float, float, float]) -> tuple[float, float, float]
 
 
 def draw_operator_messages(renderer: Any, cr: Any, state: OverlayState, w: int, h: int) -> None:
-    """Draw the station's own cards nearest the edge, and the OSC stack beyond them."""
-    taken = draw_station_cards(renderer, cr, state, w, h)
+    """Draw the lost-video card, the station's own cards nearest the edge, and the OSC stack beyond them."""
+    still = draw_still_image_card(renderer, cr, state, w, h)
+    offset = still if state.operator_message_position == "top" else 0.0
+    offset += draw_station_cards(renderer, cr, state, w, h, offset)
     others = [v for v in state.operator_messages if not v.headline]
-    _draw_stack(renderer, cr, state, others, state.operator_message_overflow, w, h, taken)
+    _draw_stack(renderer, cr, state, others, state.operator_message_overflow, w, h, offset)
 
 
-def draw_station_cards(renderer: Any, cr: Any, state: OverlayState, w: int, h: int) -> float:
+def draw_station_cards(renderer: Any, cr: Any, state: OverlayState, w: int, h: int, offset: float = 0.0) -> float:
     """Draw the station's own headline cards nearest the edge, the same place over a menu screen as on the HUD.
 
-    Returns the height they take from the edge, with the gap to what follows.
+    Returns the height they take from ``offset``, with the gap to what follows.
     """
-    return _draw_stack(renderer, cr, state, [v for v in state.operator_messages if v.headline], 0, w, h, 0.0)
+    return _draw_stack(renderer, cr, state, [v for v in state.operator_messages if v.headline], 0, w, h, offset)
+
+
+def draw_still_image_card(renderer: Any, cr: Any, state: OverlayState, w: int, h: int) -> float:
+    """The card over a lost source's last picture, at the top edge; the height it takes, with its gap."""
+    if not state.video_still:
+        return 0.0
+    # Never smaller than the station's own cards.
+    scale = max(CARD_SCALE, state.operator_message_scale)
+    pad = _PAD * scale
+    card_w = min(_MAX_CARD_W * scale, w * _CARD_W_FRACTION)
+    if card_w - 2 * pad <= 0:
+        return 0.0
+    view = OperatorMessageView(
+        message="",
+        info="",
+        marker_id=0,
+        marker_name="",
+        marker_color="",
+        is_forever=True,
+        remaining_fraction=1.0,
+        headline=HEADLINE,
+        headline_level="error",
+    )
+    room = (card_w - 2 * pad) / scale
+    waiting = state.video_still_waiting and _text_width(cr, renderer, WAITING) <= room
+    keys = state.video_still_keys
+    if keys and _key_line_width(renderer, cr, keys) > room:
+        keys = ()
+    lines = int(waiting) + int(bool(keys))
+    card_h = _card_height(view, [], [], scale) + _INFO_LINE_H * scale * lines
+    x = (w - card_w) / 2.0
+    _draw_card(renderer, cr, view, [], [], x, _MARGIN, card_w, card_h, scale)
+    if lines:
+        cr.save()
+        cr.translate(x + pad, _MARGIN + (_TITLE_H + _TITLE_GAP) * scale)
+        cr.scale(scale, scale)
+        if waiting:
+            renderer._set_ui_font(cr, _INFO_SIZE, bold=False)
+            cr.set_source_rgba(*COLOR_TEXT_MUTED)
+            cr.move_to(0.0, _INFO_SIZE)
+            cr.show_text(WAITING)
+            cr.translate(0.0, _INFO_LINE_H)
+        if keys:
+            _draw_key_line(renderer, cr, keys)
+        cr.restore()
+    return card_h + _GAP * scale
+
+
+def _text_width(cr: Any, renderer: Any, text: str) -> float:
+    renderer._set_ui_font(cr, _INFO_SIZE, bold=False)
+    return float(cr.text_extents(text).x_advance)
+
+
+def _key_line_words(keys: tuple[str, ...]) -> list[str]:
+    return [f"{KEYS_LEAD} "] + [" / "] * (len(keys) - 1) + [f" {KEYS_TAIL}"]
+
+
+def _key_line_width(renderer: Any, cr: Any, keys: tuple[str, ...]) -> float:
+    renderer._set_ui_font(cr, _INFO_SIZE, bold=False)
+    words = sum(float(cr.text_extents(word).x_advance) for word in _key_line_words(keys))
+    return words + sum(keycaps_width(renderer, cr, [key]) for key in keys)
+
+
+def _draw_key_line(renderer: Any, cr: Any, keys: tuple[str, ...]) -> None:
+    """``Press [M] / [Back] to open …`` in the muted detail style, at the origin."""
+    baseline = _INFO_SIZE
+    x = 0.0
+    for i, word in enumerate(_key_line_words(keys)):
+        renderer._set_ui_font(cr, _INFO_SIZE, bold=False)
+        cr.set_source_rgba(*COLOR_TEXT_MUTED)
+        cr.move_to(x, baseline)
+        cr.show_text(word)
+        x += cr.text_extents(word).x_advance
+        if i < len(keys):
+            x = draw_keycaps(renderer, cr, [keys[i]], x, baseline)
 
 
 def _draw_stack(

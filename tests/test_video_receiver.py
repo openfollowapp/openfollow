@@ -2016,6 +2016,83 @@ class TestGlDisplay:
         r.play()
         return r, display, sinks, embedded, released
 
+    def test_a_picture_held_on_the_display_is_not_claimed_on_the_platform_sink(
+        self, fake_gst, fake_glib, fake_input_cls, monkeypatch
+    ) -> None:
+        r, *_ = self._receiver_on_a_display(fake_gst, monkeypatch)
+        r._pipeline_assembler.create_placeholder_pipeline = lambda: FakePipeline("placeholder")
+        r._pipeline_assembler.create_hold_pipeline = lambda: FakePipeline("hold")
+        r._state.note_phase(ConnectionPhase.DECODING)
+        r._schedule_reconnect("Stream stalled (no frames received)")
+        assert r.showing_last_frame is True
+        r.drop_display()
+        assert r.showing_last_frame is False
+        assert r._state.video_seen is True
+
+    def test_a_last_frame_of_the_old_pipeline_does_not_mark_the_platform_sink_drawn(
+        self, fake_gst, fake_glib, fake_input_cls, monkeypatch
+    ) -> None:
+        r, *_ = self._receiver_on_a_display(fake_gst, monkeypatch)
+        r._pipeline_assembler.create_placeholder_pipeline = lambda: FakePipeline("placeholder")
+        r._pipeline_assembler.create_hold_pipeline = lambda: FakePipeline("hold")
+        r._state.note_phase(ConnectionPhase.DECODING)
+        pipeline = r._pipeline
+        set_state = pipeline.set_state
+
+        def last_frame_on_teardown(state: str) -> str:
+            if state == FakeState.NULL:
+                r._state.mark_frame_received()
+            return set_state(state)
+
+        pipeline.set_state = last_frame_on_teardown
+        r.drop_display()
+        r._schedule_reconnect("Stream stalled (no frames received)")
+        assert r.showing_last_frame is False
+
+    def test_a_feed_that_fails_before_drawing_on_the_platform_sink_holds_nothing(
+        self, fake_gst, fake_glib, fake_input_cls, monkeypatch
+    ) -> None:
+        r, *_ = self._receiver_on_a_display(fake_gst, monkeypatch)
+        r._pipeline_assembler.create_placeholder_pipeline = lambda: FakePipeline("placeholder")
+        r._pipeline_assembler.create_hold_pipeline = lambda: FakePipeline("hold")
+        r._state.note_phase(ConnectionPhase.DECODING)
+        r.drop_display()
+        assert r._state.video_seen is True
+        r._schedule_reconnect("Stream stalled (no frames received)")
+        assert r.showing_last_frame is False
+        r._state.set_placeholder_pipeline(False)
+        r._state.mark_frame_received()
+        r._schedule_reconnect("Stream stalled (no frames received)")
+        assert r.showing_last_frame is True
+
+    def test_a_source_awaited_on_a_held_picture_keeps_waiting_on_the_platform_sink(
+        self, fake_gst, fake_glib, fake_input_cls, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(
+            FakeInput,
+            "_capabilities",
+            InputCapabilities(has_source_selection=True, has_source_discovery=True, discovery_interval=5.0),
+        )
+        monkeypatch.setattr(
+            FakeInput,
+            "_reconnect_policy",
+            ReconnectPolicy(max_attempts=1, fallback_to_selection=True, connection_timeout=0),
+        )
+        r, *_ = self._receiver_on_a_display(fake_gst, monkeypatch)
+        r._pipeline_assembler.create_placeholder_pipeline = lambda: FakePipeline("placeholder")
+        r._pipeline_assembler.create_hold_pipeline = lambda: FakePipeline("hold")
+        r._state.note_phase(ConnectionPhase.DECODING)
+        r._state.reconnect_attempt = 1
+        r._status_marker.set_reconnecting(1, "Stream stalled", failure=VideoFailure.STALLED)
+        r._do_reconnect()
+        before = r._status_marker.snapshot()
+        r.drop_display()
+        after = r._status_marker.snapshot()
+        assert r.source_selection_active is False
+        assert (after.error_message, after.failure) == (before.error_message, VideoFailure.STALLED)
+        assert r.showing_last_frame is False
+        assert r._pipeline.name == "placeholder"
+
     def test_dropping_the_display_rebuilds_the_pipeline_on_the_platform_sink(
         self, fake_gst, fake_glib, fake_input_cls, monkeypatch
     ) -> None:
@@ -2306,6 +2383,184 @@ class TestPadEvent:
 # --------------------------------------------------------------------------- #
 
 
+class TestTheLastPicture:
+    """The display holds a source's last picture while its video is lost, until the source changes."""
+
+    @staticmethod
+    def _live(phase: ConnectionPhase = ConnectionPhase.DECODING) -> receiver_mod.GstNativeSinkReceiver:
+        FakeInput.create_pipeline_result = FakePipeline()
+        r = _make_receiver(input_config={"fake_source": "cam-1"})
+        r._pipeline_assembler.create_placeholder_pipeline = lambda: FakePipeline("placeholder")
+        r._pipeline_assembler.create_hold_pipeline = lambda: FakePipeline("hold")
+        r.create_pipeline()
+        r._state.note_phase(phase)
+        r._state.connected = True
+        return r
+
+    @pytest.mark.parametrize(
+        ("phase", "held"),
+        [
+            pytest.param(ConnectionPhase.DECODING, True, id="seen"),
+            pytest.param(ConnectionPhase.DATA_ARRIVING, False, id="never-decoded"),
+            pytest.param(ConnectionPhase.STARTING, False, id="never-reached"),
+        ],
+    )
+    def test_a_failure_holds_the_picture_only_of_a_source_whose_video_was_seen(
+        self, fake_gst, fake_glib, fake_input_cls, phase, held: bool
+    ) -> None:
+        r = self._live(phase)
+        assert r.showing_last_frame is False
+        r._schedule_reconnect("Stream stalled (no frames received)")
+        assert r.showing_last_frame is held
+        assert r._state.video_seen is (phase is ConnectionPhase.DECODING)
+
+    def test_the_first_new_frame_ends_it(self, fake_gst, fake_glib, fake_input_cls) -> None:
+        r = self._live()
+        r._schedule_reconnect("Stream stalled (no frames received)")
+        r._state.set_placeholder_pipeline(False)
+        r._state.mark_frame_received()
+        assert r.showing_last_frame is False
+
+    def test_a_deliberate_rebuild_of_a_live_feed_holds_nothing(self, fake_gst, fake_glib, fake_input_cls) -> None:
+        r = self._live()
+        r.set_source("cam-1")
+        assert r._state.video_seen is True
+        assert r.showing_last_frame is False
+
+    def test_closing_the_picker_reports_no_loss(self, fake_gst, fake_glib, fake_input_cls, monkeypatch) -> None:
+        monkeypatch.setattr(FakeInput, "_capabilities", InputCapabilities(has_source_selection=True))
+        r = self._live()
+        r._state.connected = False
+        r._state.activate_source_selection()
+        r.exit_source_selection()
+        assert r.showing_last_frame is False
+
+    def test_losing_the_pinned_interface_holds_it_and_stopping_ends_it(
+        self, fake_gst, fake_glib, fake_input_cls
+    ) -> None:
+        r = self._live()
+        r.release_for_pin("Management (eth0) has no address")
+        assert r.showing_last_frame is True
+        r.stop()
+        assert r.showing_last_frame is False
+
+    def test_a_picker_opened_while_live_restores_no_connection_after_the_feed_dropped(
+        self, fake_gst, fake_glib, fake_input_cls, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(
+            FakeInput,
+            "_capabilities",
+            InputCapabilities(has_source_selection=True, has_source_discovery=True, discovery_interval=5.0),
+        )
+        r = self._live()
+        r.enter_source_selection()
+        r._schedule_reconnect("Stream stalled (no frames received)")
+        r.exit_source_selection()
+        assert r._state.connected is False
+        assert r.showing_last_frame is True
+
+    def test_a_last_buffer_while_the_pipeline_goes_down_does_not_end_the_loss(
+        self, fake_gst, fake_glib, fake_input_cls
+    ) -> None:
+        r = self._live()
+        pipeline = r._pipeline
+        set_state = pipeline.set_state
+
+        def last_buffer_on_teardown(state: str) -> str:
+            if state == FakeState.NULL:
+                r._state.mark_frame_received()
+            return set_state(state)
+
+        pipeline.set_state = last_buffer_on_teardown
+        r._schedule_reconnect("Stream stalled (no frames received)")
+        assert r.showing_last_frame is True
+
+    @pytest.mark.parametrize(
+        ("source", "seen", "held", "waiting"),
+        [
+            pytest.param("cam-1", True, True, False, id="same-source"),
+            pytest.param("cam-2", False, True, True, id="another-source"),
+            pytest.param("", False, False, False, id="source-cleared"),
+        ],
+    )
+    def test_setting_a_source_forgets_the_old_one_s_video_only_when_it_changes(
+        self, fake_gst, fake_glib, fake_input_cls, source: str, seen: bool, held: bool, waiting: bool
+    ) -> None:
+        r = self._live()
+        r._schedule_reconnect("Stream stalled (no frames received)")
+        FakeInput.create_pipeline_result = FakePipeline()
+        r.set_source(source)
+        assert r._state.video_seen is seen
+        # The held picture stays up until the new source's first frame; a cleared source waits for nothing.
+        assert r.showing_last_frame is held
+        assert r.awaiting_new_source is waiting
+
+    def test_a_new_source_s_first_frame_ends_the_held_picture(self, fake_gst, fake_glib, fake_input_cls) -> None:
+        r = self._live()
+        r._schedule_reconnect("Stream stalled (no frames received)")
+        FakeInput.create_pipeline_result = FakePipeline()
+        r.set_source("cam-2")
+        r._state.mark_frame_received()
+        assert r.showing_last_frame is False
+        assert r.awaiting_new_source is False
+
+    def test_a_new_source_that_fails_keeps_the_held_picture(self, fake_gst, fake_glib, fake_input_cls) -> None:
+        r = self._live()
+        r._schedule_reconnect("Stream stalled (no frames received)")
+        FakeInput.create_pipeline_result = FakePipeline()
+        r.set_source("cam-2")
+        r._schedule_reconnect("Stream stalled (no frames received)")
+        r._create_placeholder_pipeline()
+        assert r._pipeline.name == "hold"
+        assert r.awaiting_new_source is True
+
+    def test_switching_away_from_a_live_feed_holds_nothing(self, fake_gst, fake_glib, fake_input_cls) -> None:
+        r = self._live()
+        FakeInput.create_pipeline_result = FakePipeline()
+        r.set_source("cam-2")
+        r._schedule_reconnect("Stream stalled (no frames received)")
+        r._create_placeholder_pipeline()
+        assert r.showing_last_frame is False
+        assert r._pipeline.name == "placeholder"
+
+    @pytest.mark.parametrize(
+        ("source_type", "config", "seen"),
+        [
+            pytest.param("fake", {"fake_source": "cam-1"}, True, id="same-input"),
+            pytest.param("fake", {"fake_source": " cam-1", "password": "new"}, True, id="same-source-new-login"),
+            pytest.param("fake", {"fake_source": "cam-2"}, False, id="another-source"),
+            pytest.param("fake", {"fake_source": " "}, False, id="source-cleared"),
+            pytest.param("other", {"fake_source": "cam-1"}, False, id="another-type"),
+        ],
+    )
+    def test_rebuilding_the_same_input_keeps_its_video_seen(
+        self, fake_gst, fake_glib, fake_input_cls, monkeypatch, source_type: str, config: dict, seen: bool
+    ) -> None:
+        monkeypatch.setattr(receiver_mod, "get_input_class", lambda _type: FakeInput)
+        FakeInput.create_pipeline_result = FakePipeline()
+        r = _make_receiver(input_config={"fake_source": "cam-1"})
+        r._pipeline_assembler.create_placeholder_pipeline = lambda: FakePipeline("placeholder")
+        r._pipeline_assembler.create_hold_pipeline = lambda: FakePipeline("hold")
+        r._state.note_phase(ConnectionPhase.DECODING)
+        r.swap_input(source_type, config)
+        assert r._state.video_seen is seen
+        assert r.showing_last_frame is False
+
+    def test_rebuilding_a_camera_on_its_default_device_keeps_its_video_seen(
+        self, fake_gst, fake_glib, fake_input_cls, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(receiver_mod, "get_input_class", lambda _type: FakeInput)
+        monkeypatch.setattr(FakeInput, "_capabilities", InputCapabilities(has_source_selection=True))
+        # A camera names its default device when none is set, so its label is never empty.
+        monkeypatch.setattr(FakeInput, "get_source_label", classmethod(lambda cls, config: "Camera (1080p@30)"))
+        FakeInput.create_pipeline_result = FakePipeline()
+        r = _make_receiver(input_config={"fake_source": ""})
+        r._state.note_phase(ConnectionPhase.DECODING)
+        r.swap_input("fake", {"fake_source": ""})
+        assert r._state.video_seen is True
+        assert r.showing_last_frame is False
+
+
 class TestPlaceholderWiring:
     def test_create_placeholder_clears_source_caps_and_wires_bus(self, fake_gst, fake_glib, fake_input_cls) -> None:
         """The "No Signal" picture is ours, so it publishes no source geometry.
@@ -2326,6 +2581,21 @@ class TestPlaceholderWiring:
         assert r._state.is_placeholder_pipeline is True
         assert r.resolution == (0, 0)
         assert r.source_framerate == 0.0
+
+    @pytest.mark.parametrize("seen", [True, False])
+    def test_once_its_video_was_seen_the_stand_in_feeds_no_display(
+        self, fake_gst, fake_glib, fake_input_cls, seen: bool
+    ) -> None:
+        r = _make_receiver()
+        hold, black = FakePipeline(), FakePipeline()
+        r._pipeline_assembler.create_hold_pipeline = lambda: hold
+        r._pipeline_assembler.create_placeholder_pipeline = lambda: black
+        if seen:
+            r._state.note_phase(ConnectionPhase.DECODING)
+        r._create_placeholder_pipeline()
+        assert r._pipeline is (hold if seen else black)
+        assert r._state.is_placeholder_pipeline is True
+        assert hold._bus.signal_watch_added is seen
 
     def test_create_placeholder_returns_early_when_assembler_returns_none(
         self, fake_gst, fake_glib, fake_input_cls
@@ -6063,7 +6333,15 @@ class TestReturningSource:
     """An input with a picker that gave up returns to its source once discovery announces it again."""
 
     @pytest.fixture
-    def lost(self, fake_gst, fake_glib, fake_input_cls, monkeypatch):
+    def lost(self, unseen, fake_glib):
+        """A source lost mid-show: it was showing video when it went away."""
+        unseen._state.note_phase(ConnectionPhase.DECODING)
+        self._give_up(unseen, fake_glib)
+        return unseen
+
+    @pytest.fixture
+    def unseen(self, fake_gst, fake_glib, fake_input_cls, monkeypatch):
+        """A source that went away before any of its video was seen; the picker opens."""
         monkeypatch.setattr(
             FakeInput,
             "_capabilities",
@@ -6077,8 +6355,7 @@ class TestReturningSource:
         monkeypatch.setattr(threading, "Thread", _SyncSwapThread)
         r = _make_receiver(input_config={"fake_source": "cam-1"})
         r._pipeline_assembler.create_placeholder_pipeline = lambda: FakePipeline()
-        r._state.note_phase(ConnectionPhase.DECODING)  # it was showing video when it went away
-        self._give_up(r, fake_glib)
+        r._pipeline_assembler.create_hold_pipeline = lambda: FakePipeline()
         return r
 
     @staticmethod
@@ -6087,7 +6364,9 @@ class TestReturningSource:
         r._state.reconnect_attempt = 1
         r._input.discover_results = [list(listed)]
         r._do_reconnect()
-        assert r._state.is_placeholder_pipeline and r.source_selection_active and r._input_config["fake_source"] == ""
+        assert r._state.is_placeholder_pipeline and r._input_config["fake_source"] == ""
+        # The picker opens by itself only for a source whose video was never seen.
+        assert r.source_selection_active is not r._state.video_seen
         glib.run_idles()
 
     @staticmethod
@@ -6107,9 +6386,118 @@ class TestReturningSource:
         self._announce(lost, fake_glib, "cam-2")
         assert lost.source_name == ""
         assert lost._state.is_placeholder_pipeline
-        assert lost.source_selection_active is True
+        assert lost.source_selection_active is False
+
+    def test_a_source_lost_mid_show_waits_on_its_last_picture(self, lost) -> None:
+        assert lost.showing_last_frame is True
+        assert lost._discovery_source_id is not None
+
+    def test_its_return_is_the_same_source_so_another_loss_holds_the_picture_again(self, lost, fake_glib) -> None:
+        FakeInput.create_pipeline_result = FakePipeline()
+        self._announce(lost, fake_glib, "cam-1")
+        assert lost.source_name == "cam-1"
+        assert lost._state.video_seen is True
+        self._give_up(lost, fake_glib)
+        assert lost.showing_last_frame is True
+
+    def test_a_picker_the_operator_opened_stays_open_when_the_source_is_given_up(self, unseen, fake_glib) -> None:
+        unseen._state.note_phase(ConnectionPhase.DECODING)
+        unseen.enter_source_selection()
+        unseen._state.reconnect_attempt = 1
+        unseen._do_reconnect()
+        assert unseen.source_selection_active is True
+        assert unseen.showing_last_frame is True
+
+    def test_a_camera_on_its_default_device_is_built_again_on_the_heal_interval(
+        self, fake_gst, fake_glib, fake_input_cls, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(
+            FakeInput,
+            "_capabilities",
+            InputCapabilities(has_source_selection=True, has_source_discovery=True, discovery_interval=5.0),
+        )
+        monkeypatch.setattr(
+            FakeInput,
+            "_reconnect_policy",
+            ReconnectPolicy(max_attempts=1, fallback_to_selection=True, connection_timeout=0, heal_interval=5.0),
+        )
+        r = _make_receiver(input_config={"fake_source": ""})
+        r._pipeline_assembler.create_hold_pipeline = lambda: FakePipeline()
+        r._state.note_phase(ConnectionPhase.DECODING)
+        r._state.reconnect_attempt = 1
+        r._do_reconnect()
+        assert r.source_selection_active is False
+        assert r._discovery_source_id is None
+        assert r._heal_source_id is not None
+        builds = FakeInput.create_pipeline_call_count
+        FakeInput.create_pipeline_result = FakePipeline()
+        r._do_heal()
+        assert FakeInput.create_pipeline_call_count == builds + 1
+
+    def test_a_picker_the_operator_opened_is_not_closed_by_a_reconnect(
+        self, fake_gst, fake_glib, fake_input_cls, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(FakeInput, "_capabilities", InputCapabilities(has_source_selection=True))
+        monkeypatch.setattr(FakeInput, "_reconnect_policy", ReconnectPolicy(max_attempts=3, connection_timeout=0))
+        r = _make_receiver(input_config={"fake_source": "cam-1"})
+        r._state.note_phase(ConnectionPhase.DECODING)
+        r._schedule_reconnect("Stream stalled (no frames received)")
+        r.enter_source_selection()
+        builds = FakeInput.create_pipeline_call_count
+        r._do_reconnect()
+        assert r.source_selection_active is True
+        assert FakeInput.create_pipeline_call_count == builds
+        assert fake_glib.timers[r._state.reconnect_source_id] == (receiver_mod._PICKER_RECHECK_MS, r._do_reconnect)
+        # A check that only waited on the name stays one.
+        r._recheck_name()
+        assert fake_glib.timers[r._state.reconnect_source_id] == (receiver_mod._PICKER_RECHECK_MS, r._recheck_name)
+        r.exit_source_selection()
+        FakeInput.create_pipeline_result = FakePipeline()
+        r._do_reconnect()
+        assert FakeInput.create_pipeline_call_count == builds + 1
+
+    @pytest.mark.parametrize("held", [True, False])
+    def test_closing_a_picker_over_a_held_picture_keeps_its_verdict(
+        self, fake_gst, fake_glib, fake_input_cls, monkeypatch, held: bool
+    ) -> None:
+        monkeypatch.setattr(FakeInput, "_capabilities", InputCapabilities(has_source_selection=True))
+        r = _make_receiver(input_config={"fake_source": "cam-1"})
+        if held:
+            r._state.note_phase(ConnectionPhase.DECODING)
+        r._schedule_reconnect("Stream stalled (no frames received)", failure=VideoFailure.STALLED)
+        r.enter_source_selection()
+        r.exit_source_selection()
+        status = r._status_marker.snapshot()
+        assert status.failure == (VideoFailure.STALLED if held else VideoFailure.NONE)
+        assert r.showing_last_frame is held
+
+    def test_a_camera_picker_the_operator_opened_is_not_closed_by_the_heal(
+        self, fake_gst, fake_glib, fake_input_cls, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(
+            FakeInput,
+            "_capabilities",
+            InputCapabilities(has_source_selection=True, has_source_discovery=True, discovery_interval=5.0),
+        )
+        monkeypatch.setattr(
+            FakeInput,
+            "_reconnect_policy",
+            ReconnectPolicy(max_attempts=1, fallback_to_selection=True, connection_timeout=0, heal_interval=5.0),
+        )
+        r = _make_receiver(input_config={"fake_source": ""})
+        r._pipeline_assembler.create_hold_pipeline = lambda: FakePipeline()
+        r._state.note_phase(ConnectionPhase.DECODING)
+        r._state.reconnect_attempt = 1
+        r._do_reconnect()
+        r.enter_source_selection()
+        builds = FakeInput.create_pipeline_call_count
+        r._do_heal()
+        assert r.source_selection_active is True
+        assert FakeInput.create_pipeline_call_count == builds
+        assert r._heal_source_id is not None
 
     def test_a_moved_selection_in_the_open_picker_does_not_hold_it_back(self, lost, fake_glib) -> None:
+        lost.enter_source_selection()
         self._announce(lost, fake_glib, "cam-2", "cam-3")
         lost.select_source_down()
         self._announce(lost, fake_glib, "cam-2", "cam-3", "cam-1")
@@ -6117,6 +6505,7 @@ class TestReturningSource:
         assert lost.source_selection_active is False
 
     def test_closing_the_picker_keeps_the_wait_and_the_verdict(self, lost, fake_glib) -> None:
+        lost.enter_source_selection()
         before = lost._status_marker.snapshot()
         lost.exit_source_selection()
         after = lost._status_marker.snapshot()
@@ -6127,9 +6516,11 @@ class TestReturningSource:
         assert lost.source_name == "cam-1"
 
     def test_a_source_the_operator_picks_ends_the_wait(self, lost, fake_glib) -> None:
+        lost.enter_source_selection()
         self._announce(lost, fake_glib, "cam-2")
         assert lost.confirm_source_selection() is True
         assert lost.source_name == "cam-2"
+        assert lost._state.video_seen is False
         lost._state.set_placeholder_pipeline(True)  # cam-2 failed too: back on No Signal
         self._announce(lost, fake_glib, "cam-1", "cam-2")
         assert lost.source_name == "cam-2"
@@ -6145,6 +6536,10 @@ class TestReturningSource:
 
     def test_a_new_source_from_the_config_ends_the_wait(self, lost, fake_glib) -> None:
         lost.swap_input("fake", {"fake_source": ""})
+        assert lost._state.video_seen is False
+        # No source is left to wait for: the picker asks for one over black.
+        assert lost.source_selection_active is True
+        assert lost.showing_last_frame is False
         lost._state.set_placeholder_pipeline(True)
         self._announce(lost, fake_glib, "cam-1")
         assert lost.source_name == ""
@@ -6167,6 +6562,7 @@ class TestReturningSource:
     def test_closing_a_camera_picker_keeps_the_wait(self, lost, fake_glib, monkeypatch) -> None:
         # A camera names its default device when none is set, so its label is never empty.
         monkeypatch.setattr(FakeInput, "get_source_label", classmethod(lambda cls, config: "Camera (1080p@30)"))
+        lost.enter_source_selection()
         before = lost._status_marker.snapshot()
         lost.exit_source_selection()
         assert lost._state.reconnect_source_id is None
@@ -6182,32 +6578,93 @@ class TestReturningSource:
     def test_a_source_back_before_the_give_up_returns_on_the_first_pass(self, lost, fake_glib) -> None:
         FakeInput.create_pipeline_result = FakePipeline()
         self._announce(lost, fake_glib, "cam-1")
-        lost._state.note_phase(ConnectionPhase.DECODING)
+        lost._handle_video_connected()
         self._give_up(lost, fake_glib, "cam-1")
         assert lost.source_name == "cam-1"
         assert lost.source_selection_active is False
 
-    def test_a_listed_source_that_sent_no_video_is_tried_again_after_a_hold(self, lost, fake_glib) -> None:
+    def test_a_listed_source_that_sent_no_video_is_tried_again_after_a_hold(self, unseen, fake_glib) -> None:
+        FakeInput.create_pipeline_result = FakePipeline()
+        self._give_up(unseen, fake_glib)
+        self._announce(unseen, fake_glib, "cam-1")
+        assert unseen.source_name == "cam-1"
+        # Announced but sending nothing: the picker stays up for a while before the next try.
+        self._give_up(unseen, fake_glib, "cam-1")
+        for _ in range(receiver_mod._LISTED_RETRY_PASSES - 1):
+            self._announce(unseen, fake_glib, "cam-1")
+        assert unseen.source_name == ""
+        assert unseen.source_selection_active is True
+        self._announce(unseen, fake_glib, "cam-1")
+        assert unseen.source_name == "cam-1"
+
+    def test_a_source_lost_mid_show_and_back_without_video_is_tried_again_after_a_hold(self, lost, fake_glib) -> None:
         FakeInput.create_pipeline_result = FakePipeline()
         self._announce(lost, fake_glib, "cam-1")
         assert lost.source_name == "cam-1"
-        # Announced but sending nothing: the picker stays up for a while before the next try.
         self._give_up(lost, fake_glib, "cam-1")
         for _ in range(receiver_mod._LISTED_RETRY_PASSES - 1):
             self._announce(lost, fake_glib, "cam-1")
         assert lost.source_name == ""
-        assert lost.source_selection_active is True
+        assert lost.showing_last_frame is True
         self._announce(lost, fake_glib, "cam-1")
         assert lost.source_name == "cam-1"
 
-    def test_a_source_that_sent_no_video_returns_once_announced_again(self, lost, fake_glib) -> None:
-        FakeInput.create_pipeline_result = FakePipeline()
+    def test_a_first_frame_while_its_return_starts_lets_the_next_loss_return_at_once(self, lost, fake_glib) -> None:
+        pipeline = FakeInput.create_pipeline_result = FakePipeline()
+        set_state = pipeline.set_state
+
+        def first_frame_on_play(state: str) -> str:
+            if state == FakeState.PLAYING:
+                lost._handle_video_connected()
+            return set_state(state)
+
+        pipeline.set_state = first_frame_on_play
         self._announce(lost, fake_glib, "cam-1")
         self._give_up(lost, fake_glib, "cam-1")
-        self._announce(lost, fake_glib, "cam-2")
-        assert lost.source_name == ""
-        self._announce(lost, fake_glib, "cam-1")
         assert lost.source_name == "cam-1"
+
+    def test_a_source_the_operator_picks_again_is_not_held_back(self, lost, fake_glib) -> None:
+        FakeInput.create_pipeline_result = FakePipeline()
+        self._announce(lost, fake_glib, "cam-1")
+        lost.set_source("cam-1")
+        self._give_up(lost, fake_glib, "cam-1")
+        assert lost.source_name == "cam-1"
+
+    def test_a_rebuild_while_it_is_awaited_opens_no_picker_and_keeps_the_verdict(self, lost) -> None:
+        before = lost._status_marker.snapshot()
+        lost.play()
+        after = lost._status_marker.snapshot()
+        assert lost.source_selection_active is False
+        assert (after.error_message, after.failure) == (before.error_message, before.failure)
+        assert lost.showing_last_frame is True
+
+    def test_a_rebuild_while_a_new_source_is_awaited_keeps_the_held_picture(self, lost, fake_glib) -> None:
+        FakeInput.create_pipeline_result = FakePipeline()
+        lost.set_source("cam-2")
+        self._give_up(lost, fake_glib)
+        assert lost.awaiting_new_source is True
+        before = lost._status_marker.snapshot()
+        lost.play()
+        after = lost._status_marker.snapshot()
+        assert (after.error_message, after.failure) == (before.error_message, before.failure)
+        assert lost.awaiting_new_source is True
+
+    def test_a_rebuild_while_a_source_never_seen_is_awaited_opens_the_picker(self, unseen, fake_glib) -> None:
+        self._give_up(unseen, fake_glib)
+        unseen.exit_source_selection()
+        unseen.play()
+        assert unseen.source_selection_active is True
+
+    def test_a_source_that_sent_no_video_returns_once_announced_again(self, unseen, fake_glib) -> None:
+        FakeInput.create_pipeline_result = FakePipeline()
+        self._give_up(unseen, fake_glib)
+        self._announce(unseen, fake_glib, "cam-1")
+        self._give_up(unseen, fake_glib, "cam-1")
+        self._announce(unseen, fake_glib, "cam-2")
+        assert unseen.source_name == ""
+        self._announce(unseen, fake_glib, "cam-1")
+        assert unseen.source_name == "cam-1"
+        assert unseen.showing_last_frame is False
 
     @pytest.mark.parametrize(
         "end",

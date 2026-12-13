@@ -58,6 +58,15 @@ def _messages(caplog: pytest.LogCaptureFixture) -> list[str]:
 
 
 class TestStreak:
+    def test_good_sends_outside_a_streak_record_nothing_else(self, caplog: pytest.LogCaptureFixture) -> None:
+        health, clock = _health()
+        with caplog.at_level(logging.DEBUG, logger="openfollow.send_health"):
+            health.record_success()
+            clock.now += RECOVERY_HOLD_S
+            health.record_success()
+        assert health.status().state == "ok"
+        assert _messages(caplog) == []
+
     def test_a_sender_that_never_failed_is_ok(self) -> None:
         health, _clock = _health()
         health.record_success()

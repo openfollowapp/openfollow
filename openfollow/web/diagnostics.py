@@ -1650,6 +1650,15 @@ def collect_failure_extract(
 # E1. Runtime / versions ----------------------------------------------------
 
 
+def _module_version(module: str) -> str | None:
+    """The importable ``module``'s ``__version__``, else ``None``."""
+    try:
+        version = getattr(importlib.import_module(module), "__version__", None)
+    except Exception:  # noqa: BLE001 - a broken module reads as absent
+        return None
+    return version if isinstance(version, str) and version else None
+
+
 def _safe_version(dist: str, module: str | None = None) -> str:
     """``dist``'s version, else the loaded ``module``'s ``__version__``.
 
@@ -1659,14 +1668,7 @@ def _safe_version(dist: str, module: str | None = None) -> str:
         return importlib.metadata.version(dist)
     except importlib.metadata.PackageNotFoundError:
         pass
-    if module is not None:
-        try:
-            version = getattr(importlib.import_module(module), "__version__", None)
-        except Exception:  # noqa: BLE001 - a broken module reads as absent
-            version = None
-        if isinstance(version, str) and version:
-            return version
-    return "[not installed]"
+    return (_module_version(module) if module is not None else None) or "[not installed]"
 
 
 def _bare_gst_version(version: str) -> str:
@@ -1919,13 +1921,19 @@ _DETECTION_DISTRIBUTIONS: tuple[tuple[str, str], ...] = (
 
 def collect_detection_stack(p: DiagnosticsProviders | None = None) -> list[str]:
     rows: list[str] = []
-    for dist, _mod in _DETECTION_DISTRIBUTIONS:
+    found: set[str] = set()
+    for dist, module in _DETECTION_DISTRIBUTIONS:
         try:
             v = importlib.metadata.version(dist)
         except importlib.metadata.PackageNotFoundError:
             rows.append(f"  {dist:<29}[not installed]")
             continue
+        found.add(module)
         rows.append(f"  {dist:<29}installed ({v})")
+    # A frozen app carries the modules without their dist metadata, which cannot say which opencv build it is.
+    for module in dict.fromkeys(module for _dist, module in _DETECTION_DISTRIBUTIONS):
+        if module not in found and (version := _module_version(module)):
+            rows.append(f"  {module:<29}loaded ({version})")
     if importlib.util.find_spec("onnxruntime") is not None:
         try:
             ort = importlib.import_module("onnxruntime")
@@ -2785,8 +2793,8 @@ def _system_profiler_usb() -> dict[str, Any] | None:
 def collect_usb_devices_macos() -> list[UsbDevice] | None:
     """The USB devices ``system_profiler`` lists, from the first data type that lists any.
 
-    ``None`` when it fails, answers with neither data type, or holds an entry
-    that is neither a device nor an empty bus, so a listing it cannot read
+    ``None`` when it fails, answers with neither data type, or lists no device
+    but holds an entry that is not an empty bus, so a listing it cannot read
     never reads as "none attached".
     """
     data = _system_profiler_usb()

@@ -3876,10 +3876,42 @@ def test_collect_detection_stack_missing_distribution_reports_not_installed(monk
         "version",
         lambda _name: (_ for _ in ()).throw(diag.importlib.metadata.PackageNotFoundError()),
     )
-    monkeypatch.setattr(diag.importlib.util, "find_spec", lambda _n: object())
+    monkeypatch.setattr(diag.importlib.util, "find_spec", lambda _n: None)
+    for module in ("onnxruntime", "mediapipe", "cv2"):
+        monkeypatch.setitem(sys.modules, module, None)
     rows = diag.collect_detection_stack()
-    assert any("[not installed]" in r for r in rows)
-    assert not any("installed (version unknown)" in r for r in rows)
+    assert rows[:4] == [f"  {dist:<29}[not installed]" for dist, _m in diag._DETECTION_DISTRIBUTIONS]
+    assert not any("loaded (" in r for r in rows)
+
+
+def test_collect_detection_stack_names_the_modules_a_frozen_app_loaded(monkeypatch) -> None:
+    """The bundle has no dist metadata, and cannot say which opencv build ``cv2`` is: one row per module."""
+    _no_dist(monkeypatch)
+    monkeypatch.setattr(diag.importlib.util, "find_spec", lambda _n: None)
+    _fake_module(monkeypatch, "cv2", __version__="4.10.0")
+    _fake_module(monkeypatch, "onnxruntime", __version__="1.20.1")
+    monkeypatch.setitem(sys.modules, "mediapipe", None)
+    rows = diag.collect_detection_stack()
+    loaded = [r for r in rows if "loaded (" in r]
+    assert loaded == [f"  {'onnxruntime':<29}loaded (1.20.1)", f"  {'cv2':<29}loaded (4.10.0)"]
+
+
+def test_collect_detection_stack_names_no_module_its_distribution_already_reports(monkeypatch) -> None:
+    versions = {"opencv-python": "4.9.0"}
+
+    def _version(name: str) -> str:
+        if name in versions:
+            return versions[name]
+        raise importlib.metadata.PackageNotFoundError(name)
+
+    monkeypatch.setattr(diag.importlib.metadata, "version", _version)
+    monkeypatch.setattr(diag.importlib.util, "find_spec", lambda _n: None)
+    _fake_module(monkeypatch, "cv2", __version__="4.9.0")
+    for module in ("onnxruntime", "mediapipe"):
+        monkeypatch.setitem(sys.modules, module, None)
+    rows = diag.collect_detection_stack()
+    assert f"  {'opencv-python':<29}installed (4.9.0)" in rows
+    assert not any("loaded (" in r for r in rows)
 
 
 def test_collect_os_unsupported_platform(monkeypatch) -> None:

@@ -151,6 +151,80 @@ class TestRecovery:
         assert health.status().state == "ok"
 
 
+class TestAQuietSender:
+    """A sender that sends only on events may never send twice in a row again, so one good send recovers it."""
+
+    @staticmethod
+    def _quiet() -> tuple[SendHealth, _Clock]:
+        clock = _Clock()
+        return SendHealth(
+            "OSC to udp://192.0.2.40:8000", clock=clock, platform="linux", recovers_when_quiet=True
+        ), clock
+
+    def test_one_good_send_and_a_quiet_hold_recover_it(self, caplog: pytest.LogCaptureFixture) -> None:
+        health, clock = self._quiet()
+        _failing(health, clock)
+        clock.now += 300.0
+        health.record_success()
+        clock.now += RECOVERY_HOLD_S - 0.01
+        assert health.status().failing
+        clock.now += 0.01
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger="openfollow.send_health"):
+            assert health.status().state == "ok"
+        assert _messages(caplog) == ["OSC to udp://192.0.2.40:8000: sending again after 302 s (2 sends failed)."]
+
+    def test_a_failure_inside_the_hold_keeps_it_failing(self) -> None:
+        health, clock = self._quiet()
+        _failing(health, clock)
+        health.record_success()
+        clock.now += 0.5
+        health.record_failure(_REFUSED, _GROUP)
+        clock.now += 60.0
+        assert health.status().failing
+
+    def test_a_failure_after_the_hold_starts_a_new_streak(self, caplog: pytest.LogCaptureFixture) -> None:
+        health, clock = self._quiet()
+        _failing(health, clock)
+        health.record_success()
+        clock.now += 60.0
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger="openfollow.send_health"):
+            health.record_failure(_REFUSED, _GROUP)
+        status = health.status()
+        assert (status.state, status.failed, status.failing_for_s) == ("retrying", 1, 0.0)
+        assert _messages(caplog)[0] == "OSC to udp://192.0.2.40:8000: sending again after 2 s (2 sends failed)."
+
+    def test_a_skipped_send_after_the_hold_starts_a_new_streak(self) -> None:
+        health, clock = self._quiet()
+        _failing(health, clock)
+        health.record_success()
+        clock.now += 60.0
+        health.record_skipped(_NO_FDS, _GROUP)
+        status = health.status()
+        assert (status.state, status.failed, status.error) == ("retrying", 1, "Too many open files")
+
+    def test_a_reset_after_the_hold_reports_the_recovery_not_a_failing_reset(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        health, clock = self._quiet()
+        _failing(health, clock)
+        health.record_success()
+        clock.now += 60.0
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger="openfollow.send_health"):
+            health.reset()
+        assert _messages(caplog) == ["OSC to udp://192.0.2.40:8000: sending again after 2 s (2 sends failed)."]
+
+    def test_a_sender_that_keeps_sending_still_needs_a_second_good_send(self) -> None:
+        """A fresh socket's first send can succeed with nothing leaving, and the next one comes soon."""
+        health, clock = _health()
+        _failing(health, clock)
+        health.record_success()
+        clock.now += 300.0
+        assert health.status().failing
+
+
 _NO_FDS = FailureCause.from_exception(OSError(errno.EMFILE, "Too many open files"))
 
 

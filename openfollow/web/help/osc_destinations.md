@@ -13,7 +13,7 @@ A destination is a named OSC connection: host, port and transport. Transmitters 
 
 ## When a destination cannot be reached
 
-A destination whose sends keep failing while its interface is up, refused by a firewall, with no route to its host or with a name the network cannot resolve, gets a red row on the Operator Screen and in Status & Diagnostics → This Station, named after the destination (its address when it has no name). Only destinations an enabled transmitter or trigger zone sends to are shown. The row clears once sends to it have kept going through for a second.
+A destination whose sends keep failing while its interface is up, refused by a firewall, with no route to its host or with a name the network cannot resolve, gets a red row on the Operator Screen and in Status & Diagnostics → This Station, named after the destination (its address when it has no name). Only destinations an enabled transmitter or trigger zone sends to are shown. The row clears a second after a good send, unless the next one fails.
 
 A **TCP** destination that is powered off, or not listening on its port, shows that red row for as long as it stays that way, a console switched off during a rehearsal included: every TCP send needs a connection, and none can be made. A destination taken out of use starts afresh when it is used again: its row comes back only if its sends fail again.
 

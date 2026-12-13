@@ -19,7 +19,10 @@ a socket rebuild that takes that long, or a socket that never opens, does.
 *Recovery needs sends that keep succeeding.* With Local Network denied, the
 first send on a fresh socket returns success and nothing leaves, so every
 rebuild looks like a recovery. A streak ends only on a success at least
-``RECOVERY_HOLD_S`` after the first success that followed its last failure.
+``RECOVERY_HOLD_S`` after the first success that followed its last failure. A
+sender that sends only on events (``recovers_when_quiet``) may not send again
+for the rest of a show, so for it the first success ends the streak once
+``RECOVERY_HOLD_S`` passes with no failure after it.
 
 A streak's first failure is logged at most once a minute per sender, and the
 next such line counts the brief streaks held back. A streak a skipped send
@@ -134,8 +137,10 @@ class SendHealth:
         *,
         clock: Callable[[], float] = time.monotonic,
         platform: str = sys.platform,
+        recovers_when_quiet: bool = False,
     ) -> None:
         self.label = label
+        self._recovers_when_quiet = recovers_when_quiet
         self._clock = clock
         self._platform = platform
         self._lock = threading.Lock()
@@ -167,19 +172,40 @@ class SendHealth:
                 return
             if now - self._first_ok < RECOVERY_HOLD_S:
                 return
-            lasted = now - self._streak_start
-            failed = self._streak_failures
-            # A streak that never failed put nothing on screen.
-            level = logging.INFO if self._failing else logging.DEBUG
-            self._clear_streak()
-        logger.log(level, "%s: sending again after %.0f s (%d sends failed).", self.label, lasted, failed)
+            recovered = self._end_streak(now)
+        self._log_recovery(recovered)
+
+    def _end_streak(self, at: float) -> tuple[int, float, int]:
+        """Close the streak as recovered at *at*; the line that reports it. Caller holds the lock."""
+        assert self._streak_start is not None
+        lasted = at - self._streak_start
+        failed = self._streak_failures
+        # A streak that never failed put nothing on screen.
+        level = logging.INFO if self._failing else logging.DEBUG
+        self._clear_streak()
+        return level, lasted, failed
+
+    def _settle(self) -> tuple[int, float, int] | None:
+        """End a quiet sender's streak whose first success has stood its hold. Caller holds the lock."""
+        if not self._recovers_when_quiet or self._first_ok is None:
+            return None
+        if self._clock() - self._first_ok < RECOVERY_HOLD_S:
+            return None
+        return self._end_streak(self._first_ok + RECOVERY_HOLD_S)
+
+    def _log_recovery(self, recovered: tuple[int, float, int] | None) -> None:
+        if recovered is not None:
+            level, lasted, failed = recovered
+            logger.log(level, "%s: sending again after %.0f s (%d sends failed).", self.label, lasted, failed)
 
     def record_failure(self, exc: Exception, dest: str) -> None:
         """Count a send to *dest* that raised *exc*. Logs once per streak, then as a reminder."""
         cause = FailureCause.from_exception(exc)
         with self._lock:
+            recovered = self._settle()
             self._note_error(cause, dest)
             entry = self._count_failure()
+        self._log_recovery(recovered)
         if entry is not None:
             logger.log(entry[0], "%s", entry[1])
 
@@ -191,15 +217,15 @@ class SendHealth:
         starts a streak, so a socket that never opened, or stayed down past a
         reset, becomes a row too. With no *cause* it records nothing.
         """
-        entry: tuple[int, str] | None
+        entry: tuple[int, str] | None = None
         with self._lock:
-            if self._streak_start is None:
-                if cause is None:
-                    return
+            recovered = self._settle()
+            if self._streak_start is not None:
+                entry = self._count_failure()
+            elif cause is not None:
                 self._note_error(cause, dest)
                 entry = self._start_skipped_streak()
-            else:
-                entry = self._count_failure()
+        self._log_recovery(recovered)
         if entry is not None:
             logger.log(entry[0], "%s", entry[1])
 
@@ -274,15 +300,18 @@ class SendHealth:
     def reset(self) -> None:
         """Forget the current streak: the sender was stopped, restarted or repointed."""
         with self._lock:
+            recovered = self._settle()
             failing = self._failing
             lasted = self._clock() - self._streak_start if self._streak_start is not None else 0.0
             failed = self._streak_failures
             self._clear_streak()
+        self._log_recovery(recovered)
         if failing:
             logger.info("%s: send record reset after %.0f s of failing sends (%d failed).", self.label, lasted, failed)
 
     def status(self) -> SendHealthStatus:
         with self._lock:
+            recovered = self._settle()
             in_streak = self._streak_start is not None
             if self._failing:
                 state = "failing"
@@ -290,7 +319,7 @@ class SendHealth:
                 state = "retrying"
             else:
                 state = "ok"
-            return SendHealthStatus(
+            status = SendHealthStatus(
                 label=self.label,
                 state=state,
                 failing_for_s=self._clock() - self._streak_start if self._streak_start is not None else None,
@@ -301,6 +330,8 @@ class SendHealth:
                 sent_total=self._sent_total,
                 failed_total=self._failed_total,
             )
+        self._log_recovery(recovered)
+        return status
 
     def _clear_streak(self) -> None:
         self._streak_start = None

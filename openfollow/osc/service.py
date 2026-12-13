@@ -548,7 +548,9 @@ class OscService:
         health = self._health.get(key)
         if health is None:
             host, port, protocol = key[0], key[1], key[2]
-            health = self._health[key] = SendHealth(f"OSC to {protocol}://{host}:{port}", clock=time.monotonic)
+            health = self._health[key] = SendHealth(
+                f"OSC to {protocol}://{host}:{port}", clock=time.monotonic, recovers_when_quiet=True
+            )
         return health
 
     def _get_or_create_client(

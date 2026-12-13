@@ -299,6 +299,21 @@ class TestClientCreationFailure:
         ]
         assert _FakeClient.instances[0].host == "192.0.2.40"
 
+    def test_a_destination_that_sends_only_now_and_then_recovers_with_one_good_send(
+        self, unresolvable: tuple[OscService, list[float], list[str], list[bool]]
+    ) -> None:
+        """A zone or hotkey may not send again for the rest of the show."""
+        svc, now, _looked_up, resolves = unresolvable
+        for _ in range(2):
+            assert svc.send("/zone/enter", host="console.invalid", port=8000) is False
+            now[0] += 5.0
+        health = svc.send_health_for("console.invalid", 8000)
+        assert health is not None and health.status().failing
+        resolves[0] = True
+        assert svc.send("/zone/enter", host="console.invalid", port=8000) is True
+        now[0] += 1.0
+        assert health.status().state == "ok"
+
     def test_a_streak_after_a_recovery_starts_afresh(
         self,
         unresolvable: tuple[OscService, list[float], list[str], list[bool]],

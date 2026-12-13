@@ -208,8 +208,8 @@ class _ClientEntry:
     """
 
     client: Any
+    health: SendHealth
     stats: ClientStats = field(default_factory=ClientStats)
-    health: SendHealth = field(default_factory=lambda: SendHealth("OSC output"))
 
 
 # pragma: no branch – pythonosc is a pyproject-pinned dependency, so the
@@ -480,7 +480,11 @@ class OscService:
             clients = [self._cache.pop(key).client for key in keys]
             for key in [key for key in self._create_retry_at if key[4] is not None and drop(key[4])]:
                 del self._create_retry_at[key]
+            dropped = [health for key, health in self._health.items() if key[4] is not None and drop(key[4])]
         self._close_async(clients)
+        # The plane stopped or moved: its targets start afresh, as every sender does on a stop.
+        for health in dropped:
+            health.reset()
 
     def shutdown_clients(self) -> None:
         """Drain the entire client cache. Called at app shutdown."""
@@ -539,12 +543,12 @@ class OscService:
             health.reset()
 
     def _health_for(self, key: _CacheKey) -> SendHealth:
-        with self._cache_lock:
-            health = self._health.get(key)
-            if health is None:
-                host, port, protocol = key[0], key[1], key[2]
-                health = self._health[key] = SendHealth(f"OSC to {protocol}://{host}:{port}", clock=time.monotonic)
-            return health
+        """The send record of *key*, created on first use. Caller holds ``_cache_lock``."""
+        health = self._health.get(key)
+        if health is None:
+            host, port, protocol = key[0], key[1], key[2]
+            health = self._health[key] = SendHealth(f"OSC to {protocol}://{host}:{port}", clock=time.monotonic)
+        return health
 
     def _get_or_create_client(
         self,
@@ -569,9 +573,9 @@ class OscService:
             # malformed host string.
             with self._cache_lock:
                 self._create_retry_at[key] = time.monotonic() + _CREATE_RETRY_S
-            self._health_for(key).record_failure(exc, host)
+                health = self._health_for(key)
+            health.record_failure(exc, host)
             return None
-        new_entry = _ClientEntry(client=client, health=self._health_for(key))
         with self._cache_lock:
             # Re-check under lock to resolve a duplicate-creation race.
             existing = self._cache.get(key)
@@ -579,7 +583,8 @@ class OscService:
                 # Discard ours; close the socket we just opened.
                 _close_client(client)
                 return existing
-            self._cache[key] = new_entry
+            # Under the same lock as the put, so a concurrent forget cannot orphan the record.
+            new_entry = self._cache[key] = _ClientEntry(client=client, health=self._health_for(key))
             return new_entry
 
     # ------------------------------------------------------------------

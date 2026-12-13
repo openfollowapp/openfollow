@@ -36,6 +36,7 @@ from openfollow.osc.service import (
     ClientStats,
     OscService,
 )
+from openfollow.send_health import SendHealth
 from tests._ports import bind_free_udp_port
 
 pytestmark = pytest.mark.unit
@@ -321,7 +322,7 @@ class TestClientCreationFailure:
             failing,
         ]
 
-    def test_an_eviction_retries_at_once_but_keeps_the_streak(
+    def test_an_eviction_retries_at_once_and_announces_nothing_again(
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
         """An address change is no new failure, so it is not announced again."""
@@ -452,6 +453,76 @@ class TestSendHealth:
             f"OSC to udp://192.0.2.40:8000: send failed: [Errno {errno.ENETUNREACH}] Network is unreachable",
             f"OSC to udp://192.0.2.40:8000: sends keep failing: [Errno {errno.ENETUNREACH}] Network is unreachable",
         ]
+
+    @pytest.mark.parametrize(
+        "stop",
+        [
+            lambda svc: svc.evict_egress("eth1"),
+            lambda svc: svc.retain_egress(frozenset({Egress("eth1", "198.51.100.11"), Egress("eth2", "203.0.113.10")})),
+        ],
+        ids=["interface-stopped", "address-moved"],
+    )
+    def test_a_stopped_interface_takes_its_targets_streaks_with_it(
+        self, monkeypatch: pytest.MonkeyPatch, stop: Any
+    ) -> None:
+        """A row that outlived its interface would come back as a stale failure when the plane returns."""
+        now = [100.0]
+
+        def _fail(*_a: Any, **_k: Any) -> Any:
+            raise InterfaceUnavailable("cannot send via eth1")
+
+        monkeypatch.setattr(service_module, "time", SimpleNamespace(monotonic=lambda: now[0]))
+        monkeypatch.setattr(service_module, "_make_client", _fail)
+        on_eth1 = Egress("eth1", "198.51.100.10")
+        on_eth2 = Egress("eth2", "203.0.113.10")
+        svc = OscService(close_async=lambda _clients: None)
+        for _ in range(2):
+            svc.send("/x", host="198.51.100.20", port=9000, egress=on_eth1)
+            svc.send("/x", host="203.0.113.20", port=9000, egress=on_eth2)
+            now[0] += 2.0
+        stop(svc)
+        stopped = svc.send_health_for("198.51.100.20", 9000, egress=on_eth1)
+        elsewhere = svc.send_health_for("203.0.113.20", 9000, egress=on_eth2)
+        assert stopped is not None and elsewhere is not None
+        assert stopped.status().state == "ok"
+        assert elsewhere.status().state == "failing"
+
+    def test_a_target_forgotten_while_its_client_is_being_made_keeps_a_record(
+        self, monkeypatch: pytest.MonkeyPatch, patched_service: OscService
+    ) -> None:
+        """A config save may forget idle records at any moment; the new client must not keep an orphan."""
+        svc = patched_service
+        real_lock = svc._cache_lock
+        made = [False]
+
+        class _ForgetBeforeEachTake:
+            def __enter__(self) -> None:
+                if made[0]:
+                    made[0] = False
+                    svc.reset_send_health_except([])
+                    made[0] = True
+                real_lock.acquire()
+
+            def __exit__(self, *_exc: object) -> None:
+                real_lock.release()
+
+        real_make = service_module._make_client
+
+        def _make(*args: Any, **kwargs: Any) -> Any:
+            client = real_make(*args, **kwargs)
+            made[0] = True
+            return client
+
+        monkeypatch.setattr(svc, "_cache_lock", _ForgetBeforeEachTake())
+        monkeypatch.setattr(service_module, "_make_client", _make)
+        svc.send("/x", host="192.0.2.40", port=8000)
+        made[0] = False
+        _FakeClient.instances[0].send_exc = OSError(errno.ENETUNREACH, "Network is unreachable")
+        for _ in range(2):
+            svc.send("/x", host="192.0.2.40", port=8000)
+        health = svc.send_health_for("192.0.2.40", 8000)
+        assert health is not None
+        assert health.status().state == "failing"
 
     def test_a_message_that_will_not_encode_is_not_a_network_failure(self, patched_service: OscService) -> None:
         patched_service.send("/x", host="192.0.2.40", port=8000)
@@ -616,7 +687,9 @@ def test_get_or_create_client_loses_construction_race(
 
                 # Cache key is ``(host, port, protocol, framing, egress)``;
                 # UDP entries pin to ``"length_prefix"``.
-                svc._cache[(host, port, "udp", "length_prefix", None)] = _ClientEntry(client=winner)
+                svc._cache[(host, port, "udp", "length_prefix", None)] = _ClientEntry(
+                    client=winner, health=SendHealth("winner")
+                )
 
     monkeypatch.setattr(service_module, "SimpleUDPClient", _RaceClient)
     monkeypatch.setattr(service_module, "_resolve_host", lambda host: host)

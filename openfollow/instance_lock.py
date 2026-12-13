@@ -11,6 +11,7 @@ releases it to the new image.
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import logging
 import os
@@ -48,13 +49,16 @@ def _holder_pid(handle: IO[str]) -> int | None:
     return int(text) if text.isdigit() else None
 
 
-def _open_lock_file(lock_path: Path) -> IO[str]:
+def _open_lock_file(lock_path: Path) -> tuple[IO[str], bool]:
+    """The open lock file, and whether it records the PID of whoever holds it."""
     try:
         # "a+" never truncates the holder's PID before the lock is ours.
-        return open(lock_path, "a+", encoding="ascii", errors="replace")  # noqa: SIM115 - held for the process lifetime
-    except PermissionError:
-        # flock needs no write access: a lock file another user left still guards, unrecorded.
-        return open(lock_path, encoding="ascii", errors="replace")  # noqa: SIM115 - held for the process lifetime
+        return open(lock_path, "a+", encoding="ascii", errors="replace"), True  # noqa: SIM115 - held for the process lifetime
+    except OSError as exc:
+        if exc.errno not in (errno.EACCES, errno.EPERM, errno.EROFS):
+            raise
+    # flock needs no write access: a file another user left, or a read-only filesystem, still guards.
+    return open(lock_path, encoding="ascii", errors="replace"), False  # noqa: SIM115 - held for the process lifetime
 
 
 def acquire_instance_lock(config_path: str | os.PathLike[str]) -> IO[str]:
@@ -67,13 +71,14 @@ def acquire_instance_lock(config_path: str | os.PathLike[str]) -> IO[str]:
     """
     lock_path = lock_path_for(config_path)
     try:
-        handle = _open_lock_file(lock_path)
+        handle, recorded = _open_lock_file(lock_path)
     except OSError as exc:
         raise InstanceLockUnavailableError(lock_path, exc) from None
     try:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        pid = _holder_pid(handle)
+        # A file nobody can write still holds whoever made it, not the holder.
+        pid = _holder_pid(handle) if recorded else None
         handle.close()
         raise AlreadyRunningError(lock_path, pid) from None
     except OSError as exc:

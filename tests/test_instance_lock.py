@@ -122,7 +122,9 @@ def test_the_lock_is_not_inherited_by_a_child_process(tmp_path) -> None:
         child.wait()
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes a read-only file")
 def test_a_lock_file_this_user_cannot_write_still_guards(tmp_path) -> None:
+    """The PID it holds is whoever made it, so the refusal names no process."""
     config = tmp_path / "config.toml"
     lock_path_for(config).write_text("4242\n")
     lock_path_for(config).chmod(0o444)
@@ -131,7 +133,31 @@ def test_a_lock_file_this_user_cannot_write_still_guards(tmp_path) -> None:
     with pytest.raises(AlreadyRunningError) as excinfo:
         acquire_instance_lock(config)
 
-    assert excinfo.value.pid == 4242
+    assert excinfo.value.pid is None
+    assert lock_path_for(config).read_text() == "4242\n"
+    held.close()
+
+
+@pytest.mark.parametrize("code", [errno.EACCES, errno.EPERM, errno.EROFS])
+def test_a_lock_file_that_opens_only_for_reading_still_guards(tmp_path, monkeypatch, code: int) -> None:
+    import builtins
+
+    import openfollow.instance_lock as instance_lock
+
+    real_open = builtins.open
+
+    def _read_only(path, mode="r", *args, **kwargs):
+        if mode != "r":
+            raise OSError(code, os.strerror(code))
+        return real_open(path, mode, *args, **kwargs)
+
+    config = tmp_path / "config.toml"
+    lock_path_for(config).write_text("")
+    monkeypatch.setattr(instance_lock, "open", _read_only, raising=False)
+
+    held = acquire_instance_lock(config)
+    with pytest.raises(AlreadyRunningError):
+        acquire_instance_lock(config)
     held.close()
 
 

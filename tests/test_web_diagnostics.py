@@ -6986,7 +6986,7 @@ def test_runtime_versions_read_gstreamer_from_the_loaded_library_without_the_cli
     monkeypatch.setattr(diag, "_run", lambda *_a, **_k: (-1, "[unavailable: gst-launch-1.0 not found]"))
     _fake_gst(monkeypatch, version_string=lambda: "GStreamer 1.24.9")
     row = _gstreamer_row(diag.collect_runtime_versions())
-    assert row == "  GStreamer                    GStreamer 1.24.9 (loaded library)"
+    assert row == "  GStreamer                    1.24.9 (loaded library)"
 
 
 def test_runtime_versions_prefer_the_gstreamer_library_already_loaded(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -6996,7 +6996,7 @@ def test_runtime_versions_prefer_the_gstreamer_library_already_loaded(monkeypatc
     monkeypatch.setitem(sys.modules, "gi.repository.Gst", SimpleNamespace(version_string=lambda: "GStreamer 1.26.0"))
     monkeypatch.setattr(diag, "_run", lambda cmd, **_k: ran.append(cmd) or (0, "gst-launch-1.0 version 1.22.0"))
     row = _gstreamer_row(diag.collect_runtime_versions())
-    assert row == "  GStreamer                    GStreamer 1.26.0 (loaded library)"
+    assert row == "  GStreamer                    1.26.0 (loaded library)"
     assert ["gst-launch-1.0", "--version"] not in ran
 
 
@@ -7111,8 +7111,12 @@ def test_runtime_versions_find_libndi_in_the_process_maps_on_linux(monkeypatch: 
 
 
 def test_runtime_versions_without_a_readable_maps_file_ask_the_ndi_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
-    def _unreadable(self: Path, *_a: Any, **_k: Any) -> str:
-        raise OSError(2, "No such file")
+    real_read_text = Path.read_text
+
+    def _unreadable(self: Path, *args: Any, **kwargs: Any) -> str:
+        if str(self) == "/proc/self/maps":
+            raise OSError(2, "No such file")
+        return real_read_text(self, *args, **kwargs)
 
     from openfollow.video.inputs import ndi
 
@@ -7183,7 +7187,7 @@ _HOST_USB_JSON = """{
 }"""
 
 
-def test_collect_usb_devices_macos_reads_the_macos_15_host_data_type(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_collect_usb_devices_macos_reads_the_host_data_type(monkeypatch: pytest.MonkeyPatch) -> None:
     asked: list[list[str]] = []
     monkeypatch.setattr(diag, "_run", lambda cmd, **_k: asked.append(cmd) or (0, _HOST_USB_JSON))
     devices = diag.collect_usb_devices_macos()
@@ -7223,29 +7227,90 @@ def test_collect_usb_devices_macos_skips_entries_that_are_not_buses(monkeypatch:
     assert diag.collect_usb_devices_macos() == []
 
 
-def test_collect_usb_devices_macos_asks_the_older_data_type_alone_when_both_fail(
+def test_collect_usb_devices_macos_reads_buses_with_nothing_below_as_none_attached(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import json as json_module
-
-    asked: list[list[str]] = []
-    older = json_module.dumps(
-        {"SPUSBDataType": [{"_name": "Bus", "_items": [{"_name": "Webcam", "vendor_id": "0x046d"}]}]}
+    listing = (
+        '{"SPUSBDataType": [{"_name": "USB31Bus", "host_controller": "AppleT6000USBXHCI"}], "SPUSBHostDataType": []}'
     )
+    monkeypatch.setattr(diag, "_run", lambda *_a, **_k: (0, listing))
+    assert diag.collect_usb_devices_macos() == []
 
-    def run(cmd: list[str], **_k: Any) -> tuple[int, str]:
-        asked.append(cmd)
-        return (1, "unknown data type") if "SPUSBHostDataType" in cmd else (0, older)
 
-    monkeypatch.setattr(diag, "_run", run)
-    assert [d.name for d in diag.collect_usb_devices_macos() or []] == ["Webcam"]
-    assert asked == [
-        ["system_profiler", "SPUSBDataType", "SPUSBHostDataType", "-json"],
-        ["system_profiler", "SPUSBDataType", "-json"],
+@pytest.mark.parametrize(
+    "items",
+    [
+        '[{"_name": "Webcam", "SomeOtherVendorKey": "0x046d"}]',
+        '["not a device", 7]',
+    ],
+)
+def test_collect_usb_devices_macos_reads_entries_it_cannot_parse_as_unavailable(
+    monkeypatch: pytest.MonkeyPatch, items: str
+) -> None:
+    """A listing with entries but no readable device is not "none attached"."""
+    listing = f'{{"SPUSBDataType": [], "SPUSBHostDataType": [{{"_name": "Bus", "_items": {items}}}]}}'
+    monkeypatch.setattr(diag, "_run", lambda *_a, **_k: (0, listing))
+    assert diag.collect_usb_devices_macos() is None
+
+
+def test_collect_usb_devices_macos_skips_media_entries_that_are_not_volumes(monkeypatch: pytest.MonkeyPatch) -> None:
+    listing = (
+        '{"SPUSBDataType": [{"_name": "Bus", "_items": [{"_name": "Stick", "vendor_id": "0x0781",'
+        ' "Media": ["not a volume", {"bsd_name": "disk4"}, {"_name": "no bsd name"}]}]}]}'
+    )
+    monkeypatch.setattr(diag, "_run", lambda *_a, **_k: (0, listing))
+    assert [d.disks for d in diag.collect_usb_devices_macos() or []] == [("disk4",)]
+
+
+@pytest.mark.parametrize(
+    "result",
+    [(1, "system_profiler failed"), (-1, "[unavailable: system_profiler timed out]"), (0, ""), (0, "not json")],
+)
+def test_collect_usb_devices_macos_reads_a_failed_call_as_unavailable_and_asks_once(
+    monkeypatch: pytest.MonkeyPatch, result: tuple[int, str]
+) -> None:
+    asked: list[list[str]] = []
+    monkeypatch.setattr(diag, "_run", lambda cmd, **_k: asked.append(cmd) or result)
+    assert diag.collect_usb_devices_macos() is None
+    assert asked == [["system_profiler", "SPUSBDataType", "SPUSBHostDataType", "-json"]]
+
+
+# Recorded on macOS 15.7.4 (Apple silicon), serial numbers left out: devices sit under
+# SPUSBDataType, names are padded, and SPUSBHostDataType answers empty.
+_MACOS_15_USB_JSON = """{
+  "SPUSBDataType": [
+    {"_name": "USB31Bus", "host_controller": "AppleT6000USBXHCI", "_items": [
+      {"_name": "USB3.0 Hub", "device_speed": "super_speed_plus", "location_id": "0x01200000 / 2",
+       "manufacturer": "Intel Corporation.", "product_id": "0x0b40", "vendor_id": "0x8087  (Intel Corporation)",
+       "_items": [
+        {"_name": "USB3.1 Hub              ", "device_speed": "super_speed", "manufacturer": "VIA Labs, Inc.         ",
+         "product_id": "0x0817", "vendor_id": "0x2109  (VIA Labs, Inc.)", "_items": [
+          {"_name": "USB 10/100/1G/2.5G LAN", "device_speed": "super_speed", "manufacturer": "Realtek",
+           "product_id": "0x8156", "vendor_id": "0x0bda  (Realtek Semiconductor Corp.)"}
+        ]}
+      ]},
+      {"_name": "Magic Keyboard with Touch ID and Numeric Keypad", "device_speed": "full_speed",
+       "manufacturer": "Apple Inc.", "product_id": "0x0322", "vendor_id": "apple_vendor_id"}
+    ]}
+  ],
+  "SPUSBHostDataType": [
+
+  ]
+}"""
+
+
+def test_collect_usb_devices_macos_reads_a_real_macos_15_listing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(diag, "_run", lambda *_a, **_k: (0, _MACOS_15_USB_JSON))
+    devices = diag.collect_usb_devices_macos() or []
+    assert [(d.vid, d.pid, d.name, d.manufacturer, d.speed, d.is_hub) for d in devices] == [
+        ("8087", "0b40", "USB3.0 Hub", "Intel Corporation.", "10 Gb/s", True),
+        ("2109", "0817", "USB3.1 Hub", "VIA Labs, Inc.", "5 Gb/s", True),
+        ("0bda", "8156", "USB 10/100/1G/2.5G LAN", "Realtek", "5 Gb/s", False),
+        ("apple_vendor_id", "0322", "Magic Keyboard with Touch ID and Numeric Keypad", "Apple Inc.", "12 Mb/s", False),
     ]
 
 
-def test_collect_usb_lists_macos_15_devices_in_the_table(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_collect_usb_lists_host_data_type_devices_in_the_table(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(diag.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(diag, "_run", lambda *_a, **_k: (0, _HOST_USB_JSON))
     joined = "\n".join(diag.collect_usb(diag.DiagnosticsProviders(midi_port_names=lambda: ["MIDI Mix"])))

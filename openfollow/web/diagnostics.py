@@ -1669,6 +1669,11 @@ def _safe_version(dist: str, module: str | None = None) -> str:
     return "[not installed]"
 
 
+def _bare_gst_version(version: str) -> str:
+    """``Gst.version_string()`` without its leading ``GStreamer``, which the row's label already says."""
+    return version.removeprefix("GStreamer ")
+
+
 def _gstreamer_version(timeout_s: float) -> str:
     """The version of the GStreamer library this process loaded, else the ``gst-launch-1.0`` version line.
 
@@ -1678,7 +1683,7 @@ def _gstreamer_version(timeout_s: float) -> str:
     loaded = sys.modules.get("gi.repository.Gst")
     if loaded is not None:
         try:
-            return f"{loaded.version_string()} (loaded library)"
+            return f"{_bare_gst_version(loaded.version_string())} (loaded library)"
         except Exception:  # noqa: BLE001 - fall back to the command-line tool
             pass
     rc, out = _run(["gst-launch-1.0", "--version"], timeout_s=timeout_s)
@@ -1690,7 +1695,7 @@ def _gstreamer_version(timeout_s: float) -> str:
         gi.require_version("Gst", "1.0")
         from gi.repository import Gst  # noqa: PLC0415
 
-        return f"{Gst.version_string()} (loaded library)"
+        return f"{_bare_gst_version(Gst.version_string())} (loaded library)"
     except Exception:  # noqa: BLE001 - no GStreamer at all
         return "[unavailable]"
 
@@ -2751,48 +2756,52 @@ def _walk_macos(node: dict[str, Any], out: list[UsbDevice]) -> None:
                 manufacturer=_first_key(node, "manufacturer", "USBDeviceKeyVendorName"),
                 serial=_first_key(node, "serial_num", "USBDeviceKeySerialNumber"),
                 is_hub=is_hub,
-                disks=tuple(str(m["bsd_name"]) for m in node.get("Media") or [] if m.get("bsd_name")),
+                disks=tuple(
+                    str(m["bsd_name"]) for m in node.get("Media") or [] if isinstance(m, dict) and m.get("bsd_name")
+                ),
             )
         )
     for child in node.get("_items") or []:
-        _walk_macos(child, out)
+        if isinstance(child, dict):
+            _walk_macos(child, out)
 
 
-# macOS 15 lists USB under SPUSBHostDataType; earlier releases under SPUSBDataType.
+# SPUSBHostDataType is asked as well, for a release that lists USB there; an unknown type answers empty.
 _MACOS_USB_DATA_TYPES = ("SPUSBDataType", "SPUSBHostDataType")
 
 
 def _system_profiler_usb() -> dict[str, Any] | None:
-    """The ``system_profiler`` USB listing, both data types asked, else the older one alone."""
-    for data_types in (_MACOS_USB_DATA_TYPES, _MACOS_USB_DATA_TYPES[:1]):
-        rc, out = _run(["system_profiler", *data_types, "-json"], timeout_s=_PROFILER_TIMEOUT_S)
-        if rc != 0 or not out or out.startswith("[unavailable:"):
-            continue
-        try:
-            data = json.loads(out)
-        except json.JSONDecodeError:
-            return None
-        return data if isinstance(data, dict) else None
-    return None
+    """The ``system_profiler`` USB listing for both data types, else ``None``."""
+    rc, out = _run(["system_profiler", *_MACOS_USB_DATA_TYPES, "-json"], timeout_s=_PROFILER_TIMEOUT_S)
+    if rc != 0 or not out or out.startswith("[unavailable:"):
+        return None
+    try:
+        data = json.loads(out)
+    except json.JSONDecodeError:
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def collect_usb_devices_macos() -> list[UsbDevice] | None:
     """The USB devices ``system_profiler`` lists, from the first data type that lists any.
 
-    ``None`` when it fails or answers with neither data type, so a listing it
-    cannot read never reads as "none attached".
+    ``None`` when it fails, answers with neither data type, or lists entries
+    none of which reads as a device, so a listing it cannot read never reads
+    as "none attached".
     """
     data = _system_profiler_usb()
     if data is None or not any(key in data for key in _MACOS_USB_DATA_TYPES):
         return None
+    listed = False
     for data_type in _MACOS_USB_DATA_TYPES:
         devices: list[UsbDevice] = []
         for bus in data.get(data_type) or []:
             if isinstance(bus, dict):
+                listed = listed or bool(bus.get("_items"))
                 _walk_macos(bus, devices)
         if devices:
             return devices
-    return []
+    return None if listed else []
 
 
 def _usb_owners(class_root: Path | None, label: Callable[[Path], str]) -> dict[str, list[str]]:

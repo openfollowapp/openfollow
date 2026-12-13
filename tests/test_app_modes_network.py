@@ -2764,11 +2764,17 @@ class TestEachReachabilityStateHasItsLevel:
         assert list(_notice_levels(app).values()) == ["error"]
 
     @pytest.mark.parametrize(
-        ("method", "pill", "says"),
-        [("DHCP", "fallback", "No DHCP server answered"), ("STATIC", "link-local", "is set to")],
-        ids=["dhcp-gave-itself-one", "set-by-hand"],
+        ("method", "read", "pill", "says"),
+        [
+            ("DHCP", True, "fallback", "No DHCP server answered"),
+            ("STATIC", True, "link-local", "is set to"),
+            ("DHCP", False, "link-local", "has the link-local address"),
+        ],
+        ids=["dhcp-gave-itself-one", "set-by-hand", "method-never-read"],
     )
-    def test_only_dhcp_is_blamed_for_a_link_local_address(self, monkeypatch, method: str, pill: str, says: str) -> None:
+    def test_only_dhcp_is_blamed_for_a_link_local_address(
+        self, monkeypatch, method: str, read: bool, pill: str, says: str
+    ) -> None:
         """A 169.254 address an operator typed in is theirs. Calling it a
         fallback, and blaming a missing DHCP server, sends them looking for a
         fault that is not there. It is still an error: other machines will not
@@ -2778,6 +2784,7 @@ class TestEachReachabilityStateHasItsLevel:
         _patch_ifaces(monkeypatch, {"eth0": "169.254.7.7"})
         adapter = _FakeAdapter()
         adapter.method = getattr(Ipv4Method, method)
+        adapter.reports_ipv4_method = lambda: read
         app = _make_app(adapter)
         anm.enter_pi_network(app)
         assert (_list_pills(app)["eth0"], _pill_levels(app)["eth0"]) == (pill, "error")
@@ -3340,10 +3347,18 @@ class TestTheSimpleScreen:
         assert app._config.web_bind == ""
         assert app._restart_requests == 1
 
-    @pytest.mark.parametrize(("method", "pill"), [(Ipv4Method.DHCP, "fallback"), (Ipv4Method.STATIC, "link-local")])
-    def test_a_link_local_address_is_called_out(self, monkeypatch, tmp_path, method, pill) -> None:
+    @pytest.mark.parametrize(
+        ("method", "read", "pill"),
+        [
+            (Ipv4Method.DHCP, True, "fallback"),
+            (Ipv4Method.STATIC, True, "link-local"),
+            (Ipv4Method.DHCP, False, "link-local"),
+        ],
+    )
+    def test_a_link_local_address_is_called_out(self, monkeypatch, tmp_path, method, read, pill) -> None:
         adapter = _FakeAdapter()
         adapter.method = method
+        adapter.reports_ipv4_method = lambda: read
         app = _simple_app(monkeypatch, tmp_path, adapter=adapter)
         monkeypatch.setattr(anm, "_iface_addresses", lambda _app: [("eth0", "169.254.7.7")])
         assert (_row(app, "interface")["pill"], _row(app, "interface")["pill_level"]) == (pill, "error")

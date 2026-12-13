@@ -753,3 +753,14 @@ def test_a_triple_after_a_lone_axis_is_no_split() -> None:
     a.flush_updates()
     a._handle_axis("x", "/marker/1/x", 2.0)
     assert a.flush_updates() == {1: {"x": 2.0}}
+
+
+def test_axes_two_flushes_apart_are_no_split() -> None:
+    a, _ = _clocked()
+    a._handle_axis("x", "/marker/1/x", 0.0)
+    a.flush_updates()
+    a.flush_updates()
+    a._handle_axis("y", "/marker/1/y", 0.0)
+    a.flush_updates()
+    a._handle_axis("x", "/marker/1/x", 1.0)
+    assert a.flush_updates() == {1: {"x": 1.0}}

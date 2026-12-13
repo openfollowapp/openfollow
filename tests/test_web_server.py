@@ -6593,6 +6593,20 @@ def test_macos_release_link_follows_the_configured_repo(live_server, repo: str, 
     assert f'<a href="{page}" target="_blank"' in _software_update_box(body)
 
 
+@pytest.mark.usefixtures("macos_host")
+def test_macos_escapes_a_release_version_in_the_box_the_link_and_the_footer(live_server) -> None:
+    server, base = live_server
+    server._command_queue.set_update_available('9.9.9"><b>x')
+    status, body = _get(base, "/")
+    assert status == 200
+    page = "https://github.com/openfollowapp/openfollow/releases/tag/v9.9.9%22%3E%3Cb%3Ex"
+    box = _software_update_box(body)
+    assert "<div>Version 9.9.9&quot;&gt;&lt;b&gt;x is available.</div>" in box
+    assert f'<a href="{page}" target="_blank"' in box
+    assert f'<a class="update-flag" href="{page}" target="_blank" rel="noopener noreferrer">' in body
+    assert "<b>x" not in body
+
+
 @pytest.mark.usefixtures("linux_host")
 def test_a_pi_offers_the_installer_for_a_found_release_and_no_link(live_server) -> None:
     server, base = live_server

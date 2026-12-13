@@ -7,9 +7,10 @@
 # web UI binds an unprivileged port instead.
 web_port = 8080
 
-# A fresh install has no live NDI / SRT / RTSP feed, so start on the synthetic
-# test pattern: the operator sees the HUD render immediately, then picks a real
-# source in the web UI. testpattern is available on every platform.
+# A fresh install has no live NDI / SRT / RTSP feed, so start on the Media
+# Gallery (input id "testpattern"), which shows its Stage picture: the operator
+# sees the HUD render immediately, then picks a real source in the web UI. The
+# Media Gallery is available on every platform.
 video_source_type = "testpattern"
 
 [detection]

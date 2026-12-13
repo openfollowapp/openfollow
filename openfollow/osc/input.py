@@ -25,6 +25,7 @@ _OTHER_PLANAR_AXIS = {"x": "y", "y": "x"}
 # A marker whose lone axes were answered this many times running by the other axis alone, a flush
 # later, is written by a sender that splits them, until a lone axis gets any other answer or none.
 _SPLITS_TO_HOLD = 4
+# A run is forgotten this long after its last answer.
 _SPLIT_MEMORY_S = 1.0
 
 
@@ -41,8 +42,9 @@ class OscMarkerAdapter:
     Marker id is parsed from the address (``/marker/2`` → 2). The pending
     queue is sparse: ``flush_updates()`` returns
     ``dict[int, dict[str, float]]`` whose inner dicts carry only the axes
-    written in the current window; the consumer fills unset axes from the
-    marker's current position before calling ``set_pos``.
+    written since the last flush, plus an axis that flush held back; the
+    consumer fills unset axes from the marker's current position before
+    calling ``set_pos``.
 
     :meth:`start` subscribes and starts the listener; :meth:`stop`
     reverses it. The service may be shared with other callers; only the
@@ -182,7 +184,7 @@ class OscMarkerAdapter:
         held: dict[int, tuple[str, float]],
         opened: dict[int, str],
     ) -> None:
-        """Pair *axes* with the axis the last flush held or sent alone; hold or open a lone axis."""
+        """Count an answer to the axis the last flush held or sent alone; release, hold or open an axis."""
         holding = self._held.get(marker_id)
         waiting = holding[0] if holding is not None else self._open.get(marker_id)
         if waiting is not None:

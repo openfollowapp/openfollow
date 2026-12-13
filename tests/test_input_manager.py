@@ -1387,4 +1387,5 @@ def test_a_split_sender_moves_its_marker_one_step_per_pair(monkeypatch) -> None:
             manager.update(1 / 60)
             clock.now += 1 / 60
             seen.append(marker.pos[:2])
-    assert seen[-2:] == [(float(_SPLITS_TO_HOLD), float(_SPLITS_TO_HOLD)), (float(_SPLITS_TO_HOLD + 1),) * 2]
+    last = float(_SPLITS_TO_HOLD + 1)
+    assert seen[-2:] == [(last - 1, last - 1), (last, last)]

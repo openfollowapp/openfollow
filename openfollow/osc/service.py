@@ -58,8 +58,6 @@ _UDP_FRAMING_PIN = "length_prefix"
 # send. The address a pin needs can lag the interface by an observer debounce,
 # so that failure is expected to clear on its own.
 _CREATE_RETRY_S = 1.0
-# How often a target whose client still cannot be created is logged again.
-_CREATE_FAILURE_REMINDER_S = 60.0
 
 # One cached client per target and the interface it is pinned to.
 _CacheKey = tuple[str, int, str, str, Egress | None]
@@ -202,14 +200,6 @@ class ClientStats:
 
 
 @dataclass
-class _CreateFailure:
-    """A target's run of failed client creations, for its throttled log lines."""
-
-    logged_at: float
-    attempts: int = 1
-
-
-@dataclass
 class _ClientEntry:
     """Cached OSC client for a single ``(host, port, protocol, framing)`` target.
 
@@ -348,7 +338,8 @@ class OscService:
         # Targets whose client could not be created, and when to try again:
         # each would otherwise be retried and logged per send.
         self._create_retry_at: dict[_CacheKey, float] = {}
-        self._create_failures: dict[_CacheKey, _CreateFailure] = {}
+        # Per target, not per client: a target whose client cannot be created still fails its sends.
+        self._health: dict[_CacheKey, SendHealth] = {}
         self._close_async = close_async
 
         self._dispatcher: Any = _GuardedDispatcher() if _PYTHONOSC_AVAILABLE else None
@@ -466,10 +457,11 @@ class OscService:
         framing: str = "slip",
         egress: Egress | None = None,
     ) -> None:
-        """Close and drop the cached client for a target, if any."""
+        """Close and drop the cached client for a target, if any, and its send record."""
         key = (host, int(port), protocol, _cache_framing(protocol, framing), egress)
         with self._cache_lock:
             entry = self._cache.pop(key, None)
+            self._health.pop(key, None)
         if entry is None:
             return
         _close_client(entry.client)
@@ -527,22 +519,32 @@ class OscService:
         framing: str = "slip",
         egress: Egress | None = None,
     ) -> SendHealth | None:
-        """The send record of a target's cached client; None before its first send."""
+        """The send record of a target; None before its first send."""
         key = (host, int(port), protocol, _cache_framing(protocol, framing), egress)
         with self._cache_lock:
-            entry = self._cache.get(key)
-        return entry.health if entry is not None else None
+            return self._health.get(key)
 
     def reset_send_health_except(self, targets: Iterable[tuple[str, int, str, str, Egress | None]]) -> None:
-        """Forget the streak of every cached target not in *targets* (host, port, protocol, framing, egress)."""
+        """Forget the streak of every target not in *targets* (host, port, protocol, framing, egress)."""
         keep = {
             (host, int(port), protocol, _cache_framing(protocol, framing), egress)
             for host, port, protocol, framing, egress in targets
         }
         with self._cache_lock:
-            idle = [entry.health for key, entry in self._cache.items() if key not in keep]
+            idle = [health for key, health in self._health.items() if key not in keep]
+            # A target that never got a client has nothing else to remember it by.
+            for key in [key for key in self._health if key not in keep and key not in self._cache]:
+                del self._health[key]
         for health in idle:
             health.reset()
+
+    def _health_for(self, key: _CacheKey) -> SendHealth:
+        with self._cache_lock:
+            health = self._health.get(key)
+            if health is None:
+                host, port, protocol = key[0], key[1], key[2]
+                health = self._health[key] = SendHealth(f"OSC to {protocol}://{host}:{port}", clock=time.monotonic)
+            return health
 
     def _get_or_create_client(
         self,
@@ -565,15 +567,11 @@ class OscService:
         except (OSError, ValueError) as exc:
             # OSError: socket/DNS failure or a refused pin. ValueError:
             # malformed host string.
-            self._record_create_failure(key, exc)
+            with self._cache_lock:
+                self._create_retry_at[key] = time.monotonic() + _CREATE_RETRY_S
+            self._health_for(key).record_failure(exc, host)
             return None
-        new_entry = _ClientEntry(client=client, health=SendHealth(f"OSC to {protocol}://{host}:{port}"))
-        with self._cache_lock:
-            failure = self._create_failures.pop(key, None)
-        if failure is not None:
-            logger.info(
-                "Created OSC client for %s://%s:%d after %d failed attempts", protocol, host, port, failure.attempts
-            )
+        new_entry = _ClientEntry(client=client, health=self._health_for(key))
         with self._cache_lock:
             # Re-check under lock to resolve a duplicate-creation race.
             existing = self._cache.get(key)
@@ -583,39 +581,6 @@ class OscService:
                 return existing
             self._cache[key] = new_entry
             return new_entry
-
-    def _record_create_failure(self, key: _CacheKey, exc: Exception) -> None:
-        """Hold *key* back for the retry delay; log a streak's start, then once a minute."""
-        host, port, protocol = key[0], key[1], key[2]
-        now = time.monotonic()
-        with self._cache_lock:
-            self._create_retry_at[key] = now + _CREATE_RETRY_S
-            failure = self._create_failures.get(key)
-            if failure is None:
-                self._create_failures[key] = _CreateFailure(logged_at=now)
-            else:
-                failure.attempts += 1
-                if now - failure.logged_at < _CREATE_FAILURE_REMINDER_S:
-                    return
-                failure.logged_at = now
-        if failure is None:
-            logger.warning(
-                "Cannot create OSC client for %s://%s:%d, retrying every %gs: %s",
-                protocol,
-                host,
-                port,
-                _CREATE_RETRY_S,
-                exc,
-            )
-        else:
-            logger.warning(
-                "Still cannot create OSC client for %s://%s:%d after %d attempts: %s",
-                protocol,
-                host,
-                port,
-                failure.attempts,
-                exc,
-            )
 
     # ------------------------------------------------------------------
     # Inbound

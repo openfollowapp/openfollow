@@ -174,7 +174,7 @@ class SendHealth:
             self._clear_streak()
         logger.log(level, "%s: sending again after %.0f s (%d sends failed).", self.label, lasted, failed)
 
-    def record_failure(self, exc: OSError, dest: str) -> None:
+    def record_failure(self, exc: Exception, dest: str) -> None:
         """Count a send to *dest* that raised *exc*. Logs once per streak, then as a reminder."""
         cause = FailureCause.from_exception(exc)
         with self._lock:

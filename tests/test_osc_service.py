@@ -221,17 +221,16 @@ def test_send_with_client_construction_error_returns_silently(
     svc = OscService()
     with caplog.at_level(logging.WARNING):
         svc.send("/a", host="bogus", port=1)
-    assert [r.getMessage() for r in caplog.records] == [
-        "Cannot create OSC client for udp://bogus:1, retrying every 1s: DNS failure for bogus:1"
-    ]
+    assert [r.getMessage() for r in caplog.records] == ["OSC to udp://bogus:1: send failed: DNS failure for bogus:1"]
     # No entry cached because client construction blew up.
     assert svc.stats_for("bogus", 1) == ClientStats()
 
 
 class TestClientCreationFailure:
-    """A target whose client cannot be created waits before retrying and logs once per failure streak."""
+    """A target whose client cannot be created waits before retrying, and its sends fail like any other."""
 
     _DNS_FAILURE = "DNS lookup for 'console.invalid' failed: Name or service not known"
+    _LABEL = "OSC to udp://console.invalid:8000"
 
     @pytest.fixture
     def unresolvable(self, monkeypatch: pytest.MonkeyPatch) -> tuple[OscService, list[float], list[str], list[bool]]:
@@ -276,10 +275,8 @@ class TestClientCreationFailure:
         assert not any(sent)
         assert looked_up == ["console.invalid"] * 2
         assert [(r.levelno, r.getMessage()) for r in caplog.records] == [
-            (
-                logging.WARNING,
-                f"Cannot create OSC client for udp://console.invalid:8000, retrying every 1s: {self._DNS_FAILURE}",
-            ),
+            (logging.WARNING, f"{self._LABEL}: send failed: {self._DNS_FAILURE}"),
+            (logging.ERROR, f"{self._LABEL}: sends keep failing: {self._DNS_FAILURE}"),
         ]
 
     def test_a_streak_is_reminded_once_a_minute_and_its_recovery_logged(
@@ -292,15 +289,12 @@ class TestClientCreationFailure:
             self._send_for(svc, now, 150.0)
             resolves[0] = True
             assert self._send_for(svc, now, 2.0)[-1] is True
-        still = "Still cannot create OSC client for udp://console.invalid:8000 after"
         assert [(r.levelno, r.getMessage()) for r in caplog.records] == [
-            (
-                logging.WARNING,
-                f"Cannot create OSC client for udp://console.invalid:8000, retrying every 1s: {self._DNS_FAILURE}",
-            ),
-            (logging.WARNING, f"{still} 61 attempts: {self._DNS_FAILURE}"),
-            (logging.WARNING, f"{still} 121 attempts: {self._DNS_FAILURE}"),
-            (logging.INFO, "Created OSC client for udp://console.invalid:8000 after 150 failed attempts"),
+            (logging.WARNING, f"{self._LABEL}: send failed: {self._DNS_FAILURE}"),
+            (logging.ERROR, f"{self._LABEL}: sends keep failing: {self._DNS_FAILURE}"),
+            (logging.WARNING, f"{self._LABEL}: sends still failing after 61 s (62 failed): {self._DNS_FAILURE}"),
+            (logging.WARNING, f"{self._LABEL}: sends still failing after 121 s (122 failed): {self._DNS_FAILURE}"),
+            (logging.INFO, f"{self._LABEL}: sending again after 151 s (150 sends failed)."),
         ]
         assert _FakeClient.instances[0].host == "192.0.2.40"
 
@@ -317,11 +311,14 @@ class TestClientCreationFailure:
             svc.evict("console.invalid", 8000)
             resolves[0] = False
             self._send_for(svc, now, 2.0)
-        started = f"Cannot create OSC client for udp://console.invalid:8000, retrying every 1s: {self._DNS_FAILURE}"
+        failed = f"{self._LABEL}: send failed: {self._DNS_FAILURE}"
+        failing = f"{self._LABEL}: sends keep failing: {self._DNS_FAILURE}"
         assert [r.getMessage() for r in caplog.records] == [
-            started,
-            "Created OSC client for udp://console.invalid:8000 after 2 failed attempts",
-            started,
+            failed,
+            failing,
+            f"{self._LABEL}: sending again after 3 s (2 sends failed).",
+            failed,
+            failing,
         ]
 
     def test_an_eviction_retries_at_once_but_keeps_the_streak(
@@ -344,7 +341,7 @@ class TestClientCreationFailure:
             svc.send("/x", host="198.51.100.20", port=9000, egress=egress)
         assert len(attempts) == 2
         assert [r.getMessage() for r in caplog.records] == [
-            "Cannot create OSC client for udp://198.51.100.20:9000, retrying every 1s: cannot send via eth1"
+            "OSC to udp://198.51.100.20:9000: send failed: cannot send via eth1"
         ]
 
     @pytest.mark.parametrize(

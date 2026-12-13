@@ -3455,6 +3455,33 @@ def test_an_osc_destination_whose_sends_keep_failing_is_a_row_named_after_it(osc
     assert senders == {"OSC to Lighting desk": "failing", "OSC to 192.0.2.41:53000": "ok"}
 
 
+def test_an_osc_destination_whose_client_cannot_be_created_is_a_row_named_after_it(osc_services, monkeypatch) -> None:
+    """A name the show network cannot resolve never gets a client, and still gets a row."""
+    import openfollow.osc.service as osc_service_module
+    from openfollow.send_health import OSC_SEND_FAILING_ACTION, SendAlert
+
+    def _resolve(host: str) -> str:
+        if host == "console.invalid":
+            raise OSError(f"DNS lookup for {host!r} failed: Name or service not known")
+        return host
+
+    monkeypatch.setattr(osc_service_module, "_resolve_host", _resolve)
+    monkeypatch.setattr(osc_service_module, "_CREATE_RETRY_S", 0.0)
+    osc_services._app._config.osc_destinations.get("desk").host = "console.invalid"
+    _send_osc(osc_services, "desk")
+    _send_osc(osc_services, "media")
+
+    assert osc_services.network_alert_rows() == [
+        SendAlert(
+            "OSC to Lighting desk: sends keep failing"
+            " (DNS lookup for 'console.invalid' failed: Name or service not known)",
+            OSC_SEND_FAILING_ACTION,
+        )
+    ]
+    senders = {sender["label"]: sender["state"] for sender in osc_services._network_stats()["senders"]}
+    assert senders == {"OSC to Lighting desk": "failing", "OSC to 192.0.2.41:53000": "ok"}
+
+
 def test_an_unnamed_osc_destination_is_named_by_its_address(osc_services) -> None:
     _OscClient.refusing.add("192.0.2.41")
     _send_osc(osc_services, "media")

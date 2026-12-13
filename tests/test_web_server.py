@@ -6542,7 +6542,7 @@ def _software_update_box(body: str) -> str:
 
 
 @pytest.mark.usefixtures("macos_host")
-def test_macos_names_a_found_release_and_links_its_page(live_server) -> None:
+def test_macos_names_a_found_release_and_links_the_download_page(live_server) -> None:
     server, base = live_server
     server._command_queue.set_update_available("9.9.9")
 
@@ -6567,7 +6567,7 @@ def test_macos_shows_no_update_section_while_up_to_date(live_server, path: str) 
 
 
 @pytest.mark.usefixtures("macos_host")
-def test_macos_footer_flag_links_the_release_from_the_wizard(live_server) -> None:
+def test_macos_footer_flag_links_the_download_page_from_the_wizard(live_server) -> None:
     server, base = live_server
     server._command_queue.set_update_available("9.9.9")
     status, body = _get(base, "/wizard")

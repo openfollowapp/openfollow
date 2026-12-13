@@ -629,7 +629,7 @@ window.openfollowUploadUpdate = async function (input) {
   openfollowPollUpdate(info.version);
 };
 </script>
-%# No in-app installer here: the release online sync found is a link to its page.
+%# No in-app installer here: the release online sync found links to the website's download page.
 % elif defined('update_download_url') and update_download_url:
 <div id="general-software-update-section" class="section"
      data-fold-key="general-software-update" data-help="general-software-update"

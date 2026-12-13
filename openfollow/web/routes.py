@@ -1049,7 +1049,7 @@ def _deb_update_supported() -> bool:
 
     The updater installs via dpkg/systemd, which only exist on the Linux (Pi)
     target; everywhere else its routes refuse and a newer release is only
-    announced, with a link to its page. Single source of truth for the render
+    announced, with a link to the website's download page. Single source of truth for the render
     paths and the routes so their platform gate can't drift.
     """
     return sys.platform.startswith("linux")
@@ -1070,14 +1070,14 @@ _DOWNLOAD_URL = "https://openfollow.app/download"
 
 
 def _download_url(latest: str) -> str:
-    """Where to get a found release, for a page that cannot install it; "" while nothing was found.
+    """Where to get a found release, shown only where the updater cannot run; "" while nothing was found.
 
     A plain link the operator opens; the station itself fetches nothing.
     """
     return _DOWNLOAD_URL if latest else ""
 
 
-def _page_update_context(server: ConfigWebServer, cfg: AppConfig) -> dict[str, Any]:
+def _page_update_context(server: ConfigWebServer) -> dict[str, Any]:
     """base.tpl update context: the footer "Update available" flag and the
     What's new step an in-app update ends in.
 
@@ -6431,7 +6431,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             current_version=openfollow.__version__,
             # Update-available box (General section) + footer flag (base.tpl);
             # read once so the flag and version label can't disagree mid-render.
-            **_page_update_context(server, config),
+            **_page_update_context(server),
             **_page_host_context(config, server),
             # index.tpl includes the General partial directly, so the platform
             # gate for the Startup box has to be supplied here too.
@@ -11201,7 +11201,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             "wizard",
             config=config,
             **input_data,
-            **_page_update_context(server, config),
+            **_page_update_context(server),
             **_page_host_context(config, server),
         )
 

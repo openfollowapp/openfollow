@@ -18,7 +18,7 @@ import tempfile
 import threading
 import time
 import tomllib
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime
 from pathlib import Path
@@ -3909,14 +3909,43 @@ def config_problem_words(error: ConfigFileUnreadableError) -> tuple[str, str]:
     return _PROBLEM_WORDS[config_problem_kind(error)]
 
 
+_quiet_reads = threading.local()
+
+
+class _QuietOnThisThread(logging.Filter):
+    """Drops what this thread logs while it only checks whether a file reads; other threads log as ever."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not getattr(_quiet_reads, "active", False)
+
+
+_QUIET_ON_THIS_THREAD = _QuietOnThisThread()
+
+
+@contextlib.contextmanager
+def _quiet_on_this_thread() -> Iterator[None]:
+    # On the root handlers, so a module the load reaches through is quieted too.
+    for handler in logging.getLogger().handlers:
+        handler.addFilter(_QUIET_ON_THIS_THREAD)
+    _quiet_reads.active = True
+    try:
+        yield
+    finally:
+        _quiet_reads.active = False
+
+
 def config_file_health(path: str) -> str:
-    """How the config file at *path* and its backup read, naming nothing they hold."""
-    problem = config_file_problem(path)
-    if problem is not None:
-        state = config_problem_words(problem)[0]
-    else:
-        state = "reads whole" if os.path.exists(path) else "missing"
-    backup = "backup reads whole" if _readable_backup(path) is not None else "no readable backup"
+    """How the config file at *path* and its backup read, naming nothing they hold.
+
+    Logs nothing: the loader's warnings about a file's contents would read as faults of the running station.
+    """
+    with _quiet_on_this_thread():
+        problem = config_file_problem(path)
+        if problem is not None:
+            state = config_problem_words(problem)[0]
+        else:
+            state = "reads whole" if os.path.exists(path) else "missing"
+        backup = "backup reads whole" if _readable_backup(path) is not None else "no readable backup"
     return f"{state}; {backup}"
 
 

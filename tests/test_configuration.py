@@ -1334,6 +1334,48 @@ def test_the_health_of_the_config_file_names_no_contents(temp_config_path, prima
     assert config_file_health(str(temp_config_path)) == health
 
 
+def test_the_health_check_logs_nothing_about_what_the_files_hold(temp_config_path, caplog) -> None:
+    from openfollow.configuration import config_file_health
+
+    corrected = b'controlled_marker_ids = [0]\nviewer_marker_ids = "x"\nstation_fqdn = "not a name"\n'
+    temp_config_path.write_bytes(corrected)
+    _bak_of(temp_config_path).write_bytes(corrected)
+
+    with caplog.at_level(logging.DEBUG):
+        assert config_file_health(str(temp_config_path)) == "reads whole; backup reads whole"
+    assert caplog.records == []
+
+
+def test_another_thread_still_logs_while_the_health_check_runs(temp_config_path, caplog) -> None:
+    import threading
+
+    from openfollow import configuration
+
+    temp_config_path.write_bytes(b"controlled_marker_ids = [0]\n")
+    seen = threading.Event()
+    done = threading.Event()
+
+    def _other() -> None:
+        seen.wait(5)
+        logging.getLogger("openfollow.elsewhere").warning("still heard")
+        done.set()
+
+    worker = threading.Thread(target=_other)
+    worker.start()
+    real = configuration.config_file_problem
+
+    def _holding(path: str):
+        seen.set()
+        done.wait(5)
+        return real(path)
+
+    with caplog.at_level(logging.DEBUG), pytest.MonkeyPatch.context() as mp:
+        mp.setattr(configuration, "config_file_problem", _holding)
+        configuration.config_file_health(str(temp_config_path))
+    worker.join(5)
+    assert [r.getMessage() for r in caplog.records] == ["still heard"]
+
+
 def test_a_save_read_of_a_missing_file_takes_the_fallback_it_is_given(temp_config_path) -> None:
     _good_config_with_backup(temp_config_path)
     temp_config_path.unlink()

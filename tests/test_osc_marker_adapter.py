@@ -13,14 +13,16 @@ start/stop lifecycle, and the real-UDP round-trip.
 
 from __future__ import annotations
 
+import math
 import socket
 import time
 from typing import Any
 
 import pytest
 
-from openfollow.osc.input import OscMarkerAdapter
+from openfollow.osc.input import _SPLITS_TO_HOLD, OscMarkerAdapter
 from openfollow.osc.service import _PYTHONOSC_AVAILABLE, OscService
+from openfollow.runtime.marker_velocity import MarkerVelocityState, estimate_marker_velocity
 from tests._ports import bind_free_udp_port
 
 pytestmark = pytest.mark.unit
@@ -573,3 +575,268 @@ def test_a_surface_lock_obeys_the_sender_allowlist(allowed: list[str], expected:
     finally:
         adapter.stop()
         svc.shutdown()
+
+
+# ---------------------------------------------------------------------------
+# /x and /y a frame apart
+# ---------------------------------------------------------------------------
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 100.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _clocked() -> tuple[OscMarkerAdapter, _Clock]:
+    clock = _Clock()
+    return OscMarkerAdapter(OscService(), port=12345, clock=clock), clock
+
+
+def test_a_split_diagonal_walk_reads_as_the_walk_it_describes() -> None:
+    """A 2 m/s walk on a 45 degree diagonal, written at 20 Hz with ``/y`` one frame after ``/x``."""
+    a, clock = _clocked()
+    frame, speed = 1.0 / 60.0, 2.0
+    state, pos = MarkerVelocityState(), [0.0, 0.0, 0.0]
+    readings: list[tuple[float, float]] = []
+    for n in range(180):
+        clock.now += frame
+        if n % 3 == 0:
+            a._handle_axis("x", "/marker/1/x", speed * math.cos(math.pi / 4) * n * frame)
+        elif n % 3 == 1:
+            a._handle_axis("y", "/marker/1/y", speed * math.sin(math.pi / 4) * (n - 1) * frame)
+        for axis, value in a.flush_updates().get(1, {}).items():
+            pos["xyz".index(axis)] = value
+        vx, vy, _ = estimate_marker_velocity(state, (pos[0], pos[1], pos[2]), frame)
+        if n >= 60:
+            readings.append((math.degrees(math.atan2(vy, vx)), math.hypot(vx, vy)))
+    assert all(direction == pytest.approx(45.0, abs=1.0) for direction, _ in readings)
+    assert all(reading == pytest.approx(speed, rel=0.02) for _, reading in readings)
+
+
+def _pairs(a: OscMarkerAdapter, count: int, first: str = "x") -> None:
+    """Write *count* lone axes each answered a flush later by the other one."""
+    other = "y" if first == "x" else "x"
+    for _ in range(count):
+        a._handle_axis(first, f"/marker/1/{first}", 0.0)
+        a.flush_updates()
+        a._handle_axis(other, f"/marker/1/{other}", 0.0)
+        a.flush_updates()
+
+
+@pytest.mark.parametrize(("first", "other"), [("x", "y"), ("y", "x")])
+def test_once_a_sender_splits_its_axes_a_lone_axis_waits_one_flush_for_the_other(first: str, other: str) -> None:
+    a, _ = _clocked()
+    _pairs(a, _SPLITS_TO_HOLD, first)
+    a._handle_axis(first, f"/marker/1/{first}", 1.0)
+    assert a.flush_updates() == {}
+    a._handle_axis(other, f"/marker/1/{other}", 2.0)
+    assert a.flush_updates() == {1: {first: 1.0, other: 2.0}}
+
+
+def test_fewer_answered_pairs_hold_nothing() -> None:
+    a, _ = _clocked()
+    _pairs(a, _SPLITS_TO_HOLD - 1)
+    a._handle_axis("x", "/marker/1/x", 1.0)
+    assert a.flush_updates() == {1: {"x": 1.0}}
+
+
+def test_an_unanswered_lone_axis_starts_the_count_again() -> None:
+    a, _ = _clocked()
+    _pairs(a, _SPLITS_TO_HOLD - 1)
+    a._handle_axis("x", "/marker/1/x", 0.0)
+    a.flush_updates()
+    a.flush_updates()
+    _pairs(a, 1)
+    a._handle_axis("x", "/marker/1/x", 1.0)
+    assert a.flush_updates() == {1: {"x": 1.0}}
+
+
+@pytest.mark.parametrize(
+    ("x_frames", "y_frames"),
+    [
+        (range(0, 120), range(0, 120, 3)),
+        (range(0, 120), range(1, 120, 2)),
+        (range(0, 120, 2), range(0, 120, 3)),
+        (range(0, 120, 3), range(0, 120, 2)),
+    ],
+    ids=["x60-y20", "x60-y30", "x30-y20", "x20-y30"],
+)
+def test_a_sender_writing_the_axes_at_different_rates_is_never_held(x_frames: range, y_frames: range) -> None:
+    a, _ = _clocked()
+    for frame in range(120):
+        written = {}
+        if frame in x_frames:
+            a._handle_axis("x", "/marker/1/x", float(frame))
+            written["x"] = float(frame)
+        if frame in y_frames:
+            a._handle_axis("y", "/marker/1/y", float(frame))
+            written["y"] = float(frame)
+        assert a.flush_updates().get(1, {}) == written
+
+
+def test_the_first_lone_axis_is_not_held() -> None:
+    a, _ = _clocked()
+    a._handle_axis("x", "/marker/1/x", 1.0)
+    assert a.flush_updates() == {1: {"x": 1.0}}
+
+
+def test_a_held_axis_without_its_pair_is_released_and_the_split_forgotten() -> None:
+    a, _ = _clocked()
+    _pairs(a, _SPLITS_TO_HOLD)
+    a._handle_axis("x", "/marker/1/x", 1.0)
+    assert a.flush_updates() == {}
+    assert a.flush_updates() == {1: {"x": 1.0}}
+    a._handle_axis("x", "/marker/1/x", 2.0)
+    assert a.flush_updates() == {1: {"x": 2.0}}
+
+
+def test_one_axis_moving_alone_after_a_split_loses_at_most_one_flush() -> None:
+    a, _ = _clocked()
+    _pairs(a, _SPLITS_TO_HOLD)
+    flushed = []
+    for n in range(1, 5):
+        a._handle_axis("x", "/marker/1/x", float(n))
+        flushed.append(a.flush_updates())
+    assert flushed == [{}, {1: {"x": 2.0}}, {1: {"x": 3.0}}, {1: {"x": 4.0}}]
+
+
+def test_an_answer_with_the_next_sample_of_the_held_axis_ends_the_split() -> None:
+    a, _ = _clocked()
+    _pairs(a, _SPLITS_TO_HOLD)
+    a._handle_axis("x", "/marker/1/x", 1.0)
+    assert a.flush_updates() == {}
+    a._handle_axis("y", "/marker/1/y", 2.0)
+    a._handle_axis("x", "/marker/1/x", 3.0)
+    assert a.flush_updates() == {1: {"x": 3.0, "y": 2.0}}
+    a._handle_axis("x", "/marker/1/x", 4.0)
+    assert a.flush_updates() == {1: {"x": 4.0}}
+
+
+def test_a_split_sender_that_starts_writing_both_axes_together_is_followed_at_once() -> None:
+    a, _ = _clocked()
+    _pairs(a, _SPLITS_TO_HOLD)
+    a._handle_axis("x", "/marker/1/x", 0.0)
+    a.flush_updates()
+    for n in range(1, 10):
+        a._handle_axis("x", "/marker/1/x", float(n))
+        a._handle_axis("y", "/marker/1/y", float(n))
+        assert a.flush_updates() == {1: {"x": float(n), "y": float(n)}}
+
+
+@pytest.mark.parametrize(("after_s", "held"), [(1.0, True), (1.001, False)])
+def test_a_split_is_remembered_for_a_second(after_s: float, held: bool) -> None:
+    a, clock = _clocked()
+    _pairs(a, _SPLITS_TO_HOLD)
+    clock.now += after_s
+    a._handle_axis("x", "/marker/1/x", 1.0)
+    assert a.flush_updates() == ({} if held else {1: {"x": 1.0}})
+
+
+def test_an_answered_hold_renews_the_memory() -> None:
+    a, clock = _clocked()
+    _pairs(a, _SPLITS_TO_HOLD)
+    clock.now += 0.9
+    a._handle_axis("x", "/marker/1/x", 1.0)
+    a.flush_updates()
+    a._handle_axis("y", "/marker/1/y", 2.0)
+    a._handle_axis("z", "/marker/1/z", 3.0)
+    assert a.flush_updates() == {1: {"x": 1.0, "y": 2.0, "z": 3.0}}
+    clock.now += 0.9
+    a._handle_axis("x", "/marker/1/x", 4.0)
+    assert a.flush_updates() == {}
+
+
+def test_another_markers_split_does_not_hold() -> None:
+    a, _ = _clocked()
+    _pairs(a, _SPLITS_TO_HOLD)
+    a._handle_axis("x", "/marker/2/x", 1.0)
+    assert a.flush_updates() == {2: {"x": 1.0}}
+
+
+def test_axes_of_two_markers_a_flush_apart_are_no_split() -> None:
+    a, _ = _clocked()
+    for _ in range(_SPLITS_TO_HOLD):
+        a._handle_axis("x", "/marker/1/x", 0.0)
+        a.flush_updates()
+        a._handle_axis("y", "/marker/2/y", 0.0)
+        a.flush_updates()
+    a._handle_axis("x", "/marker/1/x", 1.0)
+    assert a.flush_updates() == {1: {"x": 1.0}}
+
+
+def test_z_is_never_held_back_with_a_lone_axis() -> None:
+    a, _ = _clocked()
+    _pairs(a, _SPLITS_TO_HOLD)
+    a._handle_axis("x", "/marker/1/x", 1.0)
+    a._handle_axis("z", "/marker/1/z", 3.0)
+    assert a.flush_updates() == {1: {"z": 3.0}}
+    a._handle_axis("y", "/marker/1/y", 2.0)
+    assert a.flush_updates() == {1: {"x": 1.0, "y": 2.0}}
+
+
+def test_a_lone_z_is_no_split() -> None:
+    a, _ = _clocked()
+    for _ in range(_SPLITS_TO_HOLD):
+        a._handle_axis("x", "/marker/1/x", 0.0)
+        a.flush_updates()
+        a._handle_axis("z", "/marker/1/z", 0.0)
+        a.flush_updates()
+    a._handle_axis("x", "/marker/1/x", 1.0)
+    assert a.flush_updates() == {1: {"x": 1.0}}
+
+
+def test_a_triple_replaces_a_held_axis() -> None:
+    a, _ = _clocked()
+    _pairs(a, _SPLITS_TO_HOLD)
+    a._handle_axis("x", "/marker/1/x", 1.0)
+    assert a.flush_updates() == {}
+    a._handle_triple("/marker/1", 4.0, 5.0, 6.0)
+    assert a.flush_updates() == {1: {"x": 4.0, "y": 5.0, "z": 6.0}}
+    assert a.flush_updates() == {}
+
+
+def test_both_axes_in_one_flush_after_a_split_are_not_held() -> None:
+    a, _ = _clocked()
+    _pairs(a, _SPLITS_TO_HOLD)
+    a._handle_axis("x", "/marker/1/x", 1.0)
+    a._handle_axis("y", "/marker/1/y", 2.0)
+    assert a.flush_updates() == {1: {"x": 1.0, "y": 2.0}}
+
+
+def test_a_triple_after_a_lone_axis_is_no_split() -> None:
+    a, _ = _clocked()
+    for _ in range(_SPLITS_TO_HOLD):
+        a._handle_axis("x", "/marker/1/x", 0.0)
+        a.flush_updates()
+        a._handle_triple("/marker/1", 1.0, 1.0, 1.0)
+        a.flush_updates()
+    a._handle_axis("x", "/marker/1/x", 2.0)
+    assert a.flush_updates() == {1: {"x": 2.0}}
+
+
+def test_axes_two_flushes_apart_are_no_split() -> None:
+    a, _ = _clocked()
+    _pairs(a, _SPLITS_TO_HOLD - 1)
+    a._handle_axis("x", "/marker/1/x", 0.0)
+    a.flush_updates()
+    a.flush_updates()
+    a._handle_axis("y", "/marker/1/y", 0.0)
+    a.flush_updates()
+    a._handle_axis("x", "/marker/1/x", 1.0)
+    assert a.flush_updates() == {1: {"x": 1.0}}
+
+
+def test_a_released_hold_still_pairs_with_the_next_axis() -> None:
+    a, _ = _clocked()
+    _pairs(a, _SPLITS_TO_HOLD)
+    a._handle_axis("x", "/marker/1/x", 1.0)
+    a.flush_updates()
+    assert a.flush_updates() == {1: {"x": 1.0}}
+    a._handle_axis("y", "/marker/1/y", 2.0)
+    a.flush_updates()
+    _pairs(a, _SPLITS_TO_HOLD - 1)
+    a._handle_axis("x", "/marker/1/x", 3.0)
+    assert a.flush_updates() == {}

@@ -10,6 +10,8 @@ import functools
 import logging
 import math
 import threading
+import time
+from collections.abc import Callable
 from typing import Any
 
 from openfollow.osc.service import OscService
@@ -19,6 +21,12 @@ logger = logging.getLogger(__name__)
 
 # String axis keys so the queue JSON round-trips.
 _AXES: tuple[str, ...] = ("x", "y", "z")
+_OTHER_PLANAR_AXIS = {"x": "y", "y": "x"}
+# A marker whose lone axes were answered this many times running by the other axis alone, a flush
+# later, is written by a sender that splits them, until a lone axis gets any other answer or none.
+_SPLITS_TO_HOLD = 4
+# A run is forgotten this long after its last answer.
+_SPLIT_MEMORY_S = 1.0
 
 
 def _number(arg: Any) -> float:
@@ -34,8 +42,9 @@ class OscMarkerAdapter:
     Marker id is parsed from the address (``/marker/2`` → 2). The pending
     queue is sparse: ``flush_updates()`` returns
     ``dict[int, dict[str, float]]`` whose inner dicts carry only the axes
-    written in the current window; the consumer fills unset axes from the
-    marker's current position before calling ``set_pos``.
+    written since the last flush, plus an axis that flush held back; the
+    consumer fills unset axes from the marker's current position before
+    calling ``set_pos``.
 
     :meth:`start` subscribes and starts the listener; :meth:`stop`
     reverses it. The service may be shared with other callers; only the
@@ -62,8 +71,10 @@ class OscMarkerAdapter:
         multicast_group: str = "",
         multicast_iface: str | None = "",
         multicast_iface_name: str = "",
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._service = service
+        self._clock = clock
         self._port = port
         self._allowed_ips = list(allowed_sender_ips or [])
         # Optional multicast group the listener joins.
@@ -75,6 +86,11 @@ class OscMarkerAdapter:
         self._multicast_iface_name = multicast_iface_name
         self._lock = threading.Lock()
         self._pending: dict[int, dict[str, float]] = {}
+        # Per marker: the lone axis the last flush sent unpaired, the axis and value held back,
+        # and the answered pairs running and when the last came.
+        self._open: dict[int, str] = {}
+        self._held: dict[int, tuple[str, float]] = {}
+        self._splits: dict[int, tuple[int, float]] = {}
         self._pending_parks: dict[int, bool] = {}
         self._pending_predictions: dict[int, float] = {}
         self._pending_surface: bool | None = None
@@ -132,17 +148,67 @@ class OscMarkerAdapter:
         self._started = False
 
     def flush_updates(self) -> dict[int, dict[str, float]]:
-        """Return all pending position updates and clear the queue.
+        """Return the pending position updates and clear the queue.
 
         Sparse: each marker id maps to a dict carrying only the axes
-        written in this window (a subset of ``{'x', 'y', 'z'}``); the
-        consumer merges missing axes against the marker's current
-        position before applying.
+        written since the last flush (a subset of ``{'x', 'y', 'z'}``),
+        plus an axis the last flush held back; the consumer merges missing
+        axes against the marker's current position before applying.
+
+        A marker whose sender splits ``x`` and ``y`` across flushes has its
+        next lone ``x`` or ``y`` held one flush for the other, so the two
+        land as one step and the velocity estimate sees the motion they
+        describe.
         """
+        now = self._clock()
         with self._lock:
-            updates = {marker_id: dict(axes) for marker_id, axes in self._pending.items()}
-            self._pending.clear()
+            self._splits = {mid: run for mid, run in self._splits.items() if now - run[1] <= _SPLIT_MEMORY_S}
+            updates: dict[int, dict[str, float]] = {}
+            held: dict[int, tuple[str, float]] = {}
+            opened: dict[int, str] = {}
+            for marker_id in self._pending.keys() | self._held.keys() | self._open.keys():
+                axes = dict(self._pending.get(marker_id, {}))
+                self._pair(marker_id, axes, now, held, opened)
+                if axes:
+                    updates[marker_id] = axes
+            self._pending = {}
+            self._held = held
+            self._open = opened
         return updates
+
+    def _pair(
+        self,
+        marker_id: int,
+        axes: dict[str, float],
+        now: float,
+        held: dict[int, tuple[str, float]],
+        opened: dict[int, str],
+    ) -> None:
+        """Count an answer to the axis the last flush held or sent alone; release, hold or open an axis."""
+        holding = self._held.get(marker_id)
+        waiting = holding[0] if holding is not None else self._open.get(marker_id)
+        if waiting is not None:
+            # Only the other axis alone answers: a sender writing x every frame and y every other one
+            # brings y with the next x.
+            if _OTHER_PLANAR_AXIS[waiting] in axes and waiting not in axes:
+                count = self._splits.get(marker_id, (0, now))[0]
+                self._splits[marker_id] = (count + 1, now)
+            else:
+                self._splits.pop(marker_id, None)
+        if holding is not None:
+            axis, value = holding
+            # A newer sample of the held axis wins, as it does unheld.
+            axes.setdefault(axis, value)
+            if _OTHER_PLANAR_AXIS[axis] not in axes:
+                opened[marker_id] = axis
+            return
+        planar = [axis for axis in _OTHER_PLANAR_AXIS if axis in axes]
+        if len(planar) != 1 or waiting == _OTHER_PLANAR_AXIS[planar[0]]:
+            return
+        if self._splits.get(marker_id, (0, now))[0] >= _SPLITS_TO_HOLD:
+            held[marker_id] = (planar[0], axes.pop(planar[0]))
+        else:
+            opened[marker_id] = planar[0]
 
     def flush_parks(self) -> dict[int, bool]:
         """Return the latest park (``True``) or unpark (``False``) per marker and clear them."""

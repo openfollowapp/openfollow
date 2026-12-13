@@ -542,11 +542,10 @@ LAN. Both paths verify the bundle's signature (against the on-device public
 key) and the `.deb`'s SHA-256 before installing, and fail closed otherwise. See
 [`SERVICE.md`](./SERVICE.md#web-update-button) for the install/privilege details.
 
-## macOS `.dmg` (developer build)
+## macOS `.dmg`
 
-A self-contained macOS app for **workstation / development** use, not show
-deployment (the Raspberry Pi `.deb` / image remain the production targets). The
-`.dmg` bundles everything – Python, the GTK / GStreamer / GObject / Cairo / Rsvg
+A self-contained macOS app for an **Apple silicon Mac** with macOS 15 or later.
+The `.dmg` bundles everything – Python, the GTK / GStreamer / GObject / Cairo / Rsvg
 native stack, the detection inference backend (`onnxruntime` + `opencv`), and the
 model-export toolchain (`ultralytics` + `torch`) – so it runs on a clean Mac with
 nothing pre-installed.

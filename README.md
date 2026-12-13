@@ -103,7 +103,7 @@ artifact for your hardware:
 | Compute Module 5 (eMMC) | Flash `openfollow-cm5_<version>.img.xz` – [steps](https://openfollow.app/docs/installation.html#cm5) |
 | Pi 5 or CM5 with Raspberry Pi OS Lite already installed | Install the `.deb` package – [steps](https://openfollow.app/docs/installation.html#deb) |
 | x86_64 PC running Debian 13 | Install the `.deb` package – [steps](https://openfollow.app/docs/installation.html#amd64) |
-| Apple silicon Mac | Open `OpenFollow-<version>-arm64.dmg` and drag OpenFollow to Applications |
+| Apple silicon Mac | Open `OpenFollow-<version>-arm64.dmg`, drag OpenFollow to Applications and clear the quarantine flag once – [steps](docs/PACKAGING.md#signing--gatekeeper) |
 | Other Debian machine | Build from source – [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) (development only) |
 
 The image is Raspberry Pi OS Lite with OpenFollow pre-installed. Flash it with

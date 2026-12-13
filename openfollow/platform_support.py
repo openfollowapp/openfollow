@@ -5,9 +5,10 @@
 
 Supported: a Raspberry Pi of generation 5 or later (Pi 5, CM5, Pi 500), and on
 hardware that is not a Pi, Debian 13 or later or a Debian derivative, each with a
-64-bit OS and no desktop; and an Apple silicon Mac. Anything else (an older Pi, an
-Intel Mac, Windows, another Linux, a 32-bit OS, a desktop install) is unsupported, and every surface warns
-with the same words unless ``ui.developer_mode`` is on.
+64-bit OS and no desktop; and an Apple silicon Mac. Anything else (an older Pi,
+an Intel Mac, Windows, another Linux, a 32-bit OS, a desktop install) is
+unsupported, and every surface warns with the same words unless
+``ui.developer_mode`` is on.
 :func:`current` detects once per process; hardware and OS don't change at runtime.
 """
 
@@ -47,8 +48,6 @@ DEFAULT_TARGET_PATHS: tuple[Path, ...] = (
 )
 # The OS's word size as the running Python sees it: a 32-bit OS on a Pi 5 boots a 64-bit kernel.
 _POINTER_BITS = struct.calcsize("P") * 8
-# The build's architecture, not the Mac's: the Mac build is arm64 only, and x86_64 is an Intel Mac or Rosetta.
-_MACHINE = _platform.machine()
 
 STEP = (
     "OpenFollow is not developed to work on this platform and errors are expected. "
@@ -98,10 +97,12 @@ def detect(
     display_manager: Path = DISPLAY_MANAGER,
     default_target_paths: Sequence[Path] = DEFAULT_TARGET_PATHS,
     bits: int = _POINTER_BITS,
-    machine: str = _MACHINE,
+    machine: str | None = None,
 ) -> PlatformSupport:
     if platform == "darwin":
-        return PlatformSupport(True, "macOS") if machine == "arm64" else PlatformSupport(False, "macOS on x86_64")
+        # The build's architecture, not the Mac's: the Mac build is arm64 only, and x86_64 is an Intel Mac or Rosetta.
+        arm64 = (machine or _platform.machine()) == "arm64"
+        return PlatformSupport(True, "macOS") if arm64 else PlatformSupport(False, "macOS on x86_64")
     if platform == "win32":
         return PlatformSupport(False, "Windows")
     if not platform.startswith("linux"):

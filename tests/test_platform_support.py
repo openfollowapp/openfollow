@@ -154,11 +154,12 @@ def test_an_x86_64_mac_is_unsupported() -> None:
     assert detect("darwin", machine="x86_64") == PlatformSupport(False, "macOS on x86_64")
 
 
-def test_a_mac_is_judged_by_the_running_build_by_default() -> None:
-    import inspect
-    import platform
-
-    assert inspect.signature(detect).parameters["machine"].default == platform.machine()
+@pytest.mark.parametrize(("machine", "supported"), [("arm64", True), ("x86_64", False)])
+def test_a_mac_is_judged_by_the_running_build_by_default(
+    monkeypatch: pytest.MonkeyPatch, machine: str, supported: bool
+) -> None:
+    monkeypatch.setattr(platform_support._platform, "machine", lambda: machine)
+    assert detect("darwin").supported is supported
 
 
 @pytest.mark.parametrize(

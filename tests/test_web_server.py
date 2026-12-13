@@ -5208,6 +5208,7 @@ _RESTORED_BY_A_FILE_ONLY = (
     "controller.button_name_style",
     "ui.developer_mode",
     "paths.show_paths",
+    "marker.predicted_position_visible",
     "network.backend",
     "update_include_prereleases",
     "auto_update_check",
@@ -7232,7 +7233,7 @@ def test_api_update_zone_triggered_by_omitted_preserves_filter(live_server) -> N
         },
     )
     idx = c["index"]
-    _put_json(base, f"/api/zones/{idx}", {"enabled": False})
+    _put_json(base, f"/api/zones/{idx}", {"send_osc": False})
     saved = load_config(server.config_path)
     assert saved.trigger_zones.zones[idx].triggered_by == [4]
 
@@ -7275,6 +7276,74 @@ def test_api_zone_duplicate_clones_in_place(live_server) -> None:
     assert saved.trigger_zones.zones[new_idx].name == "Original (copy)"
     assert saved.trigger_zones.zones[new_idx].triggered_by == [1, 2]
     assert saved.trigger_zones.zones[new_idx].osc_address_first_entry == "/orig/enter"
+
+
+@pytest.mark.parametrize(
+    ("sent", "uses"),
+    [({"enabled": False}, (False, True)), ({"enabled": True}, (True, True)), ({"send_osc": False}, (False, True))],
+    ids=["old-off", "old-on", "send-osc"],
+)
+def test_api_zone_put_maps_the_old_enabled_flag_onto_the_uses(live_server, sent: dict, uses: tuple) -> None:
+    server, base = live_server
+    _, c = _post_json(base, "/api/zones", {"name": "Z", "raise_markers": True})
+    _put_json(base, f"/api/zones/{c['index']}", sent)
+    zone = load_config(server.config_path).trigger_zones.zones[c["index"]]
+    assert (zone.send_osc, zone.raise_markers) == uses
+
+
+def test_api_list_zones_reports_faults_and_usage(live_server) -> None:
+    _, base = live_server
+    _, broken = _post_json(base, "/api/zones", {"name": "Broken", "destination_id": ""})
+    _, idle = _post_json(base, "/api/zones", {"name": "Idle", "send_osc": False})
+    _, payload = _get_json(base, "/api/zones")
+    zones = {z["index"]: z for z in payload["zones"]}
+
+    assert zones[broken["index"]]["send_osc"] is True
+    assert [f["text"] for f in zones[broken["index"]]["faults"]] == ["No destination", "No OSC addresses set"]
+    assert zones[broken["index"]]["faults"][0] == {
+        "text": "No destination",
+        "field": "destination_id",
+        "message": "Choose a destination, or turn Send OSC off.",
+    }
+    # Trigger Zones is off on a fresh station: a zone sending OSC says so.
+    assert zones[broken["index"]]["usage"] == "OSC off"
+    assert zones[idle["index"]]["faults"] == []
+    assert zones[idle["index"]]["usage"] == "Not used"
+    assert (zones[broken["index"]]["in_use"], zones[idle["index"]]["in_use"]) == (True, False)
+
+
+@pytest.mark.parametrize("unreadable", [None, 42, "abc"], ids=["none", "number", "text"])
+def test_an_unreadable_old_flag_leaves_a_zones_osc_as_it_was(live_server, unreadable: object) -> None:
+    server, base = live_server
+    _, c = _post_json(base, "/api/zones", {"name": "Quiet", "send_osc": False})
+    _put_json(base, f"/api/zones/{c['index']}", {"enabled": unreadable})
+    assert load_config(server.config_path).trigger_zones.zones[c["index"]].send_osc is False
+
+
+def test_toggling_a_zone_with_the_old_flag_keeps_its_z_offset_tick(live_server) -> None:
+    server, base = live_server
+    _, c = _post_json(base, "/api/zones", {"name": "Riser", "raise_markers": True, "z_offset": 1.0})
+    _put_json(base, f"/api/zones/{c['index']}", {"enabled": False})
+    _put_json(base, f"/api/zones/{c['index']}", {"enabled": True})
+    zone = load_config(server.config_path).trigger_zones.zones[c["index"]]
+    assert (zone.send_osc, zone.raise_markers) == (True, True)
+
+
+def test_a_zone_address_of_the_wrong_type_still_lists(live_server) -> None:
+    """A hand-edited ``osc_address_first_entry = 5`` must not take the editor down."""
+    import tomllib
+
+    import tomli_w
+
+    server, base = live_server
+    _post_json(base, "/api/zones", {"name": "Z"})
+    path = Path(server.config_path)
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    data["trigger_zones"]["zones"][-1]["osc_address_first_entry"] = 5
+    path.write_bytes(tomli_w.dumps(data).encode())
+    status, payload = _get_json(base, "/api/zones")
+    assert status == 200
+    assert "No OSC addresses set" in [f["text"] for f in payload["zones"][-1]["faults"]]
 
 
 # -- zone heights through the zone routes ----------------------------------------
@@ -8020,6 +8089,37 @@ def test_update_marker_post_persists_visual_booleans(live_server) -> None:
     assert saved.marker.crosshair_visible is True
     assert saved.marker.z_line is False
     assert saved.marker.ground_circle is False
+
+
+@pytest.mark.parametrize(("form", "want"), [({"predicted_position_visible": "on"}, True), ({}, False)])
+def test_marker_save_sets_the_predicted_position_ghost(live_server, form: dict[str, str], want: bool) -> None:
+    server, base = live_server
+    cfg = load_config(server.config_path)
+    cfg.marker.predicted_position_visible = not want
+    save_config(cfg, server.config_path)
+
+    status, _ = _post_form(base, "/section/marker", {"ball_visible": "on", **form})
+
+    assert status == 200
+    assert load_config(server.config_path).marker.predicted_position_visible is want
+
+
+@pytest.mark.parametrize("shown", [True, False])
+def test_marker_visuals_renders_the_predicted_position_group(live_server, shown: bool) -> None:
+    server, base = live_server
+    cfg = load_config(server.config_path)
+    cfg.marker.predicted_position_visible = shown
+    save_config(cfg, server.config_path)
+
+    status, body = _get(base, "/section/marker")
+
+    assert status == 200
+    group = re.search(
+        r'data-feature="output_prediction">.*?(<input[^>]*name="predicted_position_visible"[^>]*>)', body, re.S
+    )
+    assert group is not None
+    assert ("checked" in group.group(1)) is shown
+    assert "Show as a ghost marker" in body
 
 
 def test_marker_save_preserves_the_control_frame(live_server) -> None:
@@ -9286,13 +9386,13 @@ def test_the_mdns_address_is_shown_beside_the_custom_domain_name(
 
 def test_the_station_settings_box_draws_one_rule_before_the_features(live_server) -> None:
     """A ``.group`` draws a rule under itself unless it is the last in its container: name and
-    PIN and display units hold one group each, and Advanced Settings two, ruled off before the
-    Features table."""
+    PIN, display units and the Surface Lock hold one group each, and Advanced Settings two,
+    ruled off before the Features table."""
     _, base = live_server
     _, body = _get(base, "/")
     start = body.index('data-fold-key="general-station"')
     box = body[start : body.index('data-fold-key="general-network-interface"', start)]
-    assert box.count('class="group"') == 4
+    assert box.count('class="group"') == 5
     assert box.count('<div id="features-section" class="group"') == 1
     advanced = box[box.index('<details class="inline-advanced">') : box.index("</details>")]
     assert advanced.index('class="group"') < advanced.index('<div id="features-section" class="group"')
@@ -11213,6 +11313,50 @@ def test_the_platform_box_sits_between_the_navigation_and_the_panels(
     assert body.index(navigation) < body.index(_PLATFORM_BOX) < body.index(panels)
     assert "<div>Unsupported platform: Windows</div>" in body
     assert "Never use this setup in a show!</div>" in body
+
+
+def test_a_desktop_box_names_the_display_manager_and_opens_its_help(monkeypatch, live_server) -> None:
+    from openfollow import platform_support
+
+    support = platform_support.PlatformSupport(False, "Debian GNU/Linux 13 (trixie) with a desktop", "GDM")
+    monkeypatch.setattr(platform_support, "current", lambda: support)
+    _, base = live_server
+    for path in ("/", "/about", "/wizard"):
+        body = _get(base, path)[1]
+        box = body[body.index('<div class="notice error platform-warning has-help">') :]
+        box = box[: box.index("</button>")]
+        assert "<div>Unsupported platform: Debian GNU/Linux 13 (trixie) with a desktop</div>" in box
+        assert "GDM starts a desktop at boot, which can keep the Operator Screen off the display." in box
+        assert 'data-help-open="desktop"' in box
+
+
+def test_a_platform_box_without_a_display_manager_has_no_help(on_windows, live_server) -> None:
+    _, base = live_server
+    body = _get(base, "/")[1]
+    box = body[body.index(_PLATFORM_BOX) :]
+    assert 'data-help-open="desktop"' not in box[: box.index("</div>\n</div>")]
+
+
+def test_the_desktop_help_shows_the_command(live_server) -> None:
+    _, base = live_server
+    status, body = _get(base, "/help/desktop.html")
+    assert status == 200
+    assert "sudo systemctl set-default multi-user.target &amp;&amp; sudo reboot" in body
+    assert "su - -c 'systemctl set-default multi-user.target &amp;&amp; reboot'" in body
+
+
+@pytest.mark.parametrize("doc", ["desktop", "system-permissions"])
+def test_the_help_a_login_page_box_opens_needs_no_login(pin_protected_server, doc: str) -> None:
+    _, base, _ = pin_protected_server
+    status, body = _get(base, f"/help/{doc}.html")
+    assert status == 200
+    assert "<h2>Login</h2>" not in body
+
+
+def test_any_other_help_still_needs_a_login(pin_protected_server) -> None:
+    _, base, _ = pin_protected_server
+    status, body = _get(base, "/help/zone_editor.html")
+    assert status != 200 or "<h2>Login</h2>" in body
 
 
 def test_a_page_without_navigation_shows_the_box_under_the_header(on_windows, pin_protected_server) -> None:

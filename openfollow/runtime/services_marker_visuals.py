@@ -46,11 +46,13 @@ from openfollow.runtime.overlay_state import (
 from openfollow.runtime.paths_runtime import RECORDING_FLAG, recording_row
 from openfollow.runtime.services_detection_pin import is_assist_controlled
 from openfollow.runtime.state_maps import get_or_create, prune_to_keep
+from openfollow.runtime.still_image import RECOVERED_FLAG, settings_keys
 from openfollow.station_fqdn import web_ui_host
 from openfollow.units import UnitSystem
 from openfollow.video.failure import SourceKind, VideoFailure, failure_action, failure_chip, failure_sentence
 from openfollow.video.source_limits import limits_row
 from openfollow.window import operator_scene_view
+from openfollow.zones.faults import zone_in_use
 
 
 def _receiver_kind(video_receiver: Any) -> SourceKind:
@@ -72,6 +74,9 @@ def _port_suffix(port: int) -> str:
 # than imported from configuration.py so this module doesn't reach into the
 # dataclass module's private helpers – the pattern itself is the contract.
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+# A shorter lead would draw a second crosshair over the marker itself.
+_PREDICTION_GHOST_MIN_M = 0.01
 
 # Single source of truth for sync_grid_config fallbacks. Instantiated once at
 # module load so shim objects / in-place mutations that skip
@@ -440,7 +445,7 @@ def _populate_zone_overlay(state: OverlayState, cfg: Any, app: Any) -> None:
     heights = feature_on(cfg, "zone_heights")
     polygons: list[tuple[list[tuple[float, float]], str, bool, float]] = []
     for idx, zone in enumerate(tz.zones):
-        if not zone.enabled or len(zone.vertices) < 3:
+        if not zone_in_use(zone, heights_on=heights) or len(zone.vertices) < 3:
             continue
         # Vertices, marker.pos, and detection world coords all share the
         # PSN-absolute frame – no translation needed on any side of the
@@ -538,6 +543,10 @@ def build_marker_visual_state(
     flash_marker = app._input_manager.identify_flash_marker() if app._input_manager is not None else None
 
     state = OverlayState(latency_flash=latency_flash)
+    lock = getattr(app, "_surface_lock", None)
+    if lock is not None and lock.locked:
+        state.surface_locked = True
+        state.surface_unlock_progress = lock.watch.progress
 
     # The actually-bound port from the running web server so the HUD reflects
     # reachability, not just configuration. Falls back to the configured port
@@ -611,6 +620,11 @@ def build_marker_visual_state(
             simple=simple,
         )
     )
+    state.video_still = bool(video_receiver.showing_last_frame)
+    state.video_still_waiting = bool(video_receiver.awaiting_new_source)
+    if state.video_still and not state.surface_locked:
+        controller = app._config.controller
+        state.video_still_keys = settings_keys(controller, name_style(controller.button_name_style))
     state.source_selection_active = video_receiver.source_selection_active
     state.discovered_sources = video_receiver.discovered_source_labels
     state.selected_source_index = video_receiver.selected_source_index
@@ -670,12 +684,11 @@ def build_marker_visual_state(
     # below; ``None`` → no marker-fader value on any card this frame.
     _runtime_services = getattr(app, "_runtime_services", None)
     _fader_bus = getattr(_runtime_services, "_virtual_faders", None) if _runtime_services is not None else None
-    # Assist mode renders each controlled marker's operator-steered manual anchor
-    # as the solid carded marker (what the operator moves) and the AI-corrected
-    # PSN output as a dim ghost below it. Assist refines every controlled marker,
-    # so one ghost is built per assist-controlled marker while iterating and they
-    # are appended after the loop.
+    # A ghost marks where the outputs send a marker drawn elsewhere: assist mode's
+    # AI-corrected output beside the operator-steered anchor, and, when shown, the
+    # predicted position. Built while iterating, appended after the loop.
     ghost_entries: list[MarkerOverlayData] = []
+    show_prediction = cfg.marker.predicted_position_visible
     for marker_id in app._viewer_ids:
         if marker_id in controlled_set:
             marker = app._server.get_marker(marker_id)
@@ -717,16 +730,17 @@ def build_marker_visual_state(
         # A zone's lift: the floor and Z are drawn where they are sent.
         lift = marker.lift
 
-        # Each assist-controlled marker's card sits at its operator-steered
-        # anchor, not the broadcast position. Capture the registered (AI-
-        # corrected) position as a dim ghost, then move the carded marker to the
-        # anchor. Until the anchor is seeded the two coincide.
-        if is_assist_controlled(app, marker_id):
+        # Zero for a received marker, with the feature off, or while not shown.
+        dx, dy = marker.prediction if show_prediction else (0.0, 0.0)
+
+        # An assist marker's card moves to its anchor; until it is seeded the two coincide.
+        assist = is_assist_controlled(app, marker_id)
+        if assist or math.hypot(dx, dy) >= _PREDICTION_GHOST_MIN_M:
             ghost_entries.append(
                 MarkerOverlayData(
                     marker_id=marker_id,
-                    x=px,
-                    y=py,
+                    x=px + dx,
+                    y=py + dy,
                     z=pz + lift,
                     lift=lift,
                     color=color,
@@ -735,9 +749,10 @@ def build_marker_visual_state(
                     online=True,
                     is_controlled=False,
                     name=name,
-                    is_assist_ghost=True,
+                    is_ghost=True,
                 )
             )
+        if assist:
             anchor = app._assist_manual.get(marker_id)
             if anchor is not None:
                 px, py, pz = anchor.pos
@@ -764,9 +779,7 @@ def build_marker_visual_state(
             )
         )
 
-    # The dim AI-output ghosts are scene-only (no card, filtered in the HUD loop);
-    # each marks where one marker's AI-corrected output is actually broadcast while
-    # its solid carded marker above sits at the operator-steered anchor.
+    # Ghosts are scene-only: no card, filtered in the HUD loop.
     state.markers.extend(ghost_entries)
 
     cam_cfg = app._camera.to_config()
@@ -789,7 +802,8 @@ def build_marker_visual_state(
     sync_ui_config(state, cfg)
 
     if person_detector is not None:
-        state.detections = person_detector.detections
+        # The still picture has nobody on it to box.
+        state.detections = [] if state.video_still else person_detector.detections
         dc = cfg.detection
         state.detection_show_boxes = dc.show_boxes
         state.detection_show_labels = dc.show_labels
@@ -934,6 +948,14 @@ def build_marker_visual_state(
             if status.failure not in (VideoFailure.NONE, VideoFailure.NOT_CONFIGURED)
             else None
         )
+        recovery = getattr(runtime_services, "video_recovery", None)
+        if recovery is not None:
+            flags_dict[RECOVERED_FLAG] = recovery.row(
+                held=state.video_still,
+                live=bool(video_receiver.connected),
+                cleared=status.failure is VideoFailure.NOT_CONFIGURED,
+                now=time.monotonic(),
+            )
         limits = limits_row(getattr(video_receiver, "source_limits", None))
         flags_dict["video_limits"] = ("error", limits) if limits else None
         flags_dict[RECORDING_FLAG] = recording_row(app) if paths_on else None

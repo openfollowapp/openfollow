@@ -131,6 +131,8 @@ class MouseHandler:
         self._wheel_refilled_at: float | None = None
         # Pre-allocated NumPy buffer (same pattern as services_detection_pin)
         self._screen_buffer = np.zeros((1, 2), dtype=np.float64)
+        # Buttons held while the surface is locked, for its left + right unlock hold.
+        self._locked_buttons: set[int] = set()
 
     @property
     def active(self) -> bool:
@@ -160,6 +162,27 @@ class MouseHandler:
             self._active = False
             self._reset_tracking()
             logger.info("Mouse input deactivated (mouse control disabled)")
+
+    def release(self) -> None:
+        """Let go of the grabbed marker without a right-click, as the Surface Lock does."""
+        if self._active:
+            logger.info("Mouse input deactivated (surface locked)")
+        self._active = False
+        self._reset_tracking()
+        self._last_rclick = None
+        self._locked_buttons.clear()
+
+    def note_locked_button(self, button: int, down: bool) -> None:
+        """A button edge while the surface is locked: tracked for the unlock, never acted on."""
+        if down:
+            self._locked_buttons.add(button)
+        else:
+            self._locked_buttons.discard(button)
+
+    @property
+    def unlock_buttons_held(self) -> int:
+        """How many of left and right are held while locked."""
+        return len({_BUTTON_LEFT, _BUTTON_RIGHT} & self._locked_buttons)
 
     def on_pointer_down(
         self,

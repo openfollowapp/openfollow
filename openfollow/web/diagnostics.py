@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import openfollow
-from openfollow import keyboard_layout, net_utils, platform_support
+from openfollow import keyboard_layout, net_utils, optional_packages, platform_support
 from openfollow.logging_setup import RingBufferLogHandler, read_log_file
 from openfollow.net_utils import HOST_RESOLVER, read_ipv4_routes
 from openfollow.network.validate import is_link_local
@@ -237,6 +237,8 @@ class DiagnosticsProviders:
     address_sources: Callable[[], list[dict[str, Any]] | None] | None = None
     # The address the web UI's listener was started on.
     web_listener: Callable[[], tuple[str, str]] | None = None
+    # Whether the network backend can set addresses; ``None`` when none is wired.
+    network_writable: Callable[[], bool | None] | None = None
 
     # Live per-controller snapshot for the dedicated gamepad section and the
     # USB visibility column.
@@ -605,15 +607,31 @@ def collect_runtime_state(p: DiagnosticsProviders) -> list[str]:
     system = stats.get("system") or {}
     out_res = system.get("output_resolution")
     rows.append(f"  Output resolution:      {_fmt_resolution(out_res) if out_res else '- (no canvas)'}")
-    rows.extend(_network_rows(stats.get("network") or {}))
+    rows.extend(_runtime_senders(stats.get("network") or {}))
     return rows
 
 
-def _network_rows(network: dict[str, Any]) -> list[str]:
-    """The network rows on screen: planes down and sends macOS refuses."""
-    alerts = network.get("alerts") or []
-    rows = [f"  Network rows:           {'(none)' if not alerts else ''}".rstrip()]
-    rows.extend(f"    {alert.get('text', '')}" for alert in alerts)
+def _runtime_senders(network: dict[str, Any]) -> list[str]:
+    """Whether each sender's datagrams are leaving, and the rows that put on screen."""
+    rows = ["  Senders:"]
+    senders = network.get("senders") or []
+    if not senders:
+        rows.append("    (none running)")
+    for sender in senders:
+        state = str(sender.get("state") or "?")
+        line = f"    {str(sender.get('label') or '?'):<13} {state:<9}"
+        line += f" {sender.get('sent_total', 0)} sent, {sender.get('failed_total', 0)} failed"
+        rows.append(line)
+        if state != "ok":
+            since = sender.get("failing_for_s")
+            lasted = f" for {float(since):.0f} s" if isinstance(since, (int, float)) else ""
+            errno_ = sender.get("errno")
+            code = f" [errno {errno_}]" if errno_ is not None else ""
+            rows.append(f"      {sender.get('failed', 0)} failed{lasted}: {sender.get('error') or '?'}{code}")
+            if sender.get("local_network"):
+                rows.append("      reads as macOS Local Network access being off for this app")
+    for alert in network.get("alerts") or []:
+        rows.append(f"    on screen: {alert.get('text', '')}")
     return rows
 
 
@@ -1954,6 +1972,19 @@ def collect_os(config_path: Path | None = None) -> list[str]:
             rows.append(f"  sw_vers                      {out}")
     rows.append(collect_keyboard_layout(config_path))
     return rows
+
+
+def collect_optional_packages(p: DiagnosticsProviders, *, platform_name: str | None = None) -> list[str]:
+    """E3's row naming the optional packages a feature needs and this Linux station lacks."""
+    if not (platform_name or sys.platform).startswith("linux"):
+        return []
+    writable, err = _safely_value(p.network_writable, "network_writable", None) if p.network_writable else (None, None)
+    # Unknown writability names no NetworkManager verdict: only a read-only backend makes it matter.
+    found = optional_packages.missing(network_writable=writable is None or bool(writable), platform=platform_name)
+    values = [f"{pkg.name} missing ({pkg.effect})" for pkg in found] or ["none missing"]
+    if err is not None:
+        values.append(err)
+    return [f"  {'optional packages' if i == 0 else '':<29}{value}" for i, value in enumerate(values)]
 
 
 # E4. CPU --------------------------------------------------------------------
@@ -3334,7 +3365,7 @@ def support_label(p: DiagnosticsProviders) -> str:
     support = platform_support.current()
     if support.supported:
         return f"supported ({support.name})"
-    label = f"{support.title}. {platform_support.STEP}"
+    label = f"{support.title}. {support.step}"
     stats = _safely_value(p.runtime_stats, "runtime_stats", {})[0] if p.runtime_stats else {}
     shown = ((stats or {}).get("system") or {}).get("platform", {}).get("warning")
     return label + " (warning hidden: developer mode)" if shown is False else label
@@ -3427,7 +3458,7 @@ def collect_bundle(
         "e1_runtime": lambda: collect_runtime_versions(repo_root, budget_s=remaining(_RUNTIME_SECTION_BUDGET_S)),
         "e1b_video": collect_video_capability,
         "e2_detection": lambda: collect_detection_stack(p),
-        "e3_os": lambda: collect_os(config_path),
+        "e3_os": lambda: collect_os(config_path) + collect_optional_packages(p),
         "e4_cpu": collect_cpu,
         "e5_memdisk": lambda: collect_memory_disk(extra_paths=extra_storage_paths),
         "e5b_storage": lambda: collect_storage_breakdown(

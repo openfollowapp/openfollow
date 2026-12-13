@@ -52,6 +52,11 @@ class ReceiverStateMachine:
         # box through a reconnect, so only the next source caps replace it.
         self.picture_geometry = PictureGeometry()
         self.is_placeholder_pipeline = False
+        # The display holds a picture no feed is updating: a failure ended its video. A
+        # source change keeps it until the new source's first frame or the black placeholder.
+        self.video_lost = False
+        # A new display sink that has drawn nothing yet.
+        self.sink_undrawn = False
         self.source_selection_active = False
         self.was_connected_before_selection = False
 
@@ -64,6 +69,8 @@ class ReceiverStateMachine:
         """
         self.connected = False
         self.video_flow_detected = False
+        # A picker closed after this attempt began has no connection to restore.
+        self.was_connected_before_selection = False
         self.clear_source_caps()
 
     def forget_video_history(self) -> None:
@@ -73,6 +80,20 @@ class ReceiverStateMachine:
         """
         with self._phase_lock:
             self.phase = ConnectionPhase.STARTING
+
+    @property
+    def picture_on_sink(self) -> bool:
+        """Whether the display shows a picture: this source's, or one held across a source change."""
+        return (self.video_seen or self.video_lost) and not self.sink_undrawn
+
+    def mark_video_lost(self) -> None:
+        """A failure ended the feed: lost only while the display shows a picture."""
+        self.video_lost = self.picture_on_sink
+
+    def replace_sink(self) -> None:
+        """A new display sink: it shows nothing until a frame reaches it."""
+        self.sink_undrawn = True
+        self.video_lost = False
 
     def note_phase(self, phase: ConnectionPhase) -> None:
         """Record that the feed reached *phase*, keeping the furthest.
@@ -87,6 +108,11 @@ class ReceiverStateMachine:
         with self._phase_lock:
             if phase > self.phase:
                 self.phase = phase
+
+    @property
+    def video_seen(self) -> bool:
+        """Whether a frame of this source was decoded since it last changed."""
+        return self.phase is ConnectionPhase.DECODING
 
     def clear_source_caps(self) -> None:
         """Forget the negotiated resolution / frame rate / format of the last source.
@@ -145,6 +171,8 @@ class ReceiverStateMachine:
         """
         if self.is_placeholder_pipeline:
             return False
+        self.video_lost = False
+        self.sink_undrawn = False
         self.video_flow_detected = True
         self.note_phase(ConnectionPhase.DECODING)
         if not self.connected:

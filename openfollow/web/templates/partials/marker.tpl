@@ -17,9 +17,9 @@
 %#      structure shifts again.
 %#
 %#   2. Marker Visuals – <form id="marker-section"> with the Style /
-%#      Cone / Body / Crosshair / Z Line / Ground Circle / Z Display
-%#      groups. Z Display is last because it shows in both styles: the
-%#      last visible group is what drops its bottom divider. Saves through /section/marker like every
+%#      Cone / Body / Crosshair / Z Line / Ground Circle / Prediction /
+%#      Z Display groups. Z Display is last because it shows in both styles
+%#      and with every feature: the last visible group drops its bottom divider. Saves through /section/marker like every
 %#      other dataclass-driven section.
 
 %# ------------------------------------------------------------------
@@ -250,6 +250,19 @@
                 <div class="checkbox-wrap checkbox-field inline">
                     <input type="checkbox" id="marker-ground-circle-filled" name="ground_circle_filled" {{'checked' if config.marker.ground_circle_filled else ''}}>
                     <label for="marker-ground-circle-filled">Fill the ground circle</label>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="group" data-feature="output_prediction">
+        <h3 class="group-title">Prediction</h3>
+        <div class="fields-grid">
+            <div class="field checkbox-field">
+                <label for="marker-predicted-position-visible">Predicted position</label>
+                <div class="checkbox-wrap checkbox-field inline">
+                    <input type="checkbox" id="marker-predicted-position-visible" name="predicted_position_visible" {{'checked' if config.marker.predicted_position_visible else ''}}>
+                    <label for="marker-predicted-position-visible">Show as a ghost marker</label>
                 </div>
             </div>
         </div>
@@ -524,10 +537,18 @@
             'placeholder="0" id="prediction-ms-' + markerId + '" aria-label="Prediction (ms)" disabled>';
     }
 
+    function holdRefusedPrediction(tr) {
+        tr._predictionUntil = Infinity;
+        tr._predictionRefusedAt = tr._predictionStation;
+    }
+
     function savePrediction(tr, id, input) {
         // Text a number field can't read has an empty value; sent, it would clear the prediction.
+        // A refused entry stays in the field beside its error until the next change, here or on the station.
+        // A later change outranks the answer to an earlier save.
+        const save = tr._predictionSave = (tr._predictionSave || 0) + 1;
         if (input.validity && input.validity.badInput) {
-            tr._predictionUntil = 0;
+            holdRefusedPrediction(tr);
             writeFailed(input, {error: 'Prediction must be a whole number from 0 to 1000 ms.', action: '', href: ''});
             flashRow(tr, false);
             return;
@@ -535,15 +556,21 @@
         const raw = input.value.trim();
         // Held while the save is in flight, then until a poll begun before it has landed.
         tr._predictionUntil = Infinity;
+        tr._predictionRefusedAt = null;
         fetch('/api/markers/prediction/' + id, {
             method: 'PUT',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({horizon_ms: raw === '' ? 0 : Number(raw)})
-        }).then(writeResult(input)).then(function(ok) {
-            tr._predictionUntil = ok ? Date.now() + 1600 : 0;
-            flashRow(tr, ok);
+        }).then(function(resp) {
+            if (save !== tr._predictionSave) return;
+            return writeResult(input)(resp).then(function(ok) {
+                if (ok) tr._predictionUntil = Date.now() + 1600;
+                else holdRefusedPrediction(tr);
+                flashRow(tr, ok);
+            });
         }).catch(function() {
-            tr._predictionUntil = 0;
+            if (save !== tr._predictionSave) return;
+            holdRefusedPrediction(tr);
             flashRow(tr, false);
             writeUnreachable(input)();
         });
@@ -661,9 +688,13 @@
         tr.dataset.synced = 'true';
         const prediction = tr.querySelector('input[data-prediction]');
         if (prediction.disabled !== (state !== 'control')) prediction.disabled = state !== 'control';
-        if (Date.now() >= tr._predictionUntil) {
-            setInputIfChanged(prediction, String((thisStation.prediction_ms || {})[String(entry.id)] || 0));
+        const stationPrediction = String((thisStation.prediction_ms || {})[String(entry.id)] || 0);
+        tr._predictionStation = stationPrediction;
+        if (state !== 'control' || (tr._predictionRefusedAt != null && stationPrediction !== tr._predictionRefusedAt)) {
+            tr._predictionUntil = 0;
+            tr._predictionRefusedAt = null;
         }
+        if (Date.now() >= tr._predictionUntil) setInputIfChanged(prediction, stationPrediction);
         const markerName = entry.name || ('Marker ' + entry.id);
         const label = 'This station: ' + markerName;
         if (toggle.getAttribute('aria-label') !== label) toggle.setAttribute('aria-label', label);

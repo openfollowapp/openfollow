@@ -6,7 +6,7 @@ Polygon regions on the stage plane that send OSC messages when a marker or detec
 
 These settings apply to every zone.
 
-- **Trigger zones** – master on/off for all zones. Off by default.
+- **Trigger zones** – master on/off for every zone's OSC. Off by default. A zone's Z offset is added either way.
 - **Overlay** – draw the zones on the Operator Screen as filled outlines. Does not affect OSC output.
 - **Occupied zones** – on the Operator Screen, a zone is drawn stronger while a marker or detection is inside it. On by default; off, every zone looks the same whatever is inside. Needs **Trigger zones** on.
 - **Eval Rate (FPS)** – how often each marker is checked against every zone: 1, 5, 10, 15, 30 or 60. Default `10`. Lower saves CPU, higher reacts sooner.
@@ -15,4 +15,4 @@ These settings apply to every zone.
 
 If zones flicker, raise **Hysteresis** first, then **Debounce**.
 
-Each zone sends to an **OSC Destination** chosen in the zone editor. **Save** applies at once.
+Each zone that sends OSC sends to an **OSC Destination** chosen in the zone editor. **Save** applies at once.

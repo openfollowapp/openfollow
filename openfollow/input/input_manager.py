@@ -72,6 +72,7 @@ from openfollow.runtime.services_detection_pin import (
     hand_over_anchors,
     is_assist_controlled,
 )
+from openfollow.surface_lock import SOURCE_OSC
 
 if TYPE_CHECKING:
     from openfollow.app import OpenFollowApp
@@ -451,12 +452,7 @@ class InputManager:
             GamepadUpdate with movement results and button signals.
         """
         # OSC park commands first, so every input this frame routes around them.
-        if self.osc_handler is not None:
-            try:
-                self._apply_osc_parks(self.osc_handler.flush_parks())
-                self._apply_osc_predictions(self.osc_handler.flush_predictions())
-            except Exception:
-                self._osc_apply_err_log.log()
+        self._apply_osc_commands()
 
         # Keep controller hotplug and LED policy alive even when there are no
         # controlled markers. Movement application remains gated below.
@@ -571,23 +567,92 @@ class InputManager:
         for controller_idx in gamepad_result.pathfinder_presses:
             self.pathfinder(self._gamepad_marker_id(controller_idx, slots))
 
-        # Apply OSC position jumps (absolute writes – full triples
-        # overwrite all axes, per-axis updates merge with the marker's
-        # current position so the un-set axes stay where they were).
-        if self.osc_handler is not None:
+        self._apply_osc_positions(paths)
+        return gamepad_result
+
+    def update_locked(self, dt: float) -> str | None:
+        """One frame while the surface is locked; the unlock gesture that ended it, or None.
+
+        OSC applies as in :meth:`update`, and controllers keep their hotplug and
+        slots, but no local device reaches a marker, a menu or the trigger bus.
+        """
+        self._apply_osc_commands()
+        config = self.app._config
+        pads: dict[int, int] = {}
+        if config.controller.enabled:
             try:
-                osc_updates = self.osc_handler.flush_updates()
+                pads = self.gamepad_handler.unlock_combo()
+            except Exception:
+                self._gamepad_move_err_log.log()
+        self._refresh_slots()
+        pucks: dict[int, int] = {}
+        if config.mouse3d.enabled:
+            # Presses made while locked are spent here, never acted on later.
+            self.mouse3d_manager.take_presses()
+            pucks = {i: len(held & {0, 1}) for i, held in self.mouse3d_manager.held_buttons().items()}
+        midi = getattr(getattr(self.app, "_runtime_services", None), "_midi", None)
+        if midi is not None and feature_on(config, "midi"):
+            try:
+                midi.poll_hotplug()
+            except Exception:
+                logger.exception("MIDI hotplug poll failed this tick.")
+        if self.app._controlled_ids:
+            self._apply_osc_positions(self._paths())
+        lock = self.app._surface_lock
+        return lock.watch.step(
+            pads=pads,
+            keyboard=self.keyboard_handler.unlock_keys_held() if config.controller.keyboard_enabled else None,
+            mouse=self.mouse_handler.unlock_buttons_held if config.controller.mouse_enabled else None,
+            pucks=pucks,
+        )
+
+    def suspend_for_lock(self) -> None:
+        """Locking: let go of the mouse grab and end every pad press the trigger bus saw."""
+        self.mouse_handler.release()
+        self.gamepad_handler.release_bus_presses()
+
+    def resume_after_lock(self) -> None:
+        """Back from the Surface Lock: nothing held through it fires or moves a marker."""
+        self.gamepad_handler.resume_after_lock()
+        self.mouse3d_manager.take_presses()
+        self.mouse_handler.release()
+
+    def _apply_osc_commands(self) -> None:
+        if self.osc_handler is None:
+            return
+        try:
+            self._apply_osc_parks(self.osc_handler.flush_parks())
+            self._apply_osc_predictions(self.osc_handler.flush_predictions())
+        except Exception:
+            self._osc_apply_err_log.log()
+
+    def forward_osc_surface(self) -> None:
+        """Hand an OSC lock or unlock to the Surface Lock; read every frame, whatever screen is open."""
+        if self.osc_handler is None:
+            return
+        try:
+            surface = self.osc_handler.flush_surface()
+        except Exception:
+            self._osc_apply_err_log.log()
+            return
+        if surface is not None:
+            self.app._surface_lock.request(surface, SOURCE_OSC)
+
+    def _apply_osc_positions(self, paths: PathEngine | None) -> None:
+        """OSC position jumps: a full triple overwrites every axis, a single axis keeps the others."""
+        if self.osc_handler is None:
+            return
+        try:
+            osc_updates = self.osc_handler.flush_updates()
+        except Exception:
+            self._osc_apply_err_log.log()
+            return
+        for marker_id, axes in osc_updates.items():
+            # One marker's failure never costs another marker its write.
+            try:
+                self._apply_osc_position(marker_id, axes, paths)
             except Exception:
                 self._osc_apply_err_log.log()
-                osc_updates = {}
-            for marker_id, axes in osc_updates.items():
-                # One marker's failure never costs another marker its write.
-                try:
-                    self._apply_osc_position(marker_id, axes, paths)
-                except Exception:
-                    self._osc_apply_err_log.log()
-
-        return gamepad_result
 
     def _apply_osc_parks(self, parks: dict[int, bool]) -> None:
         """Park or unpark controlled markers from OSC, live and in the file; others are ignored."""

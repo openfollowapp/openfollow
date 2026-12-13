@@ -85,6 +85,7 @@
  --info-sign: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7.2' fill='%23f7f5e9'/%3E%3Ccircle cx='8' cy='4.7' r='1.1' fill='%2307130d'/%3E%3Crect x='7.15' y='6.7' width='1.7' height='5.3' fill='%2307130d'/%3E%3C/svg%3E");
  --success-sign: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7.2' fill='%23f7f5e9'/%3E%3Cpath d='M4.6 8.3 L7 10.6 L11.4 5.8' fill='none' stroke='%2307130d' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
  --success-sign-green: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7.2' fill='%235cc98c'/%3E%3Cpath d='M4.6 8.3 L7 10.6 L11.4 5.8' fill='none' stroke='%2307130d' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+ --lock-sign: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23f7f5e9' stroke-width='2.6' stroke-linecap='round'%3E%3Crect x='5' y='11' width='14' height='10' rx='2'/%3E%3Cpath d='M8 11V7a4 4 0 0 1 8 0v4'/%3E%3C/svg%3E");
  /* Button system tokens (web UI cleanup). Colour encodes
  importance, not action type: primary = the one commit action
  (Save/Update/Restart all map here), secondary = alternatives,
@@ -454,6 +455,14 @@
 .pv-zone-label { cursor: move; }
 .pv-zone-label rect { fill: rgba(0, 0, 0, 0.6); }
 .pv-zone-label text { font-weight: 600; }
+ .pv-zone-unused { stroke-dasharray: 10 7; stroke-opacity: 0.45; fill-opacity: 0.05; }
+ .pv-zone-post.pv-zone-unused { stroke-dasharray: 2 4; }
+ .pv-zone-label-error rect { fill: var(--error-fill); stroke: var(--error-border); }
+ .pv-zone-label-error text { fill: var(--text); }
+ .pv-zone-label-off rect { stroke: var(--border); }
+ .pv-zone-label-off text { fill: var(--muted); }
+ .zone-faults:not(:empty) { margin-bottom: 0.5rem; }
+ .zone-faults .osc-binding-fault { white-space: normal; }
  .pv-grid-line { stroke: var(--muted); stroke-width: 1; fill: none; }
  .pv-outline { stroke: var(--accent); stroke-width: 2.5; fill: none; }
  .pv-handle { fill: var(--text); stroke: var(--accent); stroke-width: 2; }
@@ -2263,6 +2272,11 @@
  .support-card-url { color: var(--text); font-size: 0.82rem; font-weight: 600; overflow-wrap: anywhere; }
  /* A phone is the scanner: on its own screen the code is dead weight, the link is not. */
  @media (max-width: 600px) { .support-card .qr { display: none; } }
+ /* A caution box carrying a link an operator opens on a phone: its QR beside the text. */
+ .qr-notice { display: flex; gap: 14px; align-items: flex-start; justify-content: space-between; }
+ .qr-notice-text { min-width: 0; overflow-wrap: anywhere; }
+ .qr-notice .qr { flex: none; width: 97px; height: 97px; }
+ @media (max-width: 600px) { .qr-notice .qr { display: none; } }
  /* Modal footer buttons reuse the global button system: a bare
  button reads as secondary; ``.primary`` and ``.danger`` map to
  the shared variants so modal and inline buttons match. */
@@ -2401,11 +2415,16 @@
  .notice.error::before, .update-notice.error::before, .modal-error::before, .diag-error::before,
  .gallery-error::before, .network-banner.network-banner-error::before { width: 17px; background-image: var(--error-sign); }
  .notice.warning, .wizard-action-required { border-color: var(--caution-border); background: var(--caution-fill); }
- .privilege-warning { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+ .privilege-warning, .platform-warning.has-help { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
  .notice.success, .network-banner.network-banner-ok { border-color: var(--success-border); background: var(--success-fill); }
  .notice.success::before, .network-banner.network-banner-ok::before { background-image: var(--success-sign); }
  /* The next step under what the station observed. */
  .notice .notice-sub, .gallery-error .notice-sub { margin-top: 3px; font-weight: 400; color: var(--muted); }
+ /* Surface Lock: an info box led by the lock, with its Unlock at the right. */
+ .notice.surface-lock-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+ .notice.surface-lock-banner::before { background-image: var(--lock-sign); }
+ .peer-lock { color: var(--info-text); flex: none; margin-left: 6px; vertical-align: -2px; }
+ #general-surface-lock-section { margin-top: 14px; }
  .notice a, .gallery-error a { color: inherit; }
  .notice code { color: var(--text); }
  /* Destructive controls: the error text, and the fault-row tint under the pointer. */
@@ -2532,6 +2551,9 @@
  % end
  </div>
  </div>
+ % end
+ % if get('surface_locked') is not None:
+ % include('partials/surface_lock_banner.tpl', surface_locked=get('surface_locked'))
  % end
  %# A page with navigation of its own places the box under it.
  % if not get('platform_warning_inline', False):

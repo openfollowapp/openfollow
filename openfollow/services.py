@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import functools
 import gc
 import json
 import logging
@@ -20,7 +21,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -68,11 +69,13 @@ from openfollow.runtime.services_marker_visuals import (
     build_initial_overlay_state,
     build_marker_visual_state,
 )
+from openfollow.runtime.still_image import RecoveryNotice
 from openfollow.runtime_metrics import FrameMetrics
 from openfollow.scene.camera import Camera
-from openfollow.send_health import SendAlert, SendHealth, send_alerts
+from openfollow.send_health import OSC_SEND_FAILING_ACTION, SendAlert, SendHealth, SendHealthStatus, send_alerts
+from openfollow.surface_lock import is_surface_locked
 from openfollow.system_stats import SystemStatsCollector
-from openfollow.video.failure import ConnectionPhase, VideoFailure, failure_action, failure_sentence
+from openfollow.video.failure import ConnectionPhase, SourceKind, VideoFailure, failure_action, failure_sentence
 from openfollow.video.hud_render import HudRenderThread
 from openfollow.video.overlay import CairoOverlayRenderer
 from openfollow.video.receiver import GstNativeSinkReceiver, gst_runtime_available
@@ -87,6 +90,7 @@ if TYPE_CHECKING:
         AppConfig,
         DetectionConfig,
         MidiPatch,
+        OscDestinationConfig,
         OscDestinationsConfig,
         OscTransmittersConfig,
         OtpOutputConfig,
@@ -110,6 +114,8 @@ if TYPE_CHECKING:
 # The Operator Screen row for an RTTrPM output stranded on loopback.
 _RTTRPM_LOOPBACK_FLAG = "rttrpm_loopback"
 logger = logging.getLogger(__name__)
+
+_DeferredVideo = tuple["GstNativeSinkReceiver", "PersonDetector | None", Callable[[], None], bool]
 
 
 # Cap on the flattened most-recent-first recent-OSC-send list the
@@ -783,7 +789,7 @@ class AppRuntimeServices:
         self._is_pi = self._is_raspberry_pi()
         support = platform_support.current()
         if not support.supported:
-            logger.warning("%s. %s", support.title, platform_support.STEP)
+            logger.warning("%s. %s", support.title, support.step)
         self._camera_setup_lock = threading.Lock()
         # Central registry of input-binding ownership, pre-populated with
         # the movement-key reservations under owner "system:movement".
@@ -804,6 +810,8 @@ class AppRuntimeServices:
         self._monotonic_us: Callable[[], int] = monotonic_us
         self._system_stats: SystemStatsCollector | None = None  # set in init_video
         self._person_detector: PersonDetector | None = None  # set in init_video if enabled
+        # The held receiver, its detector, the input's prefetch, and whether the detector is built once it runs.
+        self._deferred_video: _DeferredVideo | None = None
         # A detector is built off the frame loop and wired back on it; tests run both in place.
         self._off_main_thread: Callable[[Callable[[], None]], None] = _start_daemon
         self._on_main_thread: Callable[[Callable[[], None]], None] = _idle_add_once
@@ -873,6 +881,7 @@ class AppRuntimeServices:
         # The badge consumer filters falsy values. Created eagerly so
         # subsystem constructors can write into it before init_* runs.
         self._status_flags: dict[str, StatusFlagValue] = {}
+        self.video_recovery = RecoveryNotice()
 
         # MIDI subsystem. Constructed eagerly (no I/O); ``init_midi``
         # opens listener ports for each configured alias later.
@@ -880,6 +889,7 @@ class AppRuntimeServices:
 
         self._midi: MidiSubsystem = MidiSubsystem(
             status_flags=self._status_flags,
+            locked=lambda: is_surface_locked(self._app),
         )
 
         # Virtual fader bus: eight normalised 0-1 faders bridging gamepad
@@ -1140,7 +1150,8 @@ class AppRuntimeServices:
         if receiver is None:
             return
         try:
-            receiver.drop_display()
+            # A held network input is still waiting for the station's address.
+            receiver.drop_display(play=self._deferred_video is None)
         except PipelineStuckError:
             logger.error(
                 "GL display fallback: the video pipeline did not stop; its next rebuild uses the platform sink"
@@ -1153,7 +1164,7 @@ class AppRuntimeServices:
 
         # System stats collector (CPU, RAM, temperature). Pass the
         # resolved-source-IP as a callable, not a literal: ``init_video``
-        # runs BEFORE the startup ``wait_for_source_ip``, so a literal
+        # runs BEFORE the startup network wait ends, so a literal
         # would often capture ``""`` (DHCP pending) or a transient fallback
         # and stick with it for the whole session. The lazy form
         # re-resolves on each ~1 s update tick.
@@ -1173,8 +1184,11 @@ class AppRuntimeServices:
 
         input_cls = get_input_class(cfg.video_source_type)
         input_config = input_cls.runtime_config(cfg) if input_cls else {}
+        # A network input would look up, check its pin and dial before the station has an address,
+        # so it is built and started with the network services.
+        held = input_cls is not None and input_cls.source_kind is not SourceKind.LOCAL
         # Resolves while detection and the display are set up, so the first build reads the answer.
-        if input_cls is not None:
+        if input_cls is not None and not held:
             input_cls.prefetch(input_config)
 
         # Seed the pre-shipped quality-tier models into the storage folder so
@@ -1231,7 +1245,8 @@ class AppRuntimeServices:
 
         # Create pipeline - may fail if no source, but receiver handles this gracefully
         try:
-            receiver.create_pipeline()
+            if not held:
+                receiver.create_pipeline()
             widget = receiver.get_sink_widget()
             if widget is not None:
                 canvas.embed_widget(widget)
@@ -1254,8 +1269,29 @@ class AppRuntimeServices:
             receiver.set_display_frame_listener(self._hud_render.video_frame)
 
         self._app._video_receiver = receiver
-        # Critical phase: a raise skips shutdown(), so tear the already-started
-        # receiver/detector down before re-raising to avoid leaking threads.
+        if held:
+            assert input_cls is not None
+            prefetch = functools.partial(input_cls.prefetch, input_config)
+            self._deferred_video = (receiver, detector, prefetch, startup_build)
+        else:
+            self._start_video(receiver, detector, build_detector=startup_build)
+        # Started only once nothing above can raise: a failed start would strand the thread.
+        if self._hud_render is not None:
+            self._hud_render.start()
+
+    def start_deferred_video(self) -> None:
+        """Start the network video input ``init_video`` held back; a no-op when it held none."""
+        deferred, self._deferred_video = self._deferred_video, None
+        if deferred is not None:
+            receiver, detector, prefetch, build_detector = deferred
+            prefetch()
+            # play() builds the pipeline it was not given.
+            self._start_video(receiver, detector, build_detector=build_detector)
+
+    def _start_video(
+        self, receiver: GstNativeSinkReceiver, detector: PersonDetector | None, *, build_detector: bool = False
+    ) -> None:
+        # Tear the already-started receiver/detector down before re-raising, so a failed start leaks no threads.
         try:
             receiver.start()
             self._app._video_logged = False
@@ -1265,8 +1301,8 @@ class AppRuntimeServices:
             self._person_detector = detector
             if self._person_detector is not None:
                 self._person_detector.start()
-            if startup_build:
-                self.swap_detector(cfg.detection)
+            if build_detector:
+                self.swap_detector(self.detection_config())
         except Exception:
             try:
                 receiver.stop()
@@ -1275,9 +1311,6 @@ class AppRuntimeServices:
             self._app._video_receiver = None
             self._person_detector = None
             raise
-        # Started only once nothing above can raise: a failed start would strand the thread.
-        if self._hud_render is not None:
-            self._hud_render.start()
 
     def _init_overlay_state(self, overlay: CairoOverlayRenderer) -> None:
         """Populate initial overlay state from config."""
@@ -1645,6 +1678,12 @@ class AppRuntimeServices:
         sync = getattr(self._app, "_marker_catalog_sync", None)
         if sync is not None:
             sync.update_iface_ip(address, iface=self._app._config.psn_source_iface, force=recovered)
+        # The startup advisory names a pin that was missing; recheck it once one resolves.
+        app = self._app
+        stale = getattr(app, "_psn_source_banner", "")
+        if stale and not app._refresh_psn_source_advisory() and getattr(app, "_settings_menu_banner", "") == stale:
+            app._settings_menu_banner = ""
+            app._settings_menu_banner_action = ""
 
     def network_alerts(self) -> list[str]:
         """Outputs not sending (no address, a failed rebind or stop, refused sends), worded for the HUD."""
@@ -1652,18 +1691,26 @@ class AppRuntimeServices:
 
     def network_alert_rows(self) -> list[SendAlert]:
         """``network_alerts`` with the next step the web shows under each."""
+        return self._alert_rows(self._fixed_sender_statuses(), self._osc_sender_statuses())
+
+    def _alert_rows(
+        self,
+        fixed: list[tuple[str, SendHealthStatus]],
+        osc: list[tuple[str, SendHealthStatus]],
+    ) -> list[SendAlert]:
         observer = self._network_observer
         planes = observer.alert_rows() if observer is not None else []
         rows = [SendAlert(plane.text, plane.action) for plane in planes]
         # A plane already reported down explains its senders' failures.
         explained = {plane.key for plane in planes}
-        rows.extend(send_alerts(health for key, health in self._send_healths() if key not in explained))
+        statuses = [status for key, status in [*fixed, *osc] if key not in explained]
+        rows.extend(send_alerts(statuses, actions={status.label: OSC_SEND_FAILING_ACTION for _key, status in osc}))
         return rows
 
-    def _send_healths(self) -> list[tuple[str, SendHealth]]:
-        """PSN, OTP, RTTrPM and the discovery beacon, each by the plane it sends on.
+    def _fixed_sender_statuses(self) -> list[tuple[str, SendHealthStatus]]:
+        """PSN, OTP, RTTrPM, the discovery beacon and marker sync.
 
-        The beacon follows the station interface, which is PSN's.
+        The beacon and marker sync follow the station interface, which is PSN's.
         """
         app = self._app
         web = getattr(app, "_web_server", None)
@@ -1672,13 +1719,54 @@ class AppRuntimeServices:
             ("OTP output", getattr(app, "_otp_server", None)),
             ("RTTrPM output", getattr(app, "_rttrpm_server", None)),
             ("PSN", getattr(web, "beacon_sender", None)),
+            ("PSN", getattr(app, "_marker_catalog_sync", None)),
         ]
         out = []
         for key, sender in senders:
             health = getattr(sender, "send_health", None)
             if isinstance(health, SendHealth):
-                out.append((key, health))
+                out.append((key, health.status()))
         return out
+
+    def _osc_sender_statuses(self) -> list[tuple[str, SendHealthStatus]]:
+        """One record per OSC target a destination in use sends to, named after its destinations.
+
+        Read through the config, not the client cache: a cached client outlives
+        the row that used it and the destination's previous address, and its
+        last streak would otherwise stay on screen for good.
+        """
+        named: dict[int, tuple[str, SendHealth, list[str]]] = {}
+        for dest in self._osc_destinations_in_use():
+            egress = self._osc_egress.for_destination(dest)
+            health = self._osc_service.send_health_for(dest.host, dest.port, dest.protocol, dest.framing, egress)
+            if health is None:
+                continue
+            key = f"osc_out:{egress.iface}" if egress is not None else ""
+            names = named.setdefault(id(health), (key, health, []))[2]
+            names.append(dest.name or f"{dest.host}:{dest.port}")
+        return [
+            (key, replace(health.status(), label=f"OSC to {', '.join(names)}")) for key, health, names in named.values()
+        ]
+
+    def forget_idle_osc_send_records(self) -> None:
+        """Clear the streak of every OSC target nothing sends to now. Called on each OSC routing or zones change.
+
+        A cached client outlives the row that used it, so its last streak
+        would otherwise come back on screen with the row, unsent and stale.
+        """
+        self._osc_service.reset_send_health_except(
+            (dest.host, dest.port, dest.protocol, dest.framing, self._osc_egress.for_destination(dest))
+            for dest in self._osc_destinations_in_use()
+        )
+
+    def _network_stats(self) -> dict[str, Any]:
+        """The ``network`` block of the runtime stats: the rows, and every sender's record."""
+        # Each record is read once, so the rows and the senders describe the same moment.
+        fixed, osc = self._fixed_sender_statuses(), self._osc_sender_statuses()
+        return {
+            "alerts": [{"text": alert.text, "action": alert.action} for alert in self._alert_rows(fixed, osc)],
+            "senders": [status.to_dict() for _key, status in [*fixed, *osc]],
+        }
 
     def network_plane_status(self) -> list[dict[str, Any]]:
         """Every network plane as the observer last left it, for the diagnostics bundle."""
@@ -1708,9 +1796,9 @@ class AppRuntimeServices:
     def _online_sync_status_provider(self) -> dict[str, Any]:
         """Uplink observation for the diagnostics bundle.
 
-        Dereferenced lazily: ``init_web_server`` runs before
-        ``init_online_sync``, so the worker does not exist yet when the web
-        server is constructed. ``{}`` reads as "not wired" in the bundle.
+        Dereferenced lazily: the web server may be built before
+        ``init_online_sync``, so the worker need not exist yet when it is
+        constructed. ``{}`` reads as "not wired" in the bundle.
         """
         worker = getattr(self, "_online_sync", None)
         if worker is None:
@@ -2517,15 +2605,10 @@ class AppRuntimeServices:
         from openfollow.net_utils import resolve_plane_source_ip
 
         cfg = self._app._config
-        ids = {row.destination_id for row in cfg.osc_transmitters.transmitters if row.enabled}
-        if self.zones_config().enabled:
-            ids |= {zone.destination_id for zone in cfg.trigger_zones.zones if zone.enabled}
-        by_id = cfg.osc_destinations.by_id()
-        in_use = [by_id[dest_id] for dest_id in ids if dest_id in by_id]
         ifaces = sorted(
             {
                 plane_source_iface(dest.source_iface, cfg.psn_source_iface)
-                for dest in in_use
+                for dest in self._osc_destinations_in_use()
                 if not is_loopback_host(dest.host)
             }
             - {""}
@@ -2547,6 +2630,14 @@ class AppRuntimeServices:
             )
 
         return [_plane(iface) for iface in ifaces]
+
+    def _osc_destinations_in_use(self) -> list[OscDestinationConfig]:
+        """Destinations an enabled transmitter row or an armed zone that sends OSC sends to, in config order."""
+        cfg = self._app._config
+        ids = {row.destination_id for row in cfg.osc_transmitters.transmitters if row.enabled}
+        if self.zones_config().enabled:
+            ids |= {zone.destination_id for zone in cfg.trigger_zones.zones if zone.send_osc}
+        return [dest for dest in cfg.osc_destinations.destinations if dest.id in ids]
 
     def _follow_station_osc_input(self) -> None:
         # The OSC membership inherits the station pin the same way, and the
@@ -3180,6 +3271,7 @@ class AppRuntimeServices:
             path_recorder=self._record_path,
             path_renamer=self._stage_path_rename,
             touch_remote=self._app._touch_remote,
+            surface_lock=self._app._surface_lock,
             # Live per-marker move speeds; the ``dict(...)`` copy is the
             # mutation-isolation boundary so the web thread never holds the live dict.
             marker_move_speeds_provider=lambda: dict(self._app._config.marker_move_speeds),
@@ -3189,8 +3281,8 @@ class AppRuntimeServices:
             ),
             full_snapshot_provider=self._snapshot_provider.get_snapshot,
             mouse3d_button_provider=self._mouse3d_latest_button,
-            # Diagnostics + conflict-probe hooks. ``init_web_server`` runs
-            # before ``init_osc_transmitters``, so the manager is ``None``
+            # Diagnostics + conflict-probe hooks. The web server may be built
+            # before ``init_osc_transmitters``, so the manager can be ``None``
             # at construction time. These providers dereference
             # ``self._osc_transmitter_manager`` lazily on each call so they
             # pick it up once initialised and report ``None`` (not raise)
@@ -3270,9 +3362,8 @@ class AppRuntimeServices:
         server.start()
 
     def _psn_source_advisory(self) -> dict[str, str]:
-        """Web provider: the startup PSN-source advisory recorded by
-        ``OpenFollowApp.run()`` when the pinned ``psn_source_iface`` could
-        not be honoured. Read live (not snapshotted) so the PSN section
+        """Web provider: the PSN-source advisory recorded by the network start
+        when the pinned ``psn_source_iface`` could not be honoured. Read live (not snapshotted) so the PSN section
         reflects the current degraded state.
         """
         return {
@@ -4353,8 +4444,8 @@ class AppRuntimeServices:
                 "marker_choices": [],
             },
             "mouse3d": idle_mouse3d_status(cfg.mouse3d.enabled).to_dict(),
-            "network": {"alerts": []},
             "keyboard": {"poller": None, "devices": None},
+            "network": {"alerts": [], "senders": []},
             "playback": self._frame_metrics.snapshot(),
             "tracking": {
                 "enabled": bool(self.detection_config().enabled),
@@ -4616,8 +4707,8 @@ class AppRuntimeServices:
                 "marker_choices": [int(mid) for mid in getattr(app, "_controlled_ids", ())],
             },
             "mouse3d": mouse3d_status.to_dict(),
-            "network": {"alerts": [{"text": a.text, "action": a.action} for a in self.network_alert_rows()]},
             "keyboard": keyboard_status,
+            "network": self._network_stats(),
             "playback": playback_snapshot,
             "tracking": detection_snapshot,
             "hud": self._hud_render.stats() if self._hud_render is not None else None,
@@ -4647,6 +4738,7 @@ class AppRuntimeServices:
         # Published so the UI compares against the same threshold the outputs
         # use, rather than a literal that drifts when the constant moves.
         playback["stale_after_s"] = float(MARKER_STALE_AFTER_S)
+        snapshot["surface_lock"] = {"locked": is_surface_locked(self._app)}
         return snapshot
 
     def _safe_stop(self, name: str, fn: Callable[[], Any]) -> None:

@@ -34,7 +34,7 @@ def _state(**overrides: object) -> OverlayState:
 
 def _marker(lift: float = 0.0, *, z: float = 1.5, ghost: bool = False) -> MarkerOverlayData:
     # ``z`` is the sent Z: the operator's own plus the lift, as the overlay state builds it.
-    return MarkerOverlayData(marker_id=1, x=1.0, y=1.0, z=z, color="#ff3333", lift=lift, is_assist_ghost=ghost)
+    return MarkerOverlayData(marker_id=1, x=1.0, y=1.0, z=z, color="#ff3333", lift=lift, is_ghost=ghost)
 
 
 def _seen(state: OverlayState, pts: list) -> np.ndarray:

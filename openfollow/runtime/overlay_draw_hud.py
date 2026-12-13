@@ -620,7 +620,7 @@ def draw_source_type_selection(
         w,
         h,
         title="VIDEO SOURCE TYPE",
-        subtitle="Switch the active video plugin (RTSP, NDI, Test Pattern, …).",
+        subtitle="Switch the active video plugin (RTSP, NDI, Media Gallery, …).",
         items=items,
         selected_idx=state.selected_source_type_index,
         empty_message="No video source plugins available on this device.",
@@ -1346,8 +1346,8 @@ def draw_hud(renderer: Any, cr: Any, state: OverlayState, w: int, h: int) -> Non
     # 3px lands between them for readability without crowding the text above.
     card_w, card_h, card_m = 180, 67, 8
     card_x = w - 16 - card_w
-    # The assist-mode AI-output ghost is scene-only – it has no marker card.
-    card_markers = [t for t in state.markers if not t.is_assist_ghost]
+    # Ghosts are scene-only: no card.
+    card_markers = [t for t in state.markers if not t.is_ghost]
     for i, t in enumerate(card_markers):
         card_y = marker_card_y(i, h, card_h=card_h, card_margin=card_m, bottom_padding=14.0)
         draw_marker_card(renderer, cr, card_x, card_y, card_w, card_h, t, t.marker_id == state.selected_id, state)

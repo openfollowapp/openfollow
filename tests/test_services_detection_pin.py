@@ -143,6 +143,7 @@ class _MultiMarkerServer:
 class _StubVideoReceiver:
     def __init__(self, resolution: tuple[int, int]) -> None:
         self.resolution = resolution
+        self.showing_last_frame = False
 
 
 def _make_app(
@@ -1267,7 +1268,7 @@ class TestUnprojectionsAreKeptBetweenResults:
         elif change == "stage plane":
             app._config.grid.z_offset = 0.2
         elif change == "zone off":
-            app._config.trigger_zones.zones[0].enabled = False
+            app._config.trigger_zones.zones[0].raise_markers = False
         elif change == "feature off":
             app._config.ui = UiConfig(shown_features=["zones"])
         elif mode == "replace":
@@ -1554,19 +1555,24 @@ def test_assist_noop_when_out_marker_missing(monkeypatch) -> None:
     assert _PID not in app._detection_pin_states
 
 
-def test_assist_noop_when_resolution_zero(monkeypatch) -> None:
-    app = _make_app(
-        detection_cfg=_assist_cfg(),
-        selected_id=_PID,
-        controlled_ids=[_PID],
-        resolution=(0, 0),
-    )
-    _seed_anchor(app, 1.0, 0.0, 0.0)
+@pytest.mark.parametrize("no_feed", ["no-caps", "last-picture"])
+def test_with_no_feed_each_output_glides_to_its_anchor_past_a_stale_detection(monkeypatch, no_feed: str) -> None:
+    """Nobody is placed on a picture that is not arriving: the operator's anchor leads."""
+    app = _assist_app(_assist_cfg(smoothing=0.5))
+    if no_feed == "no-caps":
+        app._video_receiver.resolution = (0, 0)
+    else:
+        app._video_receiver.showing_last_frame = True
+    out = app._server.get_marker(_PID)
+    out.set_pos(0.0, 0.0, 0.0)
+    _seed_anchor(app, 4.0, 1.0, 0.0)
 
+    # The detector's last box (world (5, 0)) sits within reach of the anchor.
     _run_assist(app, _AssistDetector([_det(0.5, 1)]), monkeypatch)
-
-    state = app._detection_pin_states.get(_PID)
-    assert state is None or state.ai_smooth_x is None
+    assert out.pos == pytest.approx((2.0, 0.5, 0.0))
+    _run_assist(app, _AssistDetector([_det(0.5, 1)]), monkeypatch)
+    assert out.pos == pytest.approx((3.0, 0.75, 0.0))
+    assert app._detection_pin_states[_PID].attached_track_id is None
 
 
 def test_assist_skips_non_finite_detection_in_nearest_search(monkeypatch) -> None:
@@ -2025,8 +2031,7 @@ def test_switching_to_assist_restores_full_validity(monkeypatch) -> None:
 
 
 def test_switching_to_assist_restores_full_validity_without_a_feed(monkeypatch) -> None:
-    """The assist loop exits before driving anything while the feed is down;
-    the release must not wait behind that exit."""
+    """With the feed down assist drives the output to its anchor; the replace status is released first."""
     m1 = _StubMarker(1)
     app = _make_app(
         detection_cfg=_status_cfg(),
@@ -2043,7 +2048,7 @@ def test_switching_to_assist_restores_full_validity_without_a_feed(monkeypatch) 
     _run(app, _AssistDetector([]), monkeypatch, unproject=_linear_unproject)
 
     assert m1.status == 1.0
-    assert app._detection_pin_states == {}
+    assert app._detection_pin_states[1].status is None
 
 
 def test_a_mode_switch_sheds_the_other_modes_smoothing(monkeypatch) -> None:
@@ -2212,15 +2217,17 @@ def test_when_assist_stops_mid_pull_the_output_is_pulled_in_from_where_it_stands
 
 
 @pytest.mark.parametrize("locked", [True, False])
-def test_with_no_feed_only_a_locked_output_is_held_on_its_path(monkeypatch, locked: bool) -> None:
+def test_with_no_feed_an_output_glides_home_and_a_locked_one_on_its_path(monkeypatch, locked: bool) -> None:
     app, engine = _assist_on_a_row()
+    app._config.detection.smoothing = 0.5
     app._video_receiver.resolution = (0, 0)
     out = app._server.get_marker(_PID)
-    out.set_pos(4.0, 3.0, 0.0)
+    out.set_pos(6.0, 3.0, 0.0)
     if not locked:
         engine.release(_PID)
     _run_assist(app, _AssistDetector([]), monkeypatch)
-    assert out.pos == pytest.approx((4.0, 1.0, 0.3) if locked else (4.0, 3.0, 0.0))
+    # Halfway from (6, 3) to the anchor at (4, 1); a locked output is put on the row along y = 1.
+    assert out.pos == pytest.approx((5.0, 1.0, 0.3) if locked else (5.0, 2.0, 0.3))
 
 
 def test_replace_keeps_a_marker_locked_on_a_path_on_it(monkeypatch) -> None:

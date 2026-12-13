@@ -355,3 +355,122 @@ def test_truncate_returns_bare_ellipsis_when_nothing_fits() -> None:
     cr = FakeCairo()
     # Width smaller than even a single char + ellipsis → bare ellipsis.
     assert _truncate(cr, "abc", 0.1) == "…"
+
+
+# --- the card over a lost source's last picture ---------------------------------------------------------
+
+
+def _still(
+    keys: tuple[str, ...] = ("M", "Back"),
+    *,
+    w: int = 1920,
+    views: list[OperatorMessageView] | None = None,
+    position: str = "top",
+    still: bool = True,
+    waiting: bool = False,
+) -> FakeCairo:
+    state = OverlayState(video_still=still, video_still_keys=keys, video_still_waiting=waiting)
+    state.operator_messages = list(views or [])
+    state.operator_message_position = position
+    cr = FakeCairo()
+    draw_operator_messages(FakeRenderer(state=state), cr, state, w, 1080)
+    return cr
+
+
+def test_the_still_picture_card_names_what_shows_and_the_keys_that_open_its_menu() -> None:
+    cr = _still()
+    assert cr.show_text_strings() == [
+        "LIVE VIDEO LOST: SHOWING LAST RECEIVED IMAGE",
+        "Press ",
+        "M",
+        " / ",
+        "Back",
+        " to open video source menu",
+    ]
+    assert ("rgba", *style.COLOR_WARNING_FILL) in cr.calls
+    assert cr.find_texts("Press ")[0].rgba == style.COLOR_TEXT_MUTED
+    # Drawn 1.8 times the card's own size, centred on the screen.
+    assert cr.scales == [(1.8, 1.8)]
+    assert cr.find_texts("LIVE VIDEO LOST")[0].font_size == pytest.approx(11.0 * 1.8)
+    assert cr.translates == [(pytest.approx((1920 - 460 * 1.8) / 2 + 12 * 1.8), pytest.approx(24 + 28 * 1.8))]
+
+
+@pytest.mark.parametrize(("station", "drawn"), [(1.0, 1.8), (2.5, 2.5)])
+def test_the_still_picture_card_is_never_smaller_than_the_station_cards(station: float, drawn: float) -> None:
+    state = OverlayState(video_still=True, video_still_keys=("M",), operator_message_scale=station)
+    cr = FakeCairo()
+    draw_operator_messages(FakeRenderer(state=state), cr, state, 1920, 1080)
+    assert cr.scales == [(drawn, drawn)]
+
+
+def test_one_bound_key_is_named_alone() -> None:
+    assert _still(("BACK",)).show_text_strings()[1:] == ["Press ", "BACK", " to open video source menu"]
+
+
+def test_with_no_key_to_name_the_card_is_its_headline() -> None:
+    cr = _still(())
+    assert cr.show_text_strings() == ["LIVE VIDEO LOST: SHOWING LAST RECEIVED IMAGE"]
+    assert cr.scales == []
+
+
+@pytest.mark.parametrize(("w", "keyed"), [(1000, True), (800, False)])
+def test_a_key_line_too_wide_for_the_card_is_left_out(w: int, keyed: bool) -> None:
+    cr = _still(w=w)
+    assert bool(cr.find_texts("Press ")) is keyed
+    assert cr.find_texts("LIVE VIDEO LOST")
+
+
+def test_a_picture_held_for_a_new_source_says_it_waits_for_its_first_image() -> None:
+    cr = _still(waiting=True)
+    assert cr.show_text_strings()[:3] == [
+        "LIVE VIDEO LOST: SHOWING LAST RECEIVED IMAGE",
+        "Waiting for the first image from the new source",
+        "Press ",
+    ]
+    assert cr.find_texts("Waiting")[0].rgba == style.COLOR_TEXT_MUTED
+    # The key line moves down one line below it.
+    assert cr.translates[1] == (0.0, pytest.approx(16.0))
+
+
+@pytest.mark.parametrize(("w", "shown"), [(1920, True), (1000, False)])
+def test_a_waiting_line_too_wide_for_the_card_is_left_out(w: int, shown: bool) -> None:
+    assert bool(_still((), w=w, waiting=True).find_texts("Waiting")) is shown
+
+
+@pytest.mark.parametrize("w", [0, 20])
+def test_no_room_draws_no_card(w: int) -> None:
+    assert _still(w=w).texts == []
+
+
+def test_while_video_arrives_there_is_no_card() -> None:
+    assert _still(still=False).texts == []
+
+
+@pytest.mark.parametrize(
+    ("position", "keys", "waiting", "moved"),
+    [
+        # 12 pad, 22 bar, 6 gap, one 16 line, 8 gap: all 1.8 times.
+        pytest.param("top", ("M",), False, 64 * 1.8, id="top"),
+        pytest.param("top", ("M",), True, 80 * 1.8, id="top-waiting"),
+        pytest.param("top", (), False, 48 * 1.8, id="top-no-keys"),
+        pytest.param("bottom", ("M",), True, 0.0, id="bottom"),
+    ],
+)
+def test_the_cards_at_the_top_edge_move_in_below_it(
+    position: str, keys: tuple[str, ...], waiting: bool, moved: float
+) -> None:
+    station = _view(message="Latency test", is_forever=True, headline="WARNING", headline_level="caution")
+    views = [station, _view(message="Next cue", is_forever=True)]
+    held = _still(keys, views=views, position=position, waiting=waiting)
+    live = _still(keys, views=views, position=position, still=False)
+    assert [held.find_texts(t)[0].y - live.find_texts(t)[0].y for t in ("WARNING", "Next cue")] == [
+        pytest.approx(moved),
+        pytest.approx(moved),
+    ]
+
+
+def test_over_a_menu_screen_the_still_picture_card_is_left_out() -> None:
+    state = OverlayState(video_still=True, video_still_keys=("M",))
+    cr = FakeCairo()
+    draw_station_cards(FakeRenderer(state=state), cr, state, 1920, 1080)
+    assert cr.texts == []

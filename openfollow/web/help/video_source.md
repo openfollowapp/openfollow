@@ -60,7 +60,8 @@ Click a tile to make it the source. **Stage**, **Concert**, **Festival** and **G
 ## Connection recovery
 
 - **Stall Timeout (s)** – a feed that delivers no frame for this long is rebuilt. Default `3.0`; `0` disables it.
-- **Heal Interval (s)** – how often a network feed showing "No Signal" is retried. Default `5.0`; `0` disables it.
+- **Heal Interval (s)** – how often a lost network feed is retried. Default `5.0`; `0` disables it.
+- A source that has shown video keeps its last picture while it is lost, under a red **LIVE VIDEO LOST** card; **Video recovered** shows when it returns.
 - **Preview** – a snapshot of the input, every two seconds.
 
 ## Camera Latency

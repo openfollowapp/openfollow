@@ -3167,6 +3167,63 @@ class TestEventBusEmission:
             ButtonEvent(button="A", controller_index=0, edge="release"),
         ]
 
+    def test_a_surface_lock_releases_what_the_bus_saw_pressed(self, stubbed_pygame) -> None:
+        bus = InputEventBus()
+        seen: list[ButtonEvent] = []
+        bus.subscribe_button(seen.append)
+        handler = GamepadHandler(FakeApp(), event_bus=bus)
+        joy = _attach_fake_joystick(handler)
+        joy.press(CONTROLLER_BUTTON_X)
+        handler.update(0.016)
+        handler.release_bus_presses()
+        handler.release_bus_presses()  # once only
+        assert [e for e in seen if e.button == "X"] == [
+            ButtonEvent(button="X", controller_index=0, edge="press"),
+            ButtonEvent(button="X", controller_index=0, edge="release"),
+        ]
+
+    def test_a_lock_releases_nothing_the_bus_never_saw_pressed(self, stubbed_pygame) -> None:
+        bus = InputEventBus()
+        seen: list[ButtonEvent] = []
+        bus.subscribe_button(seen.append)
+        handler = GamepadHandler(FakeApp(), event_bus=bus)
+        joy = _attach_fake_joystick(handler)
+        handler.update(0.016)
+        joy.press(CONTROLLER_BUTTON_A)
+        handler.resume_after_lock()
+        handler.update(0.016)
+        handler.release_bus_presses()
+        joy.release(CONTROLLER_BUTTON_A)
+        handler.update(0.016)
+        joy.press(CONTROLLER_BUTTON_A)
+        handler.update(0.016)
+        joy.release(CONTROLLER_BUTTON_A)
+        handler.update(0.016)
+        assert [e for e in seen if e.button == "A"] == [
+            ButtonEvent(button="A", controller_index=0, edge="press"),
+            ButtonEvent(button="A", controller_index=0, edge="release"),
+        ]
+
+    def test_a_press_held_through_the_unlock_is_never_announced(self, stubbed_pygame) -> None:
+        """The bus gets a release exactly when it got the press: the unlocking A sends neither."""
+        bus = InputEventBus()
+        seen: list[ButtonEvent] = []
+        bus.subscribe_button(seen.append)
+        handler = GamepadHandler(FakeApp(), event_bus=bus)
+        joy = _attach_fake_joystick(handler)
+        handler.update(0.016)
+        joy.press(CONTROLLER_BUTTON_A)
+        handler.resume_after_lock()
+        handler.update(0.016)
+        joy.release(CONTROLLER_BUTTON_A)
+        handler.update(0.016)
+        assert [e for e in seen if e.button == "A"] == []
+        joy.press(CONTROLLER_BUTTON_A)
+        handler.update(0.016)
+        joy.release(CONTROLLER_BUTTON_A)
+        handler.update(0.016)
+        assert [e.edge for e in seen if e.button == "A"] == ["press", "release"]
+
     def test_held_button_fires_press_exactly_once(
         self,
         stubbed_pygame,
@@ -4612,3 +4669,98 @@ class TestParkedSlotThroughTheRealHandler:
             assert app.move_speed_calls == [(-1, 11)]
         else:
             assert set(bus.calls) == {11}
+
+
+# --------------------------------------------------------------------------- #
+# Surface Lock
+# --------------------------------------------------------------------------- #
+
+
+class TestSurfaceLock:
+    @staticmethod
+    def _detect(stubbed_pygame, joy, *, app=None) -> GamepadHandler:
+        stubbed_pygame["state"]["count"] = 1
+        stubbed_pygame["state"]["factories"][0] = lambda _idx: joy
+        return GamepadHandler(app if app is not None else FakeApp())
+
+    @pytest.mark.parametrize(
+        ("pressed", "count"),
+        [
+            ((), 0),
+            ((CONTROLLER_BUTTON_A,), 1),
+            ((CONTROLLER_BUTTON_B,), 1),
+            ((CONTROLLER_BUTTON_A, CONTROLLER_BUTTON_B), 2),
+        ],
+    )
+    def test_the_unlock_combo_counts_a_and_b(self, stubbed_pygame, pressed, count) -> None:  # noqa: ANN001
+        joy = FakeJoystick(num_buttons=12)
+        for button in pressed:
+            joy.press(button)
+        handler = self._detect(stubbed_pygame, joy)
+        assert handler.unlock_combo() == {0: count}
+
+    def test_switched_off_gamepads_report_no_combo(self, stubbed_pygame) -> None:
+        joy = FakeJoystick(num_buttons=12)
+        joy.press(CONTROLLER_BUTTON_A)
+        joy.press(CONTROLLER_BUTTON_B)
+        handler = self._detect(stubbed_pygame, joy)
+        handler.enabled = False
+        assert handler.unlock_combo() == {}
+
+    def test_a_pad_that_fails_to_read_is_dropped(self, stubbed_pygame) -> None:
+        joy = FakeJoystick(num_buttons=12)
+        handler = self._detect(stubbed_pygame, joy)
+
+        def _boom(_idx: int, _button: int) -> bool:
+            raise pygame.error("gone")
+
+        handler._read_button_uncached = _boom
+        assert handler.unlock_combo() == {}
+        assert 0 not in handler.joysticks
+
+    def test_a_button_held_through_the_unlock_fires_nothing(self, stubbed_pygame) -> None:
+        joy = FakeJoystick(num_buttons=12)
+        handler = self._detect(stubbed_pygame, joy)
+        handler.update(0.016)
+        joy.press(handler._btn_reset_id)
+        handler.resume_after_lock()
+        assert handler.update(0.016).resets == set()
+
+    def test_the_unlocking_buttons_confirm_no_menu_that_opens_next(self, stubbed_pygame) -> None:
+        joy = FakeJoystick(num_buttons=16)
+        handler = self._detect(stubbed_pygame, joy)
+        handler.read_settings_menu_input()
+        joy.press(CONTROLLER_BUTTON_A)
+        joy.press(CONTROLLER_BUTTON_B)
+        joy.press(CONTROLLER_BUTTON_DPAD_DOWN)
+        handler.resume_after_lock()
+        menu = handler.read_settings_menu_input()
+        assert (menu.confirm_pressed, menu.cancel_pressed, menu.down_pressed) == (False, False, False)
+
+    def test_a_trigger_held_through_the_unlock_moves_nothing_until_released(self, stubbed_pygame) -> None:
+        joy = FakeJoystick(num_buttons=12, num_axes=6)
+        handler = self._detect(stubbed_pygame, joy)
+        ctrl = FakeController()
+        handler.controllers[0] = ctrl
+        handler.update(0.016)
+        ctrl.set_axis(CONTROLLER_AXIS_TRIGGERRIGHT, 32767)
+        handler.resume_after_lock()
+        assert handler.update(0.016).movements == {}
+        ctrl.set_axis(CONTROLLER_AXIS_TRIGGERRIGHT, 0)
+        handler.update(0.016)
+        ctrl.set_axis(CONTROLLER_AXIS_TRIGGERRIGHT, 32767)
+        assert handler.update(0.016).movements[0][2] > 0
+
+    def test_a_stick_held_through_the_unlock_moves_nothing_until_centred(self, stubbed_pygame) -> None:
+        joy = FakeJoystick(num_buttons=12, num_axes=6)
+        handler = self._detect(stubbed_pygame, joy)
+        joy.set_axis(0, 0.0)
+        handler.update(0.016)
+        assert 0 not in handler._stick_unprimed
+        joy.set_axis(0, -0.9)
+        handler.resume_after_lock()
+        assert handler.update(0.016).movements == {}
+        joy.set_axis(0, 0.0)
+        handler.update(0.016)
+        joy.set_axis(0, -0.9)
+        assert 0 in handler.update(0.016).movements

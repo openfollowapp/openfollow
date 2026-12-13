@@ -256,7 +256,7 @@ class _ZoneCfg:
     osc_address_partial_exit: str = "/partial"
     osc_address_final_exit: str = "/final"
     destination_id: str = "d"
-    enabled: bool = True
+    send_osc: bool = True
 
 
 @dataclass

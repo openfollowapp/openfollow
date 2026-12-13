@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import errno
 import ipaddress
+import logging
 import socket
 import struct
 import subprocess
@@ -37,6 +38,9 @@ if TYPE_CHECKING:
 # state, never a reason to bind elsewhere), "none" (nothing configured and
 # nothing to auto-detect).
 ResolveStatus = Literal["iface", "station", "primary", "down", "none"]
+
+
+logger = logging.getLogger(__name__)
 
 
 def get_primary_local_ipv4(default: str = "N/A") -> str:
@@ -360,26 +364,83 @@ def resolve_iface_ip(configured: str) -> str:
     return ""
 
 
-def wait_for_source_ip(
-    iface: str = "",
-    timeout_s: float = 30.0,
-    interval_s: float = 1.0,
-) -> str:
-    """Block until the pinned source IP is live; on timeout the primary address, or "" when there is none."""
-    # When pinned, use fallback=False to wait for target; otherwise accept primary.
-    pinned = bool(iface)
-    deadline = time.monotonic() + timeout_s
-    while True:
-        resolved, status = resolve_source_ip(iface, fallback=not pinned)
+# How long a 169.254 fallback is held before it counts, as in the boot wait: a lease often replaces it by then.
+LINK_LOCAL_HOLD_S = 3.0
+
+
+class SourceIpWait:
+    """Waits for the station's source address without blocking: the main loop polls it.
+
+    ``poll()`` is None while waiting. It then returns the pinned interface's address
+    (unpinned: the primary one) once live, or at the deadline the primary address,
+    "" when there is none. The web UI, which binds once, waits on for its own listen
+    address (``web_listener_ready``) until the same deadline.
+    """
+
+    def __init__(
+        self,
+        iface: str = "",
+        timeout_s: float = 30.0,
+        *,
+        web_bind: str = "",
+        web_bind_iface: str = "",
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._iface = iface
+        self._web_bind = web_bind
+        self._web_bind_iface = web_bind_iface
+        self._clock = clock
+        self._deadline = clock() + timeout_s
+        self._read_failed = False
+        self._link_local_since: tuple[str, float] | None = None
+
+    def poll(self) -> str | None:
+        try:
+            return self._read()
+        except Exception:  # noqa: BLE001 - a read that keeps failing must still end the wait at the deadline
+            if not self._read_failed:
+                logger.warning("Reading the station's address failed; waiting until the deadline.", exc_info=True)
+                self._read_failed = True
+            return None if not self.expired else ""
+
+    @property
+    def expired(self) -> bool:
+        return self._clock() >= self._deadline
+
+    def _read(self) -> str | None:
+        # A pin waits for its own interface; unpinned, the primary address will do.
+        resolved, status = resolve_source_ip(self._iface, fallback=not self._iface)
         if status != "none":
             return resolved
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            # On timeout, fall back to the primary address; "" when there is none.
-            primary = get_primary_local_ipv4(default="")
-            return primary if primary and not primary.startswith("127.") else ""
-        # Don't sleep past deadline.
-        time.sleep(min(interval_s, remaining))
+        if not self.expired:
+            return None
+        primary = get_primary_local_ipv4(default="")
+        return primary if primary and not primary.startswith("127.") else ""
+
+    def web_listener_ready(self) -> bool:
+        """Whether the web UI's listen address exists; a read that fails is not ready."""
+        try:
+            return self._web_listener_ready()
+        except Exception:  # noqa: BLE001 - the deadline still ends the wait
+            logger.debug("Reading the web UI's address failed", exc_info=True)
+            return False
+
+    def _web_listener_ready(self) -> bool:
+        if self._web_bind:
+            try:
+                bind = ipaddress.IPv4Address(self._web_bind)
+            except ValueError:
+                return True  # a name or an IPv6 address: the server decides
+            return bind.is_unspecified or bind.is_loopback or self._web_bind in get_local_ipv4_addresses()
+        if not self._web_bind_iface:
+            return True
+        address = get_iface_ipv4(self._web_bind_iface)
+        if not address.startswith("169.254."):
+            self._link_local_since = None
+            return bool(address)
+        if self._link_local_since is None or self._link_local_since[0] != address:
+            self._link_local_since = (address, self._clock())
+        return self._clock() - self._link_local_since[1] >= LINK_LOCAL_HOLD_S
 
 
 class InterfaceUnavailable(OSError):

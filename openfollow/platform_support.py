@@ -35,9 +35,15 @@ __all__ = [
 
 MODEL_PATHS: tuple[Path, ...] = (Path("/proc/device-tree/model"), Path("/sys/firmware/devicetree/base/model"))
 OS_RELEASE_PATHS: tuple[Path, ...] = (Path("/etc/os-release"), Path("/usr/lib/os-release"))
-# Every display manager (lightdm, gdm3, sddm) enables itself through this link; the boot
-# target cannot tell, since a station whose kiosk starts with the session is graphical too.
+# Every display manager (lightdm, gdm3, sddm) is enabled through this link, and graphical.target
+# starts it. The target alone cannot tell, since a station is often graphical too.
 DISPLAY_MANAGER = Path("/etc/systemd/system/display-manager.service")
+# The boot target: the admin's choice, else the distribution's.
+DEFAULT_TARGET_PATHS: tuple[Path, ...] = (
+    Path("/etc/systemd/system/default.target"),
+    Path("/usr/lib/systemd/system/default.target"),
+    Path("/lib/systemd/system/default.target"),
+)
 # The OS's word size as the running Python sees it: a 32-bit OS on a Pi 5 boots a 64-bit kernel.
 _POINTER_BITS = struct.calcsize("P") * 8
 
@@ -47,6 +53,9 @@ STEP = (
 )
 # The Operator Screen's corner row holds two lines.
 SHORT_STEP = "Errors are expected. Never use this setup in a show!"
+
+# Display manager units by the name an operator knows them under.
+_DISPLAY_MANAGER_NAMES = {"gdm": "GDM", "gdm3": "GDM", "lightdm": "LightDM", "sddm": "SDDM"}
 
 FIRST_SUPPORTED_PI = 5
 FIRST_SUPPORTED_DEBIAN = 13
@@ -61,10 +70,22 @@ class PlatformSupport:
     supported: bool
     # What the station runs on, as the operator would name it: "Raspberry Pi 4 Model B", "macOS".
     name: str
+    # The display manager that starts a desktop ("GDM"), "" when its unit can't be read, None without one.
+    display_manager: str | None = None
 
     @property
     def title(self) -> str:
         return f"Unsupported platform: {self.name}"
+
+    @property
+    def step(self) -> str:
+        if self.display_manager is None:
+            return STEP
+        subject = self.display_manager or "A display manager"
+        return (
+            f"{subject} starts a desktop at boot, which can keep the Operator Screen off the display. "
+            "Set the station to boot to the console over SSH and restart the station."
+        )
 
 
 def detect(
@@ -72,6 +93,7 @@ def detect(
     model_paths: Sequence[Path] = MODEL_PATHS,
     os_release_paths: Sequence[Path] = OS_RELEASE_PATHS,
     display_manager: Path = DISPLAY_MANAGER,
+    default_target_paths: Sequence[Path] = DEFAULT_TARGET_PATHS,
     bits: int = _POINTER_BITS,
 ) -> PlatformSupport:
     if platform == "darwin":
@@ -89,9 +111,9 @@ def detect(
         return support
     if bits < 64:
         return PlatformSupport(False, f"{support.name} with a 32-bit OS")
-    # A dangling link still means a display manager is enabled.
-    if os.path.lexists(display_manager):
-        return PlatformSupport(False, f"{support.name} with a desktop")
+    unit = _display_manager_unit(display_manager)
+    if unit is not None and _boots_graphical(default_target_paths):
+        return PlatformSupport(False, f"{support.name} with a desktop", _DISPLAY_MANAGER_NAMES.get(unit, unit))
     return support
 
 
@@ -108,7 +130,12 @@ def warning_shown(config: Any) -> bool:
 def stats_entry(config: Any) -> dict[str, Any]:
     """The ``system.platform`` entry of the runtime stats snapshot."""
     support = current()
-    return {"supported": support.supported, "name": support.name, "warning": warning_shown(config)}
+    return {
+        "supported": support.supported,
+        "name": support.name,
+        "step": "" if support.supported else support.step,
+        "warning": warning_shown(config),
+    }
 
 
 def _first_text(paths: Sequence[Path]) -> str:
@@ -120,6 +147,48 @@ def _first_text(paths: Sequence[Path]) -> str:
         if text:
             return text
     return ""
+
+
+def _display_manager_unit(link: Path) -> str | None:
+    """The enabled display manager's unit stem, "" when unreadable, None without one systemd would load."""
+    # A dangling link names no unit, and a masked alias or unit is never started.
+    if not os.path.exists(link):
+        return None
+    try:
+        target = os.readlink(link)
+    except OSError:
+        return ""
+    if target == os.devnull or any(_masked(link.parent / name) for name in _alias_chain(link)):
+        return None
+    return Path(target).name.removesuffix(".service")
+
+
+def _alias_chain(link: Path) -> list[str]:
+    """Every unit name the link leads through, as systemd resolves an alias: gdm3.service, gdm.service."""
+    names: list[str] = []
+    path = str(link)
+    while os.path.islink(path) and len(names) < 8:
+        target = os.readlink(path)
+        names.append(Path(target).name)
+        path = os.path.join(os.path.dirname(path), target)
+    return names
+
+
+def _masked(unit: Path) -> bool:
+    try:
+        return os.readlink(unit) == os.devnull
+    except OSError:
+        return False
+
+
+def _boots_graphical(paths: Sequence[Path]) -> bool:
+    """Whether the station boots to graphical.target, through any alias; unreadable or unset reads as yes."""
+    for path in paths:
+        if os.path.lexists(path):
+            if not os.path.islink(path):
+                return True
+            return Path(os.path.realpath(path)).name == "graphical.target"
+    return True
 
 
 def _pi_support(model: str) -> PlatformSupport:

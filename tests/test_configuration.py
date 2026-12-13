@@ -89,9 +89,13 @@ class _DummyRuntimeServices:
         self.video_swaps: list[AppConfig] = []
         self.station_fqdn_changes: list[str] = []
         self.psn_input_changes = 0
+        self.osc_record_sweeps = 0
 
     def apply_psn_input_change(self) -> None:
         self.psn_input_changes += 1
+
+    def forget_idle_osc_send_records(self) -> None:
+        self.osc_record_sweeps += 1
 
     def apply_station_fqdn_change(self, fqdn: str) -> None:
         self.station_fqdn_changes.append(fqdn)
@@ -314,6 +318,21 @@ def test_auto_update_check_coercion(value: object, expected: bool) -> None:
 )
 def test_auto_time_sync_coercion(value: object, expected: bool) -> None:
     assert AppConfig(auto_time_sync=value).auto_time_sync is expected  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [(True, True), (False, False), ("true", True), ("off", False), ("garbage", False), (None, False), (1, False)],
+)
+def test_surface_locked_coercion(value: object, expected: bool) -> None:
+    """Anything but a recognised true reads unlocked: a hand edit must never lock a station by accident."""
+    assert AppConfig(surface_locked=value).surface_locked is expected  # type: ignore[arg-type]
+
+
+def test_surface_locked_survives_a_save_and_load(tmp_path) -> None:  # noqa: ANN001
+    path = str(tmp_path / "config.toml")
+    save_config(AppConfig(surface_locked=True), path)
+    assert load_config(path).surface_locked is True
 
 
 @pytest.mark.parametrize(
@@ -2711,6 +2730,26 @@ def test_apply_runtime_stores_web_pin_change_without_restart() -> None:
     assert app._web_commands.restart_requested is False
 
 
+@pytest.mark.parametrize("locked", [False, True])
+def test_a_hand_edited_surface_lock_is_asked_of_the_frame_loop(locked: bool) -> None:
+    from openfollow.surface_lock import SOURCE_CONFIG, SurfaceLock
+
+    app = _DummyApp(AppConfig(surface_locked=not locked))
+    app._surface_lock = SurfaceLock(not locked)
+    apply_runtime_config_changes(app, AppConfig(surface_locked=locked))
+    assert app._surface_lock.take_request() == (locked, SOURCE_CONFIG)
+    assert app._web_commands.restart_requested is False
+
+
+def test_an_unchanged_surface_lock_asks_nothing() -> None:
+    from openfollow.surface_lock import SurfaceLock
+
+    app = _DummyApp(AppConfig(surface_locked=True))
+    app._surface_lock = SurfaceLock(True)
+    apply_runtime_config_changes(app, AppConfig(surface_locked=True, psn_system_name="Stage"))
+    assert app._surface_lock.take_request() is None
+
+
 def test_apply_runtime_hands_new_interface_labels_to_the_running_station() -> None:
     """The HUD's outage rows and the Network screen read the running config, so a
     label saved on the web shows there without a restart."""
@@ -3589,6 +3628,51 @@ def test_save_park_changes_leaves_an_unreadable_file_alone(temp_config_path) -> 
     with pytest.raises(ConfigFileUnreadableError):
         save_park_changes(AppConfig(controlled_marker_ids=[1]), str(temp_config_path), {1: True})
     assert temp_config_path.read_text(encoding="utf-8") == "not [[ toml"
+
+
+def test_save_prediction_changes_writes_only_a_changed_prediction(temp_config_path) -> None:
+    from openfollow.configuration import save_prediction_changes
+
+    save_config(AppConfig(controlled_marker_ids=[1, 2], marker_prediction_ms={1: 150}), str(temp_config_path))
+    # An old stamp: a rewrite with identical bytes still moves it, and the hot-reload watcher reads it.
+    os.utime(temp_config_path, ns=(1_000_000_000, 1_000_000_000))
+    running = AppConfig(controlled_marker_ids=[1, 2])
+    assert save_prediction_changes(running, str(temp_config_path), {1: 150.0, 2: 0.0}) is False
+    assert temp_config_path.stat().st_mtime_ns == 1_000_000_000
+    assert save_prediction_changes(running, str(temp_config_path), {1: 200.0}) is True
+    assert load_config(str(temp_config_path)).marker_prediction_ms == {1: 200}
+
+
+def test_save_prediction_changes_reads_an_unchanged_file_once(temp_config_path, monkeypatch) -> None:
+    import openfollow.configuration as configuration
+
+    save_config(AppConfig(controlled_marker_ids=[1], marker_prediction_ms={1: 150}), str(temp_config_path))
+    reads = []
+    real_read = configuration.read_config_whole
+    monkeypatch.setattr(configuration, "read_config_whole", lambda path: reads.append(path) or real_read(path))
+    running = AppConfig(controlled_marker_ids=[1])
+    for _ in range(5):
+        assert configuration.save_prediction_changes(running, str(temp_config_path), {1: 150.0}) is False
+    assert len(reads) == 1
+
+
+def test_save_prediction_changes_sees_a_file_written_elsewhere_between_resends(temp_config_path) -> None:
+    from openfollow.configuration import save_prediction_changes
+
+    save_config(AppConfig(controlled_marker_ids=[1], marker_prediction_ms={1: 150}), str(temp_config_path))
+    running = AppConfig(controlled_marker_ids=[1])
+    assert save_prediction_changes(running, str(temp_config_path), {1: 150.0}) is False
+    save_config(AppConfig(controlled_marker_ids=[1], marker_prediction_ms={1: 100}), str(temp_config_path))
+    assert save_prediction_changes(running, str(temp_config_path), {1: 150.0}) is True
+    assert load_config(str(temp_config_path)).marker_prediction_ms == {1: 150}
+
+
+def test_save_prediction_changes_writes_a_missing_file_from_the_running_config(temp_config_path) -> None:
+    from openfollow.configuration import save_prediction_changes
+
+    running = AppConfig(controlled_marker_ids=[1, 2])
+    assert save_prediction_changes(running, str(temp_config_path), {2: 0.0}) is True
+    assert load_config(str(temp_config_path)).controlled_marker_ids == [1, 2]
 
 
 def test_apply_runtime_parks_live_and_moves_the_selection() -> None:
@@ -4627,6 +4711,18 @@ def test_marker_config_coerces_ball_visible_strings(value: str, expected: bool) 
     assert cfg.ball_visible is expected
 
 
+@pytest.mark.parametrize(
+    ("raw", "want"),
+    [(True, True), ("yes", True), (False, False), ("off", False), ("junk", False), (None, False), (1, False)],
+)
+def test_marker_config_predicted_position_takes_booleans_only(raw: object, want: bool) -> None:
+    assert MarkerConfig(predicted_position_visible=raw).predicted_position_visible is want  # type: ignore[arg-type]
+
+
+def test_marker_config_hides_the_predicted_position_by_default() -> None:
+    assert MarkerConfig().predicted_position_visible is False
+
+
 def test_marker_config_coerces_all_boolean_flags() -> None:
     # Hand-edited TOML smuggled as strings for every boolean field.
     cfg = MarkerConfig(
@@ -5180,6 +5276,40 @@ def test_otp_output_config_silently_ignores_legacy_mcast_ip_kwarg() -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"), [(False, False), ("false", False), ("yes", True), (None, True), (3, True), ("abc", True)]
+)
+def test_trigger_zone_send_osc_coerces_to_bool(value: object, expected: bool) -> None:
+    from openfollow.configuration import TriggerZoneConfig
+
+    assert TriggerZoneConfig(send_osc=value).send_osc is expected  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("stored", "uses"),
+    [
+        ({"enabled": True, "raise_markers": True}, (True, True)),
+        ({"enabled": True}, (True, False)),
+        ({"enabled": False, "raise_markers": True}, (False, False)),
+        ({"enabled": "false", "raise_markers": True}, (False, False)),
+        ({"enabled": "abc", "raise_markers": True}, (True, True)),
+        ({"enabled": False, "send_osc": True, "raise_markers": True}, (True, True)),
+        ({"raise_markers": True}, (True, True)),
+    ],
+    ids=["on", "on-no-height", "off", "off-as-text", "unreadable", "send-osc-wins", "no-old-flag"],
+)
+def test_a_zones_old_enabled_flag_maps_onto_its_uses(tmp_path, stored: dict, uses: tuple) -> None:
+    """A zone that was off used neither OSC nor its Z offset, so none starts raising markers on load."""
+    import tomli_w
+
+    path = tmp_path / "config.toml"
+    zone = {"name": "Z", "vertices": [[0, 0], [1, 0], [1, 1]], **stored}
+    path.write_bytes(tomli_w.dumps({"trigger_zones": {"zones": [zone]}}).encode())
+    loaded = load_config(str(path)).trigger_zones.zones[0]
+    assert (loaded.send_osc, loaded.raise_markers) == uses
+    assert not hasattr(loaded, "enabled")
+
+
 def test_trigger_zone_falls_back_on_invalid_trigger_source(caplog) -> None:
     from openfollow.configuration import TriggerZoneConfig
 
@@ -5195,6 +5325,24 @@ def test_trigger_zone_accepts_known_trigger_sources(source: str) -> None:
 
     zone = TriggerZoneConfig(trigger_source=source)
     assert zone.trigger_source == source
+
+
+@pytest.mark.parametrize("bad", [5, None, 1.5, True, ["/a"]], ids=["int", "none", "float", "bool", "list"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "name",
+        "osc_address_first_entry",
+        "osc_address_additional_entry",
+        "osc_address_partial_exit",
+        "osc_address_final_exit",
+    ],
+)
+def test_a_zone_text_field_of_the_wrong_type_loads_blank(name: str, bad: object) -> None:
+    from openfollow.configuration import TriggerZonesConfig
+
+    zone = TriggerZonesConfig(zones=[{"vertices": [[0, 0], [1, 0], [1, 1]], name: bad}]).zones[0]
+    assert getattr(zone, name) == ""
 
 
 def test_trigger_zone_coerces_numeric_vertices() -> None:
@@ -6971,6 +7119,45 @@ def test_apply_runtime_reloads_trigger_zones() -> None:
 
     assert zone_engine.reloaded == [new_zones]
     assert app._config.trigger_zones == new_zones
+
+
+@pytest.mark.parametrize(
+    ("change", "sweeps"),
+    [
+        ("transmitters", 1),
+        ("destinations", 1),
+        ("zones", 1),
+        ("transmitters+zones", 1),
+        ("unrelated", 0),
+    ],
+)
+def test_an_osc_routing_change_forgets_the_records_nothing_sends_to(change: str, sweeps: int) -> None:
+    """A cached OSC client outlives its row, so its last streak must not come back when the row does."""
+    from openfollow.configuration import (
+        OscDestinationConfig,
+        OscDestinationsConfig,
+        OscTransmitterConfig,
+        OscTransmittersConfig,
+        TriggerZonesConfig,
+    )
+
+    app = _app_with()
+    app._runtime_services._zone_engine = _DummyZoneEngine()  # type: ignore[attr-defined]
+    overrides: dict[str, object] = {}
+    if "transmitters" in change:
+        overrides["osc_transmitters"] = OscTransmittersConfig(transmitters=[OscTransmitterConfig(id="row1")])
+    if "destinations" in change:
+        overrides["osc_destinations"] = OscDestinationsConfig(
+            destinations=[OscDestinationConfig(id="default", name="Default", host="192.0.2.40")]
+        )
+    if "zones" in change:
+        overrides["trigger_zones"] = TriggerZonesConfig(enabled=True)
+    if change == "unrelated":
+        overrides["psn_system_name"] = "Stage left"
+
+    apply_runtime_config_changes(app, AppConfig(**overrides))
+
+    assert app._runtime_services.osc_record_sweeps == sweeps
 
 
 def test_apply_runtime_osc_destinations_change_reapplies_both_consumers() -> None:

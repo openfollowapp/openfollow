@@ -161,6 +161,12 @@ def test_strip_device_local_fields_drops_slot_pins(section: str) -> None:
     assert scrubbed == {"deadzone": 0.2}
 
 
+@pytest.mark.parametrize("section", ["marker", "movement"])
+def test_a_push_never_carries_the_predicted_position_ghost(section: str) -> None:
+    scrubbed = strip_device_local_fields(section, {"predicted_position_visible": True, "ball_size": 0.2})
+    assert scrubbed == {"ball_size": 0.2}
+
+
 def test_interface_assignment_is_device_local_in_full() -> None:
     """Every row names a NIC on this box. A pin copied to a peer would repin
     that peer's PSN and OTP to an interface it may not even have."""
@@ -1180,7 +1186,7 @@ def test_apply_zone_fields_parses_types_and_defaults_vertices() -> None:
         {
             "name": "Stage Left",
             "color": "#FF0000",
-            "enabled": "true",
+            "send_osc": "false",
             "destination_id": "d1",
             "vertices": [[0, 0], [10, 0], [10, 10]],
             "ignored_unknown_field": "dropped-silently",
@@ -1189,7 +1195,7 @@ def test_apply_zone_fields_parses_types_and_defaults_vertices() -> None:
 
     assert zone.name == "Stage Left"
     assert zone.color == "#FF0000"
-    assert zone.enabled is True
+    assert zone.send_osc is False
     assert zone.destination_id == "d1"
     assert zone.vertices == [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]]
     # Unknown keys must not create attributes on the dataclass.
@@ -1225,6 +1231,15 @@ def test_apply_import_data_preserves_psn_source_iface() -> None:
 
     assert new.psn_source_iface == "eth0"  # device iface preserved
     assert new.psn_system_name == "Imported"
+
+
+def test_apply_import_data_maps_a_zones_old_enabled_flag_onto_its_uses() -> None:
+    from openfollow.web.routes import _apply_import_data
+
+    zone = {"vertices": [[0, 0], [1, 0], [1, 1]], "enabled": False, "raise_markers": True}
+    new = _apply_import_data(AppConfig(), {"trigger_zones": {"zones": [zone]}})
+    imported = new.trigger_zones.zones[0]
+    assert (imported.send_osc, imported.raise_markers) == (False, False)
 
 
 def test_apply_import_data_reads_the_control_direction_flip_as_heading_180() -> None:
@@ -4143,6 +4158,39 @@ def test_restoring_defaults_clears_the_interface_labels() -> None:
     assert reset.interface_labels == {}
     # The station pin it keeps still names the same adapter, labelled or not.
     assert reset.psn_source_iface == "eth0"
+
+
+# ---------------------------------------------------------------------------
+# The Surface Lock locks this station only: it never travels, and a reset clears it.
+# ---------------------------------------------------------------------------
+
+
+def test_the_surface_lock_is_not_exported() -> None:
+    assert "surface_locked" not in _config_dict_redacted(AppConfig(surface_locked=True))
+
+
+def test_a_pushed_general_section_cannot_lock_this_station() -> None:
+    from openfollow.web.routes import apply_section_data
+
+    data = strip_device_local_fields("general", {"surface_locked": True, "psn_system_name": "Stage"})
+    assert "surface_locked" not in data
+    cfg = AppConfig()
+    apply_section_data(cfg, "general", {"surface_locked": True})
+    assert cfg.surface_locked is False
+
+
+@pytest.mark.parametrize("locked", [False, True])
+def test_an_import_keeps_this_stations_surface_lock(locked: bool) -> None:
+    from openfollow.web.routes import _apply_import_data
+
+    new = _apply_import_data(AppConfig(surface_locked=locked), {"surface_locked": not locked})
+    assert new.surface_locked is locked
+
+
+def test_restoring_defaults_unlocks_the_surface() -> None:
+    from openfollow.web.routes import reset_config_to_defaults
+
+    assert reset_config_to_defaults(AppConfig(surface_locked=True)).surface_locked is False
 
 
 # ---------------------------------------------------------------------------

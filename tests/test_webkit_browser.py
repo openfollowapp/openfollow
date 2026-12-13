@@ -811,6 +811,19 @@ class TestVideoDisconnectBanner:
         app._exit_settings_menu = _exit
         return app
 
+    def test_the_startup_prompt_waits_for_a_locked_surface(self) -> None:
+        from openfollow.runtime import app_modes
+        from openfollow.surface_lock import SurfaceLock
+
+        app = self._make_app(connected=False, was_connected=False)
+        app._video_disconnect_deadline = 0.0  # past
+        app._surface_lock = SurfaceLock(True)
+        app_modes.check_video_disconnect_banner(app)
+        assert app._opened == []
+        app._surface_lock.apply(False)
+        app_modes.check_video_disconnect_banner(app)
+        assert len(app._opened) == 1
+
     def test_no_op_when_receiver_missing(self) -> None:
         from openfollow.runtime import app_modes
 

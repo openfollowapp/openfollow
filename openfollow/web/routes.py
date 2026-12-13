@@ -54,7 +54,7 @@ if TYPE_CHECKING:
     from openfollow.web.discovery import PeerInfo
     from openfollow.web.server import ConfigWebServer
 
-from openfollow import config_restore, platform_support, restore_hold
+from openfollow import config_restore, optional_packages, platform_support, restore_hold
 from openfollow.button_names import ButtonNameStyle, name_style
 from openfollow.configuration import (
     CALIBRATION_CORNERS,
@@ -100,6 +100,7 @@ from openfollow.configuration import (
     load_config_for_save,
     marker_id_list,
     migrate_ui_keys,
+    migrate_zone_keys,
     park_changes_applied,
     parked_within,
     path_name_from,
@@ -152,6 +153,7 @@ from openfollow.runtime.diagnostics_export import WEB, ExportStatus, status_line
 from openfollow.runtime.latency_probe import MEDIA_GALLERY, LatencyFailure
 from openfollow.scene.edge_snap import LumaBand, NearEdge
 from openfollow.station_fqdn import canonical_host, fqdn_problem, mdns_name
+from openfollow.surface_lock import SOURCE_API, SOURCE_WEB, SurfaceLock
 from openfollow.templates import (
     TEMPLATE_FILE_SUFFIX,
     TEMPLATE_LEGACY_SUFFIX,
@@ -186,6 +188,7 @@ from openfollow.web.latency_view import latency_dialog_view, latency_row_view, l
 from openfollow.web.live_alerts import diagnostics_alerts
 from openfollow.web.login_throttle import LoginThrottle
 from openfollow.web.whats_new import load_backup_note, load_whats_new
+from openfollow.zones.faults import zone_faults, zone_in_use, zone_usage
 
 logger = logging.getLogger(__name__)
 
@@ -374,6 +377,7 @@ def osc_destinations_script_json(config: AppConfig) -> str:
 # Help docs served as rendered HTML by ``/help/<id>.html``. A help id is a
 # lowercase slug (no dots/slashes/``..``) so it can't escape ``_WEB_HELP_DIR``.
 _WEB_HELP_DIR = Path(__file__).with_name("help")
+_PUBLIC_HELP_PATHS = frozenset({"/help/desktop.html", "/help/system-permissions.html"})
 _HELP_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 _SERVICE_NAME_RE = re.compile(r"^[A-Za-z0-9_.@-]+$")
 _GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -1076,7 +1080,14 @@ def _page_update_context(server: ConfigWebServer) -> dict[str, Any]:
         "update_available": bool(latest),
         "latest_version": latest,
         "whats_new_pending": server.whats_new_pending(),
+        "surface_locked": _surface_locked(server),
     }
+
+
+def _surface_locked(server: ConfigWebServer) -> bool:
+    """The lock as last asked for, so a page rendered right after a change already shows it."""
+    lock = server.surface_lock
+    return bool(lock is not None and lock.wanted)
 
 
 def _build_general_template_data(
@@ -1089,6 +1100,7 @@ def _build_general_template_data(
     data: dict[str, Any] = {
         "config": cfg,
         "saved": saved,
+        "surface_locked": _surface_locked(server),
         "local_ips": _get_local_ips(),
         "update_status": server.get_update_status(),
         "fqdn_problems": server.get_station_fqdn_problems(),
@@ -1172,7 +1184,7 @@ _DEVICE_LOCAL_FIELDS_BY_SECTION: dict[str, frozenset[str]] = {
     # device-local: a peer push / import must never rewrite this station's PIN
     # or listen port, nor make it claim another station's FQDN. Stripped at both
     # broadcaster-forward and peer-receive.
-    "general": frozenset({"psn_source_iface", "web_pin", "web_port", "station_fqdn"}),
+    "general": frozenset({"psn_source_iface", "web_pin", "web_port", "station_fqdn", "surface_locked"}),
     # The OTP source interface pins THIS device's NIC by name – like
     # ``psn_source_iface``, it must not cross machines via broadcast/import.
     "otp_output": frozenset({"source_iface"}),
@@ -1201,6 +1213,12 @@ _DEVICE_LOCAL_FIELDS_BY_SECTION: dict[str, frozenset[str]] = {
         section: _KEYBOARD_LAYOUT_FIELDS | {"button_name_style", "slot_pins", "slot_markers"}
         for section, attr in _SECTION_CONFIG_ATTRS.items()
         if attr == "controller"
+    },
+    # A setup aid for this station's own predictions, which a push leaves alone too.
+    **{
+        section: frozenset({"predicted_position_visible"})
+        for section, attr in _SECTION_CONFIG_ATTRS.items()
+        if attr == "marker"
     },
 }
 
@@ -2351,6 +2369,7 @@ _SECTION_FIELD_PARSERS: dict[str, dict[str, _FieldParser]] = {
         "ground_circle_size": _as_float,
         "ground_circle_filled": _as_bool,
         "z_display_from_stage": _as_bool,
+        "predicted_position_visible": _as_bool,
     },
     "controller": {
         "enabled": _as_bool,
@@ -2499,7 +2518,7 @@ _ZONE_FIELD_PARSERS: dict[str, _FieldParser] = {
     "osc_address_partial_exit": _as_str,
     "osc_address_final_exit": _as_str,
     "destination_id": _as_str,
-    "enabled": _as_bool,
+    "send_osc": _as_bool,
     "z_offset": _as_number,
     "raise_markers": _as_bool,
     "height_transition_s": _as_number,
@@ -2544,8 +2563,9 @@ def _parse_triggered_by(value: Any, current: list[int]) -> list[int]:
     return cleaned
 
 
-def _apply_zone_fields(zone: TriggerZoneConfig, data: Mapping[str, Any]) -> None:
-    """Apply a subset of fields from ``data`` to ``zone`` (no validation beyond types)."""
+def _apply_zone_fields(zone: TriggerZoneConfig, data: Mapping[str, Any], *, partial: bool = False) -> None:
+    """Apply a subset of fields from ``data`` to ``zone`` (no validation beyond types); *partial* for an update."""
+    data = migrate_zone_keys(data, partial=partial)
     for field_name, parser in _ZONE_FIELD_PARSERS.items():
         if field_name in data:
             current = getattr(zone, field_name)
@@ -2554,7 +2574,7 @@ def _apply_zone_fields(zone: TriggerZoneConfig, data: Mapping[str, Any]) -> None
         zone.vertices = _parse_vertices(data["vertices"], zone.vertices)
     # ``triggered_by`` is outside ``_ZONE_FIELD_PARSERS`` (its parser takes
     # a list, not a scalar). Absent key means "leave as is" so a partial
-    # PUT can toggle ``enabled`` without clearing the filter.
+    # PUT can toggle ``send_osc`` without clearing the filter.
     if "triggered_by" in data:
         zone.triggered_by = _parse_triggered_by(data["triggered_by"], zone.triggered_by)
     zone.__post_init__()
@@ -3336,6 +3356,8 @@ def _config_dict_redacted(cfg: AppConfig) -> dict[str, Any]:
     d.pop("interface_labels", None)
     # Two stations must never claim one name through a copied config.
     d.pop("station_fqdn", None)
+    # Locking is per station: a copied config must not lock or unlock another.
+    d.pop("surface_locked", None)
     # Each station's own choice: a Simple station would clear an Advanced one's pins.
     d.pop("network_mode", None)
     # A NIC name on this box: on a peer it would repin OTP to whatever shares it.
@@ -3452,6 +3474,7 @@ def restored_from_backup(restored: AppConfig, current: AppConfig) -> AppConfig:
     """*restored* with this station's identity, name and network access kept from *current*."""
     restore_device_identity(restored, capture_device_identity(current))
     restored.psn_system_name = current.psn_system_name
+    restored.surface_locked = current.surface_locked
     # The kept mode decides: a Simple station never takes a pin back from its past.
     enforce_network_mode(restored)
     return restored
@@ -3539,6 +3562,7 @@ _FILE_IMPORT_FIELDS: dict[str, tuple[str, ...]] = {
     "ui": ("developer_mode",),
     "paths": ("show_paths",),
     "network": ("backend",),
+    "marker": ("predicted_position_visible",),
 }
 # Read once at startup: the reload never applies them, so an import takes effect at the next start.
 _STARTUP_ONLY_FIELDS = ("update_include_prereleases", "auto_update_check", "auto_time_sync", "time_sync_server")
@@ -3549,9 +3573,9 @@ def _apply_file_import_data(cfg: AppConfig, data: dict[str, Any]) -> None:
 
     That is this station's own setup: its marker selection and predictions, detection masks, the
     fields of every video input rather than only the running one's, its 3D Mouse,
-    operator messages, MIDI patches, virtual faders, gamepad mapping and whether it
-    draws paths, and the settings read at startup (network backend, update and
-    time sync).
+    operator messages, MIDI patches, virtual faders, gamepad mapping, whether it
+    draws paths and the predicted position, and the settings read at startup
+    (network backend, update and time sync).
     """
     for name in ("controlled_marker_ids", "viewer_marker_ids", "parked_marker_ids"):
         if name in data:
@@ -3660,8 +3684,8 @@ def _apply_import_data(current_cfg: AppConfig, data: dict[str, Any], *, pushed: 
 
     # Marker config feeds both "marker" and "movement" parser maps
     if "marker" in data and isinstance(data["marker"], dict):
-        apply_section_data(cfg, "marker", data["marker"])
-        apply_section_data(cfg, "movement", data["marker"])
+        apply_section_data(cfg, "marker", strip_device_local_fields("marker", data["marker"]))
+        apply_section_data(cfg, "movement", strip_device_local_fields("movement", data["marker"]))
 
     # UI preferences (unit system + the Features list). Not device-local, so
     # they round-trip on import. ``ui`` is not a routable /section/<name> form,
@@ -4280,6 +4304,7 @@ def _build_diagnostics_providers(
         interface_assignment_rows=lambda: build_interface_assignment_rows(cfg, resolve_web_bind_for(cfg)),
         network_planes=server.network_planes_provider,
         address_sources=server.read_address_sources,
+        network_writable=lambda: (server.get_network_config() or {}).get("writable"),
         web_listener=lambda: server.listener,
         recent_midi_events=server.recent_midi_events_provider,
         # USB-visibility cross-reference indices.
@@ -6011,6 +6036,8 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             # Notices" reachable pre-auth; they expose no privileged state.
             or path == "/about"
             or path == "/about/license.txt"
+            # The help the platform and permission boxes open, shown on the login page too.
+            or path in _PUBLIC_HELP_PATHS
         ):
             return
         # The global HTMX modal poll in ``base.tpl`` fires every 3 s,
@@ -6442,6 +6469,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             peers=peers,
             local=local,
             station_down=server.station_interface_down,
+            surface_locked=_surface_locked(server),
         )
 
     @app.get("/section/controller_slots")
@@ -6646,6 +6674,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             "available": True,
             "editable": editable,
             "writable": cfg.get("writable", False),
+            "nm_missing": optional_packages.network_manager_missing(writable=bool(cfg.get("writable"))),
             "backend": cfg.get("backend"),
             "interfaces": cfg.get("interfaces", []),
             "active_interface": cfg.get("active_interface", ""),
@@ -7761,6 +7790,44 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             )
         return _render_camera_setup({}, mode="restarting", banner={"kind": "ok", "text": "Restarting the station."})
 
+    def _surface_lock_or_503() -> SurfaceLock:
+        lock = server.surface_lock
+        if lock is None:
+            raise HTTPResponse(status=503, body="The Surface Lock is not available yet.")
+        return lock
+
+    @app.post("/section/surface-lock")
+    def post_surface_lock() -> Any:
+        """Lock or unlock from the switch or the banner: the banner out of band, and the switch fetches itself."""
+        locked = _as_bool(request.forms.get("surface_locked"), False)
+        _surface_lock_or_503().request(locked, SOURCE_WEB)
+        response.set_header("HX-Trigger", "surface-lock-changed")
+        return template("partials/surface_lock_banner", surface_locked=locked, oob=True)
+
+    @app.get("/section/surface-lock/banner")
+    def get_surface_lock_banner() -> Any:
+        return template("partials/surface_lock_banner", surface_locked=_surface_locked(server))
+
+    @app.get("/section/surface-lock/switch")
+    def get_surface_lock_switch() -> Any:
+        return template("partials/surface_lock_switch", surface_locked=_surface_locked(server))
+
+    @app.get("/api/surface-lock")
+    def get_api_surface_lock() -> Any:
+        response.content_type = "application/json"
+        return json.dumps({"locked": _surface_lock_or_503().wanted})
+
+    @app.post("/api/surface-lock")
+    def post_api_surface_lock() -> Any:
+        """``{"locked": true}`` locks, ``{"locked": false}`` unlocks; anything else is refused."""
+        response.content_type = "application/json"
+        lock = _surface_lock_or_503()
+        data = _load_json_body()
+        if not isinstance(data, dict) or not isinstance(data.get("locked"), bool):
+            return _json_error(400, 'Send {"locked": true} or {"locked": false}.')
+        lock.request(data["locked"], SOURCE_API)
+        return json.dumps({"locked": data["locked"]})
+
     @app.get("/section/general/startup")
     def get_startup_section() -> Any:
         """The start-at-boot switch, lazily loaded so the ``systemctl`` read
@@ -7942,6 +8009,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
                 "z_line",
                 "ground_circle",
                 "ground_circle_filled",
+                "predicted_position_visible",
             ),
         )
         return template("partials/marker", config=cfg, saved=True)
@@ -10816,6 +10884,8 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         cfg = _request_scoped_config()
         tz = cfg.trigger_zones
         states = {idx: (occ, count) for idx, occ, count in server.get_zone_states()}
+        destination_ids = {dest.id for dest in cfg.osc_destinations.destinations}
+        heights_on = cfg.ui.feature_on("zone_heights")
         zones_out = []
         for idx, z in enumerate(tz.zones):
             occ, count = states.get(idx, (False, 0))
@@ -10851,13 +10921,16 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
                     "osc_address_partial_exit": z.osc_address_partial_exit,
                     "osc_address_final_exit": z.osc_address_final_exit,
                     "destination_id": z.destination_id,
-                    "enabled": z.enabled,
+                    "send_osc": z.send_osc,
                     "z_offset": z.z_offset,
                     "raise_markers": z.raise_markers,
                     "height_transition_s": z.height_transition_s,
                     "is_occupied": occ,
                     "occupant_count": count,
                     "diagnostics": diag,
+                    "faults": [asdict(fault) for fault in zone_faults(z, destination_ids, heights_on=heights_on)],
+                    "usage": zone_usage(z, osc_on=tz.enabled, heights_on=heights_on),
+                    "in_use": zone_in_use(z, heights_on=heights_on),
                 }
             )
         return json.dumps(
@@ -10921,7 +10994,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             if index < 0 or index >= len(zones):
                 response.status = 404
                 return json.dumps({"error": "Zone index out of range"})
-            _apply_zone_fields(zones[index], data)
+            _apply_zone_fields(zones[index], data, partial=True)
             save_config(cfg, server.config_path)
         return json.dumps({"success": True})
 

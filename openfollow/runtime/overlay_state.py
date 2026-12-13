@@ -91,10 +91,9 @@ class MarkerOverlayData:
     control_conflict: bool = False
     # Per-controlled-marker gamepad fader value (0..1) or None.
     marker_fader: float | None = None
-    # Detection assist-mode "ghost": the AI-corrected PSN output, drawn as a dim
-    # crosshair + ground ring (no filled ball, no card) so it reads as secondary
-    # to the solid marker the operator steers (the manual anchor).
-    is_assist_ghost: bool = False
+    # A dim, cardless ghost where the outputs send a marker drawn elsewhere:
+    # the assist AI output, or the predicted position.
+    is_ghost: bool = False
     # A zone's lift, already in ``z``; the floor elements are drawn this much higher.
     lift: float = 0.0
 
@@ -226,6 +225,10 @@ class OverlayState:
     # wording.
     video_failure_text: str = ""
     video_failure_action: str = ""
+    # The display holds the lost source's last picture; the keycaps that open its menu.
+    video_still: bool = False
+    video_still_keys: tuple[str, ...] = ()
+    video_still_waiting: bool = False
     # Source selection (generic – driven by plugin capabilities)
     source_selection_active: bool = False
     source_selection_title: str = "SELECT SOURCE"
@@ -291,6 +294,9 @@ class OverlayState:
     button_detection: ButtonDetectionState | None = None
     # The latency probe's screen level (0 black, 1 white) covering the whole canvas; None draws the HUD.
     latency_flash: float | None = None
+    # Surface Lock: the cover over the HUD, and how far a held unlock has run (0 to 1, None when none is held).
+    surface_locked: bool = False
+    surface_unlock_progress: float | None = None
     # Configurable button labels for help overlay (action -> button name)
     button_labels: dict[str, str] = field(default_factory=dict)
     # Pad family the station names buttons after (controller.button_name_style)

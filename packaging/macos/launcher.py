@@ -57,6 +57,7 @@ REQUIRED_GST_ELEMENTS = (
     "avfvideosrc",
     "capsfilter",
     "decodebin",
+    "fakesink",
     "filesrc",
     "gtksink",
     "imagefreeze",

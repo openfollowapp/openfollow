@@ -57,6 +57,10 @@ read only when opened.
 | `/section/network/apply` | POST | Validate + write IPv4 config via the privileged adapter |
 | `/section/network/renew` | POST | Renew DHCP lease via the privileged adapter |
 | `/section/general/startup` | GET/POST | Start-at-boot switch; reads `systemctl is-enabled`, writes via the `service.enable` / `service.disable` grants |
+| `/section/surface-lock` | POST | The General Unlocked / Locked control and the banner's Unlock; answers the banner out of band and `HX-Trigger: surface-lock-changed`, on which the control fetches itself |
+| `/section/surface-lock/banner` | GET | The Surface Lock banner every full page carries (polled every 5 s) |
+| `/section/surface-lock/switch` | GET | The General Unlocked / Locked control (polled every 5 s and on `surface-lock-changed`) |
+| `/api/surface-lock` | GET/POST | JSON `{"locked": bool}`; a POST needs a strict boolean and is applied on the next frame |
 | `/api/info` | GET | JSON: name, ip, port (the one served, `display_port`), version, and `instance`, this process's id |
 | `/api/peers` | GET | JSON: discovered peers |
 | `/api/config/export` | GET | Download full config as JSON file |

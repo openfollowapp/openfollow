@@ -137,6 +137,11 @@ class Marker:
             return self._lift
 
     @property
+    def prediction(self) -> tuple[float, float]:
+        with self._lock:
+            return self._prediction
+
+    @property
     def lifted_pos(self) -> Vec3:
         """``pos`` with ``lift`` added to Z and no ``prediction``: where the marker really is, as sent."""
         with self._lock:

@@ -214,8 +214,8 @@ class TestDefaultRuntimeStatsSnapshot:
             "video",
             "controllers",
             "mouse3d",
-            "network",
             "keyboard",
+            "network",
             "playback",
             "tracking",
             "hud",
@@ -223,8 +223,8 @@ class TestDefaultRuntimeStatsSnapshot:
             "latency",
         }
         assert snap["marker_conflicts"] == []
-        assert snap["network"] == {"alerts": []}
         assert snap["keyboard"] == {"poller": None, "devices": None}
+        assert snap["network"] == {"alerts": [], "senders": []}
         assert snap["latency"] is None
         assert snap["system"]["cpu_percent"] == 0.0
         assert snap["video"]["connected"] is False
@@ -247,7 +247,12 @@ class TestDefaultRuntimeStatsSnapshot:
         # Nothing read yet: not available, never healthy.
         assert snap["system"]["power"]["available"] is False
         assert snap["system"]["power"]["under_voltage"] is None
-        assert snap["system"]["platform"] == {"supported": True, "name": "Raspberry Pi 5", "warning": False}
+        assert snap["system"]["platform"] == {
+            "supported": True,
+            "name": "Raspberry Pi 5",
+            "step": "",
+            "warning": False,
+        }
 
     def test_reflects_video_source_type_from_config(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(services_module, "gst_runtime_available", lambda: True)
@@ -405,6 +410,21 @@ class TestPublishRuntimeStats:
         services.publish_runtime_stats(force=True)
         assert services.get_runtime_stats_snapshot()["mouse3d"] == status.to_dict()
 
+    @pytest.mark.parametrize("locked", [False, True])
+    def test_the_surface_lock_is_read_when_asked(
+        self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch, locked: bool
+    ) -> None:
+        """Overlaid at read time, so a lock shows even while the frame loop is stalled."""
+        import openfollow.video.detection as det
+        from openfollow.surface_lock import SurfaceLock
+
+        monkeypatch.setattr(det, "check_detection_dependencies", lambda cfg: [])
+        self._prime(services, input_manager=_FakeInputManager())
+        services._app._surface_lock = SurfaceLock()
+        services.publish_runtime_stats(force=True)
+        services._app._surface_lock.apply(locked)
+        assert services.get_runtime_stats_snapshot()["surface_lock"] == {"locked": locked}
+
     def test_the_keyboard_poller_is_the_input_managers_own(
         self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -444,7 +464,7 @@ class TestPublishRuntimeStats:
             [],
         )
 
-    def test_the_network_block_carries_the_rows(
+    def test_the_network_block_carries_the_rows_and_every_senders_record(
         self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         import errno
@@ -466,6 +486,10 @@ class TestPublishRuntimeStats:
         network = services.get_runtime_stats_snapshot()["network"]
         assert network["alerts"] == [
             {"text": send_health_module.LOCAL_NETWORK_TEXT, "action": send_health_module.LOCAL_NETWORK_ACTION}
+        ]
+        assert [(s["label"], s["state"], s["local_network"]) for s in network["senders"]] == [
+            ("PSN", "failing", True),
+            ("OTP output", "ok", False),
         ]
 
     def test_force_bypasses_throttle(self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -958,8 +982,13 @@ class TestPublishRuntimeStats:
 
         services.publish_runtime_stats(force=True)
         snap = services.get_runtime_stats_snapshot()
-        assert snap["system"]["platform"] == {"supported": False, "name": "Windows", "warning": not developer_mode}
-        expected = None if developer_mode else "Unsupported platform: Windows"
+        assert snap["system"]["platform"] == {
+            "supported": False,
+            "name": "Windows",
+            "step": platform_support.STEP,
+            "warning": not developer_mode,
+        }
+        expected = None if developer_mode else ("Unsupported platform: Windows", platform_support.STEP)
         assert diagnostics_alerts(snap).platform == expected
 
     def test_system_stats_with_none_temperature(

@@ -15,7 +15,7 @@ with the reasoning, before adding the variant.
 |---|---|---|
 | **Error** | It does not work, and will not until someone acts | Video unreachable, a source over Full HD or 30 fps, a refused save, a missing controller, an OSC binding that can never fire, a marker two stations control, detection or 3D Mouse support unavailable, a power supply under voltage now, an unsupported platform, system actions that can't run (no sudo, missing system permissions) |
 | **Caution** | It works, with a limitation worth knowing | A feature marked experimental, a marker no station controls, a web UI pin that missed and serves on every interface, an under voltage or throttling since the Pi last started |
-| **Info** | Nothing is wrong; progress or a fact | Starting, idle, restarting, an update is available, a value Save will correct, a parked marker |
+| **Info** | Nothing is wrong; progress or a fact | Starting, idle, restarting, an update is available, a value Save will correct, a parked marker, a locked surface |
 | **Success** | Something just worked, or is healthy | Saved, connected, running, marker added |
 
 A feature that is switched off on purpose is **neutral**, not a level: the grey
@@ -100,6 +100,10 @@ A box says what the station observed on its main line (off-white, 600) and
 one next step on its second line (`--muted`, 400). The two never blur into one
 sentence.
 
+A box whose next step is an address the operator opens on a phone (a missing
+optional package's install article) carries that link's QR code at its right
+(`.qr-notice`), hidden below 600px like the support card's.
+
 The dialog and diagnostics errors, the Media Gallery error, the network
 result, the Detection progress and result, the camera latency progress and
 result, the Status & Diagnostics warnings and the NDI box are all one of these four.
@@ -155,6 +159,17 @@ everywhere it appears. It is square, not a pill: one letter, centred by the box.
 | The P toggle in Marker Control & Visibility (`.park-toggle`, a `<button aria-pressed>`) | Off: the neutral grey of the This Station toggle beside it. On: `--info-line` fill and border, off-white `--text`. Dimmed and inert unless the row is View & Control |
 | The P after a parked slot's marker in Controller Slots (`.park-badge`) | The info chip: `--info-chip` fill, 1px `--info-line` border, off-white text, radius 0.2rem |
 | The P on a parked marker's card on the Operator Screen | `COLOR_INFO_FILL` and `COLOR_INFO_BORDER`, off-white text, `ROW_RADIUS`, right of the `C1` badge |
+
+### Surface Lock
+
+A locked surface is a choice the operator made, not a fault, so it is the info
+level wherever it appears. The lock takes the "i" sign's place.
+
+| Element | Look |
+|---|---|
+| The banner on every page (`.notice.surface-lock-banner`) | The info box, led by the off-white lock (`--lock-sign`), what is locked on the main line and its Unlock button at the right |
+| The lock after "(this station)" in the station list (`.peer-lock`) | `--info-text`, beside this station only; other stations carry none |
+| The Operator Screen while locked (`draw_surface_lock`) | The picture under `COLOR_LOCK_SCRIM`, a large off-white lock and "SURFACE LOCKED" in the centre; while an unlock hold runs, a ring around the lock in `COLOR_LOCK_RING_TRACK` that fills in `COLOR_ACCENT` |
 
 ### OSC placeholder pills
 
@@ -223,6 +238,8 @@ holds the line.
 | Failed / successful save | 2px ring for 0.55 s in `--error-line` / `--success-line` |
 | Invalid field, a control marked unresolved, or a binding another field took | `--error-line` border plus a 1px `--error-line` shadow |
 | An OSC trigger on an input a gamepad or keyboard action also uses | `--caution-line` border plus a 1px `--caution-line` shadow |
+| A zone with a fault (Zone Editor plan and Camera view) | Its label on `--error-fill` with a 1px `--error-border` edge and off-white `--text`, naming the first fault; outline and fill unchanged. Above the tabs, every fault in the OSC binding fault chip (`.osc-binding-fault`); under the field to fix, a `field-warn-msg` line, never `aria-invalid` |
+| A zone that does nothing (Zone Editor) | Neutral, not a level: dashed outline at 45%, a faint fill, the label in `--muted` with a 1px `--border` edge reading "Not used"; "OSC off" in the same grey while Trigger Zones is off |
 
 ### Graded meter
 
@@ -359,15 +376,16 @@ attributes, so it spells the token's value.
   cards do ("Gamepad C2 is connected but drives no marker.", "Gamepad C2 and
   3D Mouse C3 are connected but drive no marker.").
 - A fault's sentence is a top-right status row, whatever raised it (a video
-  failure, a source over Full HD or 30 fps, a missing controller, an output
-  whose interface has no address or whose sends macOS refuses, a marker another
-  station controls too). The bottom-left panel only turns red; it never
-  carries the sentence. Status & Diagnostics shows the same network rows as
-  error boxes in its This Station box, each with its next step.
+  failure, a source over Full HD or 30 fps, a missing controller, an output whose interface has no address or
+  whose sends keep failing, a marker another station controls too).
+  The bottom-left panel only turns red; it never carries the sentence. Status &
+  Diagnostics shows the same network rows as error boxes in its This Station
+  panel, each with its next step.
 - A status row takes its level's chip colours from `STATUS_LEVEL_COLORS`,
   led by its level's off-white sign (`draw_level_sign`): the warning sign for
   an error, the "i" for caution and info, the off-white check for a success
-  ("Diagnostics saved to …"). A level the HUD does not know draws as an
+  ("Diagnostics saved to …", "Video recovered" for 10 s after a lost source
+  returns). A level the HUD does not know draws as an
   error. Rows are listed gravest first, each level in the order raised, so a
   notice held until someone acts never pushes a fault out of sight. The "+N
   more" row takes the gravest level among the rows it hides, in the order
@@ -381,11 +399,13 @@ attributes, so it spells the token's value.
   address, so its error row appears on the first poll that finds no address.
   Only stopping the output waits out the gap an Apply or Renew leaves. A
   rebind or stop that fails names the interface and the failure in that row
-  instead, until a later outage of that interface takes the row back. On
-  macOS, senders refused the way a denied Local Network permission refuses
-  them share one row once a failure lands a second after the first, and keep
-  it until sends have gone out for a second (`send_health.py`), saying macOS
-  refuses the station's sends, with the permission in its next step. The HUD shows no
+  instead, until a later outage of that interface takes the row back. A
+  sender whose sends keep failing while its interface is up (each OSC
+  destination in use is one) gets its own row once a failure lands a second
+  after the first, and keeps it until sends have gone out for a second (an
+  OSC destination: a second after one good send, `send_health.py`); on macOS every sender refused the way a denied Local
+  Network permission refuses them shares one row, saying macOS refuses the
+  station's sends, with the permission in its next step. The HUD shows no
   next step and its operator is at that station, so its row names the
   permission itself ("macOS refuses network sends – check Local Network").
 - Status rows show faults, progress and results. The one caution row is the
@@ -402,6 +422,15 @@ attributes, so it spells the token's value.
   `COLOR_CAUTION_FILL` here) with off-white text, like a HUD status row. A
   warning the station raises reads as a warning, not as a cue someone sent; a
   card from OSC never carries one.
+- While the display holds a lost source's last picture, the same card at 1.8
+  times its size (never smaller than the station's own cards) leads the top
+  edge, centred: an error bar "LIVE VIDEO LOST: SHOWING LAST RECEIVED IMAGE"
+  and one muted line naming the bound Settings key and button as keycaps
+  ("Press M / Back to open video source menu"), left out under the Surface
+  Lock. After a switch to another source the picture and card stay until that
+  source's first image, with a muted line above the keys: "Waiting for the
+  first image from the new source". It has no countdown and cannot be
+  dismissed; the cards at the top edge move in below it.
 - Settings another station pushed here are an info row naming the newest push
   ("Settings pushed from Stage Left (+1 more)"), held until the warning is
   removed, on the web UI or from the Settings menu, whose first entry is

@@ -521,6 +521,18 @@ class TestOscPrediction:
         manager.update(0.016)
         assert load_config(app._config_path).marker_prediction_ms == {11: 1000}
 
+    def test_a_resent_prediction_leaves_the_file_alone(self, app: _DummyApp) -> None:
+        """A controller resending its prediction every frame must not rewrite the file every frame."""
+        manager = InputManager(app)
+        _FakeOscHandler.next_predictions = {10: 150.0}
+        manager.update(0.016)
+        os.utime(app._config_path, ns=(1_000_000_000, 1_000_000_000))
+        for _ in range(3):
+            _FakeOscHandler.next_predictions = {10: 150.0}
+            manager.update(0.016)
+        assert Path(app._config_path).stat().st_mtime_ns == 1_000_000_000
+        assert load_config(app._config_path).marker_prediction_ms == {10: 150}
+
     def test_a_prediction_saved_by_the_web_ui_the_running_config_has_not_seen_survives(self, app: _DummyApp) -> None:
         on_disk = load_config(app._config_path)
         on_disk.marker_prediction_ms = {11: 250}

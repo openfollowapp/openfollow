@@ -35,6 +35,7 @@ from openfollow.net_adapters import normalize_labels
 from openfollow.network.adapter import LOOPBACK_NAMES
 from openfollow.restore_hold import unless_held
 from openfollow.station_fqdn import normalize_fqdn
+from openfollow.surface_lock import SOURCE_CONFIG
 from openfollow.text_hygiene import CONTROL_CHARS_RE
 from openfollow.units import UnitSystem
 from openfollow.uri_redaction import redact_uris_in_text
@@ -827,6 +828,8 @@ class MarkerConfig:
     ground_circle_size: float = 0.3
     ground_circle_filled: bool = False
     z_display_from_stage: bool = True
+    # Draws a ghost where the outputs send each controlled marker while output prediction is on.
+    predicted_position_visible: bool = False
 
     def __post_init__(self) -> None:
         # Speeds feed the motion integrator (bad types would crash the input
@@ -857,6 +860,7 @@ class MarkerConfig:
         self.ground_circle = _coerce_bool(self.ground_circle, True)
         self.ground_circle_filled = _coerce_bool(self.ground_circle_filled, False)
         self.z_display_from_stage = _coerce_bool(self.z_display_from_stage, True)
+        self.predicted_position_visible = _coerce_bool(self.predicted_position_visible, False)
         self.ball_size = _coerce_float(self.ball_size, 0.15, lo=0.0)
         self.transparency = _coerce_float(self.transparency, 0.3, lo=0.0, hi=1.0)
         self.crosshair_size = _coerce_float(self.crosshair_size, 0.3, lo=0.0)
@@ -1119,7 +1123,8 @@ class TriggerZoneConfig:
     # Reference to an :class:`OscDestinationConfig`. Empty = no destination
     # selected → the zone emits nothing.
     destination_id: str = ""
-    enabled: bool = True
+    # The zone's two uses: its OSC events, and the Z offset it adds to a marker inside.
+    send_osc: bool = True
     # Zone heights: metres above the stage plane (the main grid's ``z_offset``).
     z_offset: float = 0.0
     raise_markers: bool = False
@@ -1131,7 +1136,16 @@ class TriggerZoneConfig:
             if isinstance(self.z_offset, bool)
             else _coerce_float(self.z_offset, 0.0, lo=ZONE_Z_OFFSET_MIN, hi=ZONE_Z_OFFSET_MAX)
         )
+        self.send_osc = _coerce_bool(self.send_osc, True)
         self.raise_markers = _coerce_bool(self.raise_markers, False)
+        self.name = _coerce_str(self.name, "")
+        for address in (
+            "osc_address_first_entry",
+            "osc_address_additional_entry",
+            "osc_address_partial_exit",
+            "osc_address_final_exit",
+        ):
+            setattr(self, address, _coerce_str(getattr(self, address), ""))
         self.height_transition_s = (
             0.3
             if isinstance(self.height_transition_s, bool)
@@ -1195,7 +1209,7 @@ class TriggerZonesConfig:
         # dereferences (``zone.vertices``) → AttributeError on the eval
         # thread. Already-typed ``TriggerZoneConfig`` entries pass through.
         self.zones = [
-            TriggerZoneConfig(**_filter_known(TriggerZoneConfig, z)) if isinstance(z, dict) else z
+            TriggerZoneConfig(**_filter_known(TriggerZoneConfig, migrate_zone_keys(z))) if isinstance(z, dict) else z
             for z in self.zones
             if isinstance(z, (dict, TriggerZoneConfig))
         ]
@@ -2905,6 +2919,27 @@ def migrate_ui_keys(ui_data: dict[str, Any]) -> None:
         ui_data["shown_features"] = list(OFFERED_FEATURES)
 
 
+def migrate_zone_keys(zone_data: Mapping[str, Any], *, partial: bool = False) -> dict[str, Any]:
+    """*zone_data* with ``enabled`` mapped onto ``send_osc`` when that is absent; ``enabled`` is dropped.
+
+    A whole stored zone that was off uses neither OSC nor its Z offset, so no zone starts raising
+    markers. A *partial* update only switches OSC: toggling it must not lose the Z offset tick.
+    """
+    data = dict(zone_data)
+    if "enabled" not in data:
+        return data
+    raw = data.pop("enabled")
+    used = _coerce_bool(raw, True)
+    # An update keeps the zone's value for a flag it cannot read, as for every other field.
+    if partial and _coerce_bool(raw, False) != used:
+        return data
+    if "send_osc" not in data:
+        data["send_osc"] = used
+        if not used and not partial:
+            data["raise_markers"] = False
+    return data
+
+
 PREDICTION_HORIZON_MAX_MS = 1000
 
 
@@ -3116,10 +3151,9 @@ class AppConfig:
     # Web config UI
     web_port: int = 80
     web_pin: str = ""
-    # Listen address for the web UI. "" = auto (pin to the PSN source
-    # interface's IP when one is set, else all interfaces); an explicit IP
-    # pins the bind; "0.0.0.0" forces all interfaces. The server always also
-    # serves loopback so the on-screen browser keeps working.
+    # Listen address for the web UI; it outranks ``web_bind_iface``. "" =
+    # follow ``web_bind_iface``; "0.0.0.0" = all interfaces. The server always
+    # also serves loopback so the on-screen browser keeps working.
     web_bind: str = ""
     # Interface the web UI listens on. Blank = every interface. An explicit
     # ``web_bind`` address outranks it. Unlike every other plane this one
@@ -3135,6 +3169,8 @@ class AppConfig:
     # "simple": the station interface carries every plane; "advanced": per-plane
     # pins. Device-local. A config without it starts in the mode its pins imply.
     network_mode: str = NETWORK_MODE_SIMPLE
+    # Surface Lock: this station's own input devices do nothing. Device-local.
+    surface_locked: bool = False
 
     # Web-triggered update settings (signed-.deb GitHub-release installer)
     update_github_repo: str = "openfollowapp/openfollow"
@@ -3317,6 +3353,7 @@ class AppConfig:
         self.update_include_prereleases = _coerce_bool(self.update_include_prereleases, False)
         self.auto_update_check = _coerce_bool(self.auto_update_check, True)
         self.auto_time_sync = _coerce_bool(self.auto_time_sync, True)
+        self.surface_locked = _coerce_bool(self.surface_locked, False)
         self.time_sync_server = _coerce_str(self.time_sync_server, "ptbtime1.ptb.de").strip() or "ptbtime1.ptb.de"
 
 
@@ -4036,16 +4073,40 @@ def predictions_applied(predictions: Mapping[int, int], changes: Mapping[int, fl
     return coerce_marker_prediction_ms({**predictions, **changes})
 
 
-def save_prediction_changes(config: AppConfig, path: str, changes: Mapping[int, float]) -> None:
+# Per file: its stat signature when last read or written here, and the predictions it then held.
+_prediction_files: dict[str, tuple[tuple[int, int, int] | None, dict[int, int]]] = {}
+
+
+def _file_signature(path: str) -> tuple[int, int, int] | None:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_ino, st.st_size, st.st_mtime_ns
+
+
+def save_prediction_changes(config: AppConfig, path: str, changes: Mapping[int, float]) -> bool:
     """Apply *changes* to the predictions in the file at *path* in one read-modify-write under the lock.
 
     The file is the base, as in :func:`save_park_changes`, so a prediction the web UI saved since survives.
+    A file unchanged since it last held these predictions is not read again: OSC resends every frame.
+    Returns whether the file was written.
     """
     with config_write_lock:
+        signature = _file_signature(path)
+        seen = _prediction_files.get(path)
+        if signature is not None and seen is not None and seen[0] == signature:
+            if predictions_applied(seen[1], changes) == seen[1]:
+                return False
         on_disk = read_config_whole(path)
         target = copy.deepcopy(config) if on_disk is None else on_disk
-        target.marker_prediction_ms = predictions_applied(target.marker_prediction_ms, changes)
-        save_config(target, path)
+        predictions = predictions_applied(target.marker_prediction_ms, changes)
+        written = on_disk is None or predictions != on_disk.marker_prediction_ms
+        if written:
+            target.marker_prediction_ms = predictions
+            save_config(target, path)
+        _prediction_files[path] = (_file_signature(path), predictions)
+        return written
 
 
 # ---------------------------------------------------------------------------
@@ -4278,6 +4339,10 @@ def apply_runtime_config_changes(app: OpenFollowApp, new_config: AppConfig) -> b
     # Read live by the HUD's outage rows and the Network screen; nothing to rebind.
     if new_config.interface_labels != app._config.interface_labels:
         app._config.interface_labels = dict(new_config.interface_labels)
+    # A hand edit locks or unlocks like any other source; the frame loop applies it.
+    lock = getattr(app, "_surface_lock", None)
+    if new_config.surface_locked != app._config.surface_locked and lock is not None:
+        lock.request(new_config.surface_locked, SOURCE_CONFIG)
     # Read live by the HUD's web address rows; the web server reads it from disk.
     if new_config.station_fqdn != app._config.station_fqdn:
         old_station_fqdn = app._config.station_fqdn
@@ -4766,6 +4831,10 @@ def apply_runtime_config_changes(app: OpenFollowApp, new_config: AppConfig) -> b
     paths_on = app._config.ui.feature_on("paths")
     if engine is not None and (paths_changed or engine.enabled != paths_on):
         engine.reload(app._config.paths, enabled=paths_on)
+
+    if osc_transmitters_changed or osc_destinations_changed or trigger_zones_changed:
+        # Against the committed config, so a reverted routing apply keeps its records.
+        app._runtime_services.forget_idle_osc_send_records()
 
     # The MIDI ``apply_config`` is idempotent (same device on same patch is a
     # no-op), so re-applying on every reload pass is safe.

@@ -65,6 +65,7 @@ def _make_marker_config() -> SimpleNamespace:
         ground_circle_size=0.6,
         ground_circle_filled=False,
         z_display_from_stage=True,
+        predicted_position_visible=False,
         min_speed=0.2,
         max_speed=5.0,
     )
@@ -497,12 +498,15 @@ class TestBuildInitialOverlayState:
         assert state.crosshair_color == "#ff0000"
 
 
-def _make_zone(vertices: list[tuple[float, float]], *, enabled: bool = True, z_offset: float = 0.0) -> SimpleNamespace:
+def _make_zone(
+    vertices: list[tuple[float, float]], *, send_osc: bool = True, raise_markers: bool = False, z_offset: float = 0.0
+) -> SimpleNamespace:
     return SimpleNamespace(
         vertices=vertices,
         color="#ffcc00",
         name="Z",
-        enabled=enabled,
+        send_osc=send_osc,
+        raise_markers=raise_markers,
         z_offset=z_offset,
     )
 
@@ -655,7 +659,7 @@ class TestPopulateZoneOverlay:
           would stroke into a stray line segment.
         """
         square = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
-        disabled_zone = _make_zone(square, enabled=False)
+        disabled_zone = _make_zone(square, send_osc=False)
         degenerate_zone = _make_zone([(0.0, 0.0), (1.0, 0.0)])  # 2 vertices
         live_zone = _make_zone(square)
         cfg = _make_cfg(
@@ -672,6 +676,19 @@ class TestPopulateZoneOverlay:
         assert len(state.zone_polygons) == 1
         verts, _color, _is_occupied, _height = state.zone_polygons[0]
         assert verts == [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+
+    @pytest.mark.parametrize(("features", "drawn"), [(("zones", "zone_heights"), 1), (("zones",), 0)])
+    def test_a_zone_used_only_for_its_z_offset_is_drawn_while_zone_heights_is_on(
+        self, features: tuple[str, ...], drawn: int
+    ) -> None:
+        square = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+        cfg = _make_cfg(
+            enabled=False, show_overlay=True, zones=[_make_zone(square, send_osc=False, raise_markers=True)]
+        )
+        cfg.ui = SimpleNamespace(shown_features=list(features))
+        state = OverlayState()
+        _populate_zone_overlay(state, cfg, SimpleNamespace(_runtime_services=SimpleNamespace(_zone_engine=None)))
+        assert len(state.zone_polygons) == drawn
 
 
 # --------------------------------------------------------------------------- #
@@ -995,6 +1012,9 @@ def _make_visual_app(marker: object, *, controlled: bool) -> SimpleNamespace:
         source_name="",
         picture_geometry=PictureGeometry(1920, 1080),
         source_selection_active=False,
+        showing_last_frame=False,
+        awaiting_new_source=False,
+        connected=False,
         discovered_sources=[],
         discovered_source_labels=[],
         selected_source_index=0,
@@ -1075,6 +1095,28 @@ class TestBuildMarkerVisualStateTornRead:
         )
 
         assert state.lens == (-0.15, 0.04, 0.03, -0.02)
+
+    def test_the_surface_lock_and_its_hold_reach_the_overlay_state(self) -> None:
+        from openfollow.surface_lock import UNLOCK_HOLD_S, SurfaceLock
+
+        now = [10.0]
+        app = _make_visual_app(_TornMarker([(0.0, 0.0, 0.0)]), controlled=False)
+
+        def _state() -> OverlayState:
+            return build_marker_visual_state(
+                app, system_stats=None, person_detector=None, cam_params_buffer=np.zeros(7), dt=1.0 / 60.0
+            )
+
+        assert (_state().surface_locked, _state().surface_unlock_progress) == (False, None)
+        app._surface_lock = SurfaceLock(True, clock=lambda: now[0])
+        assert (_state().surface_locked, _state().surface_unlock_progress) == (True, None)
+        app._surface_lock.watch.step(pads={}, keyboard=None, mouse=0, pucks={})
+        app._surface_lock.watch.step(pads={}, keyboard=None, mouse=2, pucks={})
+        now[0] += UNLOCK_HOLD_S / 4
+        app._surface_lock.watch.step(pads={}, keyboard=None, mouse=2, pucks={})
+        assert _state().surface_unlock_progress == pytest.approx(0.25)
+        app._surface_lock.apply(False)
+        assert (_state().surface_locked, _state().surface_unlock_progress) == (False, None)
 
     @pytest.mark.parametrize("level", [None, 0.0, 1.0])
     def test_the_latency_probe_s_level_reaches_the_overlay_state(self, level: float | None) -> None:

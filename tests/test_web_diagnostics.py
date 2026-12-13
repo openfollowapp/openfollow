@@ -2100,6 +2100,16 @@ def test_format_bundle_header_says_whether_the_platform_is_supported(
     assert header[3] == line
 
 
+def test_the_bundle_names_a_desktop_and_its_step(monkeypatch) -> None:
+    support = PlatformSupport(False, "Debian GNU/Linux 13 (trixie) with a desktop", "LightDM")
+    monkeypatch.setattr(platform_support, "current", lambda: support)
+    assert diag.support_label(diag.DiagnosticsProviders()) == (
+        "Unsupported platform: Debian GNU/Linux 13 (trixie) with a desktop. LightDM starts a desktop at boot, which "
+        "can keep the Operator Screen off the display. Set the station to boot to the console over SSH and restart "
+        "the station."
+    )
+
+
 def test_a_failing_stats_provider_still_names_the_platform(monkeypatch) -> None:
     monkeypatch.setattr(platform_support, "current", lambda: PlatformSupport(False, "macOS"))
 
@@ -2727,6 +2737,83 @@ def test_collect_os_handles_linux_missing_os_release(monkeypatch) -> None:
     monkeypatch.setattr(Path, "read_text", boom)
     rows = diag.collect_os()
     assert any("/etc/os-release" in r for r in rows)
+
+
+def _lacking(monkeypatch: pytest.MonkeyPatch, *, nmcli: bool, webkit: bool) -> None:
+    from openfollow import optional_packages
+
+    monkeypatch.setattr(optional_packages, "_has_command", lambda name: nmcli or name != "nmcli")
+    monkeypatch.setattr(optional_packages, "_webkit_available", lambda: webkit)
+
+
+@pytest.mark.parametrize(
+    ("nmcli", "webkit", "writable", "rows"),
+    [
+        (
+            False,
+            False,
+            False,
+            [
+                "  optional packages            NetworkManager missing (network page read only)",
+                "                               WebKit missing (Open Web UI unavailable)",
+            ],
+        ),
+        (False, True, True, ["  optional packages            none missing"]),
+        (True, False, False, ["  optional packages            WebKit missing (Open Web UI unavailable)"]),
+        (False, True, None, ["  optional packages            none missing"]),
+    ],
+    ids=["both", "dhcpcd-writes", "webkit", "no-backend"],
+)
+def test_e3_names_the_optional_packages_a_station_lacks(
+    monkeypatch: pytest.MonkeyPatch, nmcli: bool, webkit: bool, writable: bool | None, rows: list[str]
+) -> None:
+    _lacking(monkeypatch, nmcli=nmcli, webkit=webkit)
+    p = diag.DiagnosticsProviders(network_writable=lambda: writable)
+    assert diag.collect_optional_packages(p, platform_name="linux") == rows
+
+
+def test_e3_says_when_the_network_backend_could_not_be_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    _lacking(monkeypatch, nmcli=False, webkit=True)
+
+    def boom() -> bool:
+        raise RuntimeError("backend gone")
+
+    rows = diag.collect_optional_packages(diag.DiagnosticsProviders(network_writable=boom), platform_name="linux")
+    assert rows == [
+        "  optional packages            none missing",
+        "                               [unavailable: network_writable: RuntimeError('backend gone')]",
+    ]
+
+
+def test_e3_without_a_backend_provider_names_no_networkmanager_verdict(monkeypatch: pytest.MonkeyPatch) -> None:
+    _lacking(monkeypatch, nmcli=False, webkit=True)
+    assert diag.collect_optional_packages(diag.DiagnosticsProviders(), platform_name="linux") == [
+        "  optional packages            none missing"
+    ]
+
+
+def test_e3_lists_no_optional_packages_off_linux(monkeypatch: pytest.MonkeyPatch) -> None:
+    _lacking(monkeypatch, nmcli=False, webkit=False)
+    p = diag.DiagnosticsProviders(network_writable=lambda: False)
+    assert diag.collect_optional_packages(p, platform_name="darwin") == []
+
+
+def test_the_bundle_appends_the_optional_packages_to_e3(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(diag, "collect_optional_packages", lambda p: ["  optional packages            marker"])
+    bundle = diag.collect_bundle()
+    assert bundle.e3_os[-1] == "  optional packages            marker"
+
+
+@pytest.mark.parametrize(
+    ("reading", "writable"), [({"writable": True}, True), ({"writable": False}, False), (None, None)]
+)
+def test_the_bundle_reads_network_writability_from_the_backend(reading: dict | None, writable: bool | None) -> None:
+    from openfollow.web.routes import _build_diagnostics_providers
+
+    server = _io_server(get_network_config=lambda: reading)
+    providers = _build_diagnostics_providers(server, SimpleNamespace(web_port=8080))
+    assert providers.network_writable is not None
+    assert providers.network_writable() is writable
 
 
 def test_collect_os_handles_macos_sw_vers_failure(monkeypatch) -> None:
@@ -4700,22 +4787,74 @@ def test_collect_runtime_state_says_when_no_marker_conflicts() -> None:
     )
 
 
-def test_collect_runtime_state_lists_the_network_rows_on_screen() -> None:
+def test_collect_runtime_state_says_whether_each_sender_is_getting_out() -> None:
     stats = _stats()
     stats["network"] = {
-        "alerts": [
-            {"text": "PSN: eth0 is down", "action": "Check the cable."},
-            {"text": "macOS refuses this station's network sends", "action": "Turn it on."},
+        "alerts": [{"text": "macOS refuses this station's network sends", "action": "Turn it on."}],
+        "senders": [
+            {
+                "label": "PSN",
+                "state": "failing",
+                "failing_for_s": 42.4,
+                "failed": 21,
+                "error": "No route to host",
+                "errno": 65,
+                "local_network": True,
+                "sent_total": 7,
+                "failed_total": 21,
+            },
+            {
+                "label": "Marker sync",
+                "state": "retrying",
+                "failing_for_s": 0.4,
+                "failed": 1,
+                "error": "Network is unreachable",
+                "errno": 51,
+                "local_network": False,
+                "sent_total": 0,
+                "failed_total": 1,
+            },
+            {
+                "label": "OTP output",
+                "state": "ok",
+                "failing_for_s": None,
+                "failed": 0,
+                "error": "",
+                "errno": None,
+                "local_network": False,
+                "sent_total": 900,
+                "failed_total": 0,
+            },
+        ],
+    }
+    rows = diag.collect_runtime_state(diag.DiagnosticsProviders(runtime_stats=lambda: stats))
+    start = rows.index("  Senders:")
+    assert rows[start + 1 :] == [
+        "    PSN           failing   7 sent, 21 failed",
+        "      21 failed for 42 s: No route to host [errno 65]",
+        "      reads as macOS Local Network access being off for this app",
+        "    Marker sync   retrying  0 sent, 1 failed",
+        "      1 failed for 0 s: Network is unreachable [errno 51]",
+        "    OTP output    ok        900 sent, 0 failed",
+        "    on screen: macOS refuses this station's network sends",
+    ]
+
+
+def test_a_sender_named_past_the_column_keeps_its_state_apart() -> None:
+    stats = _stats()
+    stats["network"] = {
+        "senders": [
+            {"label": "OSC to Lighting desk", "state": "ok", "sent_total": 12, "failed_total": 0},
         ]
     }
     rows = diag.collect_runtime_state(diag.DiagnosticsProviders(runtime_stats=lambda: stats))
-    start = rows.index("  Network rows:")
-    assert rows[start + 1 :] == ["    PSN: eth0 is down", "    macOS refuses this station's network sends"]
+    assert "    OSC to Lighting desk ok        12 sent, 0 failed" in rows
 
 
-def test_collect_runtime_state_with_no_network_row_says_so() -> None:
+def test_collect_runtime_state_with_no_sender_says_so() -> None:
     rows = diag.collect_runtime_state(diag.DiagnosticsProviders(runtime_stats=_stats))
-    assert rows[-1] == "  Network rows:           (none)"
+    start = rows.index("  Senders:")
+    assert rows[start + 1 :] == ["    (none running)"]
 
 
 def test_collect_runtime_state_reports_not_wired() -> None:

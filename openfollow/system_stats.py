@@ -24,7 +24,7 @@ from openfollow.net_utils import (
 )
 from openfollow.power_health import PowerMonitor, PowerState, PowerWarningHold
 
-# Literal IP or callable for lazy resolution (callable needed before wait_for_source_ip).
+# Literal IP or callable for lazy resolution (callable needed before the startup network wait ends).
 PreferredIpProvider = str | Callable[[], str]
 
 
@@ -71,8 +71,8 @@ class SystemStatsCollector:
                 zero-arg callable that returns the current preferred IP.
                 The callable form is required when the source pin is
                 resolved *after* this collector is constructed –
-                ``init_video`` runs before the startup
-                ``wait_for_source_ip``, so a literal captured then is
+                ``init_video`` runs before the startup network
+                wait ends, so a literal captured then is
                 often empty / wrong and the HUD would lag the real
                 bind for the rest of the session.
             power: Reads under-voltage and throttling; ``None`` reports them

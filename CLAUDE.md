@@ -230,9 +230,10 @@ elapsed time: discrete key presses → `_input_manager.update_paths(dt)` →
 
 **Three clocks, none of them the display.** Marker state, input, detection,
 zones and outputs run off the frame timeout; slow web-driven housekeeping off a
-100 ms timeout; the display vsync tick (`start_hud_tick`) only redraws the
-Operator Screen and polls the macOS pointer. A unit with no display gets no
-vsync tick, so nothing with app state may live there. Do not move per-frame
+100 ms timeout, armed once the startup network wait ends; the display vsync tick
+(`start_hud_tick`) only redraws the Operator Screen and polls the macOS pointer.
+A unit with no display gets no vsync tick, so nothing with app state may live
+there. Do not move per-frame
 state onto `start_hud_tick` and do not give it a callback parameter. The HUD
 itself is drawn on the `HudRender` thread; the GTK draw (or the GL render) only
 puts the picture the tick chose on screen, so the frame loop never waits for a
@@ -290,6 +291,17 @@ Each of these has broken before or would break silently. The guides hold the why
   `ReceiverStateMachine.phase` is the feed's furthest phase, cleared only by
   `forget_video_history`; only `DECODING` is evidence video arrived.
 - Placeholder caps are never published as source state.
+- Once a frame of the current source was decoded (`video_seen`), its stand-in
+  is `create_hold_pipeline`, which feeds no sink: the display keeps the last
+  picture for the whole outage, under the lost-video card (`still_image.py`),
+  and an input with a picker does not open it by itself. Only a source never
+  seen gets the black placeholder. `set_source` / `swap_input` forget the old
+  video only when the source actually changes; a held picture then stays,
+  card and all, until the new source's first frame (`awaiting_new_source`:
+  the card says it waits for it). `video_lost` is whether the display shows a
+  picture no feed updates (`picture_on_sink`); a new display sink
+  (`drop_display`) has drawn none. A reconnect or heal due while the
+  operator's picker is open waits for it to close.
 - Media Gallery loops by SEGMENT seek; `SEGMENT_DONE` comes from the pipeline,
   so don't filter it by sink, and don't revert to a flushing EOS seek.
 - SRT `decodebin` pads are `src_0`: don't filter by pad name.

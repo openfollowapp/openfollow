@@ -46,6 +46,7 @@ from openfollow.net_utils import resolve_plane_source_ip as _REAL_RESOLVE_PLANE_
 from openfollow.psn.server import _UNCHANGED as _UNCHANGED_SENTINEL
 from openfollow.runtime.services_marker_visuals import _resolve_marker_color
 from openfollow.services import AppRuntimeServices
+from openfollow.surface_lock import SurfaceLock
 
 pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("every_feature_on")]
 
@@ -349,6 +350,7 @@ def _dummy_app(cfg: AppConfig | None = None) -> SimpleNamespace:
         _web_commands=SimpleNamespace(),
         _log_ring=None,
         _touch_remote=TouchRemote(),
+        _surface_lock=SurfaceLock(),
     )
 
 
@@ -1319,6 +1321,7 @@ class TestInitWebServer:
         assert srv.kwargs["runtime_stats_provider"].__func__ is AppRuntimeServices.get_runtime_stats_snapshot
         # The touch remote's routes reach the app's one registry.
         assert srv.kwargs["touch_remote"] is services._app._touch_remote
+        assert srv.kwargs["surface_lock"] is services._app._surface_lock
         # The beacons select the station interface by name.
         services._app._config = replace(services._app._config, psn_source_iface="eth3")
         assert srv.kwargs["station_iface_provider"]() == "eth3"

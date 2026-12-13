@@ -35,6 +35,8 @@ On macOS, **macOS refuses this station's network sends** means OpenFollow is not
 
 A red **Unsupported platform** box means OpenFollow is not developed for this hardware or operating system. Supported are a Raspberry Pi 5, CM5 or Pi 500, and on other hardware Debian 13 or a Debian derivative, each with a 64-bit OS and no desktop. Errors are expected anywhere else and no support is provided. The same warning shows on every page and on the Operator Screen.
 
+A red box names each output that is not reaching the network, the same rows the Operator Screen shows top right: a function whose interface has no address or is unplugged, or a sender whose sends keep failing while its interface is up. Each OSC destination in use has a row of its own.
+
 - **IP** – the address this station is reachable on.
 - **Web port** – the port this web UI is served on, and the one other stations are told. **Fallback** means the configured port was taken and a backup port (8080 or 2010) is used.
 - **Uptime** – how long the OpenFollow process has been running.
@@ -53,7 +55,7 @@ The chip shows the worse of the two: **Running**; orange **Send errors**; red **
 
 - **Stations seen** – the other OpenFollow stations currently known on the local network.
 - **Last sent** / **Last received** – the most recent beacon out and in.
-- **Send errors** – failed beacon sends and socket opens; back to 0 once beacons have kept going out for a second.
+- **Send errors** – failed sends and socket opens since beacons last kept going out; back to 0 once they have kept going out for a second.
 - **Beacons sent** / **Beacons received** – since the process started.
 
 ### Person Detection

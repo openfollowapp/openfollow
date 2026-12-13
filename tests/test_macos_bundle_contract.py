@@ -171,6 +171,7 @@ _ELEMENT_PLUGINS = {
     "avfvideosrc": "libgstapplemedia.dylib",
     "capsfilter": "libgstcoreelements.dylib",
     "decodebin": "libgstplayback.dylib",
+    "fakesink": "libgstcoreelements.dylib",
     "filesrc": "libgstcoreelements.dylib",
     "gtksink": "libgstgtk.dylib",
     "h264parse": "libgstvideoparsersbad.dylib",

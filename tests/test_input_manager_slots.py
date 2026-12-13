@@ -814,6 +814,16 @@ def test_pin_here_waits_while_a_screen_owns_the_input(running, caplog) -> None:
     assert "Pin here for C1 ignored" in caplog.text
 
 
+def test_pin_here_waits_while_the_surface_is_locked(running) -> None:
+    from openfollow.surface_lock import SurfaceLock
+
+    manager, app, _ = running({0: (_key("1"), "Left")})
+    app._surface_lock = SurfaceLock(True)
+    _click(app, "pin", 0)
+    assert manager.pin_capture_active is False
+    assert _prompts(app) == []
+
+
 def test_pin_here_on_no_slot_raises_no_prompt(running) -> None:
     _, app, _ = running({0: (_key("1"), "Left")})
     assert app_modes.enter_slot_pin_capture(app, 3) is False

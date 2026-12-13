@@ -53,6 +53,7 @@ from openfollow.input.midi import (
     bound_identifiers,
     match_patches,
 )
+from openfollow.web.midi_capture import MidiCaptureBroker
 
 # Fake mido harness shared with ``tests/test_midi_alias_hot_reload.py``.
 # Shared fake mido harness to avoid duplicate test setup.
@@ -1836,3 +1837,65 @@ class TestShutdown:
         sub = MidiSubsystem()
         sub.shutdown()
         sub.shutdown()  # second shutdown must not raise
+
+
+class TestSurfaceLock:
+    def _subsystem(self, fake_mido: _FakeMido, locked: list[bool]) -> tuple[MidiSubsystem, list[MidiEvent]]:
+        fake_mido.input_names = ["MIDI Mix"]
+        sub = MidiSubsystem(locked=lambda: locked[0])
+        sub.apply_config([MidiPatch(id=1, alias="A", port_name="MIDI Mix", product="MIDI Mix")])
+        received: list[MidiEvent] = []
+        sub.subscribe(received.append)
+        return sub, received
+
+    def test_a_locked_surface_reaches_no_subscriber(self, fake_mido: _FakeMido) -> None:
+        locked = [True]
+        sub, received = self._subsystem(fake_mido, locked)
+        fake_mido.opened[0].callback(_FakeMessage(type="note_on", channel=0, note=60, velocity=100))
+        assert received == []
+        # Still recorded for diagnostics.
+        assert len(sub.recent_events()) == 1
+        locked[0] = False
+        fake_mido.opened[0].callback(_FakeMessage(type="note_on", channel=0, note=61, velocity=100))
+        assert [event.number for event in received] == [61]
+
+    def test_a_note_held_into_the_lock_is_still_released(self, fake_mido: _FakeMido) -> None:
+        locked = [False]
+        _sub, received = self._subsystem(fake_mido, locked)
+        port = fake_mido.opened[0]
+        port.callback(_FakeMessage(type="note_on", channel=0, note=60, velocity=100))
+        locked[0] = True
+        port.callback(_FakeMessage(type="note_on", channel=0, note=61, velocity=100))
+        port.callback(_FakeMessage(type="note_off", channel=0, note=61, velocity=0))
+        port.callback(_FakeMessage(type="note_off", channel=0, note=60, velocity=0))
+        port.callback(_FakeMessage(type="note_off", channel=0, note=60, velocity=0))
+        assert [(event.type, event.number) for event in received] == [("note_on", 60), ("note_off", 60)]
+
+    def test_the_web_midi_learn_still_captures_while_locked(self, fake_mido: _FakeMido) -> None:
+        sub, received = self._subsystem(fake_mido, [True])
+        broker = MidiCaptureBroker(sub)
+        broker.arm()
+        fake_mido.opened[0].callback(_FakeMessage(type="note_on", channel=0, note=63, velocity=100))
+        assert broker.poll()["status"] == "captured"
+        assert received == []
+
+    def test_a_learner_that_left_is_not_fed_while_locked(self, fake_mido: _FakeMido) -> None:
+        sub, _received = self._subsystem(fake_mido, [True])
+        learned: list[MidiEvent] = []
+        unsubscribe = sub.subscribe(learned.append, while_locked=True)
+        unsubscribe()
+        sub.subscribe(learned.append)
+        fake_mido.opened[0].callback(_FakeMessage(type="note_on", channel=0, note=63, velocity=100))
+        assert learned == []
+
+    def test_midi_learn_still_captures_while_locked(self, fake_mido: _FakeMido) -> None:
+        sub, _received = self._subsystem(fake_mido, [True])
+        got: list[MidiEvent | None] = []
+        waiter = threading.Thread(target=lambda: got.append(sub.arm_capture(timeout_s=2.0)))
+        waiter.start()
+        deadline = time.monotonic() + 1.0
+        while sub._capture_event is None and time.monotonic() < deadline:
+            time.sleep(0.005)
+        fake_mido.opened[0].callback(_FakeMessage(type="note_on", channel=0, note=62, velocity=100))
+        waiter.join(timeout=2.0)
+        assert got and got[0] is not None and got[0].number == 62

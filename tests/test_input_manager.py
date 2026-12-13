@@ -20,6 +20,8 @@ from openfollow.configuration import AppConfig, CameraConfig
 from openfollow.input.gamepad import GamepadUpdate
 from openfollow.input.input_manager import InputManager
 from openfollow.operator_messages import OperatorMessageStore
+from openfollow.osc.input import _SPLITS_TO_HOLD, OscMarkerAdapter
+from openfollow.osc.service import OscService
 from openfollow.psn.marker import Marker
 from openfollow.runtime.overlay_layout import PictureGeometry
 from openfollow.scene.solver import camera_params, project_points
@@ -872,7 +874,7 @@ def test_a_failing_gamepad_move_spares_the_other_pads_and_the_rest_of_the_frame(
 
     manager.control_frame.orient = flaky  # type: ignore[method-assign]
     manager.osc_handler = SimpleNamespace(
-        flush_parks=dict, flush_predictions=dict, flush_updates=lambda: {10: {"z": 4.0}}
+        flush_parks=dict, flush_predictions=dict, flush_surface=lambda: None, flush_updates=lambda: {10: {"z": 4.0}}
     )
     manager.update(1.0)
 
@@ -921,7 +923,10 @@ def test_control_frame_leaves_osc_positions_absolute(monkeypatch) -> None:
     app._config.marker.control_heading = 180.0
     manager = InputManager(app)
     manager.osc_handler = SimpleNamespace(
-        flush_parks=dict, flush_predictions=dict, flush_updates=lambda: {10: {"x": 3.0, "y": 4.0, "z": 5.0}}
+        flush_parks=dict,
+        flush_predictions=dict,
+        flush_surface=lambda: None,
+        flush_updates=lambda: {10: {"x": 3.0, "y": 4.0, "z": 5.0}},
     )
     manager.update(1.0)
 
@@ -1082,7 +1087,10 @@ def test_an_osc_position_for_a_locked_marker_lands_on_its_path(path_app) -> None
     app._paths.tick(0.0)
     manager = InputManager(app)
     manager.osc_handler = SimpleNamespace(
-        flush_parks=dict, flush_predictions=dict, flush_updates=lambda: {10: {"x": 3.0, "y": 4.0, "z": 9.0}}
+        flush_parks=dict,
+        flush_predictions=dict,
+        flush_surface=lambda: None,
+        flush_updates=lambda: {10: {"x": 3.0, "y": 4.0, "z": 9.0}},
     )
     manager.update(0.02)
     assert app._server.get_marker(10).pos == pytest.approx((3.0, 0.0, 0.0))
@@ -1110,7 +1118,9 @@ def test_a_per_axis_osc_position_during_the_pull_keeps_the_axes_it_leaves_out(  
     app._paths.press(10, marker.pos)
     manager = InputManager(app)
     manager.update_paths(0.5)
-    manager.osc_handler = SimpleNamespace(flush_parks=dict, flush_predictions=dict, flush_updates=lambda: {10: axes})
+    manager.osc_handler = SimpleNamespace(
+        flush_parks=dict, flush_predictions=dict, flush_surface=lambda: None, flush_updates=lambda: {10: axes}
+    )
     manager.update(0.0)
     assert marker.pos == pytest.approx(pulled)
     manager.update_paths(0.5)
@@ -1283,6 +1293,7 @@ def _osc_station(monkeypatch, pending: dict[int, dict[str, float]]):  # noqa: AN
         stop=lambda: None,
         flush_parks=dict,
         flush_predictions=dict,
+        flush_surface=lambda: None,
         flush_updates=lambda: dict(pending),
     )
     monkeypatch.setattr(input_manager_module, "OscMarkerAdapter", lambda *_a, **_kw: adapter)
@@ -1385,3 +1396,24 @@ def test_an_osc_stream_on_a_restarted_listener_logs_again(monkeypatch, caplog) -
         _stream(manager, clock, seconds=1.0)
 
     assert _osc_info_lines(caplog) == ["OSC positions arriving for marker 10, first at (3.000, 4.000, 5.000)"] * 2
+
+
+def test_a_split_sender_moves_its_marker_one_step_per_pair(monkeypatch) -> None:
+    """A sender writing /x and /y a frame apart moves the marker on both axes in one frame."""
+    monkeypatch.setattr(input_manager_module, "KeyboardHandler", _FakeKeyboardHandler)
+    monkeypatch.setattr(input_manager_module, "GamepadHandler", _FakeGamepadHandler)
+    app = _DummyApp()
+    manager = InputManager(app)
+    clock = _Clock()
+    adapter = OscMarkerAdapter(OscService(), port=12345, clock=clock)
+    manager.osc_handler = adapter
+    marker = app._server.get_marker(10)
+    seen = []
+    for n in range(_SPLITS_TO_HOLD + 2):
+        for axis in ("x", "y"):
+            adapter._handle_axis(axis, f"/marker/10/{axis}", float(n))
+            manager.update(1 / 60)
+            clock.now += 1 / 60
+            seen.append(marker.pos[:2])
+    last = float(_SPLITS_TO_HOLD + 1)
+    assert seen[-2:] == [(last - 1, last - 1), (last, last)]

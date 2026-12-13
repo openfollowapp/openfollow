@@ -231,6 +231,24 @@ def test_an_update_backup_is_restored_with_this_station_s_identity(station) -> N
     assert _tree(state / "lens-calibrations") == {"old.json": "{}"}
 
 
+@pytest.mark.parametrize("locked_then", [True, False])
+def test_a_restore_keeps_the_surface_lock_as_it_is_now(station, locked_then: bool) -> None:
+    _server, base, state = station
+    _the_old_show(state)
+    old = load_config(str(state / "config.toml"), strict=True)
+    old.surface_locked = locked_then
+    save_config(old, str(state / "config.toml"))
+    name = _update_backup(state)
+    now = _identity(AppConfig())
+    now.surface_locked = not locked_then
+    save_config(now, str(state / "config.toml"))
+
+    status, body = _restore(base, name)
+
+    assert status == 200, body
+    assert load_config(str(state / "config.toml"), strict=True).surface_locked is (not locked_then)
+
+
 def test_a_web_backup_is_restored(station) -> None:
     server, base, state = station
     _the_old_show(state)

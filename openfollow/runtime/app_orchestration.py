@@ -22,6 +22,8 @@ from openfollow.macos_quit import install_quit_handler
 from openfollow.psn.marker import MARKER_STALE_AFTER_S
 from openfollow.restore_hold import HeldForRestartError
 from openfollow.runtime.app_modes import keyboard_owned
+from openfollow.runtime.app_surface_lock import apply_surface_lock_request
+from openfollow.surface_lock import is_surface_locked
 
 if TYPE_CHECKING:
     from openfollow.app import OpenFollowApp
@@ -31,6 +33,9 @@ logger = logging.getLogger(__name__)
 # Web-driven housekeeping (update, config reload, restart, button-detection) polls
 # at 10 Hz on its own GLib timeout.
 _HOUSEKEEPING_INTERVAL_MS = 100
+
+# The startup network wait: often enough that the first address starts the network-bound parts at once.
+_NETWORK_WAIT_POLL_MS = 250
 
 # A GLib timeout, deliberately not the display's ``add_tick_callback``: that
 # tick never fires with no display attached, and the outputs do not stop with it.
@@ -76,15 +81,49 @@ def run_native_loop(app: OpenFollowApp) -> None:
     # The Dock, logout, restart and shutdown quit the macOS app as Cmd+Q does.
     install_quit_handler(_quit_from_event_poll)
     # start_hud_tick / timeout_add are inside the try so a failure there still
-    # runs shutdown() – the subsystems were already started by app.run() before
-    # this loop is entered.
+    # runs shutdown() – the window and video were already started by app.run().
     try:
         app._canvas.start_hud_tick()
         GLib.timeout_add(_FRAME_INTERVAL_MS, app._run_frame)
-        GLib.timeout_add(_HOUSEKEEPING_INTERVAL_MS, app._run_housekeeping)
+        GLib.timeout_add(_NETWORK_WAIT_POLL_MS, app._run_network_wait)
         Gtk.main()
     finally:
         app._runtime_services.shutdown()
+
+
+def network_wait_tick(app: OpenFollowApp) -> bool:
+    """Startup timeout: poll the network wait; once it ends, the network-bound parts and housekeeping start."""
+    from gi.repository import GLib
+
+    canvas = app._canvas
+    if canvas is None or canvas.is_closing:
+        return False  # closing: start nothing that shutdown() has no chance to stop
+    try:
+        if app._poll_network_wait():
+            return True
+    except Exception:
+        logger.exception("Startup network wait raised; continuing.")
+        if app._network_wait is not None:
+            return True
+    if canvas.is_closing:
+        return False  # the start failed and ended the session
+    # Housekeeping drives the web commands, the network observer and config reload, which the start just built.
+    GLib.timeout_add(_HOUSEKEEPING_INTERVAL_MS, app._run_housekeeping)
+    if app._web_listener_wait is not None:
+        GLib.timeout_add(_NETWORK_WAIT_POLL_MS, app._run_web_listener_wait)
+    return False
+
+
+def web_listener_tick(app: OpenFollowApp) -> bool:
+    """Startup timeout: once the web UI's listen address exists, or at the deadline, start the web UI."""
+    canvas = app._canvas
+    if canvas is None or canvas.is_closing:
+        return False
+    try:
+        return app._poll_web_listener_wait()
+    except Exception:
+        logger.exception("Starting the web UI raised; continuing without it.")
+        return False
 
 
 def run_frame(app: OpenFollowApp) -> bool:
@@ -111,6 +150,9 @@ def housekeeping(app: OpenFollowApp) -> bool:
     update, config hot-reload, restart, and button-detection handling run at
     their own cadence rather than 60 times a second.
     """
+    canvas = app._canvas
+    if canvas is None or canvas.is_closing:
+        return False  # an app ended by a crash restart must not run on in the next one's main loop
     # Guard EACH check independently so one persistently-raising handler can't
     # tear down the GLib source (PyGObject does not reliably keep a source whose
     # callback raised) AND can't starve the checks after it – a broken restart
@@ -181,6 +223,8 @@ def animate(app: OpenFollowApp) -> None:
     dt = min(elapsed, _MAX_FRAME_DT)
     app._last_animate_time = frame_start
 
+    # Before the keyboard poll, so a lock gates this frame's keys.
+    apply_surface_lock_request(app)
     if app._input_manager is not None:
         app._input_manager.keyboard_handler.poll_discrete_keys(owned=keyboard_owned(app))
         key_presses = app._input_manager.keyboard_handler.consume_key_presses()
@@ -188,6 +232,8 @@ def animate(app: OpenFollowApp) -> None:
         key_presses = []
 
     for key in key_presses:
+        if is_surface_locked(app):
+            break  # the press that locked was the last one acted on
         app._handle_key_press(key)
 
     # Update / config-reload / restart / button-detection run on the

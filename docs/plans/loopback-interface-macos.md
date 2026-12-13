@@ -28,8 +28,8 @@ as an interface on macOS, the way MA3 offers it.
       it, `get_iface_ipv4("lo0")` resolves `127.0.0.1` (never a driver alias
       such as `127.51.68.120`), and `list_iface_ipv4` lists `lo0`. Every picker,
       resolver and the network observer go through these two.
-- [x] **Startup:** `wait_for_source_ip` reports a pinned loopback as resolved,
-      not as its timeout fallback, so the "Starting without a usable network
+- [x] **Startup:** `SourceIpWait` reports a pinned loopback as resolved,
+      not as its timeout fallback, so the "Starting without a network
       address" warning does not fire for a station deliberately on `lo0`.
 - [x] **Simple mode station picker** (web `_station_picker`, Operator Screen
       `_station_picker_rows`): offer `lo0` on a Mac. The network backend's
@@ -52,7 +52,7 @@ as an interface on macOS, the way MA3 offers it.
       `list_iface_ipv4` with an injected interface table holding `lo0` with
       `127.0.0.1` and a driver alias, on both platforms.
 - [x] Automatic resolution never picks loopback on a Mac.
-- [x] `wait_for_source_ip` with a `lo0` pin returns at once, and startup logs
+- [x] `SourceIpWait` with a `lo0` pin resolves at once, and startup logs
       no warning.
 - [x] The Simple mode pickers (web and Operator Screen) offer `lo0` on a Mac
       only; the Advanced pickers list it.

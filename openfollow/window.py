@@ -630,6 +630,14 @@ class GtkNativeSinkWindow:
             self._window.remove_tick_callback(self._tick_callback_id)
             self._tick_callback_id = None
 
+    def is_active(self) -> bool:
+        """Whether this window is the one receiving keystrokes."""
+        return bool(self._window.is_active())
+
+    def owns_presses(self) -> bool:
+        """Whether a press over the window was meant for it: the macOS poll also sees clicks into other apps."""
+        return not self._pointer_poll or self.is_active()
+
     def _acquire_pointer_device(self) -> Any:
         try:
             seat = self._Gdk.Display.get_default().get_default_seat()
@@ -670,6 +678,7 @@ class GtkNativeSinkWindow:
         regained = key and not self._poll_was_key
         self._poll_was_key = key
         held = {button: ours for button, ours in self._poll_held.items() if button in down}
+        released = [button for button, ours in self._poll_held.items() if ours and button not in held]
         pressed = [button for button in down if button not in held]
         moved = within and (x, y) != self._poll_last_pos
         self._poll_last_pos = (x, y)
@@ -678,6 +687,9 @@ class GtkNativeSinkWindow:
         for button in pressed:
             held[button] = over and not regained
         self._poll_held = held
+        # Reported anywhere, so a button the Surface Lock counts as held is never left held.
+        for button in released:
+            self._emit("pointer_up", x=x, y=y, button=button)
         for button in pressed:
             if held[button]:
                 self._emit("pointer_down", x=x, y=y, button=button)

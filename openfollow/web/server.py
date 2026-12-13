@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from openfollow.runtime.diagnostics_export import DiagnosticsExport
     from openfollow.runtime.latency_warning import LatencyWarning
     from openfollow.runtime.removable_media import Media
+    from openfollow.surface_lock import SurfaceLock
 
 from bottle import TEMPLATE_PATH, Bottle, HTTPError
 
@@ -383,6 +384,8 @@ class ConfigWebServer:
         path_renamer: Callable[[str, str], None] | None = None,
         # The touch remote's sessions and holds; the routes answer 403 without it.
         touch_remote: TouchRemote | None = None,
+        # This station's Surface Lock; the routes answer 503 without it.
+        surface_lock: SurfaceLock | None = None,
         # Live per-marker move speeds (R/T + gamepad bumpers). Device-local and
         # runtime-authoritative; the section-save path overlays them onto the fresh
         # disk load so a save can't clobber a speed the operator just ramped.
@@ -514,6 +517,7 @@ class ConfigWebServer:
         self._path_recorder = path_recorder
         self._path_renamer = path_renamer
         self.touch_remote = touch_remote
+        self.surface_lock = surface_lock
         self._marker_move_speeds_provider = marker_move_speeds_provider
         self._update_source_provider = update_source_provider
         self._full_snapshot_provider = full_snapshot_provider

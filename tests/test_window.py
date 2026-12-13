@@ -2078,6 +2078,7 @@ class TestPointerPoll:
         frames.poll(100, 200, _B1)
         frames.events.clear()
         frames.poll(100, 200)  # released: the grab stays, the marker follows moves
+        frames.events.clear()
         frames.poll(140, 260, over=False)
         frames.poll(180, 300, over=False)
         assert frames.events == []
@@ -2186,6 +2187,7 @@ class TestPointerPoll:
         assert frames.events == [
             ("pointer_down", {"x": 100, "y": 200, "button": 3}),
             ("pointer_move", {"x": 120, "y": 220}),
+            ("pointer_up", {"x": 120, "y": 220, "button": 3}),
             ("pointer_down", {"x": 130, "y": 230, "button": 1}),
         ]
 
@@ -2285,6 +2287,23 @@ class TestPointerPoll:
         ]
         assert [r.levelname for r in caplog.records] == ["WARNING"]
 
+    def test_a_release_is_reported_even_outside_the_canvas(self, window) -> None:
+        # The Surface Lock counts held buttons: a release it never hears would keep one held for good.
+        frames = _PointerFrames(window)
+        frames.poll(100, 200, _B1 | _B3)
+        frames.events.clear()
+        frames.poll(1300, -10, key=False, over=False)
+        assert frames.events == [
+            ("pointer_up", {"x": 1300, "y": -10, "button": 1}),
+            ("pointer_up", {"x": 1300, "y": -10, "button": 3}),
+        ]
+
+    def test_a_press_the_window_did_not_take_reports_no_release(self, window) -> None:
+        frames = _PointerFrames(window)
+        frames.poll(100, 200, _B1, over=False)
+        frames.poll(100, 200)
+        assert frames.events == []
+
     # --- poll_pointer integration (GDK read -> emit) --------------------
 
     def test_poll_pointer_is_noop_when_disabled(self, window) -> None:
@@ -2303,7 +2322,7 @@ class TestPointerPoll:
             [
                 (100, 200, _B1),  # left button down over canvas -> grab
                 (140, 260, _B1),  # held + moved -> move
-                (140, 260, 0),  # released -> no event (pointer_up is a no-op)
+                (140, 260, 0),  # released
             ]
         )
         downs = self._handler_list(window, "pointer_down")
@@ -2744,3 +2763,24 @@ class TestScrollMomentum:
             self._scroll(mac)
         assert len(received) == 2
         assert [r.levelname for r in caplog.records] == ["WARNING"]
+
+
+@pytest.mark.parametrize("active", [True, False])
+def test_the_window_says_whether_it_receives_keystrokes(window, active: bool) -> None:
+    window._window.is_active = lambda: active
+    assert window.is_active() is active
+
+
+@pytest.mark.parametrize(
+    ("polled", "active", "owned"),
+    [(False, False, True), (True, True, True), (True, False, False)],
+)
+def test_a_press_is_the_window_s_unless_the_poll_saw_it_while_another_app_was_active(
+    window,  # noqa: ANN001
+    polled: bool,
+    active: bool,
+    owned: bool,
+) -> None:
+    window._pointer_poll = polled
+    window._window.is_active = lambda: active
+    assert window.owns_presses() is owned

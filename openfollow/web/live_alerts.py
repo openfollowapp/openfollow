@@ -62,8 +62,8 @@ class DiagnosticsAlerts:
     power: tuple[PowerAlert, ...] = ()
     # A source over the station's limits, and its step.
     video_limits: tuple[str, str] | None = None
-    # The unsupported platform's title; its step is ``PLATFORM_STEP``.
-    platform: str | None = None
+    # The unsupported platform's title and its step.
+    platform: tuple[str, str] | None = None
 
     def spoken(self) -> list[str]:
         """Every box's text in page order, as the announcer reads it."""
@@ -71,7 +71,7 @@ class DiagnosticsAlerts:
         if self.video_limits is not None:
             out.append(" ".join(part for part in self.video_limits if part))
         if self.platform is not None:
-            out.append(f"{self.platform}. {PLATFORM_STEP}")
+            out.append("{}. {}".format(*self.platform))
         out.extend(_read_out(*row) for row in self.network)
         out.extend(self.controllers)
         out.extend(" ".join(part for part in (alert.text, alert.step) if part) for alert in self.power)
@@ -129,8 +129,15 @@ def diagnostics_alerts(stats: Mapping[str, Any]) -> DiagnosticsAlerts:
         detection=detection,
         power=_power_alerts(power),
         video_limits=limits_alert,
-        platform=PlatformSupport(False, str(platform.get("name") or "")).title if platform.get("warning") else None,
+        platform=_platform_alert(platform),
     )
+
+
+def _platform_alert(platform: Mapping[str, Any]) -> tuple[str, str] | None:
+    if not platform.get("warning"):
+        return None
+    title = PlatformSupport(False, str(platform.get("name") or "")).title
+    return title, str(platform.get("step") or PLATFORM_STEP)
 
 
 def _power_alerts(power: Mapping[str, Any]) -> tuple[PowerAlert, ...]:

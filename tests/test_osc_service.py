@@ -18,6 +18,7 @@ The integration block catches any regression in OSC behaviour.
 
 from __future__ import annotations
 
+import errno
 import logging
 import socket
 import threading
@@ -35,6 +36,7 @@ from openfollow.osc.service import (
     ClientStats,
     OscService,
 )
+from openfollow.send_health import SendHealth
 from tests._ports import bind_free_udp_port
 
 pytestmark = pytest.mark.unit
@@ -220,17 +222,16 @@ def test_send_with_client_construction_error_returns_silently(
     svc = OscService()
     with caplog.at_level(logging.WARNING):
         svc.send("/a", host="bogus", port=1)
-    assert [r.getMessage() for r in caplog.records] == [
-        "Cannot create OSC client for udp://bogus:1, retrying every 1s: DNS failure for bogus:1"
-    ]
+    assert [r.getMessage() for r in caplog.records] == ["OSC to udp://bogus:1: send failed: DNS failure for bogus:1"]
     # No entry cached because client construction blew up.
     assert svc.stats_for("bogus", 1) == ClientStats()
 
 
 class TestClientCreationFailure:
-    """A target whose client cannot be created waits before retrying and logs once per failure streak."""
+    """A target whose client cannot be created waits before retrying, and its sends fail like any other."""
 
     _DNS_FAILURE = "DNS lookup for 'console.invalid' failed: Name or service not known"
+    _LABEL = "OSC to udp://console.invalid:8000"
 
     @pytest.fixture
     def unresolvable(self, monkeypatch: pytest.MonkeyPatch) -> tuple[OscService, list[float], list[str], list[bool]]:
@@ -275,10 +276,8 @@ class TestClientCreationFailure:
         assert not any(sent)
         assert looked_up == ["console.invalid"] * 2
         assert [(r.levelno, r.getMessage()) for r in caplog.records] == [
-            (
-                logging.WARNING,
-                f"Cannot create OSC client for udp://console.invalid:8000, retrying every 1s: {self._DNS_FAILURE}",
-            ),
+            (logging.WARNING, f"{self._LABEL}: send failed: {self._DNS_FAILURE}"),
+            (logging.ERROR, f"{self._LABEL}: sends keep failing: {self._DNS_FAILURE}"),
         ]
 
     def test_a_streak_is_reminded_once_a_minute_and_its_recovery_logged(
@@ -291,17 +290,29 @@ class TestClientCreationFailure:
             self._send_for(svc, now, 150.0)
             resolves[0] = True
             assert self._send_for(svc, now, 2.0)[-1] is True
-        still = "Still cannot create OSC client for udp://console.invalid:8000 after"
         assert [(r.levelno, r.getMessage()) for r in caplog.records] == [
-            (
-                logging.WARNING,
-                f"Cannot create OSC client for udp://console.invalid:8000, retrying every 1s: {self._DNS_FAILURE}",
-            ),
-            (logging.WARNING, f"{still} 61 attempts: {self._DNS_FAILURE}"),
-            (logging.WARNING, f"{still} 121 attempts: {self._DNS_FAILURE}"),
-            (logging.INFO, "Created OSC client for udp://console.invalid:8000 after 150 failed attempts"),
+            (logging.WARNING, f"{self._LABEL}: send failed: {self._DNS_FAILURE}"),
+            (logging.ERROR, f"{self._LABEL}: sends keep failing: {self._DNS_FAILURE}"),
+            (logging.WARNING, f"{self._LABEL}: sends still failing after 61 s (62 failed): {self._DNS_FAILURE}"),
+            (logging.WARNING, f"{self._LABEL}: sends still failing after 121 s (122 failed): {self._DNS_FAILURE}"),
+            (logging.INFO, f"{self._LABEL}: sending again after 151 s (150 sends failed)."),
         ]
         assert _FakeClient.instances[0].host == "192.0.2.40"
+
+    def test_a_destination_that_sends_only_now_and_then_recovers_with_one_good_send(
+        self, unresolvable: tuple[OscService, list[float], list[str], list[bool]]
+    ) -> None:
+        """A zone or hotkey may not send again for the rest of the show."""
+        svc, now, _looked_up, resolves = unresolvable
+        for _ in range(2):
+            assert svc.send("/zone/enter", host="console.invalid", port=8000) is False
+            now[0] += 5.0
+        health = svc.send_health_for("console.invalid", 8000)
+        assert health is not None and health.status().failing
+        resolves[0] = True
+        assert svc.send("/zone/enter", host="console.invalid", port=8000) is True
+        now[0] += 1.0
+        assert health.status().state == "ok"
 
     def test_a_streak_after_a_recovery_starts_afresh(
         self,
@@ -316,17 +327,20 @@ class TestClientCreationFailure:
             svc.evict("console.invalid", 8000)
             resolves[0] = False
             self._send_for(svc, now, 2.0)
-        started = f"Cannot create OSC client for udp://console.invalid:8000, retrying every 1s: {self._DNS_FAILURE}"
+        failed = f"{self._LABEL}: send failed: {self._DNS_FAILURE}"
+        failing = f"{self._LABEL}: sends keep failing: {self._DNS_FAILURE}"
         assert [r.getMessage() for r in caplog.records] == [
-            started,
-            "Created OSC client for udp://console.invalid:8000 after 2 failed attempts",
-            started,
+            failed,
+            failing,
+            f"{self._LABEL}: sending again after 3 s (2 sends failed).",
+            failed,
+            failing,
         ]
 
-    def test_an_eviction_retries_at_once_but_keeps_the_streak(
+    def test_an_eviction_retries_at_once_and_announces_nothing_again(
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """An address change is no new failure, so it is not announced again."""
+        """The reset holds back the line that would open the next streak, so the target is not announced twice."""
         attempts: list[str] = []
 
         def _fail(host: str, *_a: Any, **_k: Any) -> Any:
@@ -343,7 +357,7 @@ class TestClientCreationFailure:
             svc.send("/x", host="198.51.100.20", port=9000, egress=egress)
         assert len(attempts) == 2
         assert [r.getMessage() for r in caplog.records] == [
-            "Cannot create OSC client for udp://198.51.100.20:9000, retrying every 1s: cannot send via eth1"
+            "OSC to udp://198.51.100.20:9000: send failed: cannot send via eth1"
         ]
 
     @pytest.mark.parametrize(
@@ -389,9 +403,9 @@ def test_send_message_failure_increments_error_counter(
     stats = patched_service.stats_for("h", 1)
     assert stats.total_errors == 3
     assert "net unreachable" in stats.last_error
-    # First few errors logged at WARNING.
-    warnings = [r for r in caplog.records if "OSC send" in r.message]
-    assert len(warnings) >= 1
+    # The first failure of the streak is logged at WARNING.
+    warnings = [r for r in caplog.records if "OSC to udp://h:1: send failed" in r.message]
+    assert len(warnings) == 1
 
 
 def test_send_error_throttle_quiet_after_burst(
@@ -406,6 +420,210 @@ def test_send_error_throttle_quiet_after_burst(
             patched_service.send("/x", host="h", port=1)
     warnings = [r for r in caplog.records if "OSC send" in r.message]
     assert len(warnings) <= 5
+
+
+class TestSendHealth:
+    """Each target records its own sends, so a stuck one shows while others keep going."""
+
+    @pytest.fixture(autouse=True)
+    def _failing_on_the_second_failure(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import openfollow.send_health as send_health_module
+
+        monkeypatch.setattr(send_health_module, "FAILING_AFTER_S", 0.0)
+
+    def test_a_target_whose_sends_keep_failing_reads_as_failing(self, patched_service: OscService) -> None:
+        patched_service.send("/ok", host="192.0.2.40", port=8000)
+        _FakeClient.instances[0].send_exc = OSError(errno.ENETUNREACH, "Network is unreachable")
+        for _ in range(2):
+            assert patched_service.send("/x", host="192.0.2.40", port=8000) is False
+        health = patched_service.send_health_for("192.0.2.40", 8000)
+        assert health is not None
+        status = health.status()
+        assert (status.state, status.errno, status.sent_total, status.failed_total) == (
+            "failing",
+            errno.ENETUNREACH,
+            1,
+            2,
+        )
+
+    def test_a_healthy_target_does_not_clear_a_stuck_one(self, patched_service: OscService) -> None:
+        patched_service.send("/x", host="192.0.2.40", port=8000)
+        _FakeClient.instances[0].send_exc = OSError(errno.EPERM, "Operation not permitted")
+        for _ in range(3):
+            patched_service.send("/x", host="192.0.2.40", port=8000)
+            patched_service.send("/x", host="192.0.2.41", port=8000)
+        stuck = patched_service.send_health_for("192.0.2.40", 8000)
+        healthy = patched_service.send_health_for("192.0.2.41", 8000)
+        assert stuck is not None and healthy is not None
+        assert stuck.status().state == "failing"
+        assert healthy.status().state == "ok"
+
+    def test_the_log_names_the_target(self, patched_service: OscService, caplog: pytest.LogCaptureFixture) -> None:
+        patched_service.send("/x", host="192.0.2.40", port=8000)
+        _FakeClient.instances[0].send_exc = OSError(errno.ENETUNREACH, "Network is unreachable")
+        with caplog.at_level(logging.WARNING):
+            for _ in range(20):
+                patched_service.send("/x", host="192.0.2.40", port=8000)
+        assert [r.getMessage() for r in caplog.records] == [
+            f"OSC to udp://192.0.2.40:8000: send failed: [Errno {errno.ENETUNREACH}] Network is unreachable",
+            f"OSC to udp://192.0.2.40:8000: sends keep failing: [Errno {errno.ENETUNREACH}] Network is unreachable",
+        ]
+
+    @pytest.mark.parametrize(
+        "stop",
+        [
+            lambda svc: svc.evict_egress("eth1"),
+            lambda svc: svc.retain_egress(frozenset({Egress("eth1", "198.51.100.11"), Egress("eth2", "203.0.113.10")})),
+        ],
+        ids=["interface-stopped", "address-moved"],
+    )
+    def test_a_stopped_interface_takes_its_targets_streaks_with_it(
+        self, monkeypatch: pytest.MonkeyPatch, stop: Any
+    ) -> None:
+        """A row that outlived its interface would come back as a stale failure when the plane returns."""
+        now = [100.0]
+
+        def _fail(*_a: Any, **_k: Any) -> Any:
+            raise InterfaceUnavailable("cannot send via eth1")
+
+        monkeypatch.setattr(service_module, "time", SimpleNamespace(monotonic=lambda: now[0]))
+        monkeypatch.setattr(service_module, "_make_client", _fail)
+        on_eth1 = Egress("eth1", "198.51.100.10")
+        on_eth2 = Egress("eth2", "203.0.113.10")
+        svc = OscService(close_async=lambda _clients: None)
+        for _ in range(2):
+            svc.send("/x", host="198.51.100.20", port=9000, egress=on_eth1)
+            svc.send("/x", host="203.0.113.20", port=9000, egress=on_eth2)
+            svc.send("/x", host="192.0.2.20", port=9000)
+            now[0] += 2.0
+        stop(svc)
+        stopped = svc.send_health_for("198.51.100.20", 9000, egress=on_eth1)
+        elsewhere = svc.send_health_for("203.0.113.20", 9000, egress=on_eth2)
+        unpinned = svc.send_health_for("192.0.2.20", 9000)
+        assert stopped is not None and elsewhere is not None and unpinned is not None
+        assert stopped.status().state == "ok"
+        assert elsewhere.status().state == "failing"
+        assert unpinned.status().state == "failing"
+
+    def test_a_target_forgotten_while_its_client_is_being_made_keeps_a_record(
+        self, monkeypatch: pytest.MonkeyPatch, patched_service: OscService
+    ) -> None:
+        """A config save may forget idle records at any moment; the new client must not keep an orphan."""
+        svc = patched_service
+        real_lock = svc._cache_lock
+        made = [False]
+
+        class _ForgetBeforeEachTake:
+            def __enter__(self) -> None:
+                if made[0]:
+                    made[0] = False
+                    svc.reset_send_health_except([])
+                    made[0] = True
+                real_lock.acquire()
+
+            def __exit__(self, *_exc: object) -> None:
+                real_lock.release()
+
+        real_make = service_module._make_client
+
+        def _make(*args: Any, **kwargs: Any) -> Any:
+            client = real_make(*args, **kwargs)
+            made[0] = True
+            return client
+
+        monkeypatch.setattr(svc, "_cache_lock", _ForgetBeforeEachTake())
+        monkeypatch.setattr(service_module, "_make_client", _make)
+        svc.send("/x", host="192.0.2.40", port=8000)
+        made[0] = False
+        _FakeClient.instances[0].send_exc = OSError(errno.ENETUNREACH, "Network is unreachable")
+        for _ in range(2):
+            svc.send("/x", host="192.0.2.40", port=8000)
+        health = svc.send_health_for("192.0.2.40", 8000)
+        assert health is not None
+        assert health.status().state == "failing"
+
+    def test_a_message_that_will_not_encode_is_not_a_network_failure(self, patched_service: OscService) -> None:
+        patched_service.send("/x", host="192.0.2.40", port=8000)
+        _FakeClient.instances[0].send_exc = RuntimeError("BuildError: un-encodable arg")
+        patched_service.send("/x", host="192.0.2.40", port=8000)
+        health = patched_service.send_health_for("192.0.2.40", 8000)
+        assert health is not None
+        assert health.status().failed_total == 0
+        assert patched_service.stats_for("192.0.2.40", 8000).total_errors == 1
+
+    def test_a_tcp_send_held_back_by_its_backoff_is_not_another_failure(self, patched_tcp_service: OscService) -> None:
+        """Nothing was attempted, and its wording would hide the refusal that opened the window."""
+        from openfollow.osc.transport import TcpBackoffError
+
+        svc = patched_tcp_service
+        svc.send("/x", host="192.0.2.40", port=3032, protocol="tcp")
+        sender = _FakeTcpSender.instances[0]
+        sender.send_message = _raises(OSError(errno.ECONNREFUSED, "Connection refused"))  # type: ignore[method-assign]
+        svc.send("/x", host="192.0.2.40", port=3032, protocol="tcp")
+        sender.send_message = _raises(TcpBackoffError("TCP 192.0.2.40:3032 in backoff window"))  # type: ignore[method-assign]
+        for _ in range(5):
+            assert svc.send("/x", host="192.0.2.40", port=3032, protocol="tcp") is False
+        health = svc.send_health_for("192.0.2.40", 3032, "tcp")
+        assert health is not None
+        status = health.status()
+        assert (status.failed, status.error) == (1, "Connection refused")
+        assert svc.stats_for("192.0.2.40", 3032, "tcp").total_errors == 6
+
+    def test_a_target_left_out_of_the_targets_in_use_loses_its_streak(self, patched_service: OscService) -> None:
+        for host in ("192.0.2.40", "192.0.2.41"):
+            patched_service.send("/x", host=host, port=8000)
+        for client in _FakeClient.instances:
+            client.send_exc = OSError(errno.ENETUNREACH, "Network is unreachable")
+        for _ in range(2):
+            for host in ("192.0.2.40", "192.0.2.41"):
+                patched_service.send("/x", host=host, port=8000)
+
+        patched_service.reset_send_health_except([("192.0.2.40", 8000, "udp", "slip", None)])
+
+        kept = patched_service.send_health_for("192.0.2.40", 8000)
+        idle = patched_service.send_health_for("192.0.2.41", 8000)
+        assert kept is not None and idle is not None
+        assert kept.status().state == "failing"
+        assert (idle.status().state, idle.status().failed_total) == ("ok", 2)
+
+    def test_a_target_that_never_got_a_client_is_forgotten_once_nothing_sends_to_it(
+        self, patched_service: OscService, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Its record is all that is left of it, so keeping it would grow with every name ever tried."""
+
+        def _unresolvable(host: str) -> str:
+            raise OSError(f"DNS lookup for {host!r} failed")
+
+        monkeypatch.setattr(service_module, "_resolve_host", _unresolvable)
+        patched_service.send("/x", host="console.invalid", port=8000)
+        assert patched_service.send_health_for("console.invalid", 8000) is not None
+
+        patched_service.reset_send_health_except([("console.invalid", 8000, "udp", "slip", None)])
+        assert patched_service.send_health_for("console.invalid", 8000) is not None
+        patched_service.reset_send_health_except([])
+        assert patched_service.send_health_for("console.invalid", 8000) is None
+        # Nothing else of it is kept either: back in use, it is tried at once.
+        looked_up: list[str] = []
+        monkeypatch.setattr(service_module, "_resolve_host", lambda host: looked_up.append(host) or host)
+        patched_service.send("/x", host="console.invalid", port=8000)
+        assert looked_up == ["console.invalid"]
+
+    def test_an_unknown_target_has_no_record(self, patched_service: OscService) -> None:
+        assert patched_service.send_health_for("192.0.2.40", 8000) is None
+
+    def test_a_dropped_target_starts_a_new_record(self, patched_service: OscService) -> None:
+        patched_service.send("/x", host="192.0.2.40", port=8000)
+        first = patched_service.send_health_for("192.0.2.40", 8000)
+        patched_service.evict("192.0.2.40", 8000)
+        patched_service.send("/x", host="192.0.2.40", port=8000)
+        assert patched_service.send_health_for("192.0.2.40", 8000) is not first
+
+
+def _raises(exc: Exception) -> Any:
+    def _send(_address: str, _args: list[Any]) -> None:
+        raise exc
+
+    return _send
 
 
 # ---------------------------------------------------------------------------
@@ -492,7 +710,9 @@ def test_get_or_create_client_loses_construction_race(
 
                 # Cache key is ``(host, port, protocol, framing, egress)``;
                 # UDP entries pin to ``"length_prefix"``.
-                svc._cache[(host, port, "udp", "length_prefix", None)] = _ClientEntry(client=winner)
+                svc._cache[(host, port, "udp", "length_prefix", None)] = _ClientEntry(
+                    client=winner, health=SendHealth("winner")
+                )
 
     monkeypatch.setattr(service_module, "SimpleUDPClient", _RaceClient)
     monkeypatch.setattr(service_module, "_resolve_host", lambda host: host)

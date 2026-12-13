@@ -4,6 +4,7 @@
 openfollow/              # Single unified package
 ├── __init__.py          # Exports OpenFollowApp
 ├── main.py              # CLI entry point
+├── instance_lock.py     # One running station per config file (flock beside the config)
 ├── app.py               # Main application class + event loop
 ├── configuration.py     # Config model, TOML I/O, hot-reload logic
 ├── first_run.py         # What Restore defaults returns to: the macOS first-run seed, else the defaults

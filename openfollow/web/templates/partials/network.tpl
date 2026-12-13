@@ -303,6 +303,9 @@
                     <div class="network-grid">
                         <label for="net-method-{{_name}}">Method</label>
                         <select id="net-method-{{_name}}" class="net-method-select" name="method" {{_dis}}>
+                            % if _rmethod == 'unknown':
+                            <option value="" selected>Unknown</option>
+                            % end
                             <option value="dhcp" {{'selected' if _rmethod == 'dhcp' else ''}}>DHCP (automatic)</option>
                             %# Its subnet comes from a lease, which an adapter that is not plugged in has none of.
                             % if not _absent or _rmethod == 'dhcp_manual':

@@ -3170,6 +3170,15 @@ class TestTheSimpleScreen:
         assert _row(app, "interface")["value"] == "Automatic (Show LAN (eth0))"
         assert app._pi_network_active_iface == "eth0"
 
+    def test_configure_reads_unknown_where_the_backend_never_read_the_method(self, monkeypatch, tmp_path) -> None:
+        class _Assumed(_FakeAdapter):
+            def reports_ipv4_method(self) -> bool:
+                return False
+
+        assumed = _simple_app(monkeypatch, tmp_path, adapter=_Assumed(writable=False))
+        read = _simple_app(monkeypatch, tmp_path, adapter=_FakeAdapter(writable=False))
+        assert (_row(assumed, "method")["value"], _row(read, "method")["value"]) == ("Unknown", "DHCP")
+
     def test_automatic_that_resolves_nowhere_says_only_automatic(self, monkeypatch, tmp_path) -> None:
         app = _simple_app(monkeypatch, tmp_path, auto="")
         assert _row(app, "interface")["value"] == "Automatic"

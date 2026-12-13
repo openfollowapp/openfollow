@@ -943,6 +943,19 @@ def test_a_backend_that_cannot_read_the_method_labels_it_unknown(net_server, pro
     assert _method_badges(body) == {"eth0": "Unknown", "wlan0": "Unknown"}
 
 
+def test_a_backend_that_cannot_read_the_method_selects_unknown_in_each_row(net_server) -> None:
+    fake, base = net_server
+    fake.writable = False
+    fake.method_known = False
+    _, body = _get(base, "/section/network/status")
+    selects = body.split('class="net-method-select"')[1:]
+    assert len(selects) == 2
+    for select in selects:
+        options = select.split("</select>", 1)[0]
+        assert '<option value="" selected>Unknown</option>' in options
+        assert "selected>DHCP" not in options
+
+
 @pytest.mark.parametrize(
     "path",
     [

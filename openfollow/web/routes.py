@@ -6827,6 +6827,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         if not cfg.get("method_known", True):
             for row in net["iface_rows"]:
                 row["method_label"] = "Unknown"
+                row["method"] = "unknown"
         net["system_settings"] = _network_set_in_system_settings()
         return net
 

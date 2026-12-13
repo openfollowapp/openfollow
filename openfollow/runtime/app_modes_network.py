@@ -726,6 +726,12 @@ def _simple_rows(
         )
     editable = writable and present and current
     method = pending.method if pending else Ipv4Method.DHCP
+    adapter = _network_adapter(app)
+    method_label = (
+        dict(_METHOD_CHOICES).get(method, str(method))
+        if adapter is None or adapter.reports_ipv4_method()
+        else "Unknown"
+    )
     # Named, because Automatic with no address anywhere edits the first interface.
     rows.append({"kind": "header", "label": f"IPv4 \u2013 {shown}" if name else "IPv4"})
     rows.append(
@@ -733,7 +739,7 @@ def _simple_rows(
             "kind": "choice" if editable else "display",
             "key": "method",
             "label": "Configure",
-            "value": dict(_METHOD_CHOICES).get(method, str(method)),
+            "value": method_label,
             "opens": editable,
         }
     )

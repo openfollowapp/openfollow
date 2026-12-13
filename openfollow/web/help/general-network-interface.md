@@ -29,7 +29,7 @@ An unplugged adapter with saved settings stays listed as **Not connected**. Open
 
 Read only.
 
-The list shows the adapters in **System Settings › Network**, cable or not, and any other adapter with an address; macOS's own internal links (AirDrop, hotspot, VPN tunnels) are left out. The method is not read, so it shows `Unknown`. Nothing here can change a Mac's network settings: change them in System Settings.
+The list shows the plugged-in adapters set up in **System Settings › Network**, with or without a cable, and any other interface with an address, such as a VPN's or a virtual machine's. macOS's own internal links (AirDrop, hotspot, system tunnels) are left out. The method is not read, so it shows `Unknown`. Nothing here can change a Mac's network settings: change them in System Settings.
 
 ## Adapter
 

@@ -144,8 +144,8 @@ the Network page sets addresses only once NetworkManager is installed
 (`sudo apt install network-manager`). It leaves an interface still listed in
 `/etc/network/interfaces` unmanaged until that stanza is removed.
 `network-manager` is deliberately neither a `Depends` nor a `Recommends`: an
-update installs both, and an offline station cannot download them, so the
-update would fail.
+offline station cannot download it, and an update by hand with `apt` installs
+both (the in-app updater installs no `Recommends`).
 
 > In a chroot/image-build context (no running systemd), the maintainer scripts
 > enable the units but skip the live start – exactly what `rpi-image-gen` needs.
@@ -229,6 +229,27 @@ the `.deb` extracted from it:
 ```bash
 tar xf openfollow_<version>_<arch>.ofupdate openfollow_<version>_<arch>.deb
 ```
+
+### Depends and offline updates
+
+An update installs offline only when the station already has every package it
+depends on. `make ci` therefore checks each `Depends` relation of `control.in`,
+its placeholders filled with the release host's values
+(`packaging/debian/release-build.env`), against
+`packaging/debian/depends-baseline`: what v0.5.0 shipped, plus each later
+addition with the reason it was accepted. A new package, or a changed version
+relation, fails the gate until it is listed there. Unless every station already
+has it, the release notes tell operators to update with an internet connection.
+The baseline only grows, since a station keeps a package `Depends` no longer
+names. `build-deb.sh` refuses to build a release on a host whose Python or ALSA
+package differs from `release-build.env`, and only warns on a local build.
+
+On the station, `apply-update.sh` first fetches the update with
+`--download-only`. When that fails naming packages the station lacks, the
+update stops before anything is stopped or installed, with "This update needs
+<packages>: connect the station to the internet and update again." It never
+installs a `Recommends`. The station runs its installed release's
+`apply-update.sh`, so this protects updates from the release that ships it on.
 
 ### What's new notes
 

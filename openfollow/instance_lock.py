@@ -30,6 +30,13 @@ class AlreadyRunningError(RuntimeError):
         super().__init__(f"OpenFollow is already running on this config ({holder}, lock {lock_path}).")
 
 
+class InstanceLockUnavailableError(RuntimeError):
+    """The lock file cannot be opened or locked, so a second copy would not be refused."""
+
+    def __init__(self, lock_path: Path, exc: OSError) -> None:
+        super().__init__(f"Cannot take the instance lock {lock_path} ({exc}); a second copy would not be refused.")
+
+
 def lock_path_for(config_path: str | os.PathLike[str]) -> Path:
     path = Path(config_path).expanduser().absolute()
     return path.with_name(path.name + ".lock")
@@ -41,20 +48,20 @@ def _holder_pid(handle: IO[str]) -> int | None:
     return int(text) if text.isdigit() else None
 
 
-def acquire_instance_lock(config_path: str | os.PathLike[str]) -> IO[str] | None:
+def acquire_instance_lock(config_path: str | os.PathLike[str]) -> IO[str]:
     """Take the lock for ``config_path``; the caller keeps the handle open.
 
-    Raises ``AlreadyRunningError`` when another process holds it. Returns
-    ``None`` (and the station runs unguarded) when the lock file cannot be
-    opened, so a read-only config directory never stops the show.
+    Raises ``AlreadyRunningError`` when another process holds it, and
+    ``InstanceLockUnavailableError`` when the lock file cannot be opened or
+    locked: the caller then runs unguarded, so a read-only config directory
+    never stops the show.
     """
     lock_path = lock_path_for(config_path)
     try:
         # "a+" never truncates the holder's PID before the lock is ours.
-        handle = open(lock_path, "a+", encoding="ascii")  # noqa: SIM115 - held for the process lifetime
+        handle = open(lock_path, "a+", encoding="ascii", errors="replace")  # noqa: SIM115 - held for the process lifetime
     except OSError as exc:
-        logger.warning("Cannot open the instance lock %s (%s); a second copy would not be refused.", lock_path, exc)
-        return None
+        raise InstanceLockUnavailableError(lock_path, exc) from None
     try:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
@@ -63,8 +70,7 @@ def acquire_instance_lock(config_path: str | os.PathLike[str]) -> IO[str] | None
         raise AlreadyRunningError(lock_path, pid) from None
     except OSError as exc:
         handle.close()
-        logger.warning("Cannot take the instance lock %s (%s); a second copy would not be refused.", lock_path, exc)
-        return None
+        raise InstanceLockUnavailableError(lock_path, exc) from None
     try:
         handle.seek(0)
         handle.truncate()

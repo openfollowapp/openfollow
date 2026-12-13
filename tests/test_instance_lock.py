@@ -10,7 +10,12 @@ import os
 
 import pytest
 
-from openfollow.instance_lock import AlreadyRunningError, acquire_instance_lock, lock_path_for
+from openfollow.instance_lock import (
+    AlreadyRunningError,
+    InstanceLockUnavailableError,
+    acquire_instance_lock,
+    lock_path_for,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -88,6 +93,18 @@ def test_a_holder_without_a_readable_pid_is_still_refused(tmp_path, content) -> 
     held.close()
 
 
+def test_a_holder_whose_file_is_not_ascii_is_still_refused(tmp_path) -> None:
+    config = tmp_path / "config.toml"
+    held = acquire_instance_lock(config)
+    lock_path_for(config).write_bytes(b"\xff\xfe12\n")
+
+    with pytest.raises(AlreadyRunningError) as excinfo:
+        acquire_instance_lock(config)
+
+    assert excinfo.value.pid is None
+    held.close()
+
+
 def test_the_lock_is_not_inherited_by_an_exec(tmp_path) -> None:
     held = acquire_instance_lock(tmp_path / "config.toml")
 
@@ -96,14 +113,12 @@ def test_the_lock_is_not_inherited_by_an_exec(tmp_path) -> None:
     held.close()
 
 
-def test_an_unopenable_lock_lets_the_station_run(tmp_path, caplog) -> None:
-    held = acquire_instance_lock(tmp_path / "missing" / "config.toml")
-
-    assert held is None
-    assert "would not be refused" in caplog.text
+def test_an_unopenable_lock_is_reported_as_unavailable(tmp_path) -> None:
+    with pytest.raises(InstanceLockUnavailableError, match="would not be refused"):
+        acquire_instance_lock(tmp_path / "missing" / "config.toml")
 
 
-def test_a_lock_the_filesystem_refuses_lets_the_station_run(tmp_path, monkeypatch, caplog) -> None:
+def test_a_lock_the_filesystem_refuses_is_reported_as_unavailable(tmp_path, monkeypatch) -> None:
     import openfollow.instance_lock as instance_lock
 
     def _refuse(fd, op):
@@ -111,8 +126,8 @@ def test_a_lock_the_filesystem_refuses_lets_the_station_run(tmp_path, monkeypatc
 
     monkeypatch.setattr(instance_lock.fcntl, "flock", _refuse)
 
-    assert acquire_instance_lock(tmp_path / "config.toml") is None
-    assert "would not be refused" in caplog.text
+    with pytest.raises(InstanceLockUnavailableError, match="No locks available"):
+        acquire_instance_lock(tmp_path / "config.toml")
 
 
 def test_a_pid_that_cannot_be_recorded_still_holds_the_lock(tmp_path, monkeypatch) -> None:

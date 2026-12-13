@@ -11,9 +11,10 @@ import subprocess  # nosec B404
 import sys
 import time
 from pathlib import Path
+from typing import IO
 
 from openfollow import OpenFollowApp
-from openfollow.instance_lock import AlreadyRunningError, acquire_instance_lock
+from openfollow.instance_lock import AlreadyRunningError, InstanceLockUnavailableError, acquire_instance_lock
 from openfollow.logging_setup import setup_logging
 
 logger = logging.getLogger(__name__)
@@ -44,6 +45,8 @@ def main(*, log_file: Path | None = None) -> None:
     config_path = sys.argv[1] if len(sys.argv) > 1 else "config.toml"
 
     # Before logging: the running copy owns the log file, and a rollover here would move it away from it.
+    lock_problem: InstanceLockUnavailableError | None = None
+    instance_lock: IO[str] | None
     try:
         instance_lock = acquire_instance_lock(config_path)
     except AlreadyRunningError as exc:
@@ -51,9 +54,13 @@ def main(*, log_file: Path | None = None) -> None:
         logger.error("%s Not starting a second copy.", exc)
         _alert_already_running()
         sys.exit(1)
+    except InstanceLockUnavailableError as exc:
+        instance_lock, lock_problem = None, exc
 
     # Configure logging with in-memory ring fallback for diagnostics.
     log_ring = setup_logging(level=logging.INFO, log_file=log_file)
+    if lock_problem is not None:
+        logger.warning("%s", lock_problem)
 
     restart_times: list[float] = []
 

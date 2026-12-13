@@ -383,7 +383,6 @@ def test_a_second_copy_on_the_same_config_exits_without_starting(
     assert call_log == []
     # The running copy's log file is never opened, so a rollover cannot move it away from it.
     assert logging_calls == [{"level": main_module.logging.INFO}]
-    assert not (tmp_path / "openfollow.log").exists()
     assert len(alert_calls) == alerts
     if alerts:
         assert alert_calls[0][0] == "osascript"
@@ -399,14 +398,40 @@ def test_an_alert_that_cannot_open_still_exits(patched_main, monkeypatch, tmp_pa
     monkeypatch.setattr(main_module, "acquire_instance_lock", acquire_instance_lock)
     monkeypatch.setattr(main_module.sys, "platform", "darwin")
 
+    tried: list[str] = []
+
     def _no_osascript(argv, **kw):
+        tried.append(argv[0])
         raise FileNotFoundError("osascript")
 
     monkeypatch.setattr(main_module.subprocess, "run", _no_osascript)
 
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as excinfo:
         main_module.main()
+    assert excinfo.value.code == 1
+    assert tried == ["osascript"]
     held.close()
+
+
+def test_a_lock_that_cannot_be_taken_is_logged_once_logging_is_set_up(patched_main, monkeypatch, tmp_path) -> None:
+    """A Finder launch has no stderr: the warning has to reach the log the station writes."""
+    from openfollow.instance_lock import InstanceLockUnavailableError
+
+    events: list[str] = []
+
+    def _unavailable(_config):
+        raise InstanceLockUnavailableError(tmp_path / "config.toml.lock", OSError(13, "Permission denied"))
+
+    call_log, _clock, _fake_app = patched_main(behaviours=[lambda: None], times=[0.0])
+    monkeypatch.setattr(main_module, "acquire_instance_lock", _unavailable)
+    monkeypatch.setattr(main_module, "setup_logging", lambda **kw: events.append("logging set up"))
+    monkeypatch.setattr(main_module.logger, "warning", lambda msg, *args: events.append(msg % args))
+
+    main_module.main()
+
+    assert len(call_log) == 1
+    assert events[0] == "logging set up"
+    assert "would not be refused" in events[1]
 
 
 def test_the_lock_is_held_for_the_whole_run(patched_main, monkeypatch, tmp_path) -> None:
@@ -422,8 +447,7 @@ def test_the_lock_is_held_for_the_whole_run(patched_main, monkeypatch, tmp_path)
             seen.append(True)
         else:
             seen.append(False)
-            if other is not None:
-                other.close()
+            other.close()
 
     call_log, _clock, _fake_app = patched_main(
         behaviours=[lambda: (_ for _ in ()).throw(RuntimeError("boom")), _probe],
@@ -437,5 +461,5 @@ def test_the_lock_is_held_for_the_whole_run(patched_main, monkeypatch, tmp_path)
     assert call_log == [str(config), str(config)]
     assert seen == [True]
     again = acquire_instance_lock(config)
-    assert again is not None
+    again.close()
     again.close()

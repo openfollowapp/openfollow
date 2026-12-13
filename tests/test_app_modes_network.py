@@ -1238,10 +1238,11 @@ class TestTheInterfaceListSaysHowEachAddressWasCome_By:
 class TestTheDrillDownCoversItsEdges:
     """Paths the two-screen shape introduced, each reachable on a real station."""
 
-    def test_a_read_only_host_says_so_instead_of_offering_actions(self) -> None:
+    def test_a_read_only_host_says_so_instead_of_offering_actions(self, monkeypatch) -> None:
         """A dhcpcd station cannot be addressed from here. Silently dropping
         the actions would leave a screen whose only content is a URL and a way
         out, with nothing saying why."""
+        monkeypatch.setattr(anm.sys, "platform", "linux")
         app = _make_app(_FakeAdapter(writable=False))
         anm.enter_pi_network(app)
         _open_iface(app, "eth0")
@@ -3287,7 +3288,22 @@ class TestTheSimpleScreen:
         # Still the lease's own: none pinned.
         assert adapter.apply_calls[0][1].dns == ()
 
+    @pytest.mark.parametrize(
+        ("platform", "notice"),
+        [
+            ("darwin", "This Mac's addressing is set in System Settings \u203a Network."),
+            ("linux", "This station's addressing cannot be changed from here."),
+        ],
+    )
+    def test_a_read_only_station_says_where_its_addressing_is_changed(
+        self, monkeypatch, tmp_path, platform: str, notice: str
+    ) -> None:
+        app = _simple_app(monkeypatch, tmp_path, adapter=_FakeAdapter(writable=False))
+        monkeypatch.setattr(anm.sys, "platform", platform)
+        assert notice in [row.get("label") for row in anm.build_pi_network_rows(app)]
+
     def test_without_a_network_backend_the_traffic_interface_is_still_named(self, monkeypatch, tmp_path) -> None:
+        monkeypatch.setattr(anm.sys, "platform", "linux")
         app = _simple_app(monkeypatch, tmp_path)
         app._runtime_services.network_adapter = None
         anm.exit_pi_network(app)

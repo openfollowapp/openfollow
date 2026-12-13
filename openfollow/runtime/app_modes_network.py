@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -783,7 +784,7 @@ def _simple_rows(
             {
                 "kind": "notice",
                 "level": "info",
-                "label": "This station's addressing cannot be changed from here.",
+                "label": _read_only_notice(),
                 "value": "",
             }
         )
@@ -946,6 +947,13 @@ def _pick_method(app: OpenFollowApp, value: str) -> None:
     _focus_row(app, "method")
 
 
+def _read_only_notice() -> str:
+    """Where a station whose addressing OpenFollow cannot change has it changed."""
+    if sys.platform == "darwin":
+        return "This Mac's addressing is set in System Settings \u203a Network."
+    return "This station's addressing cannot be changed from here."
+
+
 def _method_read(app: OpenFollowApp) -> bool:
     """Whether the backend reads the IPv4 method rather than assuming one (a Mac's is never read)."""
     adapter = _network_adapter(app)
@@ -1015,7 +1023,7 @@ def _iface_detail_rows(
             {
                 "kind": "notice",
                 "level": "info",
-                "label": "This station's addressing cannot be changed from here.",
+                "label": _read_only_notice(),
                 "value": "",
             }
         )

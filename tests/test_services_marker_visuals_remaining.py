@@ -404,6 +404,24 @@ class TestSystemStatsFlow:
         state = _build(app, system_stats=collector)
         assert state.ip_is_fallback is expected
 
+    @pytest.mark.parametrize(("reads_method", "expected"), [(True, True), (False, False)])
+    def test_a_link_local_address_is_no_fallback_where_the_method_is_never_read(
+        self, reads_method: bool, expected: bool
+    ) -> None:
+        """A Mac never reads the method; its 169.254 address may be set by hand."""
+        app = _build_app()
+        app._runtime_services.network_adapter = SimpleNamespace(reports_ipv4_method=lambda: reads_method)
+        stats = SimpleNamespace(
+            cpu_percent=0.0,
+            ram_percent=0.0,
+            temperature=None,
+            ip_address="169.254.8.31",
+            iface_name="en0",
+            power_warning="",
+        )
+        state = _build(app, system_stats=SimpleNamespace(update=lambda: stats))
+        assert state.ip_is_fallback is expected
+
 
 class TestNetworkAlerts:
     """The observer-to-HUD seam. Nothing asserted this end to end, so blanking

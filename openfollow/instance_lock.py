@@ -39,7 +39,8 @@ class InstanceLockUnavailableError(RuntimeError):
 
 
 def lock_path_for(config_path: str | os.PathLike[str]) -> Path:
-    path = Path(config_path).expanduser().absolute()
+    # Resolved, so a config reached through a symlink shares the one lock.
+    path = Path(config_path).expanduser().resolve()
     return path.with_name(path.name + ".lock")
 
 

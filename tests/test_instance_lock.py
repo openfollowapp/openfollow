@@ -29,6 +29,19 @@ def test_a_relative_config_locks_beside_its_absolute_path(tmp_path, monkeypatch)
     assert lock_path_for("config.toml") == tmp_path / "config.toml.lock"
 
 
+def test_a_config_reached_through_a_symlink_shares_its_lock(tmp_path) -> None:
+    (tmp_path / "show").mkdir()
+    real = tmp_path / "show" / "config.toml"
+    real.write_text("")
+    link = tmp_path / "config.toml"
+    link.symlink_to(real)
+
+    held = acquire_instance_lock(real)
+    with pytest.raises(AlreadyRunningError):
+        acquire_instance_lock(link)
+    held.close()
+
+
 def test_a_second_holder_is_refused_and_named(tmp_path) -> None:
     config = tmp_path / "config.toml"
     held = acquire_instance_lock(config)
@@ -179,17 +192,28 @@ def test_a_lock_the_filesystem_refuses_is_reported_as_unavailable(tmp_path, monk
 
 
 def test_a_pid_that_cannot_be_recorded_still_holds_the_lock(tmp_path, monkeypatch) -> None:
+    import builtins
+
     import openfollow.instance_lock as instance_lock
 
+    real_open = builtins.open
+
+    class _FullDisk:
+        def __init__(self, handle) -> None:
+            self._handle = handle
+
+        def __getattr__(self, name):
+            return getattr(self._handle, name)
+
+        def write(self, text: str) -> int:
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
     config = tmp_path / "config.toml"
-    real_getpid = os.getpid
-
-    def _broken_getpid() -> int:
-        raise OSError(28, "No space left on device")
-
-    monkeypatch.setattr(instance_lock.os, "getpid", _broken_getpid)
+    monkeypatch.setattr(
+        instance_lock, "open", lambda *args, **kwargs: _FullDisk(real_open(*args, **kwargs)), raising=False
+    )
     held = acquire_instance_lock(config)
-    monkeypatch.setattr(instance_lock.os, "getpid", real_getpid)
+    monkeypatch.undo()
 
     assert held is not None
     with pytest.raises(AlreadyRunningError):

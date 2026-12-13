@@ -14,7 +14,7 @@ The device briefly goes away while the service restarts. An install that fails b
 
 ### On a Mac
 
-The Mac app does not install updates itself.
+No in-app install.
 
 When the station's background check finds a newer release, this section shows **Version … is available** with a link to its release page, and the footer flag links there too. Download the new version there. Without an internet uplink nothing is shown.
 

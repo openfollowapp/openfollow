@@ -145,6 +145,8 @@ class GstNativeSinkReceiver:
         # written by the BUFFER pad probe (streaming thread) and read by the
         # silent-stall watchdog (main thread). 0.0 until the first frame.
         self._last_frame_monotonic: float = 0.0
+        # When the running attempt's first frame arrived; None before it.
+        self._video_since: float | None = None
         # This attempt's frames against the source limits. A new attempt gets a
         # new meter, so an old pipeline's late probe only writes to its own.
         self._frame_meter: FrameMeter | None = None
@@ -376,6 +378,11 @@ class GstNativeSinkReceiver:
         return name == (self._awaited_source or current)
 
     def _reset_video_flow_state(self) -> None:
+        since = self._video_since
+        if since is not None and time.monotonic() - since >= self._reconnect_policy.connection_timeout:
+            # Video ran long enough to count as working, so its outage gets the policy's full budget.
+            self._state.reset_reconnect_backoff()
+        self._video_since = None
         self._state.reset_video_flow()
         self._pin_refusal = None
         self._frame_meter = None
@@ -386,6 +393,7 @@ class GstNativeSinkReceiver:
         Driven by actual buffer flow, not CAPS events, to avoid false
         connections from sticky CAPS re-delivery on the shared sink.
         """
+        self._video_since = time.monotonic()
         self._cancel_connection_timeout()
         self._back_without_video = False
         self._status_marker.set_connected(self.source_name)
@@ -1275,9 +1283,6 @@ class GstNativeSinkReceiver:
         # reason, and published with the verdict it explains.
         failure = self._classify(error) if failure is None else failure
         phase = self._state.phase
-        if self._state.video_flow_detected:
-            # This attempt delivered video, so this is a new outage with the policy's full budget.
-            self._state.reset_reconnect_backoff()
         if error is not None:
             try:
                 self._input.on_bus_error(error)

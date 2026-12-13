@@ -620,7 +620,7 @@ def draw_source_type_selection(
         w,
         h,
         title="VIDEO SOURCE TYPE",
-        subtitle="Switch the active video plugin (RTSP, NDI, Test Pattern, …).",
+        subtitle="Switch the active video plugin (RTSP, NDI, Media Gallery, …).",
         items=items,
         selected_idx=state.selected_source_type_index,
         empty_message="No video source plugins available on this device.",

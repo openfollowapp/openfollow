@@ -501,12 +501,12 @@ class TestSelectionMenus:
         assert len(frame_rects) == 1
 
     def test_source_type_selection_renders_display_names(self) -> None:
-        """The picker shows each plugin's display name (NDI, RTSP, Test Pattern) – not the input_id slugs."""
+        """The picker shows each plugin's display name (NDI, RTSP, Media Gallery) – not the input_id slugs."""
         state = _base_state()
         state.available_source_types = [
             ("ndi", "NDI"),
             ("rtsp", "RTSP"),
-            ("testpattern", "Test Pattern"),
+            ("testpattern", "Media Gallery"),
         ]
         state.selected_source_type_index = 1
         cr = FakeCairo()
@@ -514,7 +514,21 @@ class TestSelectionMenus:
         texts = cr.show_text_strings()
         assert "NDI" in texts
         assert "RTSP" in texts
-        assert "Test Pattern" in texts
+        assert "Media Gallery" in texts
+
+    def test_source_type_selection_subtitle_names_registered_sources(self) -> None:
+        """Every source the subtitle names is one the list below it can show, by that name."""
+        from openfollow.video.inputs import get_registry
+
+        state = _base_state()
+        state.available_source_types = [("rtsp", "RTSP")]
+        cr = FakeCairo()
+        draw_source_type_selection(FakeRenderer(state=state), cr, state, 1600, 900)
+        subtitle = next(t for t in cr.show_text_strings() if t.startswith("Switch the active video plugin"))
+        named = [n.strip() for n in subtitle[subtitle.index("(") + 1 : subtitle.index("…")].split(",") if n.strip()]
+        display_names = {cls.display_name.replace("®", "") for cls in get_registry().values()}
+        assert named
+        assert set(named) <= display_names
 
     def test_source_type_selection_overlay_adds_scrim(self) -> None:
         state = _base_state()

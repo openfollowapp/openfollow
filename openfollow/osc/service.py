@@ -539,6 +539,7 @@ class OscService:
             # A target that never got a client has nothing else to remember it by.
             for key in [key for key in self._health if key not in keep and key not in self._cache]:
                 del self._health[key]
+                self._create_retry_at.pop(key, None)
         for health in idle:
             health.reset()
 

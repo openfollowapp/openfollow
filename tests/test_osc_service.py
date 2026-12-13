@@ -325,7 +325,7 @@ class TestClientCreationFailure:
     def test_an_eviction_retries_at_once_and_announces_nothing_again(
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """An address change is no new failure, so it is not announced again."""
+        """The reset holds back the line that would open the next streak, so the target is not announced twice."""
         attempts: list[str] = []
 
         def _fail(host: str, *_a: Any, **_k: Any) -> Any:
@@ -479,13 +479,16 @@ class TestSendHealth:
         for _ in range(2):
             svc.send("/x", host="198.51.100.20", port=9000, egress=on_eth1)
             svc.send("/x", host="203.0.113.20", port=9000, egress=on_eth2)
+            svc.send("/x", host="192.0.2.20", port=9000)
             now[0] += 2.0
         stop(svc)
         stopped = svc.send_health_for("198.51.100.20", 9000, egress=on_eth1)
         elsewhere = svc.send_health_for("203.0.113.20", 9000, egress=on_eth2)
-        assert stopped is not None and elsewhere is not None
+        unpinned = svc.send_health_for("192.0.2.20", 9000)
+        assert stopped is not None and elsewhere is not None and unpinned is not None
         assert stopped.status().state == "ok"
         assert elsewhere.status().state == "failing"
+        assert unpinned.status().state == "failing"
 
     def test_a_target_forgotten_while_its_client_is_being_made_keeps_a_record(
         self, monkeypatch: pytest.MonkeyPatch, patched_service: OscService
@@ -584,6 +587,11 @@ class TestSendHealth:
         assert patched_service.send_health_for("console.invalid", 8000) is not None
         patched_service.reset_send_health_except([])
         assert patched_service.send_health_for("console.invalid", 8000) is None
+        # Nothing else of it is kept either: back in use, it is tried at once.
+        looked_up: list[str] = []
+        monkeypatch.setattr(service_module, "_resolve_host", lambda host: looked_up.append(host) or host)
+        patched_service.send("/x", host="console.invalid", port=8000)
+        assert looked_up == ["console.invalid"]
 
     def test_an_unknown_target_has_no_record(self, patched_service: OscService) -> None:
         assert patched_service.send_health_for("192.0.2.40", 8000) is None

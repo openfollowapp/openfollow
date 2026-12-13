@@ -174,10 +174,18 @@ def _sudoers_hook() -> str:
 
 
 def _run_sudoers_hook(root: Path, bin_dir: Path, visudo_status: int) -> subprocess.CompletedProcess[str]:
-    """Run the hook with a stand-in chroot that records its arguments and answers *visudo_status*."""
+    """Run the hook with a stand-in chroot that records its arguments and answers *visudo_status*.
+
+    Like sudo's own check, the stand-in fails while a drop-in is not 0440.
+    """
     calls = bin_dir / "chroot-calls"
     fake = bin_dir / "chroot"
-    fake.write_text(f'#!/bin/sh\necho "$@" >> "{calls}"\nexit {visudo_status}\n')
+    fake.write_text(
+        "#!/bin/sh\n"
+        f'printf "%s\\n" "$@" >> "{calls}"\n'
+        'find "$1/etc/sudoers.d" -type f ! -perm 0440 | grep -q . && exit 1\n'
+        f"exit {visudo_status}\n"
+    )
     fake.chmod(0o755)
     env = {"PATH": f"{bin_dir}:/usr/bin:/bin"}
     return subprocess.run(
@@ -189,7 +197,7 @@ def _image_root_with_rules(tmp_path: Path) -> Path:
     root = tmp_path / "root"
     drop_ins = root / "etc" / "sudoers.d"
     drop_ins.mkdir(parents=True)
-    for name, mode in (("010_pi-nopasswd", 0o644), ("010_rpi-nopasswd", 0o664), ("README", 0o440)):
+    for name, mode in (("010_pi-nopasswd", 0o644), ("90-build", 0o664), ("README", 0o440)):
         (drop_ins / name).write_text("openfollow ALL=(ALL) NOPASSWD: ALL\n")
         (drop_ins / name).chmod(mode)
     return root
@@ -206,8 +214,8 @@ def test_every_sudoers_drop_in_the_image_ships_is_0440(tmp_path: Path) -> None:
 
     assert proc.returncode == 0, proc.stderr
     modes = {path.name: path.stat().st_mode & 0o777 for path in (root / "etc" / "sudoers.d").iterdir()}
-    assert modes == {"010_pi-nopasswd": 0o440, "010_rpi-nopasswd": 0o440, "README": 0o440}
-    assert (bin_dir / "chroot-calls").read_text().split() == [str(root), "visudo", "-c"]
+    assert modes == {"010_pi-nopasswd": 0o440, "90-build": 0o440, "README": 0o440}
+    assert (bin_dir / "chroot-calls").read_text().splitlines() == [str(root), "visudo", "-c"]
 
 
 @pytest.mark.skipif(shutil.which("sh") is None, reason="no POSIX sh available")

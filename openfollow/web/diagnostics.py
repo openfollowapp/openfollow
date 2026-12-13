@@ -2740,7 +2740,7 @@ def _hex4(v: str) -> str:
     """Normalise a vendor / product id to lowercase hex without ``0x`` prefix."""
     if not v:
         return ""
-    if v.startswith("apple_"):
+    if v == "apple_vendor_id":
         return _APPLE_VENDOR_ID
     s = v.lower().split()[0]
     # ``lstrip("0x")`` would strip *every* leading 0 and x – we only

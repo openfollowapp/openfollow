@@ -10,6 +10,8 @@ import functools
 import logging
 import math
 import threading
+import time
+from collections.abc import Callable
 from typing import Any
 
 from openfollow.osc.service import OscService
@@ -19,6 +21,9 @@ logger = logging.getLogger(__name__)
 
 # String axis keys so the queue JSON round-trips.
 _AXES: tuple[str, ...] = ("x", "y", "z")
+_OTHER_PLANAR_AXIS = {"x": "y", "y": "x"}
+# A sender that wrote the other planar axis this recently writes both, so a lone /x or /y waits a frame for its pair.
+_PAIR_WINDOW_S = 1.0
 
 
 def _number(arg: Any) -> float:
@@ -62,8 +67,10 @@ class OscMarkerAdapter:
         multicast_group: str = "",
         multicast_iface: str | None = "",
         multicast_iface_name: str = "",
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._service = service
+        self._clock = clock
         self._port = port
         self._allowed_ips = list(allowed_sender_ips or [])
         # Optional multicast group the listener joins.
@@ -75,6 +82,9 @@ class OscMarkerAdapter:
         self._multicast_iface_name = multicast_iface_name
         self._lock = threading.Lock()
         self._pending: dict[int, dict[str, float]] = {}
+        # When each marker's /x and /y last arrived, and the markers whose lone axis a flush held back.
+        self._axis_arrived: dict[tuple[int, str], float] = {}
+        self._held: set[int] = set()
         self._pending_parks: dict[int, bool] = {}
         self._pending_predictions: dict[int, float] = {}
         self._pending_surface: bool | None = None
@@ -138,11 +148,33 @@ class OscMarkerAdapter:
         written in this window (a subset of ``{'x', 'y', 'z'}``); the
         consumer merges missing axes against the marker's current
         position before applying.
+
+        A lone ``x`` or ``y`` from a sender that writes both waits one flush
+        for the other, so the two land as one step and the velocity estimate
+        sees the motion they describe.
         """
+        now = self._clock()
         with self._lock:
-            updates = {marker_id: dict(axes) for marker_id, axes in self._pending.items()}
-            self._pending.clear()
+            updates: dict[int, dict[str, float]] = {}
+            held: dict[int, dict[str, float]] = {}
+            for marker_id, axes in self._pending.items():
+                axes = dict(axes)
+                lone = self._lone_planar_axis(marker_id, axes, now)
+                if lone is not None:
+                    held[marker_id] = {lone: axes.pop(lone)}
+                if axes:
+                    updates[marker_id] = axes
+            self._pending = held
+            self._held = set(held)
+            self._axis_arrived = {key: at for key, at in self._axis_arrived.items() if now - at <= _PAIR_WINDOW_S}
         return updates
+
+    def _lone_planar_axis(self, marker_id: int, axes: dict[str, float], now: float) -> str | None:
+        planar = [axis for axis in _OTHER_PLANAR_AXIS if axis in axes]
+        if len(planar) != 1 or marker_id in self._held:
+            return None
+        other = self._axis_arrived.get((marker_id, _OTHER_PLANAR_AXIS[planar[0]]))
+        return planar[0] if other is not None and now - other <= _PAIR_WINDOW_S else None
 
     def flush_parks(self) -> dict[int, bool]:
         """Return the latest park (``True``) or unpark (``False``) per marker and clear them."""
@@ -232,8 +264,10 @@ class OscMarkerAdapter:
         if not math.isfinite(value):
             logger.debug("OSC %s: non-finite arg %r – ignoring", address, args[0])
             return
+        now = self._clock()
         with self._lock:
             self._pending.setdefault(marker_id, {})[axis] = value
+            self._axis_arrived[(marker_id, axis)] = now
         logger.debug("OSC → marker %d  %s=%.3f", marker_id, axis, value)
 
     def _handle_park(self, parked: bool, address: str, *_args: Any) -> None:

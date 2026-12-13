@@ -13,6 +13,7 @@ start/stop lifecycle, and the real-UDP round-trip.
 
 from __future__ import annotations
 
+import math
 import socket
 import time
 from typing import Any
@@ -21,6 +22,7 @@ import pytest
 
 from openfollow.osc.input import OscMarkerAdapter
 from openfollow.osc.service import _PYTHONOSC_AVAILABLE, OscService
+from openfollow.runtime.marker_velocity import MarkerVelocityState, estimate_marker_velocity
 from tests._ports import bind_free_udp_port
 
 pytestmark = pytest.mark.unit
@@ -573,3 +575,122 @@ def test_a_surface_lock_obeys_the_sender_allowlist(allowed: list[str], expected:
     finally:
         adapter.stop()
         svc.shutdown()
+
+
+# ---------------------------------------------------------------------------
+# /x and /y a frame apart
+# ---------------------------------------------------------------------------
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 100.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _clocked() -> tuple[OscMarkerAdapter, _Clock]:
+    clock = _Clock()
+    return OscMarkerAdapter(OscService(), port=12345, clock=clock), clock
+
+
+def test_a_split_diagonal_walk_reads_as_the_walk_it_describes() -> None:
+    """A 2 m/s walk on a 45 degree diagonal, written at 20 Hz with ``/y`` one frame after ``/x``."""
+    a, clock = _clocked()
+    frame, speed = 1.0 / 60.0, 2.0
+    state, pos = MarkerVelocityState(), [0.0, 0.0, 0.0]
+    readings: list[tuple[float, float]] = []
+    for n in range(180):
+        clock.now += frame
+        if n % 3 == 0:
+            a._handle_axis("x", "/marker/1/x", speed * math.cos(math.pi / 4) * n * frame)
+        elif n % 3 == 1:
+            a._handle_axis("y", "/marker/1/y", speed * math.sin(math.pi / 4) * (n - 1) * frame)
+        for axis, value in a.flush_updates().get(1, {}).items():
+            pos["xyz".index(axis)] = value
+        vx, vy, _ = estimate_marker_velocity(state, (pos[0], pos[1], pos[2]), frame)
+        if n >= 60:
+            readings.append((math.degrees(math.atan2(vy, vx)), math.hypot(vx, vy)))
+    assert all(direction == pytest.approx(45.0, abs=1.0) for direction, _ in readings)
+    assert all(reading == pytest.approx(speed, rel=0.02) for _, reading in readings)
+
+
+def test_a_lone_x_waits_one_flush_for_its_y() -> None:
+    a, clock = _clocked()
+    a._handle_axis("y", "/marker/1/y", 0.0)
+    a.flush_updates()
+    clock.now += 0.05
+    a._handle_axis("x", "/marker/1/x", 1.0)
+    assert a.flush_updates() == {}
+    a._handle_axis("y", "/marker/1/y", 2.0)
+    assert a.flush_updates() == {1: {"x": 1.0, "y": 2.0}}
+
+
+@pytest.mark.parametrize(("lone", "other"), [("x", "y"), ("y", "x")])
+def test_a_lone_axis_waits_no_more_than_one_flush(lone: str, other: str) -> None:
+    a, clock = _clocked()
+    a._handle_axis(other, f"/marker/1/{other}", 0.0)
+    a.flush_updates()
+    a._handle_axis(lone, f"/marker/1/{lone}", 1.0)
+    assert a.flush_updates() == {}
+    assert a.flush_updates() == {1: {lone: 1.0}}
+    a._handle_axis(lone, f"/marker/1/{lone}", 2.0)
+    assert a.flush_updates() == {}
+
+
+@pytest.mark.parametrize("axis", ["x", "y"])
+def test_a_sender_that_writes_one_axis_is_never_held(axis: str) -> None:
+    a, _ = _clocked()
+    a._handle_axis(axis, f"/marker/1/{axis}", 1.0)
+    assert a.flush_updates() == {1: {axis: 1.0}}
+
+
+def test_the_other_axis_pairs_only_while_it_is_recent() -> None:
+    a, clock = _clocked()
+    a._handle_axis("y", "/marker/1/y", 0.0)
+    a.flush_updates()
+    clock.now += 1.0
+    a._handle_axis("x", "/marker/1/x", 1.0)
+    assert a.flush_updates() == {}
+    assert a.flush_updates() == {1: {"x": 1.0}}
+    clock.now += 0.001
+    a._handle_axis("x", "/marker/1/x", 2.0)
+    assert a.flush_updates() == {1: {"x": 2.0}}
+
+
+def test_another_markers_axis_does_not_pair() -> None:
+    a, _ = _clocked()
+    a._handle_axis("y", "/marker/2/y", 0.0)
+    a._handle_axis("x", "/marker/1/x", 1.0)
+    assert a.flush_updates() == {2: {"y": 0.0}, 1: {"x": 1.0}}
+
+
+def test_z_is_never_held_back_with_a_lone_axis() -> None:
+    a, _ = _clocked()
+    a._handle_axis("y", "/marker/1/y", 0.0)
+    a.flush_updates()
+    a._handle_axis("x", "/marker/1/x", 1.0)
+    a._handle_axis("z", "/marker/1/z", 3.0)
+    assert a.flush_updates() == {1: {"z": 3.0}}
+    assert a.flush_updates() == {1: {"x": 1.0}}
+
+
+def test_a_triple_replaces_a_held_axis() -> None:
+    a, _ = _clocked()
+    a._handle_axis("y", "/marker/1/y", 0.0)
+    a.flush_updates()
+    a._handle_axis("x", "/marker/1/x", 1.0)
+    assert a.flush_updates() == {}
+    a._handle_triple("/marker/1", 4.0, 5.0, 6.0)
+    assert a.flush_updates() == {1: {"x": 4.0, "y": 5.0, "z": 6.0}}
+
+
+def test_arrivals_are_forgotten_once_they_can_no_longer_pair() -> None:
+    a, clock = _clocked()
+    for marker_id in range(100):
+        a._handle_axis("x", f"/marker/{marker_id}/x", 1.0)
+    a.flush_updates()
+    clock.now += 1.001
+    a.flush_updates()
+    assert a._axis_arrived == {}

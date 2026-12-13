@@ -6607,6 +6607,20 @@ def test_macos_escapes_a_release_version_in_the_box_the_link_and_the_footer(live
     assert "<b>x" not in body
 
 
+@pytest.mark.usefixtures("macos_host")
+def test_macos_release_link_follows_the_repo_the_station_started_with(live_server, monkeypatch) -> None:
+    """A repo saved since startup is not the one the station checked, so the link must not follow it."""
+    server, base = live_server
+    save_config(AppConfig(update_github_repo="saved/later"), server.config_path)
+    monkeypatch.setattr(server, "_update_source_provider", lambda: ("stage-crew/openfollow", False))
+    server._command_queue.set_update_available("9.9.9")
+    status, body = _get(base, "/section/general")
+    assert status == 200
+    page = "https://github.com/stage-crew/openfollow/releases/tag/v9.9.9"
+    assert f'<a href="{page}" target="_blank"' in _software_update_box(body)
+    assert "saved/later" not in body
+
+
 @pytest.mark.usefixtures("linux_host")
 def test_a_pi_offers_the_installer_for_a_found_release_and_no_link(live_server) -> None:
     server, base = live_server

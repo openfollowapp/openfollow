@@ -16,7 +16,7 @@ The install runs detached from the running service (the package restarts the ser
 
 The Mac app does not install updates itself.
 
-When the station's background check finds a newer release, this section shows **Version … is available** with a link to its release page, and the footer flag links there too. Download the new version there. Without an internet uplink nothing is shown.
+When the station's background check finds a newer release, this section shows **Version … is available** with a link to its release page, and the footer flag links there too.
 
 ## Settings backup
 

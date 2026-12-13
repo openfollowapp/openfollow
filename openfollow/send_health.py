@@ -164,15 +164,13 @@ class SendHealth:
     def record_success(self) -> None:
         with self._lock:
             self._sent_total += 1
-            if self._streak_start is None:
-                return
-            now = self._clock()
-            if self._first_ok is None:
-                self._first_ok = now
-                return
-            if now - self._first_ok < RECOVERY_HOLD_S:
-                return
-            recovered = self._end_streak(now)
+            recovered = self._settle()
+            if self._streak_start is not None:
+                now = self._clock()
+                if self._first_ok is None:
+                    self._first_ok = now
+                elif now - self._first_ok >= RECOVERY_HOLD_S:
+                    recovered = self._end_streak(now)
         self._log_recovery(recovered)
 
     def _end_streak(self, at: float) -> tuple[int, float, int]:

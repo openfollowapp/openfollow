@@ -216,6 +216,17 @@ class TestAQuietSender:
             health.reset()
         assert _messages(caplog) == ["OSC to udp://192.0.2.40:8000: sending again after 2 s (2 sends failed)."]
 
+    def test_a_later_good_send_reports_the_recovery_when_its_hold_ended(self, caplog: pytest.LogCaptureFixture) -> None:
+        """Not when the next event happened to come, which may be minutes later."""
+        health, clock = self._quiet()
+        _failing(health, clock)
+        health.record_success()
+        clock.now += 100.0
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger="openfollow.send_health"):
+            health.record_success()
+        assert _messages(caplog) == ["OSC to udp://192.0.2.40:8000: sending again after 2 s (2 sends failed)."]
+
     def test_a_sender_that_keeps_sending_still_needs_a_second_good_send(self) -> None:
         """A fresh socket's first send can succeed with nothing leaving, and the next one comes soon."""
         health, clock = _health()

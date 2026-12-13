@@ -402,8 +402,8 @@ attributes, so it spells the token's value.
   instead, until a later outage of that interface takes the row back. A
   sender whose sends keep failing while its interface is up (each OSC
   destination in use is one) gets its own row once a failure lands a second
-  after the first, and keeps it until sends have gone out for a second
-  (`send_health.py`); on macOS every sender refused the way a denied Local
+  after the first, and keeps it until sends have gone out for a second (an
+  OSC destination: a second after one good send, `send_health.py`); on macOS every sender refused the way a denied Local
   Network permission refuses them shares one row, saying macOS refuses the
   station's sends, with the permission in its next step. The HUD shows no
   next step and its operator is at that station, so its row names the

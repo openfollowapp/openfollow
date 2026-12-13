@@ -1143,12 +1143,23 @@ class TestBottomLeftInfoPanel:
         draw_bottom_left_info_panel(FakeRenderer(state=state), cr, state, 1920, 1080)
         assert any("DHCP unavailable" in t for t in cr.show_text_strings())
 
+    def test_a_link_local_address_of_unknown_origin_is_still_marked(self) -> None:
+        """Where the method is not read, the address is named for what it is, not blamed on DHCP."""
+        state = _base_state(ip_text="169.254.8.31")
+        state.ip_link_local = True
+        cr = FakeCairo()
+        draw_bottom_left_info_panel(FakeRenderer(state=state), cr, state, 1920, 1080)
+        texts = cr.show_text_strings()
+        assert any(t.endswith("169.254.8.31 - link-local") for t in texts)
+        assert not any("DHCP unavailable" in t for t in texts)
+
     def test_routable_address_carries_no_qualifier(self) -> None:
         state = _base_state(ip_text="192.168.1.2")
         state.ip_is_fallback = False
         cr = FakeCairo()
         draw_bottom_left_info_panel(FakeRenderer(state=state), cr, state, 1920, 1080)
-        assert not any("DHCP unavailable" in t for t in cr.show_text_strings())
+        texts = cr.show_text_strings()
+        assert not any("DHCP unavailable" in t or "link-local" in t for t in texts)
 
     def test_panel_height_follows_the_row_count(self) -> None:
         """The height was hardcoded for three rows; a fourth row has to grow

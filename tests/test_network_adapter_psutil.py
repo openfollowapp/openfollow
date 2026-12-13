@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 import openfollow.network.psutil_adapter as psutil_adapter
-from openfollow import net_utils
+from openfollow import net_adapters, net_utils
 from openfollow.network.adapter import (
     VLAN_UNSUPPORTED_MESSAGE,
     ApplyResult,
@@ -83,6 +83,9 @@ class TestPsutilAdapter:
 
     def test_is_writable_false(self) -> None:
         assert PsutilReadOnlyAdapter().is_writable() is False
+
+    def test_the_method_is_assumed_not_read(self) -> None:
+        assert PsutilReadOnlyAdapter().reports_ipv4_method() is False
 
     @staticmethod
     def _routes(monkeypatch, tmp_path, *rows: tuple[str, str, str, int]) -> None:
@@ -223,9 +226,7 @@ class TestPsutilAdapter:
         monkeypatch,
         tmp_path,
     ) -> None:
-        # ``get_state`` calls ``list_interfaces`` first (which uses
-        # ``net_if_addrs``); we want the *second* call inside get_state to
-        # raise. Wrap it in a counter so only call #2 trips the except.
+        # Only the first read (the interface list) succeeds; every later one inside get_state raises.
         # Point the resolver and route files away from the host's real ones.
         monkeypatch.setattr(psutil_adapter, "_RESOLV_CONF", tmp_path / "resolv.conf")
         monkeypatch.setattr(net_utils, "_PROC_NET_ROUTE", tmp_path / "missing.route")
@@ -274,6 +275,67 @@ class TestPsutilAdapter:
         monkeypatch.setattr(psutil_adapter.psutil, "net_if_stats", lambda: {"eth0": SimpleNamespace(isup=True)})
         ifaces = PsutilReadOnlyAdapter().list_interfaces()
         assert ifaces[0].mac == "aa:bb:cc:dd:ee:ff"
+
+
+_MAC_SERVICES = "(1) Wi-Fi\n(Hardware Port: Wi-Fi, Device: en0)\n(2) USB LAN\n(Hardware Port: USB LAN, Device: en7)\n"
+_MAC_LINKS = ("en0", "en7", "anpi0", "en4", "en1", "ap1", "bridge0", "awdl0", "llw0", "utun0")
+
+
+@pytest.fixture
+def mac_links(monkeypatch):
+    """A MacBook's links: Wi-Fi with an address, a USB adapter without, and macOS's own."""
+    addrs = {name: [] for name in _MAC_LINKS}
+    addrs["en0"] = [SimpleNamespace(family=socket.AF_INET, address="192.0.2.10", netmask="255.255.255.0")]
+    addrs["utun0"] = [SimpleNamespace(family=socket.AF_INET, address="198.51.100.2", netmask="255.255.255.255")]
+    monkeypatch.setattr(psutil_adapter.psutil, "net_if_addrs", lambda: addrs)
+    monkeypatch.setattr(psutil_adapter.psutil, "net_if_stats", lambda: {n: SimpleNamespace(isup=True) for n in addrs})
+    monkeypatch.setattr(psutil_adapter, "_RESOLV_CONF", Path("/nonexistent/resolv.conf"))
+    monkeypatch.setattr(net_utils, "_PROC_NET_ROUTE", Path("/nonexistent/route"))
+
+
+def _platform(monkeypatch, platform: str, stdout: str = _MAC_SERVICES) -> None:
+    def run(argv, **_kwargs):
+        return SimpleNamespace(stdout=stdout if argv[1] == "-listnetworkserviceorder" else "", returncode=0)
+
+    monkeypatch.setattr(net_adapters, "_reader", net_adapters.AdapterReader(platform=platform, run=run))
+
+
+class TestOperatorInterfaces:
+    def test_a_mac_card_lists_only_the_system_settings_services(self, mac_links, monkeypatch) -> None:
+        _platform(monkeypatch, "darwin")
+        reading = PsutilReadOnlyAdapter().read_network()
+        assert [i.name for i in reading.interfaces] == ["en0", "en7"]
+        assert set(reading.states) == {"en0", "en7"}
+
+    def test_a_mac_without_the_service_list_still_leaves_out_its_own_links(self, mac_links, monkeypatch) -> None:
+        _platform(monkeypatch, "darwin", stdout="")
+        names = [i.name for i in PsutilReadOnlyAdapter().list_interfaces()]
+        assert names == ["en0", "en7", "en4", "en1", "bridge0"]
+
+    def test_a_hidden_interface_has_no_state(self, mac_links, monkeypatch) -> None:
+        _platform(monkeypatch, "darwin")
+        assert PsutilReadOnlyAdapter().get_state("awdl0") is None
+
+    def test_linux_lists_every_interface_as_before(self, mac_links, monkeypatch) -> None:
+        _platform(monkeypatch, "linux")
+        assert [i.name for i in PsutilReadOnlyAdapter().list_interfaces()] == list(_MAC_LINKS)
+
+    def test_a_mac_whose_addresses_cannot_be_read_lists_only_its_services(self, mac_links, monkeypatch) -> None:
+        _platform(monkeypatch, "darwin")
+        links = dict(psutil_adapter.psutil.net_if_addrs())
+        links["en4"] = [SimpleNamespace(family=socket.AF_INET, address="203.0.113.4", netmask="255.255.255.0")]
+        monkeypatch.setattr(psutil_adapter.psutil, "net_if_addrs", lambda: links)
+        assert [i.name for i in PsutilReadOnlyAdapter().list_interfaces()] == ["en0", "en7", "en4"]
+        calls = iter([links])
+
+        def addrs():
+            try:
+                return next(calls)
+            except StopIteration:
+                raise RuntimeError("addrs unavailable") from None
+
+        monkeypatch.setattr(psutil_adapter.psutil, "net_if_addrs", addrs)
+        assert [i.name for i in PsutilReadOnlyAdapter().list_interfaces()] == ["en0", "en7"]
 
 
 class TestAdapterDefaults:

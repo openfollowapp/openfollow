@@ -1065,6 +1065,11 @@ def _startup_settings_supported() -> bool:
     return sys.platform.startswith("linux")
 
 
+def _network_set_in_system_settings() -> bool:
+    """Whether this host's network is set in the OS's own settings, never by OpenFollow (macOS)."""
+    return sys.platform == "darwin"
+
+
 # The website forwards it to the current build for this platform, so the address never changes.
 _DOWNLOAD_URL = "https://openfollow.app/download"
 
@@ -1116,7 +1121,7 @@ def _build_general_template_data(
         "surface_locked": _surface_locked(server),
         "local_ips": _get_local_ips(),
         "update_status": server.get_update_status(),
-        "fqdn_problems": server.get_station_fqdn_problems(),
+        "fqdn_problems": server.get_station_fqdn_problems(cfg.station_fqdn),
         "current_version": openfollow.__version__,
         "update_supported": _deb_update_supported(),
         "startup_supported": _startup_settings_supported(),
@@ -6425,7 +6430,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             controller_slots=_controller_slots_view(server),
             local_ips=_get_local_ips(),
             update_status=server.get_update_status(),
-            fqdn_problems=server.get_station_fqdn_problems(),
+            fqdn_problems=server.get_station_fqdn_problems(config.station_fqdn),
             # index.tpl includes the General partial directly, so the initial
             # render must supply the Software Update section's version label.
             current_version=openfollow.__version__,
@@ -6819,6 +6824,11 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
                     # the interface's state.
                     row["entered"] = {key: net[key] for key in ("method", "address", "subnet_mask", "router", "dns")}
                 break
+        if not cfg.get("method_known", True):
+            for row in net["iface_rows"]:
+                row["method_label"] = "Unknown"
+                row["method"] = "unknown"
+        net["system_settings"] = _network_set_in_system_settings()
         return net
 
     def _station_picker(

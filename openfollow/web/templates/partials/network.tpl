@@ -137,7 +137,9 @@
     % if not _writable:
     <div class="net-mode-bar readonly">
         <span class="net-mode-pill readonly">Read only</span>
-        % if _net.get("nm_missing"):
+        % if _net.get("system_settings"):
+        <span class="net-mode-text">OpenFollow can't change network settings on this Mac. Change them in System Settings › Network.</span>
+        % elif _net.get("nm_missing"):
         <span class="net-mode-text">Addresses can't be set from this station.</span>
         % else:
         <span class="net-mode-text">Network settings can't be changed from the web on this station. Use the on-screen Settings menu, or see openfollow.app for troubleshooting and how to enable web editing.</span>
@@ -301,6 +303,9 @@
                     <div class="network-grid">
                         <label for="net-method-{{_name}}">Method</label>
                         <select id="net-method-{{_name}}" class="net-method-select" name="method" {{_dis}}>
+                            % if _rmethod == 'unknown':
+                            <option value="" selected>Unknown</option>
+                            % end
                             <option value="dhcp" {{'selected' if _rmethod == 'dhcp' else ''}}>DHCP (automatic)</option>
                             %# Its subnet comes from a lease, which an adapter that is not plugged in has none of.
                             % if not _absent or _rmethod == 'dhcp_manual':

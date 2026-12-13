@@ -200,6 +200,8 @@ class OverlayState:
     # answered. Drives the qualifier that stops an operator reading a
     # 169.254 address as a working lease.
     ip_is_fallback: bool = False
+    # A link-local ip_text where the backend cannot say how it was set.
+    ip_link_local: bool = False
     # One line per network plane whose configured interface has no address,
     # from the first poll that finds none (the plane itself is stopped later).
     # The HUD is the only surface left when the interface that carries the

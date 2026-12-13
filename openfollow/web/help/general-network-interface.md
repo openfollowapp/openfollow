@@ -20,10 +20,16 @@ One row per adapter:
 - **Name** – your label, with the interface name and adapter underneath.
 - **Dot** – green: up with an address. Grey: none, or not plugged in.
 - **Address** – with its prefix, or `(no address)`.
-- **Method tag** – `DHCP`, `DHCP + manual` or `Static`; **VLAN n** marks a VLAN and its ID.
+- **Method tag** – `DHCP`, `DHCP + manual` or `Static`, else `Unknown`; **VLAN n** marks a VLAN and its ID.
 - **This session** – this adapter answers your browser; changing its addressing drops this page.
 
 An unplugged adapter with saved settings stays listed as **Not connected**. Open a row to see its settings. **Scan** re-reads the adapter list.
+
+### On a Mac
+
+Read only.
+
+The list shows the plugged-in adapters set up in **System Settings › Network**, with or without a cable, and any other interface with an address, such as a virtual machine's. macOS's own links (AirDrop, hotspot) and its `utun` / `ipsec` tunnels, which most VPNs use, are left out. The method is not read, so it shows `Unknown`.
 
 ## Adapter
 

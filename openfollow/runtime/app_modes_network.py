@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -158,7 +159,10 @@ def _read_pi_network(app: OpenFollowApp) -> _NetworkSnapshot:
         return _NetworkSnapshot(True, [], "", None, None, saved=reading.saved)
     active = getattr(app, "_pi_network_active_iface", "") or interfaces[0].name
     auto = ""
-    methods = {name: _METHOD_LABELS.get(iface_state.ipv4.method, "") for name, iface_state in reading.states.items()}
+    methods = {
+        name: _METHOD_LABELS.get(iface_state.ipv4.method, "") if adapter.reports_ipv4_method() else ""
+        for name, iface_state in reading.states.items()
+    }
     adapters = {iface.name: describe(iface.name) for iface in interfaces}
     names = {i.name for i in interfaces}
     # Read once: a hot reload between two reads would pair one station's values with another's.
@@ -429,8 +433,7 @@ def _iface_rows(app: OpenFollowApp, ifaces: list[tuple[str, str]]) -> list[dict[
         if not address:
             pill, level = "no address", ""
         elif is_link_local(address):
-            # Only DHCP gives itself one; an address set by hand is not a fallback.
-            pill, level = ("link-local" if methods.get(name) == _STATIC_LABEL else "fallback"), "error"
+            pill, level = _link_local_pill(app, methods.get(name, "")), "error"
         elif not everywhere and address != bind_host:
             pill, level = "web UI not here", "info"
         else:
@@ -669,7 +672,7 @@ def _simple_rows(
     if reading:
         pill, level = "", ""
     elif address and is_link_local(address):
-        pill, level = ("link-local" if methods.get(name) == _STATIC_LABEL else "fallback"), "error"
+        pill, level = _link_local_pill(app, methods.get(name, "")), "error"
     elif address:
         pill, level = methods.get(name, ""), ""
     else:
@@ -723,6 +726,7 @@ def _simple_rows(
         )
     editable = writable and present and current
     method = pending.method if pending else Ipv4Method.DHCP
+    method_label = dict(_METHOD_CHOICES).get(method, str(method)) if _method_read(app) else "Unknown"
     # Named, because Automatic with no address anywhere edits the first interface.
     rows.append({"kind": "header", "label": f"IPv4 \u2013 {shown}" if name else "IPv4"})
     rows.append(
@@ -730,7 +734,7 @@ def _simple_rows(
             "kind": "choice" if editable else "display",
             "key": "method",
             "label": "Configure",
-            "value": dict(_METHOD_CHOICES).get(method, str(method)),
+            "value": method_label,
             "opens": editable,
         }
     )
@@ -780,7 +784,7 @@ def _simple_rows(
             {
                 "kind": "notice",
                 "level": "info",
-                "label": "This station's addressing cannot be changed from here.",
+                "label": _read_only_notice(),
                 "value": "",
             }
         )
@@ -943,6 +947,24 @@ def _pick_method(app: OpenFollowApp, value: str) -> None:
     _focus_row(app, "method")
 
 
+def _read_only_notice() -> str:
+    """Where a station whose addressing OpenFollow cannot change has it changed."""
+    if sys.platform == "darwin":
+        return "This Mac's addressing is set in System Settings \u203a Network."
+    return "This station's addressing cannot be changed from here."
+
+
+def _method_read(app: OpenFollowApp) -> bool:
+    """Whether the backend reads the IPv4 method rather than assuming one (a Mac's is never read)."""
+    adapter = _network_adapter(app)
+    return adapter is None or adapter.reports_ipv4_method()
+
+
+def _link_local_pill(app: OpenFollowApp, method: str) -> str:
+    """Only DHCP gives itself a link-local address; one set by hand, or a method never read, is no fallback."""
+    return "fallback" if _method_read(app) and method != _STATIC_LABEL else "link-local"
+
+
 def _interface_is_static(app: OpenFollowApp) -> bool:
     state: NetworkState | None = getattr(app, "_pi_network_state_cache", None)
     return state is not None and state.ipv4.method == Ipv4Method.STATIC
@@ -985,6 +1007,9 @@ def _iface_detail_rows(
                     if set_by_hand
                     else f"No DHCP server answered, so {name} gave itself {address}. "
                     "Other machines on this network will not reach the station here."
+                    if _method_read(app)
+                    else f"{name} has the link-local address {address}. "
+                    "Other machines on this network may not reach the station here."
                 ),
                 "value": "",
             }
@@ -998,7 +1023,7 @@ def _iface_detail_rows(
             {
                 "kind": "notice",
                 "level": "info",
-                "label": "This station's addressing cannot be changed from here.",
+                "label": _read_only_notice(),
                 "value": "",
             }
         )

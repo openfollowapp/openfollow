@@ -573,7 +573,9 @@ def build_marker_visual_state(
             state.ip_text = ip
         adapter = getattr(getattr(app, "_runtime_services", None), "network_adapter", None)
         # Only a backend that reads the method can say DHCP gave the address.
-        state.ip_is_fallback = is_link_local(ip) and (adapter is None or adapter.reports_ipv4_method())
+        reads_method = adapter is None or adapter.reports_ipv4_method()
+        state.ip_is_fallback = is_link_local(ip) and reads_method
+        state.ip_link_local = is_link_local(ip) and not reads_method
 
     state.network_alerts = list(network_alerts or ())
 

@@ -1379,6 +1379,8 @@ def build_info_panel_rows(state: OverlayState, *, source_max_len: int = 38) -> l
         # Without this an operator reads a 169.254 address as a working lease
         # and waits for a station that will never appear on the show LAN.
         ip_value = f"{ip_value} - DHCP unavailable"
+    elif state.ip_link_local:
+        ip_value = f"{ip_value} - link-local"
     rows = [("IP Address:", ip_value)]
     if state.hostname_text:
         rows.append(("Web address:", state.hostname_text))

@@ -83,6 +83,7 @@ def test_kept_panels_look_like_panels_drawn_directly(scale: float, changes: dict
     [
         {"ip_text": "192.0.2.11"},
         {"ip_is_fallback": True},
+        {"ip_text": "169.254.8.31", "ip_link_local": True},
         {"hostname_text": "of-2.local"},
         {"source_label": "rtsp://192.0.2.21/stream"},
         {"video_source_type": "srt"},

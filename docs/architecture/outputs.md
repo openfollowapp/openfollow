@@ -1,6 +1,6 @@
 # Marker outputs
 
-Covers `psn/`, `otp/`, `rttrpm/`, the OSC transmitter, `packet_chunking.py`, `send_health.py`, `retry_backoff.py`. The rules that apply everywhere are in [CLAUDE.md](../../CLAUDE.md).
+Covers `psn/`, `otp/`, `rttrpm/`, the OSC transmitter, `packet_chunking.py`. The rules that apply everywhere are in [CLAUDE.md](../../CLAUDE.md).
 
 ## The one canonical frame
 

@@ -29,7 +29,6 @@ from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from openfollow import keyboard_layout
-from openfollow.configuration import KEYBOARD_ACTION_FORM_LABELS
 from openfollow.surface_lock import is_surface_locked
 
 if TYPE_CHECKING:
@@ -104,16 +103,6 @@ POLLED_KEYS: list[str] = [
     "Numpad8",
     "Numpad9",
 ]
-_POLLED_KEY_SET = frozenset(POLLED_KEYS)
-
-# Command, Control and Option: macOS reads a key pressed with one of them held
-# as a shortcut, never as input for the window under it. One the operator binds
-# to an action is that action's key instead; Command cannot be bound.
-_SHORTCUT_MODIFIERS: tuple[str, ...] = ("Meta", "Control", "Alt")
-
-# How long after the poll sees a key released its GTK key-down may still arrive:
-# a swap that blocks the main loop can hold the event past a short tap.
-_GTK_COPY_GRACE_S = 0.5
 
 # Virtual key codes for macOS (Carbon/HIToolbox KeyCodes)
 _MAC_KEY_CODES: dict[str, int] = {
@@ -849,34 +838,8 @@ class KeyboardHandler:
         # Keys held at the last poll before a text screen opened: the press that
         # opened it, whose GTK key_down can still arrive after it is open.
         self._echoes: set[str] = set()
-        # Quartz reads every window's keys, so on macOS each press keeps the
-        # owner it started under (see ``poll_discrete_keys``) until released.
-        # evdev serves the kiosk's one window and the fallback GTK's own events.
-        self._tracks_owner = getattr(self._poller, "kind", None) not in ("evdev", "fallback")
-        self._owned = True
-        self._shortcut_held = False
-        self._elsewhere: set[str] = set()  # pressed for another window or a text field
-        self._shortcuts: set[str] = set()  # pressed with a shortcut modifier held
-        # Presses the Operator Screen took: None while held, then when the
-        # poll saw the release, kept for ``_GTK_COPY_GRACE_S`` unless their
-        # GTK key-down has already come (``_copied``).
-        self._claimed: dict[str, float | None] = {}
-        self._copied: set[str] = set()
-        self._gtk_ahead: set[str] = set()  # GTK key-downs the poll has not seen yet
-        self._clock = time.monotonic
-        self._shortcut_cc: ControllerConfig | None = None
-        self._shortcut_cache: tuple[str, ...] = _SHORTCUT_MODIFIERS
         if self._is_fallback:
             logger.warning("Using fallback keyboard tracking – key events may be lost")
-
-    def _shortcut_modifiers(self) -> tuple[str, ...]:
-        """The shortcut modifiers no keyboard action is bound to, cached like the discrete set."""
-        cc = self.app._config.controller
-        if cc is not self._shortcut_cc:
-            bound = {getattr(cc, name, "") for name, _label in KEYBOARD_ACTION_FORM_LABELS}
-            self._shortcut_cache = tuple(m for m in _SHORTCUT_MODIFIERS if m not in bound)
-            self._shortcut_cc = cc
-        return self._shortcut_cache
 
     def _discrete_polled_keys(self) -> frozenset[str]:
         cc = self.app._config.controller
@@ -893,19 +856,10 @@ class KeyboardHandler:
 
     @property
     def keys(self) -> set[str]:
-        """Held polled keys; on macOS only those that drive the Operator Screen."""
+        """Return set of currently pressed keys (for compatibility)."""
         if self._gated():
             return set()
-        held = {key for key in POLLED_KEYS if self._held(key)}
-        if not self._tracks_owner:
-            return held
-        return {key for key in held if self._drives_screen(key)}
-
-    def _drives_screen(self, key: str) -> bool:
-        """Whether a key the poll reads as held is the Operator Screen's (macOS)."""
-        if not self._owned or key in self._elsewhere or key in self._shortcuts:
-            return False
-        return key in self._MODIFIER_KEY_TO_NAME or not self._shortcut_held
+        return {key for key in POLLED_KEYS if self._held(key)}
 
     def _gated(self) -> bool:
         return is_surface_locked(self.app) or (not self._is_fallback and text_entry_owns_input(self.app))
@@ -1014,17 +968,8 @@ class KeyboardHandler:
             canonical for key, canonical in self._MODIFIER_KEY_TO_NAME.items() if self._poller.is_key_pressed(key)
         )
 
-    def poll_discrete_keys(self, *, owned: bool = True) -> None:
+    def poll_discrete_keys(self) -> None:
         """Poll keyboard state and detect press / release edges.
-
-        ``owned`` says whether the Operator Screen owns the keyboard right now:
-        its window is the key window and no on-screen text field reads GTK key
-        events. Quartz reports keys typed into another window (Spotlight) and
-        into those text fields as well, so on macOS a press that starts while
-        the screen does not own the keyboard, or with Command / Control /
-        Option held, drives nothing here until it is released; a shortcut
-        press still reaches the bus with its modifiers. The evdev and fallback
-        pollers ignore ``owned``.
 
         Two paths share the same poll loop:
 
@@ -1062,7 +1007,6 @@ class KeyboardHandler:
             self._echoes = self._echoes & held if gated else held
         self._gated_last_poll = gated
         discrete = self._discrete_polled_keys()
-        regained = self._read_owner(owned)
         if self._event_bus is not None:
             # Physically held modifiers, swallowed or gated or not.
             modifiers = self._current_modifiers()
@@ -1075,13 +1019,13 @@ class KeyboardHandler:
             is_pressed = not gated and self._held(key)
             was_pressed = self._prev_key_state.get(key, False)
             if is_pressed and not was_pressed:
-                if self._claim_press(key, regained):
-                    if key in discrete and key not in self._shortcuts:
-                        self._pending_presses.append(key)
-                    if self._event_bus is not None:
-                        self._emit_key_event(key, modifiers, "press")
-            elif not is_pressed and self._release_reaches_bus(key, was_pressed):
-                self._emit_key_event(key, modifiers, "release")
+                if key in discrete:
+                    self._pending_presses.append(key)
+                if self._event_bus is not None:
+                    self._emit_key_event(key, modifiers, "press")
+            elif not is_pressed and was_pressed:
+                if self._event_bus is not None:
+                    self._emit_key_event(key, modifiers, "release")
             self._prev_key_state[key] = is_pressed
         # Drop edge state for keys no longer polled (discrete-set shrink on a
         # rebind, or the bus-less narrowing) so a key that leaves the polled
@@ -1089,90 +1033,6 @@ class KeyboardHandler:
         stale = [k for k in self._prev_key_state if k not in keys_to_poll]
         for k in stale:
             del self._prev_key_state[k]
-        if self._tracks_owner:
-            self._forget_released({k for k, down in self._prev_key_state.items() if down})
-
-    def _read_owner(self, owned: bool) -> bool:
-        """Record this frame's owner; True when the screen just got the keyboard back."""
-        if not self._tracks_owner:
-            return False
-        regained = owned and not self._owned
-        self._owned = owned
-        self._shortcut_held = owned and any(self._poller.is_key_pressed(m) for m in self._shortcut_modifiers())
-        return regained
-
-    def _claim_press(self, key: str, regained: bool) -> bool:
-        """Whether a new press is the Operator Screen's, recording whose it is.
-
-        On the frame the keyboard comes back, a new press may be the one that
-        handed it back (the Escape that closed Spotlight), so it is not ours.
-        Seen while the screen does not own the keyboard, a claim still held is
-        the same press again after ``clear()`` and stays claimed.
-        """
-        if not self._tracks_owner:
-            return True
-        gtk_ahead = key in self._gtk_ahead
-        self._gtk_ahead.discard(key)
-        if not self._owned or regained or key in self._elsewhere:
-            if self._claimed.get(key) is not None:
-                del self._claimed[key]
-                self._copied.discard(key)
-            self._elsewhere.add(key)
-            return False
-        self._claimed[key] = None
-        if gtk_ahead:
-            self._copied.add(key)
-        else:
-            self._copied.discard(key)
-        if self._shortcut_held and key not in self._MODIFIER_KEY_TO_NAME:
-            self._shortcuts.add(key)
-        return True
-
-    def _release_reaches_bus(self, key: str, was_pressed: bool) -> bool:
-        """The bus gets a release exactly when it got that press (macOS: a held claim)."""
-        if self._event_bus is None:
-            return False
-        if not self._tracks_owner:
-            return was_pressed
-        return key in self._claimed and self._claimed[key] is None
-
-    def _forget_released(self, held: set[str]) -> None:
-        self._elsewhere &= held
-        self._shortcuts &= held
-        self._gtk_ahead &= held
-        now = self._clock()
-        for key, released_at in list(self._claimed.items()):
-            if key in held:
-                continue
-            if key in self._copied or (released_at is not None and now - released_at > _GTK_COPY_GRACE_S):
-                del self._claimed[key]
-                self._copied.discard(key)
-            elif released_at is None:
-                self._claimed[key] = now
-
-    def _note_gtk_key_down(self, key: str) -> None:
-        """A GTK key-down reached a screen that reads the poll: mark its press copied."""
-        if key in self._claimed:
-            self._copied.add(key)
-        else:
-            self._gtk_ahead.add(key)
-
-    def take_text_key(self, key: str) -> bool:
-        """Hand a GTK key-down to an on-screen text field.
-
-        False when the poll already acted on this press, such as the Enter that
-        opened the field, or on one of its auto-repeats, including a copy GTK
-        delivers shortly after the key is up again. Otherwise the poll leaves
-        the press alone, even if the field closes before it sees it.
-        """
-        if not self._tracks_owner:
-            return True
-        if key in self._claimed:
-            self._copied.add(key)
-            return False
-        if key in _POLLED_KEY_SET:
-            self._elsewhere.add(key)
-        return True
 
     def _emit_key_event(
         self,
@@ -1205,16 +1065,13 @@ class KeyboardHandler:
         return presses
 
     def on_key_down(self, event: dict[str, Any]) -> None:
-        """Handle key press events from GTK: they feed the fallback poller, and
-        on macOS only mark which polled presses GTK has delivered."""
+        """Handle key press events from GTK (fallback mode only)."""
+        if not self._is_fallback:
+            return
+
         key = event.get("key", "")
         if len(key) == 1:
             key = key.lower()
-
-        if not self._is_fallback:
-            if self._tracks_owner:
-                self._note_gtk_key_down(key)
-            return
 
         if key in POLLED_KEYS:
             self._poller.on_key_down(key)  # type: ignore[attr-defined]
@@ -1241,8 +1098,7 @@ class KeyboardHandler:
         the fallback poller's pressed set and the handler's edge state together
         so the next poll sees no stale ``was_pressed`` (no spurious release
         edge). The hardware pollers (macOS, evdev) read the keyboard directly
-        and have no ``clear``; only their edge state is reset. On macOS a press
-        that started for another owner stays ignored until it is released.
+        and have no ``clear``; only their edge state is reset.
 
         On the fallback this recovers on a context switch, not mid-gameplay: a
         dropped key-up during continuous control still needs the operator to
@@ -1273,9 +1129,7 @@ class KeyboardHandler:
         gated = self._gated()
 
         def pressed(key: str) -> bool:
-            if not key or gated or (self._tracks_owner and not self._drives_screen(key)):
-                return False
-            return self._held(key)
+            return bool(key) and not gated and self._held(key)
 
         layout = MOVEMENT_LAYOUTS.get(cc.key_move_layout, MOVEMENT_LAYOUTS["wasd"])
         vx = vy = vz = 0.0

@@ -97,9 +97,8 @@ Mac). Requires the dev setup above plus `brew install librsvg create-dmg`:
 make dmg    # -> dist/OpenFollow-<version>-<arch>.dmg
 ```
 
-The app runs on Apple Silicon only, needs macOS 15.0 or later, and is large
-(~2-2.5 GB, torch is bundled). It is ad-hoc signed, not notarized, so clear
-Gatekeeper's quarantine flag on first run:
+The output is single-arch and large (~2-2.5 GB, torch is bundled). The app is
+ad-hoc signed, not notarized, so clear Gatekeeper's quarantine flag on first run:
 
 ```bash
 xattr -dr com.apple.quarantine "/Applications/OpenFollow.app"   # or right-click -> Open
@@ -172,9 +171,7 @@ the venv back to 3.13.
 
 Then enable detection in the Web UI **Person Detection** section and pick your model from the
 **Model** dropdown (only models already in the storage folder are listed). The storage location
-is automatic; set `detection.storage_path` in `config.toml` to override it. A run started with a
-config file outside the checkout looks for models in a `yolo/models/` folder beside that file, so
-set `detection.storage_path` (or copy the models there) for such a run.
+is automatic; set `detection.storage_path` in `config.toml` to override it.
 See [detection help](../openfollow/web/help/detection.md).
 
 ## Source-based install on a Raspberry Pi

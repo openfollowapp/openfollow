@@ -212,10 +212,6 @@ class _FakeInputCls:
     source_kind = SourceKind.LOCAL
 
     @classmethod
-    def config_fields(cls) -> list[Any]:
-        return []
-
-    @classmethod
     def get_config_field_values(cls, cfg: Any) -> dict[str, Any]:  # noqa: ARG003
         return {"kind": "fake"}
 
@@ -539,32 +535,10 @@ class TestInitVideoDetectionEnabled:
             if rec.levelname == "WARNING"
         )
 
-    # --------------------------------------------------------------------------- #
-    # init_video – plugin / pipeline / canvas capability branches
-    # --------------------------------------------------------------------------- #
 
-    def test_detector_needing_a_compile_starts_after_it(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        recv_factory: _RecordingReceiverFactory,
-        patched_subsystems: None,
-    ) -> None:
-        """Startup with a model CoreML has not compiled yet: the pipeline comes up
-        without a detector and the off-loop build compiles, then builds it."""
-        from openfollow.video import coreml_compile
-
-        monkeypatch.setattr(coreml_compile, "detection_compile_needed", lambda _cfg: True)
-        svc = self._enabled_services(monkeypatch)
-        swaps: list[DetectionConfig] = []
-        monkeypatch.setattr(svc, "swap_detector", swaps.append)
-
-        svc.init_video()
-
-        assert svc._person_detector is None
-        assert _FakePersonDetector.instances == []
-        assert recv_factory.last is not None
-        assert recv_factory.last.detector is None
-        assert swaps == [svc._app._config.detection]
+# --------------------------------------------------------------------------- #
+# init_video – plugin / pipeline / canvas capability branches
+# --------------------------------------------------------------------------- #
 
 
 class TestInitVideoInputPluginAbsent:
@@ -662,25 +636,6 @@ class TestNetworkInputsWaitForTheNetwork:
         assert svc._app._video_receiver is None
         assert svc._person_detector is None
         assert stopped == [recv_factory.last]
-
-    def test_a_detector_needing_a_compile_is_built_once_the_network_input_starts(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        recv_factory: _RecordingReceiverFactory,
-        patched_subsystems: None,
-    ) -> None:
-        from openfollow.video import coreml_compile
-
-        monkeypatch.setattr(_FakeInputCls, "source_kind", SourceKind.REMOTE)
-        monkeypatch.setattr(coreml_compile, "detection_compile_needed", lambda _cfg: True)
-        svc = TestInitVideoDetectionEnabled()._enabled_services(monkeypatch)
-        swaps: list[DetectionConfig] = []
-        monkeypatch.setattr(svc, "swap_detector", swaps.append)
-
-        svc.init_video()
-        assert swaps == []
-        svc.start_deferred_video()
-        assert swaps == [svc._app._config.detection]
 
 
 class TestInitVideoPinsThroughTheStation:

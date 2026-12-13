@@ -2,8 +2,6 @@
 
 Configure how a keyboard drives markers on the Operator Screen. Keyboard input uses direct hardware polling, so it stays responsive under heavy pipeline load. All four input methods (keyboard, gamepad, mouse, OSC) can be active at once – within a frame, last-write-wins per axis.
 
-On a Mac, keys act on the Operator Screen only while its window is the active one, and a key pressed with Command, Control or Option held does nothing there, unless that modifier is itself bound to an action below: typing into Spotlight and macOS shortcuts such as Cmd+H leave the markers and menus alone.
-
 **Keyboard** – master toggle for the movement keys. When off, the movement keys are ignored; the action keys still work. Leave on unless an operator is using a gamepad exclusively on this station.
 
 **Keyboard Layout** – the layout of the keyboard plugged into this station, so a key reads as the letter printed on it. The list holds the layouts installed on this station. **System** uses the layout set in the station's operating system; its entry names that layout. **Variant** picks a variant of the chosen layout, such as one without dead keys; **Standard** is the layout as it is. The keyboard model and options set in the operating system, such as Caps Lock as Ctrl, apply whichever layout is chosen.

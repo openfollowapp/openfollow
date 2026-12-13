@@ -47,13 +47,6 @@ def coerce_positive_int(value: Any, default: int) -> int:
     return n if n >= 1 else default
 
 
-# hx-trigger for a lookup in a hidden-until-picked fragment: on load only for the
-# input the page shows, and on ``of-input-shown`` when the Source Type picker shows it.
-SHOWN_INPUT_TRIGGER = (
-    "load[!this.closest('[data-input-type][style*=none],[data-wizard-input-type][style*=none]')], of-input-shown"
-)
-
-
 @dataclass
 class ConfigField:
     """A config field that this input needs stored in config.toml."""
@@ -149,10 +142,10 @@ class VideoInputBase(ABC):
     # ``None`` = not measured.
     frame_meter_element_name: str | None = None
 
-    # What this input gets its video from: picks the wording of the advice an
-    # operator is given, and whether "not authorised" is a rejected login or a
-    # device the system refused. Every plugin declares it; a network input left
-    # on ``LOCAL`` would read a rejected login as a refused device.
+    # What this input gets its video from, which picks the wording of the
+    # advice an operator is given. ``LOCAL`` is the conservative default: it
+    # names no address, port or sender, so a plugin that forgets to declare
+    # cannot point at a setting that does not exist.
     source_kind: SourceKind = SourceKind.LOCAL
 
     # Honours ``video_input_iface`` (blank follows the station interface); the
@@ -275,15 +268,6 @@ class VideoInputBase(ABC):
         return []
 
     @classmethod
-    def source_labels(cls, sources: list[str]) -> list[str]:
-        """What the on-screen picker shows for each of *sources*, in order.
-
-        Side-effect free: it runs on every discovery pass. The default shows
-        each source as stored.
-        """
-        return list(sources)
-
-    @classmethod
     def web_routes(cls) -> list[WebRoute]:
         """Declare additional HTTP endpoints this input needs."""
         return []
@@ -294,11 +278,10 @@ class VideoInputBase(ABC):
 
     @classmethod
     def preflight(cls, config: dict[str, Any]) -> PinRefusal | None:
-        """Why this input may not be built now, or None: a connection the
-        interface pin forbids, or a remembered device that is absent.
+        """Why this connection may not be made under the interface pin, or None.
 
         Runs before every build, on the main loop; keep it to a routing-table
-        lookup, a device listing and the name answers :meth:`prefetch` started.
+        lookup and the name answers :meth:`prefetch` started.
         """
         return None
 

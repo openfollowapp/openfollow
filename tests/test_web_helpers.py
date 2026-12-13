@@ -1953,7 +1953,7 @@ def test_reset_config_to_defaults_returns_every_section_to_default() -> None:
         parent, _, name = path.rpartition(".")
         (restored[parent] if parent else restored).pop(name)
         (defaults[parent] if parent else defaults).pop(name)
-    # The station keeps its name – see below.
+    # The station name follows the preserved id, not the bare default – see below.
     restored.pop("psn_system_name")
     defaults.pop("psn_system_name")
 
@@ -1971,17 +1971,20 @@ def test_reset_config_to_defaults_keeps_device_identity(path: str, value: object
     assert _get_path(reset_config_to_defaults(configured), path) == value
 
 
-def test_reset_config_to_defaults_keeps_the_station_name() -> None:
-    """Neither the bare default nor the name the id derives, even when the two differ."""
+def test_reset_config_to_defaults_names_the_station_from_its_preserved_id() -> None:
+    """The name a first run seeds, not the bare default that a later restart
+    would silently replace."""
     from openfollow.marker_catalog import derive_station_name
     from openfollow.web.routes import reset_config_to_defaults
 
     configured = AppConfig()
     configured.station_id = "f0e1d2c3b4a59687f0e1d2c3b4a59687"
     configured.psn_system_name = "Front of House"
-    assert derive_station_name(configured.station_id) != configured.psn_system_name
 
-    assert reset_config_to_defaults(configured).psn_system_name == "Front of House"
+    restored = reset_config_to_defaults(configured)
+
+    assert restored.psn_system_name == derive_station_name(configured.station_id)
+    assert restored.psn_system_name != configured.psn_system_name
 
 
 def test_reset_config_to_defaults_falls_back_to_the_plain_name_without_an_id() -> None:
@@ -3663,54 +3666,6 @@ class TestAllowedRequestHosts:
             assert f"{host}.local" in hosts
 
 
-@pytest.mark.parametrize(
-    ("kernel", "names"),
-    [
-        # A Pi's single-label name: exactly what it always accepted.
-        ("openfollow-noble-bear", {"openfollow-noble-bear", "openfollow-noble-bear.local"}),
-        # A dotted kernel name adds the short .local name the HUD has always advertised.
-        ("pi.example.lan", {"pi.example.lan", "pi.example.lan.local", "pi.local"}),
-    ],
-    ids=["single-label", "dotted"],
-)
-def test_allowed_request_hosts_on_linux_are_the_kernel_name_and_its_local_name(
-    monkeypatch, kernel: str, names: set[str]
-) -> None:
-    """avahi publishes the kernel host name, before its first dot."""
-    import openfollow.web.routes as routes_mod
-    from openfollow import mdns_host
-
-    mdns_host.set_reader(mdns_host.LocalHostNameReader(platform="linux"))
-    monkeypatch.setattr(routes_mod.socket, "gethostname", lambda: kernel)
-    monkeypatch.setattr(routes_mod, "_get_local_ips", lambda: ["192.0.2.10"])
-    assert routes_mod._allowed_request_hosts() == {"127.0.0.1", "::1", "localhost", "192.0.2.10", *names}
-
-
-def test_allowed_request_hosts_on_macos_add_the_name_bonjour_publishes(monkeypatch) -> None:
-    """A DHCP-named Mac answers mDNS by its LocalHostName; its kernel name stays accepted too."""
-    from types import SimpleNamespace
-
-    import openfollow.web.routes as routes_mod
-    from openfollow import mdns_host
-    from tests._threads import InlineThread
-
-    def _scutil(*_args, **_kwargs):
-        return SimpleNamespace(returncode=0, stdout="Studio-Mac\n")
-
-    monkeypatch.setattr(routes_mod.socket, "gethostname", lambda: "studio.example.lan")
-    monkeypatch.setattr(routes_mod, "_get_local_ips", lambda: ["192.0.2.10"])
-    mdns_host.set_reader(mdns_host.LocalHostNameReader(platform="darwin", run=_scutil, thread_factory=InlineThread))
-    assert routes_mod._allowed_request_hosts() == {
-        "127.0.0.1",
-        "::1",
-        "localhost",
-        "192.0.2.10",
-        "studio.example.lan",
-        "studio.example.lan.local",
-        "studio-mac.local",
-    }
-
-
 def test_allowed_request_hosts_blank_hostname_falls_back(monkeypatch) -> None:
     """A blank ``socket.gethostname()`` leaves only loopback + local IPs
     in the allowlist (no empty/``.local`` host entries)."""
@@ -4618,34 +4573,6 @@ def test_a_push_leaves_this_stations_button_names() -> None:
     new = _apply_import_data(current, {"controller": {"button_name_style": "playstation"}}, pushed=True)
 
     assert new.controller.button_name_style == "xbox"
-
-
-def test_reset_config_to_defaults_lands_on_the_macos_first_run(tmp_path, monkeypatch) -> None:
-    """In the macOS app a reset returns to the bundled seed, identity kept."""
-    import shutil
-    import sys
-    from pathlib import Path
-
-    from openfollow.web.routes import reset_config_to_defaults
-
-    shutil.copyfile(
-        Path(__file__).resolve().parents[1] / "packaging" / "macos" / "config.seed.toml", tmp_path / "config.seed.toml"
-    )
-    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
-    configured = AppConfig()
-    configured.video_source_type = "srt"
-    configured.detection.enabled = True
-    configured.detection.model = "yolo26n.onnx"
-    configured.detection.storage_path = "/Users/operator/Library/Application Support/OpenFollow/yolo"
-    configured.web_port = 8123
-
-    fresh = reset_config_to_defaults(configured)
-
-    assert fresh.video_source_type == "testpattern"
-    assert fresh.detection.enabled is False
-    assert fresh.detection.model == "yolo26m.onnx"
-    assert fresh.detection.storage_path == configured.detection.storage_path
-    assert fresh.web_port == 8123
 
 
 def test_prediction_horizons_travel_with_export_and_import() -> None:

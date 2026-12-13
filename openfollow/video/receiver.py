@@ -9,7 +9,6 @@ from __future__ import annotations
 import logging
 import math
 import re
-import sys
 import threading
 import time
 from collections.abc import Callable
@@ -20,7 +19,6 @@ from openfollow.runtime.receiver_bus import BusError, ReceiverBusHandler
 from openfollow.runtime.receiver_pipeline import ReceiverPipelineAssembler
 from openfollow.runtime.receiver_state import ReceiverStateMachine
 from openfollow.video.connection_status import NdiStatusMarker
-from openfollow.video.device_scale import device_scaled_sink, follow_widget
 from openfollow.video.failure import ConnectionPhase, SourceKind, VideoFailure, classify_failure
 from openfollow.video.inputs import get_input_class
 from openfollow.video.inputs._base import InputCapabilities, ReconnectPolicy
@@ -28,7 +26,6 @@ from openfollow.video.inputs._pin import PinRefusal, config_pin
 from openfollow.video.source_limits import FrameMeter, SourceReading
 
 if TYPE_CHECKING:
-    from openfollow.runtime.overlay_layout import PictureGeometry
     from openfollow.video.detection import PersonDetector
     from openfollow.video.inputs._base import VideoInputBase
     from openfollow.video.overlay import CairoOverlayRenderer
@@ -45,8 +42,6 @@ except Exception:  # pragma: no cover - depends on system gstreamer bindings
     GLib = None
 
 logger = logging.getLogger(__name__)
-
-SHARED_SINK_NAME = "shared_videosink"
 
 # Timeout passed to ``pipeline.get_state()`` inside the swap worker thread
 # (nanoseconds). Must be long enough for a healthy NULL transition to
@@ -158,7 +153,6 @@ class GstNativeSinkReceiver:
 
         # Source discovery and selection
         self._discovered_sources: list[str] = []
-        self._discovered_labels: list[str] = []
         self._selected_source_index: int = 0
         self._discovery_thread: threading.Thread | None = None
         self._discovery_lock = threading.Lock()
@@ -169,7 +163,7 @@ class GstNativeSinkReceiver:
         self._passes_before_return = 0
         # Reconnected on its return and no frame since: held back again like a source never seen.
         self._back_without_video = False
-        # Why the input's preflight refused the last build, if it did.
+        # Why the last build was refused under the interface pin, if it was.
         self._pin_refusal: PinRefusal | None = None
         # How a refusal names the pinned interface: "Lighting (eth1)" when labelled.
         self._iface_name: Callable[[str], str] = iface_name or str
@@ -189,7 +183,6 @@ class GstNativeSinkReceiver:
 
         # Shared sink created lazily
         self._shared_sink = None
-        self._sink_widget: Any = None
         # Told of every frame that reaches the display sink, from its streaming thread.
         self._display_frame_listener: Callable[[], None] | None = None
         # Handed each source frame reaching the display sink, with its caps, only while set.
@@ -253,9 +246,7 @@ class GstNativeSinkReceiver:
             logger.error("No embeddable video sink available")
             return None
 
-        # The pipeline finds the sink by this name, so a scaling bin takes it from gtksink.
-        scaled = sys.platform == "darwin" and bool(Gst.ElementFactory.find("videoscale"))
-        sink = Gst.ElementFactory.make(sink_name, f"{SHARED_SINK_NAME}_gtk" if scaled else SHARED_SINK_NAME)
+        sink = Gst.ElementFactory.make(sink_name, "shared_videosink")
         if sink is None:
             logger.error("Failed to create %s video sink", sink_name)
             return None
@@ -264,12 +255,6 @@ class GstNativeSinkReceiver:
             sink.set_property("sync", False)
         except Exception:
             pass
-
-        if scaled:
-            widget = sink.get_property("widget")
-            sink = device_scaled_sink(Gst, sink, SHARED_SINK_NAME)
-            follow_widget(Gst, sink, widget)
-            self._sink_widget = widget
 
         logger.info("Created shared %s element for all pipelines", sink_name)
         return sink
@@ -333,15 +318,6 @@ class GstNativeSinkReceiver:
     @property
     def resolution(self) -> tuple[int, int]:
         return self._state.resolution
-
-    @property
-    def picture_geometry(self) -> PictureGeometry:
-        """Size and pixel aspect ratio of the last source picture on the sink.
-
-        gtksink leaves that frame up in its box through a reconnect, until the
-        next caps, so the HUD boxes the scene by this, not by ``resolution``.
-        """
-        return self._state.picture_geometry
 
     @property
     def source_framerate(self) -> float:
@@ -430,12 +406,6 @@ class GstNativeSinkReceiver:
     def discovered_sources(self) -> list[str]:
         with self._discovery_lock:
             return list(self._discovered_sources)
-
-    @property
-    def discovered_source_labels(self) -> list[str]:
-        """What the picker shows for each of :attr:`discovered_sources`, in the same order."""
-        with self._discovery_lock:
-            return list(self._discovered_labels)
 
     @property
     def selected_source_index(self) -> int:
@@ -665,7 +635,6 @@ class GstNativeSinkReceiver:
         # re-set by ``play()`` if the new plugin needs a placeholder).
         with self._discovery_lock:
             self._discovered_sources = []
-            self._discovered_labels = []
             self._selected_source_index = 0
         self._awaited_source = ""
         self._state.set_placeholder_pipeline(False)
@@ -789,8 +758,8 @@ class GstNativeSinkReceiver:
             self._state.set_placeholder_pipeline(True)
             return
         if refusal is not None:
-            # Nothing is built, so nothing leaves on another interface and no
-            # other device is opened; the caller schedules the retry.
+            # Nothing is built, so nothing leaves on another interface; the
+            # caller schedules the retry.
             logger.warning("%s not started: %s", self._input.display_name, self._refusal_text(refusal))
             self._pin_refusal = refusal
             self._status_marker.set_disconnected(
@@ -829,7 +798,7 @@ class GstNativeSinkReceiver:
         # lifetime – the sink (and its sink pad) survive every rebuild, so
         # re-adding here each time would accumulate duplicate probes.
         if not self._sink_probes_added:
-            sink = self._pipeline.get_by_name("videosink") or self._pipeline.get_by_name(SHARED_SINK_NAME)
+            sink = self._pipeline.get_by_name("videosink") or self._pipeline.get_by_name("shared_videosink")
             if sink is not None:
                 pad = sink.get_static_pad("sink")
                 if pad is not None:
@@ -947,8 +916,6 @@ class GstNativeSinkReceiver:
         sink = self._get_shared_sink()
         if sink is None:
             return None
-        if self._sink_widget is not None:
-            return self._sink_widget
         try:
             return sink.get_property("widget")
         except Exception:
@@ -1037,11 +1004,8 @@ class GstNativeSinkReceiver:
         self._cancel_discovery()
         self._status_marker.set_connecting(source_label)
 
-        if self._pipeline is None and self._pin_refusal is None:
+        if self._pipeline is None:
             self.create_pipeline()
-        if self._pin_refusal is not None:
-            self._schedule_reconnect(self._refusal_text(self._pin_refusal), failure=self._pin_refusal.failure)
-            return
         if self._pipeline is not None:
             result = self._pipeline.set_state(Gst.State.PLAYING)
             if result == Gst.StateChangeReturn.FAILURE:
@@ -1149,7 +1113,6 @@ class GstNativeSinkReceiver:
         with self._discovery_lock:
             self._selected_source_index = 0
             self._discovered_sources = []
-            self._discovered_labels = []
         self._schedule_discovery()
 
     def exit_source_selection(self) -> None:
@@ -1304,7 +1267,6 @@ class GstNativeSinkReceiver:
             code=error.code if error else 0,
             message=error.message if error else "",
             debug=error.debug if error else "",
-            kind=self._input.source_kind,
         )
 
     def _schedule_reconnect(
@@ -1613,7 +1575,7 @@ class GstNativeSinkReceiver:
     # -- Silent-stall watchdog -------------------------------------------------
 
     def _start_watchdog(self, *, reseed: bool = True) -> None:
-        """Arm watchdog to detect a silently stalled feed, from any input.
+        """Arm watchdog to detect silently stalled network feeds.
 
         reseed=True sets last-frame clock to now (skip false positives on
         fresh connect); reseed=False preserves timestamp (live config changes).
@@ -1716,14 +1678,6 @@ class GstNativeSinkReceiver:
             except Exception as e:
                 logger.warning("Source discovery failed: %s", e)
                 return
-            try:
-                labels = list(self._input.source_labels(sources))
-            except Exception:
-                logger.warning("Naming %s sources failed", self._input.display_name, exc_info=True)
-                labels = []
-            # A label list that does not line up would name the wrong source.
-            if len(labels) != len(sources):
-                labels = list(sources)
 
             with self._discovery_lock:
                 old_sources = self._discovered_sources
@@ -1738,7 +1692,6 @@ class GstNativeSinkReceiver:
                         new_idx = min(old_idx, len(sources) - 1)
 
                 self._discovered_sources = sources
-                self._discovered_labels = labels
                 self._selected_source_index = new_idx
 
             if sources:

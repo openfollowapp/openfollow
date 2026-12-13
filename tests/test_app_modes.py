@@ -1780,9 +1780,6 @@ class TestUrlEditorInputRouting:
         class _KB:
             def on_key_down(self, _ev) -> None: ...
 
-            def take_text_key(self, _key) -> bool:
-                return True
-
             def is_late_echo(self, _ev) -> bool:
                 return False
 

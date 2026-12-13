@@ -60,30 +60,6 @@ def on_screen_mode_active(app: OpenFollowApp) -> bool:
     )
 
 
-def keyboard_owned(app: OpenFollowApp) -> bool:
-    """Whether the Operator Screen's own controls own the keyboard.
-
-    Not while another window is the key window, and not while a text field
-    reads the keyboard from GTK key events: the URL editor, the network field
-    editor, the embedded browser.
-    """
-    canvas = getattr(app, "_canvas", None)
-    if canvas is not None and not getattr(canvas, "has_keyboard_focus", True):
-        return False
-    return not text_entry_owns_input(app)
-
-
-def _polled_already(app: OpenFollowApp, event: dict[str, Any], key: str) -> bool:
-    """True for a GTK key-down whose press the polled keyboard already acted on."""
-    manager = app._input_manager
-    if manager is None:
-        return False
-    handler = manager.keyboard_handler
-    late = handler.is_late_echo(event)
-    # Always offered: on macOS a press the text field takes is then not the Operator Screen's.
-    return not handler.take_text_key(key) or late
-
-
 def close_all_screens(app: OpenFollowApp) -> None:
     """Close every on-screen mode and return to the HUD.
 
@@ -822,8 +798,13 @@ def handle_key_press(app: OpenFollowApp, key: str) -> None:
         elif key == "ArrowDown":
             app._video_receiver.select_source_down()
         elif key == "Enter":
-            # With nothing listed yet there is nothing to confirm, as on the gamepad.
-            app._video_receiver.confirm_source_selection()
+            # pragma: no branch – the Enter→confirm fallback only trips when
+            # confirm returns False AND a stale source name remains, a state
+            # the source-selection handler clears before exposing Enter.
+            if not app._video_receiver.confirm_source_selection():  # pragma: no branch
+                source_label = app._video_receiver.source_name
+                if source_label:  # pragma: no branch
+                    app._video_receiver.set_source(source_label)
         # pragma: no branch – source-selection Escape arm completes the elif chain.
         elif key == "Escape":  # pragma: no branch
             app._video_receiver.exit_source_selection()
@@ -936,9 +917,10 @@ def on_key_down(app: OpenFollowApp, event: dict[str, Any]) -> None:
 
     # A text screen owns input: never forward to the poller, which would latch keys its key_up can't clear.
     if text_entry_owns_input(app):
-        if _polled_already(app, event, key):
-            # A hardware poller already acted on this press, such as the one
-            # that opened the screen; its GTK event arrived late. The window keeps it from the WebView.
+        manager = app._input_manager
+        if manager is not None and manager.keyboard_handler.is_late_echo(event):
+            # A hardware poller already acted on this press, which opened the
+            # screen; its GTK event arrived late. The window keeps it from the WebView.
             event["late_echo"] = True
             return
         # The editors take digits, punctuation and Backspace (not in ``POLLED_KEYS``)

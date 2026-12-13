@@ -22,9 +22,3 @@ def test_overlay_state_grid_defaults_match_grid_config() -> None:
     assert state.grid_color == grid_defaults.color
     assert state.grid_thickness == grid_defaults.thickness
     assert state.grid_transparency == grid_defaults.transparency
-
-
-def test_overlay_state_draws_the_scene_on_the_whole_canvas_by_default() -> None:
-    """A fresh state carries no scene view: the scene fills the canvas."""
-    state = OverlayState()
-    assert state.scene_view is None

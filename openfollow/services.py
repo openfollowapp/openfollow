@@ -115,14 +115,11 @@ if TYPE_CHECKING:
 _RTTRPM_LOOPBACK_FLAG = "rttrpm_loopback"
 logger = logging.getLogger(__name__)
 
-_DeferredVideo = tuple["GstNativeSinkReceiver", "PersonDetector | None", Callable[[], None], bool]
-
 
 # Cap on the flattened most-recent-first recent-OSC-send list the
 # diagnostics bundle shows; bounds output rather than dumping every row's
 # full per-row ring.
 _RECENT_OSC_SENDS_LIMIT = 100
-_COMPILE_STOP_WAIT_S = 1.0
 
 # The controllers block's Pin here state before an InputManager exists.
 _IDLE_PIN_CAPTURE: dict[str, Any] = {"slot": None, "seconds_left": 0.0, "result": None}
@@ -810,8 +807,7 @@ class AppRuntimeServices:
         self._monotonic_us: Callable[[], int] = monotonic_us
         self._system_stats: SystemStatsCollector | None = None  # set in init_video
         self._person_detector: PersonDetector | None = None  # set in init_video if enabled
-        # The held receiver, its detector, the input's prefetch, and whether the detector is built once it runs.
-        self._deferred_video: _DeferredVideo | None = None
+        self._deferred_video: tuple[GstNativeSinkReceiver, PersonDetector | None, Callable[[], None]] | None = None
         # A detector is built off the frame loop and wired back on it; tests run both in place.
         self._off_main_thread: Callable[[Callable[[], None]], None] = _start_daemon
         self._on_main_thread: Callable[[Callable[[], None]], None] = _idle_add_once
@@ -820,8 +816,6 @@ class AppRuntimeServices:
         # One build at a time: the one in flight, and the newest request waiting for it.
         self._detector_building: int | None = None
         self._queued_detector_build: tuple[int, DetectionConfig, Callable[[], None] | None] | None = None
-        # Set while a detector build waits on its model's CoreML compile.
-        self._detector_compiling = False
 
         self._frame_metrics = FrameMetrics()
         self._frame_start_time = 0.0
@@ -1198,9 +1192,7 @@ class AppRuntimeServices:
 
         # Optional person detection (lazy import, zero cost when disabled)
         detector = None
-        startup_build = False
         if self.detection_config().enabled:
-            from openfollow.video.coreml_compile import detection_compile_needed
             from openfollow.video.detection import (
                 PersonDetector,
                 check_detection_dependencies,
@@ -1213,9 +1205,6 @@ class AppRuntimeServices:
                     "Install with: pip install openfollow[detection]",
                     ", ".join(missing),
                 )
-            elif detection_compile_needed(cfg.detection):
-                # Built off the frame loop once the receiver is up, after the compile.
-                startup_build = True
             else:
                 detector = PersonDetector(cfg.detection)
 
@@ -1271,10 +1260,9 @@ class AppRuntimeServices:
         self._app._video_receiver = receiver
         if held:
             assert input_cls is not None
-            prefetch = functools.partial(input_cls.prefetch, input_config)
-            self._deferred_video = (receiver, detector, prefetch, startup_build)
+            self._deferred_video = (receiver, detector, functools.partial(input_cls.prefetch, input_config))
         else:
-            self._start_video(receiver, detector, build_detector=startup_build)
+            self._start_video(receiver, detector)
         # Started only once nothing above can raise: a failed start would strand the thread.
         if self._hud_render is not None:
             self._hud_render.start()
@@ -1283,26 +1271,23 @@ class AppRuntimeServices:
         """Start the network video input ``init_video`` held back; a no-op when it held none."""
         deferred, self._deferred_video = self._deferred_video, None
         if deferred is not None:
-            receiver, detector, prefetch, build_detector = deferred
+            receiver, detector, prefetch = deferred
             prefetch()
             # play() builds the pipeline it was not given.
-            self._start_video(receiver, detector, build_detector=build_detector)
+            self._start_video(receiver, detector)
 
-    def _start_video(
-        self, receiver: GstNativeSinkReceiver, detector: PersonDetector | None, *, build_detector: bool = False
-    ) -> None:
+    def _start_video(self, receiver: GstNativeSinkReceiver, detector: PersonDetector | None) -> None:
         # Tear the already-started receiver/detector down before re-raising, so a failed start leaks no threads.
         try:
             receiver.start()
             self._app._video_logged = False
+            self._app._video_aspect = None
 
             # Adopt the detector only once the receiver is up; the receiver
             # holds its own ``detector`` ref and tears it down on ``stop()``.
             self._person_detector = detector
             if self._person_detector is not None:
                 self._person_detector.start()
-            if build_detector:
-                self.swap_detector(self.detection_config())
         except Exception:
             try:
                 receiver.stop()
@@ -2925,7 +2910,8 @@ class AppRuntimeServices:
 
         - on  → on  (different cfg) : ``PersonDetector.reload_config``
           stages the swap; the worker drains it between frames and
-          rebuilds the backend session if model / storage_path changed.
+          rebuilds the backend session if model / backend / device /
+          storage_path changed.
         - on  → off                 : ``stop()`` + drop the reference.
         - off → off                 : no-op.
 
@@ -2962,15 +2948,9 @@ class AppRuntimeServices:
         pipeline so the detection branch matches the new detector's
         appsink caps. Building the detector loads its ONNX session, which
         takes seconds on a large model, so it runs off the frame loop and
-        the branch is wired back on it (``_install_detector``). The session
-        build still holds the GIL, so every thread (frame clock, output
-        senders, web server) stops until it is done. On CoreML a model's
-        first build would compile it for seconds there, so the build thread
-        first compiles it in a child process (``precompile_detection``), and
-        the session build loads the compiled copy; the CPU provider (the Pi)
-        never starts one. One build runs at a time; the newest change
-        waiting for it is built next, and a build a later detection change
-        overtook is dropped. A wiring failure calls
+        the branch is wired back on it (``_install_detector``). One build
+        runs at a time; the newest change waiting for it is built next, and
+        a build a later detection change overtook is dropped. A wiring failure calls
         ``on_failure``, as the dispatcher reverts the stored config on a
         raise. Backend-init failures land as ``available=False``; the
         reason surfaces via runtime-stats ``missing_deps``.
@@ -3000,24 +2980,11 @@ class AppRuntimeServices:
         build, new_cfg, on_failure = queued
         self._detector_building = build
 
-        def compile_cut_short() -> bool:
-            # An overtaken build keeps compiling while the newest request loads the same model.
-            if build == self._detector_builds:
-                return False
-            queued = self._queued_detector_build
-            return queued is None or (queued[1].model, queued[1].storage_path) != (new_cfg.model, new_cfg.storage_path)
-
         def construct() -> None:
             try:
                 # Its first import loads cv2 and onnxruntime, too slow for the frame loop.
-                from openfollow.video.coreml_compile import precompile_detection
                 from openfollow.video.detection import PersonDetector
 
-                self._detector_compiling = True
-                try:
-                    precompile_detection(new_cfg, compile_cut_short)
-                finally:
-                    self._detector_compiling = False
                 detector = PersonDetector(new_cfg)
             except Exception:
                 logger.exception("detection: the person detector could not be built")
@@ -4675,7 +4642,6 @@ class AppRuntimeServices:
         }
         if self._person_detector is not None:
             detection_snapshot = dict(self._person_detector.performance_stats)
-        detection_snapshot["compiling"] = self._detector_compiling or bool(detection_snapshot.get("compiling"))
         detection_snapshot["pin_status"] = self._detection_pin_status()
         detection_snapshot["missing_deps"] = self._resolve_detection_missing_deps(
             cfg.detection,
@@ -4783,12 +4749,8 @@ class AppRuntimeServices:
             return
         self._shutdown_in_progress = True
         app = self._app
-        # A detector still being built is dropped when it lands, and its compile child killed.
+        # A detector still being built is dropped when it lands.
         self._detector_builds += 1
-        from openfollow.video import coreml_compile
-
-        if not coreml_compile.wait_idle(_COMPILE_STOP_WAIT_S):
-            logger.warning("A CoreML compile is still running at shutdown")
         # Each step is isolated (see ``_safe_stop``) so one failing
         # teardown can't strand the rest – the OSC-service drain and MIDI
         # close at the end must always run.
@@ -4834,4 +4796,3 @@ class AppRuntimeServices:
         # dispatcher's own state honest.
         self._safe_stop("MIDI fader dispatcher", self._midi_fader_dispatcher.detach)
         self._safe_stop("MIDI", self._midi.shutdown)
-        logger.info("Shutdown complete.")

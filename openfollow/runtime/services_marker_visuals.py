@@ -51,7 +51,6 @@ from openfollow.station_fqdn import web_ui_host
 from openfollow.units import UnitSystem
 from openfollow.video.failure import SourceKind, VideoFailure, failure_action, failure_chip, failure_sentence
 from openfollow.video.source_limits import limits_row
-from openfollow.window import operator_scene_view
 from openfollow.zones.faults import zone_in_use
 
 
@@ -595,7 +594,6 @@ def build_marker_visual_state(
     status = status_marker.snapshot()
     state.video_source_type = app._config.video_source_type
     state.video_connected = status.is_connected
-    state.scene_view = operator_scene_view(app)
     state.source_label = video_receiver.source_name
     state.reconnect_attempt = status.reconnect_attempt
     state.error_message = status.error_message
@@ -626,7 +624,7 @@ def build_marker_visual_state(
         controller = app._config.controller
         state.video_still_keys = settings_keys(controller, name_style(controller.button_name_style))
     state.source_selection_active = video_receiver.source_selection_active
-    state.discovered_sources = video_receiver.discovered_source_labels
+    state.discovered_sources = video_receiver.discovered_sources
     state.selected_source_index = video_receiver.selected_source_index
     state.source_selection_title = video_receiver.source_selection_title
     state.source_type_selection_active = app._source_type_selection_active

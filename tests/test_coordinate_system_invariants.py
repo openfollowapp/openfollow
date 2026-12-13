@@ -43,7 +43,6 @@ from openfollow.configuration import (
 from openfollow.input.mouse import MouseHandler
 from openfollow.psn.marker import Marker
 from openfollow.runtime.overlay_draw_scene import project
-from openfollow.runtime.overlay_layout import PictureGeometry
 from openfollow.runtime.overlay_state import MarkerOverlayData, OverlayState
 from openfollow.runtime.services_detection_pin import apply_detection_pin
 from openfollow.scene.solver import unproject_to_plane
@@ -126,8 +125,6 @@ class _StubCamera:
 class _StubVideoReceiver:
     def __init__(self, resolution: tuple[int, int]) -> None:
         self.resolution = resolution
-        # The picture fills the default 1280x720 window.
-        self.picture_geometry = PictureGeometry(*resolution)
 
 
 def _make_app(

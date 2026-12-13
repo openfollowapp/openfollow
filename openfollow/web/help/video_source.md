@@ -1,6 +1,6 @@
 # Video Source
 
-Where OpenFollow receives its video feed. Saving a change to the source rebuilds the pipeline within about a second; markers and PSN keep running. A save that changes nothing does not reconnect. A red box names what went wrong with the last attempt.
+Where OpenFollow receives its video feed. Saving rebuilds the pipeline within about a second; markers and PSN keep running. A red box names what went wrong with the last attempt.
 
 Video above Full HD or 30 fps gets a red box and an error row; it keeps playing, but lags.
 
@@ -39,7 +39,7 @@ UVC webcams and USB capture cards.
 - **Render resolution** – `2160p`, `1080p` (default) or `720p` scale the picture down for lower CPU; `Native size` keeps the largest size the camera offers.
 - **FPS** – default 30.
 
-A camera with a different shape from the render size, such as 4:3 at `1080p`, keeps its shape with black bars. A capture card reads the incoming signal's resolution. A camera that is not connected stays selected, marked *(unavailable)*, and is reported as not found rather than replaced by another.
+A camera with a different shape from the render size, such as 4:3 at `1080p`, keeps its shape with black bars. A capture card reads the incoming signal's resolution.
 
 ### Pi Camera
 

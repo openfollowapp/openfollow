@@ -1048,9 +1048,9 @@ def _deb_update_supported() -> bool:
     """Whether the in-app signed-.deb updater can run on this host.
 
     The updater installs via dpkg/systemd, which only exist on the Linux (Pi)
-    target, so the Software Update section, its box, and the footer flag are hidden
-    everywhere else. Single source of truth for the index and section-reload
-    render paths so their platform gate can't drift.
+    target; everywhere else its routes refuse and a newer release is only
+    announced, with a link to the website's download page. Single source of truth for the render
+    paths and the routes so their platform gate can't drift.
     """
     return sys.platform.startswith("linux")
 
@@ -1063,6 +1063,18 @@ def _startup_settings_supported() -> bool:
     an answer an operator can act on, where a hidden box is not.
     """
     return sys.platform.startswith("linux")
+
+
+# The website forwards it to the current build for this platform, so the address never changes.
+_DOWNLOAD_URL = "https://openfollow.app/download"
+
+
+def _download_url(latest: str) -> str:
+    """Where to get a found release, shown only where the updater cannot run; "" while nothing was found.
+
+    A plain link the operator opens; the station itself fetches nothing.
+    """
+    return _DOWNLOAD_URL if latest else ""
 
 
 def _page_update_context(server: ConfigWebServer) -> dict[str, Any]:
@@ -1079,6 +1091,7 @@ def _page_update_context(server: ConfigWebServer) -> dict[str, Any]:
         "update_supported": _deb_update_supported(),
         "update_available": bool(latest),
         "latest_version": latest,
+        "update_download_url": _download_url(latest),
         "whats_new_pending": server.whats_new_pending(),
         "surface_locked": _surface_locked(server),
     }
@@ -1111,6 +1124,7 @@ def _build_general_template_data(
     latest = server.get_update_available()
     data["update_available"] = bool(latest)
     data["latest_version"] = latest
+    data["update_download_url"] = _download_url(latest)
     return data
 
 
@@ -4156,6 +4170,15 @@ def _and(words: Iterable[str]) -> str:
 
 
 _RESTART_AFTER_UPDATE = "Restart once it has finished."
+
+
+_NO_IN_APP_UPDATE = ("This station cannot install updates itself.", "Download the new version from openfollow.app.")
+_NO_STARTUP_SWITCH = ("Starting at boot cannot be changed on this host.", "")
+
+
+def _host_refused(refusal: tuple[str, str]) -> HTTPResponse:
+    """An updater or systemd action asked of a host that has neither."""
+    return _save_failed(400, *refusal, ok=False)
 
 
 def _update_refused(server: Any) -> str:
@@ -7839,6 +7862,8 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         """Switch start-at-boot on or off, re-rendering from what systemd
         reports afterwards - including when the change was refused, so the
         switch never shows a state the host doesn't hold."""
+        if not _startup_settings_supported():
+            return _host_refused(_NO_STARTUP_SWITCH)
         enabled = _as_bool(request.forms.get("autostart"), False)
         result = server.apply_autostart(_autostart_unit_name(), enabled)
         startup: dict[str, Any] = {
@@ -7870,6 +7895,8 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         actually queued – a rejected request (another update in flight) must
         not leave the operator polling a locked progress modal.
         """
+        if not _deb_update_supported():
+            return _host_refused(_NO_IN_APP_UPDATE)
         cfg = _last_whole_config(server)
         response.content_type = "application/json"
         service_name = _service_unit_name(cfg)
@@ -7887,6 +7914,8 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         """
         from openfollow.runtime.deb_update import check_for_update
 
+        if not _deb_update_supported():
+            return _host_refused(_NO_IN_APP_UPDATE)
         cfg = _last_whole_config(server)
         repo, include_prereleases = server.update_source(cfg.update_github_repo, cfg.update_include_prereleases)
         response.content_type = "application/json"
@@ -7915,6 +7944,8 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             verify_and_extract_bundle,
         )
 
+        if not _deb_update_supported():
+            return _host_refused(_NO_IN_APP_UPDATE)
         response.content_type = "application/json"
 
         # The file is the raw request body (not multipart, to dodge Bottle's
@@ -11167,7 +11198,11 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         # Footer "Update available" flag: an update is most often discovered
         # while the operator is still in the Setup Wizard.
         return template(
-            "wizard", config=config, **input_data, **_page_update_context(server), **_page_host_context(config, server)
+            "wizard",
+            config=config,
+            **input_data,
+            **_page_update_context(server),
+            **_page_host_context(config, server),
         )
 
     @app.get("/api/video/snapshot/full")

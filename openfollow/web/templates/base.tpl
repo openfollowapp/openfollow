@@ -2579,6 +2579,8 @@
  % end
  % if defined('update_supported') and update_supported and defined('update_available') and update_available:
  <span class="update-flag">Update available: v{{latest_version}}</span>
+ % elif defined('update_download_url') and update_download_url:
+ <a class="update-flag" href="{{update_download_url}}" target="_blank" rel="noopener noreferrer">Update available: v{{latest_version}}</a>
  % end
  <span class="sep">·</span>
  © 2026 The OpenFollow Project

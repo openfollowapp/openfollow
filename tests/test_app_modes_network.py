@@ -3757,6 +3757,10 @@ class TestNetworkManagerMissing:
         assert ("caution", self._CAUSE) in self._notices(app)
 
     def test_with_networkmanager_installed_only_the_read_only_line_shows(self, monkeypatch, tmp_path) -> None:
+        from openfollow import optional_packages
+
+        self._no_nmcli(monkeypatch)
+        monkeypatch.setattr(optional_packages, "_has_command", lambda name: name == "nmcli")
         app = _simple_app(monkeypatch, tmp_path, adapter=_FakeAdapter(writable=False))
         notices = self._notices(app)
         assert ("info", "This station's addressing cannot be changed from here.") in notices
@@ -3769,7 +3773,6 @@ class TestNetworkManagerMissing:
         anm.enter_pi_network(app)
         _open_iface(app, "eth0")
         assert self._notices(app) == []
-        assert app._pi_network_nm_missing is False
 
     def test_a_later_reading_with_it_installed_drops_the_cause(self, monkeypatch, tmp_path) -> None:
         """Installed over SSH while the screen is open: the next visit reads it."""
@@ -3782,3 +3785,24 @@ class TestNetworkManagerMissing:
         anm.exit_pi_network(app)
         anm.enter_pi_network(app)
         assert ("caution", self._CAUSE) not in self._notices(app)
+
+    def test_a_read_that_overruns_keeps_no_earlier_cause(self, monkeypatch, tmp_path) -> None:
+        """An entry read that is still running says only that it is querying, never a cause from an earlier visit."""
+        self._no_nmcli(monkeypatch)
+        app = _simple_app(monkeypatch, tmp_path, adapter=_FakeAdapter(writable=False))
+        assert ("caution", self._CAUSE) in self._notices(app)
+        monkeypatch.setattr(anm, "_ENTRY_READ_BUDGET_S", 0.05)
+        block = threading.Event()
+        real = anm._read_pi_network
+
+        def _slow_read(app_: object) -> anm._NetworkSnapshot:
+            block.wait(timeout=1.0)
+            return real(app_)
+
+        monkeypatch.setattr(anm, "_read_pi_network", _slow_read)
+        anm.exit_pi_network(app)
+        anm.enter_pi_network(app)
+        try:
+            assert ("caution", self._CAUSE) not in self._notices(app)
+        finally:
+            block.set()

@@ -257,6 +257,7 @@ def _refresh_pi_network_bounded(app: OpenFollowApp) -> None:
     app._pi_network_pending_config = None
     app._pi_network_state_cache = None
     app._pi_network_read_station = None
+    app._pi_network_nm_missing = False
     app._pi_network_reading = True
     _set_banner(app, "Querying network status…", "info")
 

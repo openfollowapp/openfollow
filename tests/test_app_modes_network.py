@@ -3723,8 +3723,8 @@ def test_the_operator_screen_offers_loopback_on_a_mac_only(monkeypatch, tmp_path
 
 
 class TestNetworkManagerMissing:
-    """A Linux station that reads its network because NetworkManager is not installed names that, with the next
-    step, where the screen says addresses can't be set."""
+    """A Linux station that is read only because NetworkManager is not installed names that, with the next step,
+    where the screen says addresses can't be set."""
 
     _CAUSE = "NetworkManager is not installed. Install it over SSH: openfollow.app/docs/install-packages"
 
@@ -3775,7 +3775,7 @@ class TestNetworkManagerMissing:
         assert self._notices(app) == []
 
     def test_a_later_reading_with_it_installed_drops_the_cause(self, monkeypatch, tmp_path) -> None:
-        """Installed over SSH while the screen is open: the next visit reads it."""
+        """The cause is read on every visit, never kept from an earlier one."""
         from openfollow import optional_packages
 
         self._no_nmcli(monkeypatch)
@@ -3793,11 +3793,10 @@ class TestNetworkManagerMissing:
         assert ("caution", self._CAUSE) in self._notices(app)
         monkeypatch.setattr(anm, "_ENTRY_READ_BUDGET_S", 0.05)
         block = threading.Event()
-        real = anm._read_pi_network
 
-        def _slow_read(app_: object) -> anm._NetworkSnapshot:
+        def _slow_read(_app: object) -> anm._NetworkSnapshot:
             block.wait(timeout=1.0)
-            return real(app_)
+            return anm._NetworkSnapshot(True, [], "", None, None, nm_missing=True)
 
         monkeypatch.setattr(anm, "_read_pi_network", _slow_read)
         anm.exit_pi_network(app)

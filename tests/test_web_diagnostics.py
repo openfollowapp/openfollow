@@ -3552,7 +3552,7 @@ def test_collect_usb_failed_listing_macos_mentions_system_profiler(monkeypatch) 
     monkeypatch.setattr(diag.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(diag, "collect_usb_devices_macos", lambda: None)
     rows = diag.collect_usb(diag.DiagnosticsProviders())
-    assert rows == ["  [unavailable: no USB devices enumerated (system_profiler failed or returned no JSON)]"]
+    assert rows == ["  [unavailable: system_profiler failed, or listed USB in a form this bundle cannot read]"]
 
 
 def test_collect_usb_empty_listing_macos_says_none_attached(monkeypatch) -> None:
@@ -7222,9 +7222,12 @@ def test_collect_usb_devices_macos_reads_a_listing_without_usb_as_a_failure(
     assert diag.collect_usb_devices_macos() is None
 
 
-def test_collect_usb_devices_macos_skips_entries_that_are_not_buses(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(diag, "_run", lambda *_a, **_k: (0, '{"SPUSBHostDataType": ["not a bus"]}'))
-    assert diag.collect_usb_devices_macos() == []
+def test_collect_usb_devices_macos_skips_an_unread_entry_beside_a_device(monkeypatch: pytest.MonkeyPatch) -> None:
+    listing = (
+        '{"SPUSBDataType": ["not a bus", {"_name": "Bus", "_items": [{"_name": "Webcam", "vendor_id": "0x046d"}]}]}'
+    )
+    monkeypatch.setattr(diag, "_run", lambda *_a, **_k: (0, listing))
+    assert [d.name for d in diag.collect_usb_devices_macos() or []] == ["Webcam"]
 
 
 def test_collect_usb_devices_macos_reads_buses_with_nothing_below_as_none_attached(
@@ -7238,17 +7241,22 @@ def test_collect_usb_devices_macos_reads_buses_with_nothing_below_as_none_attach
 
 
 @pytest.mark.parametrize(
-    "items",
+    "host",
     [
-        '[{"_name": "Webcam", "SomeOtherVendorKey": "0x046d"}]',
-        '["not a device", 7]',
+        '[{"_name": "Bus", "_items": [{"_name": "Webcam", "SomeOtherVendorKey": "0x046d"}]}]',
+        '[{"_name": "Bus", "_items": ["not a device", 7]}]',
+        '[{"_name": "Bus", "host_controller": "XHCI", "_items": [{"_name": "Cam", "Vid": "0x046d"}]}]',
+        '[{"_name": "MIDI Mix", "SomeOtherVendorKey": "0x09e8"}]',
+        '["not a bus"]',
+        "null",
     ],
+    ids=["unknown-keys", "not-objects", "bus-of-unknown-keys", "flat-device", "not-a-bus", "null"],
 )
 def test_collect_usb_devices_macos_reads_entries_it_cannot_parse_as_unavailable(
-    monkeypatch: pytest.MonkeyPatch, items: str
+    monkeypatch: pytest.MonkeyPatch, host: str
 ) -> None:
     """A listing with entries but no readable device is not "none attached"."""
-    listing = f'{{"SPUSBDataType": [], "SPUSBHostDataType": [{{"_name": "Bus", "_items": {items}}}]}}'
+    listing = f'{{"SPUSBDataType": [], "SPUSBHostDataType": {host}}}'
     monkeypatch.setattr(diag, "_run", lambda *_a, **_k: (0, listing))
     assert diag.collect_usb_devices_macos() is None
 
@@ -7297,6 +7305,13 @@ _MACOS_15_USB_JSON = """{
 
   ]
 }"""
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="reads this Mac's own dyld image list")
+def test_loaded_images_names_the_libraries_this_mac_process_has_loaded() -> None:
+    images = diag._loaded_images()
+    assert any(Path(image).name.startswith("libSystem") for image in images)
+    assert all(image.startswith("/") for image in images)
 
 
 def test_collect_usb_devices_macos_reads_a_real_macos_15_listing(monkeypatch: pytest.MonkeyPatch) -> None:

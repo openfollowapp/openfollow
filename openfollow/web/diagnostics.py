@@ -2740,7 +2740,7 @@ def _first_key(node: dict[str, Any], *keys: str) -> str:
 
 
 def _walk_macos(node: dict[str, Any], out: list[UsbDevice]) -> None:
-    """Collect a ``system_profiler`` USB tree: ``SPUSBDataType`` keys, or ``SPUSBHostDataType``'s (macOS 15)."""
+    """Collect a ``system_profiler`` USB tree: ``SPUSBDataType``'s keys, or ``SPUSBHostDataType``'s."""
     name = _first_key(node, "_name", "USBDeviceKeyProductName")
     is_hub = "hub" in name.lower()
     vid = _hex4(_first_key(node, "vendor_id", "USBDeviceKeyVendorID"))
@@ -2785,23 +2785,30 @@ def _system_profiler_usb() -> dict[str, Any] | None:
 def collect_usb_devices_macos() -> list[UsbDevice] | None:
     """The USB devices ``system_profiler`` lists, from the first data type that lists any.
 
-    ``None`` when it fails, answers with neither data type, or lists entries
-    none of which reads as a device, so a listing it cannot read never reads
-    as "none attached".
+    ``None`` when it fails, answers with neither data type, or holds an entry
+    that is neither a device nor an empty bus, so a listing it cannot read
+    never reads as "none attached".
     """
     data = _system_profiler_usb()
     if data is None or not any(key in data for key in _MACOS_USB_DATA_TYPES):
         return None
-    listed = False
+    unread = False
     for data_type in _MACOS_USB_DATA_TYPES:
+        entries = data.get(data_type, [])
+        if not isinstance(entries, list):
+            unread = True
+            continue
         devices: list[UsbDevice] = []
-        for bus in data.get(data_type) or []:
-            if isinstance(bus, dict):
-                listed = listed or bool(bus.get("_items"))
-                _walk_macos(bus, devices)
+        for entry in entries:
+            found = len(devices)
+            if isinstance(entry, dict):
+                _walk_macos(entry, devices)
+            # An empty bus names its host controller and holds nothing; anything else that yields no device is unread.
+            empty_bus = isinstance(entry, dict) and "host_controller" in entry and not entry.get("_items")
+            unread = unread or (len(devices) == found and not empty_bus)
         if devices:
             return devices
-    return None if listed else []
+    return None if unread else []
 
 
 def _usb_owners(class_root: Path | None, label: Callable[[Path], str]) -> dict[str, list[str]]:
@@ -3121,7 +3128,7 @@ def collect_usb(p: DiagnosticsProviders) -> list[str]:
     elif sysname == "Darwin":
         listed = collect_usb_devices_macos()
         if listed is None:
-            return ["  [unavailable: no USB devices enumerated (system_profiler failed or returned no JSON)]"]
+            return ["  [unavailable: system_profiler failed, or listed USB in a form this bundle cannot read]"]
         if not listed:
             return ["  none attached"]
         devices = listed

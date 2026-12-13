@@ -1,6 +1,6 @@
 # OpenFollow – agent guide
 
-OpenFollow is a Raspberry Pi (or macOS) followspot station. It receives a video
+OpenFollow is a Raspberry Pi (or Apple silicon Mac) followspot station. It receives a video
 feed (NDI, SRT, RTSP, RTP, Pi Camera, USB, or the built-in Media Gallery), draws
 a Cairo HUD over it (composited with the video in OpenGL where the platform
 supports it), lets operators steer markers by keyboard, mouse, gamepad, 3D

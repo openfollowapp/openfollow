@@ -379,7 +379,8 @@ class GstNativeSinkReceiver:
 
     def _reset_video_flow_state(self) -> None:
         since = self._video_since
-        if since is not None and time.monotonic() - since >= self._reconnect_policy.connection_timeout:
+        # Up to the last frame, so the silence before a stall is caught does not count as video.
+        if since is not None and self._last_frame_monotonic - since >= self._reconnect_policy.connection_timeout:
             # Video ran long enough to count as working, so its outage gets the policy's full budget.
             self._state.reset_reconnect_backoff()
         self._video_since = None

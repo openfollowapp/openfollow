@@ -717,6 +717,8 @@ def test_an_answer_with_the_next_sample_of_the_held_axis_pairs_the_held_one() ->
     assert a.flush_updates() == {1: {"x": 1.0, "y": 2.0}}
     a._handle_axis("y", "/marker/1/y", 4.0)
     assert a.flush_updates() == {1: {"x": 3.0, "y": 4.0}}
+    a._handle_axis("x", "/marker/1/x", 5.0)
+    assert a.flush_updates() == {}
 
 
 @pytest.mark.parametrize(("after_s", "held"), [(1.0, True), (1.001, False)])
@@ -820,3 +822,25 @@ def test_axes_two_flushes_apart_are_no_split() -> None:
     a.flush_updates()
     a._handle_axis("x", "/marker/1/x", 1.0)
     assert a.flush_updates() == {1: {"x": 1.0}}
+
+
+def test_a_released_hold_still_pairs_with_the_next_axis() -> None:
+    a, _ = _clocked()
+    _split_seen(a)
+    a._handle_axis("x", "/marker/1/x", 1.0)
+    a.flush_updates()
+    assert a.flush_updates() == {1: {"x": 1.0}}
+    a._handle_axis("y", "/marker/1/y", 2.0)
+    a.flush_updates()
+    _pairs(a, _SPLITS_TO_HOLD - 1)
+    a._handle_axis("x", "/marker/1/x", 3.0)
+    assert a.flush_updates() == {}
+
+
+def test_a_triple_does_not_keep_a_marker_from_pairing() -> None:
+    a, _ = _clocked()
+    a._handle_triple("/marker/1", 0.0, 0.0, 0.0)
+    a.flush_updates()
+    _split_seen(a)
+    a._handle_axis("x", "/marker/1/x", 1.0)
+    assert a.flush_updates() == {}

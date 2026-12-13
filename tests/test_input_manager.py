@@ -20,6 +20,8 @@ from openfollow.configuration import AppConfig, CameraConfig
 from openfollow.input.gamepad import GamepadUpdate
 from openfollow.input.input_manager import InputManager
 from openfollow.operator_messages import OperatorMessageStore
+from openfollow.osc.input import _SPLITS_TO_HOLD, OscMarkerAdapter
+from openfollow.osc.service import OscService
 from openfollow.psn.marker import Marker
 from openfollow.scene.solver import camera_params, project_points
 
@@ -1366,3 +1368,23 @@ def test_an_osc_stream_on_a_restarted_listener_logs_again(monkeypatch, caplog) -
         _stream(manager, clock, seconds=1.0)
 
     assert _osc_info_lines(caplog) == ["OSC positions arriving for marker 10, first at (3.000, 4.000, 5.000)"] * 2
+
+
+def test_a_split_sender_moves_its_marker_one_step_per_pair(monkeypatch) -> None:
+    """A sender writing /x and /y a frame apart moves the marker on both axes in one frame."""
+    monkeypatch.setattr(input_manager_module, "KeyboardHandler", _FakeKeyboardHandler)
+    monkeypatch.setattr(input_manager_module, "GamepadHandler", _FakeGamepadHandler)
+    app = _DummyApp()
+    manager = InputManager(app)
+    clock = _Clock()
+    adapter = OscMarkerAdapter(OscService(), port=12345, clock=clock)
+    manager.osc_handler = adapter
+    marker = app._server.get_marker(10)
+    seen = []
+    for n in range(_SPLITS_TO_HOLD + 2):
+        for axis in ("x", "y"):
+            adapter._handle_axis(axis, f"/marker/10/{axis}", float(n))
+            manager.update(1 / 60)
+            clock.now += 1 / 60
+            seen.append(marker.pos[:2])
+    assert seen[-2:] == [(float(_SPLITS_TO_HOLD), float(_SPLITS_TO_HOLD)), (float(_SPLITS_TO_HOLD + 1),) * 2]

@@ -22,7 +22,9 @@ logger = logging.getLogger(__name__)
 # String axis keys so the queue JSON round-trips.
 _AXES: tuple[str, ...] = ("x", "y", "z")
 _OTHER_PLANAR_AXIS = {"x": "y", "y": "x"}
-# How long a sender seen splitting /x and /y across two flushes is still taken to split them.
+# A marker whose lone /x and lone /y came a flush apart this many times running is written by a
+# sender that splits them, for as long as no lone axis goes unanswered and a pair came within the memory.
+_SPLITS_TO_HOLD = 4
 _SPLIT_MEMORY_S = 1.0
 
 
@@ -82,11 +84,12 @@ class OscMarkerAdapter:
         self._multicast_iface_name = multicast_iface_name
         self._lock = threading.Lock()
         self._pending: dict[int, dict[str, float]] = {}
-        # Per marker: the lone axis the last flush sent unpaired, when a lone /x and a lone /y
-        # last came a flush apart, and the axis held back.
+        # Per marker: whether the pending entry is a triple, the lone axis the last flush sent
+        # unpaired, the axis and value held back, and the pairs answered running and when.
+        self._triples: set[int] = set()
         self._open: dict[int, str] = {}
-        self._split_at: dict[int, float] = {}
-        self._held: dict[int, str] = {}
+        self._held: dict[int, tuple[str, float]] = {}
+        self._splits: dict[int, tuple[int, float]] = {}
         self._pending_parks: dict[int, bool] = {}
         self._pending_predictions: dict[int, float] = {}
         self._pending_surface: bool | None = None
@@ -151,40 +154,67 @@ class OscMarkerAdapter:
         consumer merges missing axes against the marker's current
         position before applying.
 
-        A sender seen writing a lone ``x`` and a lone ``y`` a flush apart
-        has its next lone ``x`` or ``y`` held one flush for the other, so the
-        two land as one step and the velocity estimate sees the motion they
-        describe.
+        Once a marker's lone ``x`` and lone ``y`` have come a flush apart
+        twice running, its next lone ``x`` or ``y`` is held one flush for
+        the other, so the two land as one step and the velocity estimate
+        sees the motion they describe.
         """
         now = self._clock()
         with self._lock:
-            # A held axis is answered by the other one, or the sender no longer splits.
-            for marker_id, axis in self._held.items():
-                if _OTHER_PLANAR_AXIS[axis] in self._pending[marker_id]:
-                    self._split_at[marker_id] = now
-                else:
-                    self._split_at.pop(marker_id, None)
-            self._split_at = {mid: at for mid, at in self._split_at.items() if now - at <= _SPLIT_MEMORY_S}
+            self._splits = {mid: run for mid, run in self._splits.items() if now - run[1] <= _SPLIT_MEMORY_S}
             updates: dict[int, dict[str, float]] = {}
-            held: dict[int, str] = {}
+            held: dict[int, tuple[str, float]] = {}
             opened: dict[int, str] = {}
-            for marker_id, axes in self._pending.items():
-                planar = [axis for axis in _OTHER_PLANAR_AXIS if axis in axes]
-                if len(planar) == 1:
-                    axis = planar[0]
-                    if self._open.get(marker_id) == _OTHER_PLANAR_AXIS[axis]:
-                        self._split_at[marker_id] = now
-                    elif marker_id in self._split_at:
-                        held[marker_id] = axis
-                    else:
-                        opened[marker_id] = axis
-                rest = {axis: value for axis, value in axes.items() if axis != held.get(marker_id)}
-                if rest:
-                    updates[marker_id] = rest
-            self._pending = {mid: {axis: self._pending[mid][axis]} for mid, axis in held.items()}
+            for marker_id in self._pending.keys() | self._held.keys() | self._open.keys():
+                axes = dict(self._pending.get(marker_id, {}))
+                if marker_id not in self._triples:
+                    self._pair(marker_id, axes, now, held, opened)
+                if axes:
+                    updates[marker_id] = axes
+            self._pending = {}
+            self._triples = set()
             self._held = held
             self._open = opened
         return updates
+
+    def _pair(
+        self,
+        marker_id: int,
+        axes: dict[str, float],
+        now: float,
+        held: dict[int, tuple[str, float]],
+        opened: dict[int, str],
+    ) -> None:
+        """Pair *axes* with the axis the last flush held or sent alone; hold or open a lone axis."""
+        holding = self._held.get(marker_id)
+        waiting = holding[0] if holding is not None else self._open.get(marker_id)
+        if waiting is not None:
+            # Learning, only the other axis alone answers: a sender writing x every frame and y every
+            # other one also brings y after a lone x, but with the next x.
+            if _OTHER_PLANAR_AXIS[waiting] in axes and (holding is not None or waiting not in axes):
+                count = self._splits.get(marker_id, (0, now))[0]
+                self._splits[marker_id] = (count + 1, now)
+            else:
+                self._splits.pop(marker_id, None)
+        if holding is not None:
+            axis, value = holding
+            answered = _OTHER_PLANAR_AXIS[axis] in axes
+            if answered and axis in axes:
+                # The answer brings the next sample of the held axis too: pair the held one, hold the next.
+                held[marker_id] = (axis, axes[axis])
+                axes[axis] = value
+            else:
+                axes.setdefault(axis, value)
+                if not answered:
+                    opened[marker_id] = axis
+            return
+        planar = [axis for axis in _OTHER_PLANAR_AXIS if axis in axes]
+        if len(planar) != 1 or waiting == _OTHER_PLANAR_AXIS[planar[0]]:
+            return
+        if self._splits.get(marker_id, (0, now))[0] >= _SPLITS_TO_HOLD:
+            held[marker_id] = (planar[0], axes.pop(planar[0]))
+        else:
+            opened[marker_id] = planar[0]
 
     def flush_parks(self) -> dict[int, bool]:
         """Return the latest park (``True``) or unpark (``False``) per marker and clear them."""
@@ -248,6 +278,7 @@ class OscMarkerAdapter:
         with self._lock:
             # Triple replaces any per-axis writes in the same window.
             self._pending[marker_id] = {"x": x, "y": y, "z": z}
+            self._triples.add(marker_id)
         logger.debug("OSC → marker %d  (%.3f, %.3f, %.3f)", marker_id, x, y, z)
 
     def _handle_axis(self, axis: str, address: str, *args: Any) -> None:

@@ -165,3 +165,55 @@ def test_the_image_fills_in_a_system_file_without_a_layout(tmp_path: Path, exist
     target.write_text(existing)
     _run_keyboard_hook(tmp_path)
     assert 'XKBLAYOUT="us"' in target.read_text()
+
+
+def _sudoers_hook() -> str:
+    hooks = [h for h in _customize_hooks() if "/etc/sudoers.d" in h]
+    assert len(hooks) == 1, "expected exactly one sudoers hook"
+    return hooks[0]
+
+
+def _run_sudoers_hook(root: Path, bin_dir: Path, visudo_status: int) -> subprocess.CompletedProcess[str]:
+    """Run the hook with a stand-in chroot that records its arguments and answers *visudo_status*."""
+    calls = bin_dir / "chroot-calls"
+    fake = bin_dir / "chroot"
+    fake.write_text(f'#!/bin/sh\necho "$@" >> "{calls}"\nexit {visudo_status}\n')
+    fake.chmod(0o755)
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin"}
+    return subprocess.run(
+        ["sh", "-c", _sudoers_hook(), "hook", str(root)], env=env, capture_output=True, text=True, timeout=10
+    )
+
+
+def _image_root_with_rules(tmp_path: Path) -> Path:
+    root = tmp_path / "root"
+    drop_ins = root / "etc" / "sudoers.d"
+    drop_ins.mkdir(parents=True)
+    for name, mode in (("010_pi-nopasswd", 0o644), ("010_rpi-nopasswd", 0o664), ("README", 0o440)):
+        (drop_ins / name).write_text("openfollow ALL=(ALL) NOPASSWD: ALL\n")
+        (drop_ins / name).chmod(mode)
+    return root
+
+
+@pytest.mark.skipif(shutil.which("sh") is None, reason="no POSIX sh available")
+def test_every_sudoers_drop_in_the_image_ships_is_0440(tmp_path: Path) -> None:
+    """Whatever rpi-image-gen names its rule, sudo's own check must pass on the image."""
+    root = _image_root_with_rules(tmp_path)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+
+    proc = _run_sudoers_hook(root, bin_dir, visudo_status=0)
+
+    assert proc.returncode == 0, proc.stderr
+    modes = {path.name: path.stat().st_mode & 0o777 for path in (root / "etc" / "sudoers.d").iterdir()}
+    assert modes == {"010_pi-nopasswd": 0o440, "010_rpi-nopasswd": 0o440, "README": 0o440}
+    assert (bin_dir / "chroot-calls").read_text().split() == [str(root), "visudo", "-c"]
+
+
+@pytest.mark.skipif(shutil.which("sh") is None, reason="no POSIX sh available")
+def test_an_image_whose_sudo_configuration_fails_its_check_fails_the_build(tmp_path: Path) -> None:
+    root = _image_root_with_rules(tmp_path)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+
+    assert _run_sudoers_hook(root, bin_dir, visudo_status=1).returncode != 0

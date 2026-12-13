@@ -263,7 +263,10 @@ config just includes the common base and overrides the device layer + image name
 **What the image adds over the `.deb`** (OS/boot concerns the `.deb` deliberately
 does not own): silent kiosk boot (`cmdline.txt` console → tty3 + `quiet`,
 `disable_splash=1`), HDMI pinned to 1920×1080@60 (DMT), `dtoverlay=disable-wifi` +
-`disable-bt`, `getty@tty1` masked, and the SSH server enabled.
+`disable-bt`, `getty@tty1` masked, and the SSH server enabled. Every
+`/etc/sudoers.d` drop-in is set to `0440` (rpi-image-gen writes its passwordless
+rule at the build's umask), and the build fails unless `visudo -c` passes on the
+image.
 
 **Network stack: NetworkManager.** The layer installs and enables `network-manager`
 (and masks `systemd-networkd`) instead of relying on the stock `systemd-net-min`

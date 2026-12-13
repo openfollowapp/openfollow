@@ -328,6 +328,7 @@ The live feed is judged from the frames that **arrive**, never from caps a sourc
 ## Connection lifecycle
 - `play()` → `_start_connection_timeout()` (uses plugin's `connection_timeout`)
 - On error: `_schedule_reconnect()` with exponential backoff (plugin's `ReconnectPolicy`)
+- The attempt counter and backoff restart once a feed's video has run for its `connection_timeout`, measured from the first frame to the last, so every outage of a working feed gets the full budget while a source that drops or freezes after a moment still runs out of attempts
 - `_is_placeholder_pipeline`: True when showing "No Signal" placeholder
 - Recovery timers (`set_recovery_timers`, from a saved `stall_timeout` / `heal_interval`) act on the feed as it is now: a running feed of any input gets the stall watchdog at the new timeout, armed if it was off (judged by the frame clock every buffer stamps, never reseeded); a fixed-URL feed parked on the placeholder with no reconnect or connection timeout pending (`_parked`) heals at a changed interval, and `0` stops it; so is a held default-device camera; any placeholder built for another reason clears the mark
 - `STATE_CHANGED` check: sink name is `"shared_videosink"` (not `"videosink"`); connected status is set on first frame/caps, not on PLAYING alone

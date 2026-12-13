@@ -1810,6 +1810,159 @@ class TestReconnect:
         assert result is False
 
 
+class TestEveryOutageGetsTheFullReconnectBudget:
+    """A feed whose video ran for its connection timeout starts its next outage at attempt 1.
+
+    Video that stops sooner does not count as working, so a source that flaps
+    on its first frames still runs out its attempts and falls back.
+    """
+
+    _RAN = 4.0  # the connection timeout of the policy below
+
+    @pytest.fixture
+    def clock(self, monkeypatch) -> list[float]:
+        now = [1000.0]
+        monkeypatch.setattr(receiver_mod, "time", SimpleNamespace(monotonic=lambda: now[0]))
+        monkeypatch.setattr(
+            FakeInput,
+            "_reconnect_policy",
+            ReconnectPolicy(
+                max_attempts=3,
+                min_delay=0.1,
+                max_delay=1.0,
+                backoff_multiplier=2.0,
+                connection_timeout=self._RAN,
+                stall_timeout=2.0,
+                fallback_to_selection=True,
+            ),
+        )
+        return now
+
+    @staticmethod
+    def _fail_twice_before_video(r: Any, fake_glib: Any) -> int:
+        """Two refused attempts before the feed ever delivers; returns the base delay."""
+        r._handle_bus_error(BusError("refused"))
+        base_delay = list(fake_glib.timers.values())[-1][0]
+        r._handle_bus_error(BusError("refused"))
+        assert r.status_marker.reconnect_attempt == 2
+        return base_delay
+
+    def _connect_and_run(self, r: Any, clock: list[float], seconds: float) -> None:
+        """Frames from the first one to the last, *seconds* later."""
+        r._on_sink_buffer(object(), object())
+        assert r.connected is True
+        clock[0] += seconds
+        r._on_sink_buffer(object(), object())
+
+    @staticmethod
+    def _attempts_until_fallback(r: Any, attempt: Any) -> int:
+        """Run *attempt* then the scheduled reconnect until the receiver falls back; how many it took."""
+        r._pipeline_assembler.create_placeholder_pipeline = lambda: FakePipeline()
+        r._pipeline_assembler.create_hold_pipeline = lambda: FakePipeline()
+        FakeInput.create_pipeline_result = FakePipeline()
+        for count in range(1, 10):
+            attempt()
+            r._do_reconnect()
+            if r._state.is_placeholder_pipeline:
+                return count
+        raise AssertionError("never fell back to the placeholder")
+
+    def test_a_pulled_cable_after_working_video_starts_at_attempt_one(self, fake_gst, fake_glib, fake_input_cls, clock):
+        r = _make_receiver(input_config={"fake_source": "cam-1"})
+        base_delay = self._fail_twice_before_video(r, fake_glib)
+
+        self._connect_and_run(r, clock, self._RAN)
+        r._handle_bus_error(BusError("cable pulled"))
+
+        assert r.status_marker.reconnect_attempt == 1
+        assert list(fake_glib.timers.values())[-1][0] == base_delay
+
+    def test_a_stall_after_working_video_starts_at_attempt_one(self, fake_gst, fake_glib, fake_input_cls, clock):
+        r = _make_receiver(input_config={"fake_source": "cam-1"})
+        self._fail_twice_before_video(r, fake_glib)
+
+        self._connect_and_run(r, clock, 60.0)
+        clock[0] += 3.0
+        r._do_watchdog()
+
+        assert r.status_marker.reconnect_attempt == 1
+
+    def test_a_working_feed_rebuilt_for_detection_keeps_its_full_budget(
+        self, fake_gst, fake_glib, fake_input_cls, clock, monkeypatch
+    ):
+        r = _make_receiver(input_config={"fake_source": "cam-1"})
+        self._fail_twice_before_video(r, fake_glib)
+        self._connect_and_run(r, clock, self._RAN)
+        r._pipeline = FakePipeline()
+        FakeInput.create_pipeline_result = FakePipeline()
+        monkeypatch.setattr(threading, "Thread", _SyncSwapThread)
+
+        r.swap_detection_branch(_FakeDetector())
+        r._handle_bus_error(BusError("camera refused a new session"))
+
+        assert r.status_marker.reconnect_attempt == 1
+
+    def test_video_that_stops_before_the_connection_timeout_keeps_counting(
+        self, fake_gst, fake_glib, fake_input_cls, clock
+    ):
+        r = _make_receiver(input_config={"fake_source": "cam-1"})
+        self._fail_twice_before_video(r, fake_glib)
+
+        self._connect_and_run(r, clock, self._RAN - 0.1)
+        r._handle_bus_error(BusError("dropped after one frame"))
+
+        assert r.status_marker.reconnect_attempt == 3
+
+    def test_a_flapping_source_still_falls_back_to_the_placeholder(self, fake_gst, fake_glib, fake_input_cls, clock):
+        r = _make_receiver(input_config={"fake_source": "cam-1"})
+
+        def _flap() -> None:
+            self._connect_and_run(r, clock, 0.5)
+            r._handle_bus_error(BusError("dropped after a moment"))
+
+        assert self._attempts_until_fallback(r, _flap) == 3
+
+    def test_a_source_that_freezes_after_a_moment_falls_back(self, fake_gst, fake_glib, fake_input_cls, clock):
+        """The silence before the watchdog notices is no video, however long the stall timeout."""
+        r = _make_receiver(input_config={"fake_source": "cam-1"})
+
+        def _freeze() -> None:
+            self._connect_and_run(r, clock, 0.5)
+            clock[0] += self._RAN
+            r._do_watchdog()
+
+        assert self._attempts_until_fallback(r, _freeze) == 3
+
+    def test_a_working_feed_that_stays_down_runs_out_its_budget(self, fake_gst, fake_glib, fake_input_cls, clock):
+        r = _make_receiver(input_config={"fake_source": "cam-1"})
+        self._connect_and_run(r, clock, 60.0)
+        r._handle_bus_error(BusError("cable pulled"))
+
+        assert self._attempts_until_fallback(r, lambda: r._handle_bus_error(BusError("still unplugged"))) == 2
+
+    def test_failed_attempts_without_video_keep_counting(self, fake_gst, fake_glib, fake_input_cls, clock):
+        r = _make_receiver(input_config={"fake_source": "cam-1"})
+        self._fail_twice_before_video(r, fake_glib)
+        clock[0] += 60.0
+
+        r._handle_bus_error(BusError("refused"))
+
+        assert r.status_marker.reconnect_attempt == 3
+
+    def test_a_placeholder_frame_is_not_video(self, fake_gst, fake_glib, fake_input_cls, clock):
+        r = _make_receiver(input_config={"fake_source": "cam-1"})
+        self._fail_twice_before_video(r, fake_glib)
+
+        r._state.set_placeholder_pipeline(True)
+        r._on_sink_buffer(object(), object())
+        clock[0] += 60.0
+        r._on_sink_buffer(object(), object())
+        r._state.set_placeholder_pipeline(False)
+        r._handle_bus_error(BusError("refused"))
+
+        assert r.status_marker.reconnect_attempt == 3
+
+
 class TestSourceLabel:
     """The label the Operator Screen reads every frame, worked out only when what it names changes."""
 

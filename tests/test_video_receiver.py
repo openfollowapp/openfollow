@@ -1956,6 +1956,7 @@ class TestEveryOutageGetsTheFullReconnectBudget:
         r._state.set_placeholder_pipeline(True)
         r._on_sink_buffer(object(), object())
         clock[0] += 60.0
+        r._on_sink_buffer(object(), object())
         r._state.set_placeholder_pipeline(False)
         r._handle_bus_error(BusError("refused"))
 

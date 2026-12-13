@@ -707,18 +707,27 @@ def test_one_axis_moving_alone_after_a_split_loses_at_most_one_flush() -> None:
     assert flushed == [{}, {1: {"x": 2.0}}, {1: {"x": 3.0}}, {1: {"x": 4.0}}]
 
 
-def test_an_answer_with_the_next_sample_of_the_held_axis_pairs_the_held_one() -> None:
+def test_an_answer_with_the_next_sample_of_the_held_axis_ends_the_split() -> None:
     a, _ = _clocked()
     _split_seen(a)
     a._handle_axis("x", "/marker/1/x", 1.0)
     assert a.flush_updates() == {}
     a._handle_axis("y", "/marker/1/y", 2.0)
     a._handle_axis("x", "/marker/1/x", 3.0)
-    assert a.flush_updates() == {1: {"x": 1.0, "y": 2.0}}
-    a._handle_axis("y", "/marker/1/y", 4.0)
-    assert a.flush_updates() == {1: {"x": 3.0, "y": 4.0}}
-    a._handle_axis("x", "/marker/1/x", 5.0)
-    assert a.flush_updates() == {}
+    assert a.flush_updates() == {1: {"x": 3.0, "y": 2.0}}
+    a._handle_axis("x", "/marker/1/x", 4.0)
+    assert a.flush_updates() == {1: {"x": 4.0}}
+
+
+def test_a_split_sender_that_starts_writing_both_axes_together_is_followed_at_once() -> None:
+    a, _ = _clocked()
+    _split_seen(a)
+    a._handle_axis("x", "/marker/1/x", 0.0)
+    a.flush_updates()
+    for n in range(1, 10):
+        a._handle_axis("x", "/marker/1/x", float(n))
+        a._handle_axis("y", "/marker/1/y", float(n))
+        assert a.flush_updates() == {1: {"x": float(n), "y": float(n)}}
 
 
 @pytest.mark.parametrize(("after_s", "held"), [(1.0, True), (1.001, False)])

@@ -497,6 +497,23 @@ class TestSendHealth:
         assert kept.status().state == "failing"
         assert (idle.status().state, idle.status().failed_total) == ("ok", 2)
 
+    def test_a_target_that_never_got_a_client_is_forgotten_once_nothing_sends_to_it(
+        self, patched_service: OscService, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Its record is all that is left of it, so keeping it would grow with every name ever tried."""
+
+        def _unresolvable(host: str) -> str:
+            raise OSError(f"DNS lookup for {host!r} failed")
+
+        monkeypatch.setattr(service_module, "_resolve_host", _unresolvable)
+        patched_service.send("/x", host="console.invalid", port=8000)
+        assert patched_service.send_health_for("console.invalid", 8000) is not None
+
+        patched_service.reset_send_health_except([("console.invalid", 8000, "udp", "slip", None)])
+        assert patched_service.send_health_for("console.invalid", 8000) is not None
+        patched_service.reset_send_health_except([])
+        assert patched_service.send_health_for("console.invalid", 8000) is None
+
     def test_an_unknown_target_has_no_record(self, patched_service: OscService) -> None:
         assert patched_service.send_health_for("192.0.2.40", 8000) is None
 

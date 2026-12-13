@@ -112,6 +112,14 @@
             <div class="notice-sub">{{alerts.platform[1]}}</div>
         </div>
 % end
+% for text, action in alerts.network:
+        <div class="notice error">
+            <div>{{text}}</div>
+% if action:
+            <div class="notice-sub">{{action}}</div>
+% end
+        </div>
+% end
 % if alerts.controllers:
         <div class="notice error">
 % for line in alerts.controllers:

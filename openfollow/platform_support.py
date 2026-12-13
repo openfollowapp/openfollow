@@ -3,10 +3,10 @@
 # Copyright (C) 2026 Michel Honold and Paul Hermann
 """Whether this station runs on a platform OpenFollow supports.
 
-Supported: a Raspberry Pi of generation 5 or later (Pi 5, CM5, Pi 500), and on
-hardware that is not a Pi, Debian 13 or later or a Debian derivative, each with a
-64-bit OS and no desktop. Anything else (an older Pi, macOS, Windows, another
-Linux, a 32-bit OS, a desktop install) is unsupported, and every surface warns
+Supported: a Raspberry Pi of generation 5 or later (Pi 5, CM5, Pi 500), an Apple
+silicon Mac, and on hardware that is not a Pi, Debian 13 or later or a Debian
+derivative, each with a 64-bit OS and no desktop. Anything else (an older Pi, an
+Intel Mac, Windows, another Linux, a 32-bit OS, a desktop install) is unsupported, and every surface warns
 with the same words unless ``ui.developer_mode`` is on.
 :func:`current` detects once per process; hardware and OS don't change at runtime.
 """
@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import functools
 import os
+import platform as _platform
 import re
 import struct
 import sys
@@ -46,6 +47,8 @@ DEFAULT_TARGET_PATHS: tuple[Path, ...] = (
 )
 # The OS's word size as the running Python sees it: a 32-bit OS on a Pi 5 boots a 64-bit kernel.
 _POINTER_BITS = struct.calcsize("P") * 8
+# The Mac build is arm64 only, so an Apple silicon Mac reports arm64.
+_MACHINE = _platform.machine()
 
 STEP = (
     "OpenFollow is not developed to work on this platform and errors are expected. "
@@ -95,9 +98,10 @@ def detect(
     display_manager: Path = DISPLAY_MANAGER,
     default_target_paths: Sequence[Path] = DEFAULT_TARGET_PATHS,
     bits: int = _POINTER_BITS,
+    machine: str = _MACHINE,
 ) -> PlatformSupport:
     if platform == "darwin":
-        return PlatformSupport(False, "macOS")
+        return PlatformSupport(True, "macOS") if machine == "arm64" else PlatformSupport(False, "macOS on Intel")
     if platform == "win32":
         return PlatformSupport(False, "Windows")
     if not platform.startswith("linux"):

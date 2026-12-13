@@ -33,7 +33,7 @@ A red box names each output that is not reaching the network, as the Operator Sc
 
 On macOS, **macOS refuses this station's network sends** means OpenFollow is not allowed on the local network: nothing it sends gets out, and other stations drop out of its list. Turn OpenFollow on under System Settings → Privacy & Security → Local Network; output resumes within about ten seconds, without a restart.
 
-A red **Unsupported platform** box means OpenFollow is not developed for this hardware or operating system. Supported are a Raspberry Pi 5, CM5 or Pi 500, and on other hardware Debian 13 or a Debian derivative, each with a 64-bit OS and no desktop. Errors are expected anywhere else and no support is provided. The same warning shows on every page and on the Operator Screen.
+A red **Unsupported platform** box means OpenFollow is not developed for this hardware or operating system. Supported are an Apple silicon Mac, and a Raspberry Pi 5, CM5 or Pi 500 or, on other hardware, Debian 13 or a Debian derivative, each with a 64-bit OS and no desktop. Errors are expected anywhere else and no support is provided. The same warning shows on every page and on the Operator Screen.
 
 A red box names each output that is not reaching the network, the same rows the Operator Screen shows top right: a function whose interface has no address or is unplugged, or a sender whose sends keep failing while its interface is up. Each OSC destination in use has a row of its own.
 

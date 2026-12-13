@@ -146,12 +146,20 @@ def test_an_unreadable_model_falls_back_to_the_os(tmp_path: Path) -> None:
     )
 
 
+def test_an_apple_silicon_mac_is_supported() -> None:
+    assert detect("darwin", machine="arm64") == PlatformSupport(True, "macOS")
+
+
+def test_an_intel_mac_is_unsupported() -> None:
+    assert detect("darwin", machine="x86_64") == PlatformSupport(False, "macOS on Intel")
+
+
 @pytest.mark.parametrize(
     ("platform", "name"),
-    [("darwin", "macOS"), ("win32", "Windows"), ("freebsd14", "freebsd14")],
+    [("win32", "Windows"), ("freebsd14", "freebsd14")],
 )
 def test_every_other_os_is_unsupported(platform: str, name: str) -> None:
-    assert detect(platform) == PlatformSupport(False, name)
+    assert detect(platform, machine="arm64") == PlatformSupport(False, name)
 
 
 def test_the_title_names_the_platform() -> None:
@@ -161,8 +169,8 @@ def test_the_title_names_the_platform() -> None:
 @pytest.mark.parametrize(
     ("support", "developer_mode", "shown"),
     [
-        (PlatformSupport(False, "macOS"), False, True),
-        (PlatformSupport(False, "macOS"), True, False),
+        (PlatformSupport(False, "macOS on Intel"), False, True),
+        (PlatformSupport(False, "macOS on Intel"), True, False),
         (PlatformSupport(True, "Raspberry Pi 5"), False, False),
     ],
     ids=["unsupported", "developer-mode", "supported"],

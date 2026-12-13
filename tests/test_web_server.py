@@ -6506,7 +6506,7 @@ def test_deb_upload_falls_back_to_default_service_name(live_server, monkeypatch)
 _MAC_REFUSAL = {
     "ok": False,
     "error": "This station cannot install updates itself.",
-    "action": "Download the new version from its release page.",
+    "action": "Download the new version from openfollow.app.",
 }
 
 
@@ -6533,8 +6533,7 @@ def test_the_updater_routes_refuse_on_macos_without_acting(live_server, monkeypa
     assert server._command_queue.get_update_status()["state"] == "idle"
 
 
-_RELEASE_PAGE = "https://github.com/openfollowapp/openfollow/releases/tag/v9.9.9"
-_RELEASE_LINK = f'href="{_RELEASE_PAGE}" target="_blank" rel="noopener noreferrer"'
+_DOWNLOAD_LINK = 'href="https://openfollow.app/download" target="_blank" rel="noopener noreferrer"'
 
 
 def _software_update_box(body: str) -> str:
@@ -6552,19 +6551,19 @@ def test_macos_names_a_found_release_and_links_its_page(live_server) -> None:
     assert status == 200
     box = _software_update_box(body)
     assert "<div>Version 9.9.9 is available.</div>" in box
-    assert f"<a {_RELEASE_LINK}>Download it from the release page</a>" in box
+    assert f"<a {_DOWNLOAD_LINK}>Download it from openfollow.app</a>" in box
     assert "Install Latest Version Online" not in body
-    assert f'<a class="update-flag" {_RELEASE_LINK}>Update available: v9.9.9</a>' in body
+    assert f'<a class="update-flag" {_DOWNLOAD_LINK}>Update available: v9.9.9</a>' in body
 
 
 @pytest.mark.usefixtures("macos_host")
-@pytest.mark.parametrize("path", ["/", "/section/general"])
+@pytest.mark.parametrize("path", ["/", "/section/general", "/wizard"])
 def test_macos_shows_no_update_section_while_up_to_date(live_server, path: str) -> None:
     _, base = live_server
     status, body = _get(base, path)
     assert status == 200
     assert 'id="general-software-update-section"' not in body
-    assert "releases/tag" not in body
+    assert "openfollow.app/download" not in body
 
 
 @pytest.mark.usefixtures("macos_host")
@@ -6573,52 +6572,31 @@ def test_macos_footer_flag_links_the_release_from_the_wizard(live_server) -> Non
     server._command_queue.set_update_available("9.9.9")
     status, body = _get(base, "/wizard")
     assert status == 200
-    assert f'<a class="update-flag" {_RELEASE_LINK}>Update available: v9.9.9</a>' in body
+    assert f'<a class="update-flag" {_DOWNLOAD_LINK}>Update available: v9.9.9</a>' in body
 
 
 @pytest.mark.usefixtures("macos_host")
-@pytest.mark.parametrize(
-    ("repo", "page"),
-    [
-        ("stage-crew/openfollow", "https://github.com/stage-crew/openfollow/releases/tag/v9.9.9"),
-        (' a"b/<c> ', "https://github.com/a%22b/%3Cc%3E/releases/tag/v9.9.9"),
-    ],
-)
-def test_macos_release_link_follows_the_configured_repo(live_server, repo: str, page: str) -> None:
+@pytest.mark.parametrize("repo", ["stage-crew/openfollow", ' a"b/<c> '])
+def test_macos_download_link_is_the_website_whatever_the_release_repo(live_server, repo: str) -> None:
+    """Releases carry no Mac build; the website's address does not depend on where releases come from."""
     server, base = live_server
     save_config(AppConfig(update_github_repo=repo), server.config_path)
     server._command_queue.set_update_available("9.9.9")
     status, body = _get(base, "/section/general")
     assert status == 200
-    assert f'<a href="{page}" target="_blank"' in _software_update_box(body)
+    assert f"<a {_DOWNLOAD_LINK}>Download it from openfollow.app</a>" in _software_update_box(body)
+    assert "github.com" not in _software_update_box(body)
 
 
 @pytest.mark.usefixtures("macos_host")
-def test_macos_escapes_a_release_version_in_the_box_the_link_and_the_footer(live_server) -> None:
+def test_macos_escapes_a_release_version_in_the_box_and_the_footer(live_server) -> None:
     server, base = live_server
     server._command_queue.set_update_available('9.9.9"><b>x')
     status, body = _get(base, "/")
     assert status == 200
-    page = "https://github.com/openfollowapp/openfollow/releases/tag/v9.9.9%22%3E%3Cb%3Ex"
-    box = _software_update_box(body)
-    assert "<div>Version 9.9.9&quot;&gt;&lt;b&gt;x is available.</div>" in box
-    assert f'<a href="{page}" target="_blank"' in box
-    assert f'<a class="update-flag" href="{page}" target="_blank" rel="noopener noreferrer">' in body
+    assert "<div>Version 9.9.9&quot;&gt;&lt;b&gt;x is available.</div>" in _software_update_box(body)
+    assert f'<a class="update-flag" {_DOWNLOAD_LINK}>Update available: v9.9.9&quot;&gt;&lt;b&gt;x</a>' in body
     assert "<b>x" not in body
-
-
-@pytest.mark.usefixtures("macos_host")
-def test_macos_release_link_follows_the_repo_the_station_started_with(live_server, monkeypatch) -> None:
-    """A repo saved since startup is not the one the station checked, so the link must not follow it."""
-    server, base = live_server
-    save_config(AppConfig(update_github_repo="saved/later"), server.config_path)
-    monkeypatch.setattr(server, "_update_source_provider", lambda: ("stage-crew/openfollow", False))
-    server._command_queue.set_update_available("9.9.9")
-    status, body = _get(base, "/section/general")
-    assert status == 200
-    page = "https://github.com/stage-crew/openfollow/releases/tag/v9.9.9"
-    assert f'<a href="{page}" target="_blank"' in _software_update_box(body)
-    assert "saved/later" not in body
 
 
 @pytest.mark.usefixtures("linux_host")
@@ -6632,7 +6610,17 @@ def test_a_pi_offers_the_installer_for_a_found_release_and_no_link(live_server) 
     assert "Install Latest Version Online" in _software_update_box(body)
     assert "<div>Version 9.9.9 is available.</div>" in body
     assert '<span class="update-flag">Update available: v9.9.9</span>' in body
-    assert "releases/tag" not in body
+    assert "openfollow.app/download" not in body
+
+
+@pytest.mark.usefixtures("linux_host")
+def test_a_pi_wizard_footer_names_a_found_release_without_a_link(live_server) -> None:
+    server, base = live_server
+    server._command_queue.set_update_available("9.9.9")
+    status, body = _get(base, "/wizard")
+    assert status == 200
+    assert '<span class="update-flag">Update available: v9.9.9</span>' in body
+    assert "openfollow.app/download" not in body
 
 
 def test_update_psn_persists_and_renders_partial(live_server) -> None:

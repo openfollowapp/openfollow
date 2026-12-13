@@ -630,7 +630,7 @@ window.openfollowUploadUpdate = async function (input) {
 };
 </script>
 %# No in-app installer here: the release online sync found is a link to its page.
-% elif defined('update_release_url') and update_release_url:
+% elif defined('update_download_url') and update_download_url:
 <div id="general-software-update-section" class="section"
      data-fold-key="general-software-update" data-help="general-software-update"
      data-fold-default="expanded">
@@ -640,7 +640,7 @@ window.openfollowUploadUpdate = async function (input) {
 
     <div class="notice" role="status">
         <div>Version {{latest_version}} is available.</div>
-        <div class="notice-sub"><a href="{{update_release_url}}" target="_blank" rel="noopener noreferrer">Download it from the release page</a></div>
+        <div class="notice-sub"><a href="{{update_download_url}}" target="_blank" rel="noopener noreferrer">Download it from openfollow.app</a></div>
     </div>
 </div>
 % end

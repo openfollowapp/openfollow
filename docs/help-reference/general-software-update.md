@@ -14,9 +14,9 @@ The install runs detached from the running service (the package restarts the ser
 
 ### On a Mac
 
-The Mac app does not install updates itself.
+No in-app install.
 
-When the station's background check finds a newer release, this section shows **Version … is available** with a link to its release page, and the footer flag links there too.
+When the station's background check finds a newer release, this section shows **Version … is available** with a link to the download page on openfollow.app, and the footer flag links there too.
 
 ## Settings backup
 

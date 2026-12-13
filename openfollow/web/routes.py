@@ -1065,15 +1065,16 @@ def _startup_settings_supported() -> bool:
     return sys.platform.startswith("linux")
 
 
-def _release_page_url(server: ConfigWebServer, cfg: AppConfig, latest: str) -> str:
-    """The release page for ``latest`` where the in-app updater cannot install it, else "".
+# The website forwards it to the current build for this platform, so the address never changes.
+_DOWNLOAD_URL = "https://openfollow.app/download"
+
+
+def _download_url(latest: str) -> str:
+    """Where to get a found release, for a page that cannot install it; "" while nothing was found.
 
     A plain link the operator opens; the station itself fetches nothing.
     """
-    if not latest or _deb_update_supported():
-        return ""
-    repo, _ = server.update_source(cfg.update_github_repo, cfg.update_include_prereleases)
-    return f"https://github.com/{quote(str(repo).strip(), safe='/')}/releases/tag/v{quote(latest, safe='')}"
+    return _DOWNLOAD_URL if latest else ""
 
 
 def _page_update_context(server: ConfigWebServer, cfg: AppConfig) -> dict[str, Any]:
@@ -1090,7 +1091,7 @@ def _page_update_context(server: ConfigWebServer, cfg: AppConfig) -> dict[str, A
         "update_supported": _deb_update_supported(),
         "update_available": bool(latest),
         "latest_version": latest,
-        "update_release_url": _release_page_url(server, cfg, latest),
+        "update_download_url": _download_url(latest),
         "whats_new_pending": server.whats_new_pending(),
         "surface_locked": _surface_locked(server),
     }
@@ -1123,7 +1124,7 @@ def _build_general_template_data(
     latest = server.get_update_available()
     data["update_available"] = bool(latest)
     data["latest_version"] = latest
-    data["update_release_url"] = _release_page_url(server, cfg, latest)
+    data["update_download_url"] = _download_url(latest)
     return data
 
 
@@ -4171,7 +4172,7 @@ def _and(words: Iterable[str]) -> str:
 _RESTART_AFTER_UPDATE = "Restart once it has finished."
 
 
-_NO_IN_APP_UPDATE = ("This station cannot install updates itself.", "Download the new version from its release page.")
+_NO_IN_APP_UPDATE = ("This station cannot install updates itself.", "Download the new version from openfollow.app.")
 _NO_STARTUP_SWITCH = ("Starting at boot cannot be changed on this host.", "")
 
 

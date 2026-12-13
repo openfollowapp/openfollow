@@ -336,8 +336,8 @@ class _OnnxBackend:
     """YOLO ONNX Runtime backend.
 
     Runs on hardware acceleration when the platform offers it (CoreML on
-    Apple Silicon) and falls back to CPU otherwise. For a medium/large
-    model on Apple Silicon, CoreML is roughly an order of magnitude faster
+    Apple silicon) and falls back to CPU otherwise. For a medium/large
+    model on Apple silicon, CoreML is roughly an order of magnitude faster
     than the CPU provider.
 
     Building the session holds the GIL throughout, so every Python thread stops
@@ -351,7 +351,7 @@ class _OnnxBackend:
     def _select_providers(available: list[str]) -> list[str]:
         """Order the execution providers, fastest viable first.
 
-        CoreML (Apple Silicon GPU / Neural Engine) is preferred when present;
+        CoreML (Apple silicon GPU / Neural Engine) is preferred when present;
         it only shows up in ``available`` on macOS onnxruntime builds, so a
         Linux host (the Pi) lands on CPU with no OS sniffing. CPU is always
         kept as the trailing fallback for ops the accelerator can't run.
@@ -367,7 +367,7 @@ class _OnnxBackend:
 
         session_options = ort.SessionOptions()
         # CPU inference of YOLO conv layers stops scaling past ~4 threads on
-        # the target hardware (more threads regress on Apple Silicon's mixed
+        # the target hardware (more threads regress on Apple silicon's mixed
         # perf/efficiency cores), and CoreML offloads the bulk off-CPU anyway.
         session_options.intra_op_num_threads = 4
 

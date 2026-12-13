@@ -146,12 +146,28 @@ def test_an_unreadable_model_falls_back_to_the_os(tmp_path: Path) -> None:
     )
 
 
+def test_an_apple_silicon_mac_is_supported() -> None:
+    assert detect("darwin", machine="arm64") == PlatformSupport(True, "macOS")
+
+
+def test_an_x86_64_mac_is_unsupported() -> None:
+    assert detect("darwin", machine="x86_64") == PlatformSupport(False, "macOS on x86_64")
+
+
+@pytest.mark.parametrize(("machine", "supported"), [("arm64", True), ("x86_64", False)])
+def test_a_mac_is_judged_by_the_running_build_by_default(
+    monkeypatch: pytest.MonkeyPatch, machine: str, supported: bool
+) -> None:
+    monkeypatch.setattr(platform_support._platform, "machine", lambda: machine)
+    assert detect("darwin").supported is supported
+
+
 @pytest.mark.parametrize(
     ("platform", "name"),
-    [("darwin", "macOS"), ("win32", "Windows"), ("freebsd14", "freebsd14")],
+    [("win32", "Windows"), ("freebsd14", "freebsd14")],
 )
 def test_every_other_os_is_unsupported(platform: str, name: str) -> None:
-    assert detect(platform) == PlatformSupport(False, name)
+    assert detect(platform, machine="arm64") == PlatformSupport(False, name)
 
 
 def test_the_title_names_the_platform() -> None:
@@ -161,8 +177,8 @@ def test_the_title_names_the_platform() -> None:
 @pytest.mark.parametrize(
     ("support", "developer_mode", "shown"),
     [
-        (PlatformSupport(False, "macOS"), False, True),
-        (PlatformSupport(False, "macOS"), True, False),
+        (PlatformSupport(False, "macOS on x86_64"), False, True),
+        (PlatformSupport(False, "macOS on x86_64"), True, False),
         (PlatformSupport(True, "Raspberry Pi 5"), False, False),
     ],
     ids=["unsupported", "developer-mode", "supported"],

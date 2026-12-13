@@ -8,7 +8,7 @@ extras require it; a 3.14+ venv has no upstream wheels and will not install them
 
 ## Development environment (macOS)
 
-macOS support is intended for **local development and testing**. For production/show deployment, use Raspberry Pi.
+This sets up a source checkout on a Mac. A station on an Apple silicon Mac runs the `.dmg` instead; see [PACKAGING.md](PACKAGING.md#macos-dmg).
 
 Prerequisites:
 
@@ -97,7 +97,7 @@ Mac). Requires the dev setup above plus `brew install librsvg create-dmg`:
 make dmg    # -> dist/OpenFollow-<version>-<arch>.dmg
 ```
 
-The app runs on Apple Silicon only, needs macOS 15.0 or later, and is large
+The app runs on Apple silicon only, needs macOS 15.0 or later, and is large
 (~2-2.5 GB, torch is bundled). It is ad-hoc signed, not notarized, so clear
 Gatekeeper's quarantine flag on first run:
 
@@ -105,7 +105,7 @@ Gatekeeper's quarantine flag on first run:
 xattr -dr com.apple.quarantine "/Applications/OpenFollow.app"   # or right-click -> Open
 ```
 
-See [PACKAGING.md](PACKAGING.md#macos-dmg-developer-build) for details.
+See [PACKAGING.md](PACKAGING.md#macos-dmg) for details.
 
 ## Development environment (Linux – Debian/Ubuntu)
 

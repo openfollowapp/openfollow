@@ -2071,8 +2071,8 @@ def test_format_bundle_header_identifies_version_and_platform(monkeypatch) -> No
 
 
 _UNSUPPORTED = (
-    "support: Unsupported platform: macOS. OpenFollow is not developed to work on this platform and errors are "
-    "expected. No support is provided. Never use this setup in a show!"
+    "support: Unsupported platform: macOS on x86_64. OpenFollow is not developed to work on this platform and errors "
+    "are expected. No support is provided. Never use this setup in a show!"
 )
 
 
@@ -2080,14 +2080,14 @@ _UNSUPPORTED = (
     ("support", "runtime_stats", "line"),
     [
         (PlatformSupport(True, "Raspberry Pi 5 Model B"), None, "support: supported (Raspberry Pi 5 Model B)"),
-        (PlatformSupport(False, "macOS"), None, _UNSUPPORTED),
-        (PlatformSupport(False, "macOS"), {"system": {"platform": {"warning": True}}}, _UNSUPPORTED),
+        (PlatformSupport(False, "macOS on x86_64"), None, _UNSUPPORTED),
+        (PlatformSupport(False, "macOS on x86_64"), {"system": {"platform": {"warning": True}}}, _UNSUPPORTED),
         (
-            PlatformSupport(False, "macOS"),
+            PlatformSupport(False, "macOS on x86_64"),
             {"system": {"platform": {"warning": False}}},
             _UNSUPPORTED + " (warning hidden: developer mode)",
         ),
-        (PlatformSupport(False, "macOS"), {}, _UNSUPPORTED),
+        (PlatformSupport(False, "macOS on x86_64"), {}, _UNSUPPORTED),
     ],
     ids=["supported", "no-stats", "shown", "developer-mode", "stats-without-platform"],
 )
@@ -2112,7 +2112,7 @@ def test_the_bundle_names_a_desktop_and_its_step(monkeypatch) -> None:
 
 
 def test_a_failing_stats_provider_still_names_the_platform(monkeypatch) -> None:
-    monkeypatch.setattr(platform_support, "current", lambda: PlatformSupport(False, "macOS"))
+    monkeypatch.setattr(platform_support, "current", lambda: PlatformSupport(False, "macOS on x86_64"))
 
     def broken() -> dict:
         raise RuntimeError("stats down")

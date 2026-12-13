@@ -5,9 +5,10 @@
 
 Supported: a Raspberry Pi of generation 5 or later (Pi 5, CM5, Pi 500), and on
 hardware that is not a Pi, Debian 13 or later or a Debian derivative, each with a
-64-bit OS and no desktop. Anything else (an older Pi, macOS, Windows, another
-Linux, a 32-bit OS, a desktop install) is unsupported, and every surface warns
-with the same words unless ``ui.developer_mode`` is on.
+64-bit OS and no desktop; and an Apple silicon Mac. Anything else (an older Pi,
+an Intel Mac, Windows, another Linux, a 32-bit OS, a desktop install) is
+unsupported, and every surface warns with the same words unless
+``ui.developer_mode`` is on.
 :func:`current` detects once per process; hardware and OS don't change at runtime.
 """
 
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 import functools
 import os
+import platform as _platform
 import re
 import struct
 import sys
@@ -95,9 +97,12 @@ def detect(
     display_manager: Path = DISPLAY_MANAGER,
     default_target_paths: Sequence[Path] = DEFAULT_TARGET_PATHS,
     bits: int = _POINTER_BITS,
+    machine: str | None = None,
 ) -> PlatformSupport:
     if platform == "darwin":
-        return PlatformSupport(False, "macOS")
+        # The build's architecture, not the Mac's: the Mac build is arm64 only, and x86_64 is an Intel Mac or Rosetta.
+        arm64 = (machine or _platform.machine()) == "arm64"
+        return PlatformSupport(True, "macOS") if arm64 else PlatformSupport(False, "macOS on x86_64")
     if platform == "win32":
         return PlatformSupport(False, "Windows")
     if not platform.startswith("linux"):

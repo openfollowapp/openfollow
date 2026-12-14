@@ -1,6 +1,6 @@
 # Every Depends and Recommends relation a station running a released
 # OpenFollow already has, so an update that needs only these installs without
-# an internet connection. Recommends counts: the updater of v0.5.0 and older
+# an internet connection. Recommends counts: an updater older than this check
 # installs them. The check in make ci fails on any relation in control.in that
 # is not listed here, placeholders expanded as the release build does. A
 # relation is never removed, even when control.in drops it: stations still

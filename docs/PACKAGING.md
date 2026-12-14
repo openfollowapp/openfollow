@@ -145,7 +145,8 @@ the Network page sets addresses only once NetworkManager is installed
 `/etc/network/interfaces` unmanaged until that stanza is removed.
 `network-manager` is deliberately neither a `Depends` nor a `Recommends`: an
 offline station cannot download it, and an update by hand with `apt` installs
-both (the in-app updater installs no `Recommends`).
+both (the in-app updater installs no `Recommends` from the release that ships
+the check below on).
 
 > In a chroot/image-build context (no running systemd), the maintainer scripts
 > enable the units but skip the live start – exactly what `rpi-image-gen` needs.
@@ -241,7 +242,7 @@ its placeholders filled with the release host's values
 addition with the reason it was accepted. A new package, or a changed version
 relation, fails the gate until it is listed there. Unless every station already
 has it, the release notes tell operators to update with an internet connection.
-`Recommends` counts because the updater of v0.5.0 and older installs them. A
+`Recommends` counts because an updater older than this check installs them. A
 relation stays listed after `control.in` drops it, since a station keeps the
 package. `build-deb.sh` refuses to build a release on a host whose Python or ALSA
 package differs from `release-build.env`, and only warns on a local build.

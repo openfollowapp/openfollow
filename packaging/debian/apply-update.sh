@@ -84,12 +84,13 @@ apt_detail() {
 
 # Packages other than openfollow that apt could not fetch or does not know,
 # from a failed run's output: "Failed to fetch .../<name>_<version>_<arch>.deb"
-# (a "+" in the name comes URL-encoded) and "Depends: <name> but it is not
-# installable". A conflict or a held package needs no internet and is not named.
+# (a "+" in the name comes URL-encoded) and "Depends: <name> [(<version>)] but
+# it is not installable"; of two alternatives both missing, the first. A
+# conflict or a held package needs no internet and is not named.
 missing_packages() {
     printf '%s\n' "$1" | sed -n \
         -e 's|.*Failed to fetch [^ ]*/\([^/_ ]*\)_[^/ ]*\.deb.*|\1|p' \
-        -e 's|.*Depends: \([^ ]*\) but it is not installable.*|\1|p' \
+        -e 's|.*Depends: \([^ ]*\)\( ([^)]*)\)\{0,1\} but it is not installable.*|\1|p' \
         | sed 's/%2b/+/g' | grep -vx openfollow | sort -u | tr '\n' ' ' | sed 's/ *$//; s/ /, /g'
 }
 

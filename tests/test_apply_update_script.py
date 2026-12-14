@@ -77,7 +77,7 @@ def _run(
     try:
         result = subprocess.run(
             ["/bin/sh", str(script), spec],
-            env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"},
+            env={**os.environ, "LC_ALL": "de_DE.UTF-8", "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"},
             check=False,
             timeout=30,
         )
@@ -218,7 +218,16 @@ def test_no_recommends_is_installed(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("output", "needs"), [(_FETCH_FAILED, "cowsay, sl"), (_NOT_INSTALLABLE, "no-such-pkg")], ids=["fetch", "unknown"]
+    ("output", "needs"),
+    [
+        (_FETCH_FAILED, "cowsay, sl"),
+        (_NOT_INSTALLABLE, "no-such-pkg"),
+        (
+            " openfollow : Depends: no-such-pkg (>= 2.0) but it is not installable\nE: held broken packages.\n",
+            "no-such-pkg",
+        ),
+    ],
+    ids=["fetch", "unknown", "versioned"],
 )
 def test_a_package_the_station_lacks_stops_the_update_before_it_starts(tmp_path: Path, output: str, needs: str) -> None:
     """Nothing is installed, stopped or restarted: the station keeps running the version it has."""

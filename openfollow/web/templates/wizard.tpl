@@ -1460,12 +1460,13 @@
   var APPLY_MAX_PX = 20;
   function applyBlocked(s) { return !!(s && s.cam && (s.worst > APPLY_MAX_PX || s.behind > 0)); }
   function pinBehind(s, id) { return !!(s && s.cam && s.behindIds && s.behindIds[id]); }
-  // As the station: four or fewer pins with an error flag sooner.
-  function flagPx(s) {
+  // As the station: a camera fitted to four or fewer pins with an error flags them sooner.
+  function fourPointSolve(s) {
     var n = 0;
     for (var id in s.res) if (s.res[id].px != null) n++;
-    return n <= 4 ? FLAG_PX_FOUR : FLAG_PX;
+    return n <= 4;
   }
+  function flagPx(s) { return fourPointSolve(s) ? FLAG_PX_FOUR : FLAG_PX; }
   function pinFlagged(s, id) { var r = s && s.res && s.res[id]; return !!(r && r.px > flagPx(s)) || pinBehind(s, id); }
   // Save and finish writes every point, so a point with a problem keeps it off; Simple's rectangle problem leaves no solve to save.
   function marksIncomplete(s) { return !!(s && s.marks && s.marks.some(function(m) { return m.problem; })); }
@@ -3311,7 +3312,11 @@
       sub = 'Click where it is on the picture and choose New known point or New triangulated point.';
     }
     else if (toPin) { h = 'Pin ' + toPin.name + ' on the picture.'; sub = 'Click where it is on the picture, then choose it from the menu. ' + pinned + ' of at least 4 pinned.'; }
-    else if (solved && S.solve.pinned === 4) { h = 'Add a fifth known point to verify the result.'; sub = 'A fifth point shows a small mistake that four points can hide. Or check the grid on the picture and the Distances to check, then press Next.'; }
+    else if (solved && !S.solve.behind && fourPointSolve(S.solve)) {
+      var spare = points.filter(function(m) { return !m.pin; })[0];
+      h = spare ? 'Pin ' + spare.name + ' on the picture to verify the result.' : 'Add a fifth known point to verify the result.';
+      sub = 'A fifth point shows a small mistake that four points can hide. You can also check the grid on the picture and the Distances to check, then press Next.';
+    }
     else if (solved) { h = 'Check the result.'; sub = 'Check the grid on the picture and the Distances to check. Then press Next. More known points or triangulated points give a better result.'; }
     else if (S.solve && S.solve.withHeight) { h = 'The camera cannot be calculated at this camera height.'; sub = 'Check the camera height, the pins and the measurements.'; }
     else { h = 'The camera cannot be calculated from these points.'; sub = 'Check the pins and the measurements.'; }

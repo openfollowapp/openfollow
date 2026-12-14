@@ -267,7 +267,8 @@ The Advanced hint, first match wins:
 | Fewer than two known points | the picture | Enter two known points that are far apart, such as the DSL and DSR corners. | Click where one of them is on the picture, choose New known point and type its X/Y/Z. N of 2 entered. |
 | Fewer than four points | the picture | Enter one more / two more known points or triangulated points. | Click where it is on the picture and choose New known point or New triangulated point. |
 | A point to pin (a triangulated point always, a known point until four are pinned) | the picture | Pin P3 on the picture. | Click where it is on the picture, then choose it from the menu. N of at least 4 pinned. |
-| Solved from four pinned points | the picture | Add a fifth known point to verify the result. | A fifth point shows a small mistake that four points can hide. Or check the grid on the picture and the Distances to check, then press Next. |
+| Solved from four pinned points | the picture | Add a fifth known point to verify the result. | A fifth point shows a small mistake that four points can hide. You can also check the grid on the picture and the Distances to check, then press Next. |
+| Solved from four pinned points, a fifth known point unpinned | the picture | Pin *name* on the picture to verify the result. | A fifth point shows a small mistake that four points can hide. You can also check the grid on the picture and the Distances to check, then press Next. |
 | Solved from five or more | the picture | Check the result. | Check the grid on the picture and the Distances to check. Then press Next. More known points or triangulated points give a better result. |
 | No solve | the picture | The camera cannot be calculated from these points. | Check the pins and the measurements. |
 | No solve at an entered camera height | the picture | The camera cannot be calculated at this camera height. | Check the camera height, the pins and the measurements. |

@@ -11382,6 +11382,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
                     mode == "advanced",
                     floor_off=solved.floor_off,
                     disagree=solved.disagree,
+                    disagree_id=solved.disagree_id,
                 ),
             }
         )

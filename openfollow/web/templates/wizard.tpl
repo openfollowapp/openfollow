@@ -1409,7 +1409,7 @@
     var behind = marks.filter(function(m) { return m.pin && !m.problem && res[m.id] && res[m.id].px == null; }).map(function(m) { return { kind: 'behind', id: m.id }; });
     var behindIds = {}, flagged = {};
     behind.forEach(function(b) { behindIds[b.id] = true; });
-    (data.reasons || []).forEach(function(r) { if (r.kind === 'pixel') flagged[r.id] = true; });
+    (data.reasons || []).forEach(function(r) { if (r.kind === 'pixel' || r.kind === 'distance') flagged[r.id] = true; });
     return { marks: marks, cam: data.camera, steep: data.steep === true, floor: data.floor || null, positions: positions, res: res, worst: data.largest_error, pinned: sent, behind: behind.length, behindIds: behindIds, flagged: flagged,
       reasons: wordReasons((data.reasons || []).concat(behind), marks) };
   }
@@ -1477,7 +1477,7 @@
     var at = s.res[id] && s.res[id].at;
     return !!at && at[0] >= 0 && at[1] >= 0 && at[0] <= imageWidth && at[1] <= imageHeight;
   }
-  // The pin the station names as disagreeing.
+  // A point the station names as disagreeing.
   function pinFlagged(s, id) { return !!(s && s.cam && s.flagged && s.flagged[id]) || pinBehind(s, id); }
   // Save and finish writes every point, so a point with a problem keeps it off; Simple's rectangle problem leaves no solve to save.
   function marksIncomplete(s) { return !!(s && s.marks && s.marks.some(function(m) { return m.problem; })); }

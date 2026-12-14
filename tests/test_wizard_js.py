@@ -17,6 +17,7 @@ from openfollow.configuration import CameraConfig
 from openfollow.lens_model import C_BOUND, lens_limit_radius, lens_warp_is_valid
 from openfollow.scene.calibration_points import (
     DISTANCE_SIGMA,
+    FAR_PX,
     MEET_TOLERANCE,
     REASON_DIFFER,
     REASON_HEIGHT,
@@ -997,8 +998,8 @@ def test_a_loupe_with_no_clear_spot_still_stays_in_the_picture() -> None:
 
 
 def test_the_page_shares_the_stations_tolerances() -> None:
-    out = run_wizard_js("[DISTANCE_SIGMA, MEET_TOL]", variables=("DISTANCE_SIGMA",))
-    assert out == pytest.approx([DISTANCE_SIGMA, MEET_TOLERANCE], abs=1e-15)
+    out = run_wizard_js("[DISTANCE_SIGMA, MEET_TOL, APPLY_MAX_PX]", variables=("DISTANCE_SIGMA", "APPLY_MAX_PX"))
+    assert out == pytest.approx([DISTANCE_SIGMA, MEET_TOLERANCE, FAR_PX], abs=1e-15)
 
 
 def _trilaterate_js(cases: list[list]) -> list[dict]:
@@ -1227,7 +1228,7 @@ def test_a_custom_origin_asks_whether_the_camera_was_measured_from_it(mode: str,
 def test_every_reason_the_station_sends_is_worded() -> None:
     camera = CameraConfig(pos_x=0.0, pos_y=-10.0, pos_z=-0.5, pitch=5.0, yaw=0.0, roll=0.0, fov=150.0)
     fits = [MarkFit(1, (0.0, 0.0, 0.0)), MarkFit(2, (4.0, 0.0, 0.0)), MarkFit(3, (2.0, 5.0, 0.0), distance_error=0.3)]
-    reasons = plausibility(camera, fits, {1: 7.5, 2: 0.4}, (0.0, -20.0, 8.0), True, disagree=True)
+    reasons = plausibility(camera, fits, {1: 7.5, 2: 0.4}, (0.0, -20.0, 8.0), True, disagree="pin")
     assert {r["kind"] for r in reasons} == {"offset", "fov", "below", "up", "pixel", "distance"}
     out = run_wizard_js(
         "wordReasons(reasons, marks)",
@@ -1645,8 +1646,8 @@ def test_a_pin_behind_the_camera_is_chipped_and_drawn_as_off(mark_id: int, chip:
     assert out == [chip, flagged]
 
 
-@pytest.mark.parametrize("disagree", [True, False])
-def test_the_page_flags_the_pin_the_station_names(disagree: bool) -> None:
+@pytest.mark.parametrize("disagree", ["pin", ""])
+def test_the_page_flags_the_pin_the_station_names(disagree: str) -> None:
     errors = {1: 6.0, 2: 0.5, 3: 9.0, 4: 0.5}
     fits = [MarkFit(i, (float(i), 0.0, 0.0)) for i in errors]
     reasons = plausibility(CameraConfig(), fits, errors, None, True, disagree=disagree)
@@ -1667,6 +1668,30 @@ def test_the_page_flags_the_pin_the_station_names(disagree: bool) -> None:
     assert out == [
         [f'<span class="stat-chip {"warn" if i in named else "ok"}">{e:.1f} px</span>', i in named]
         for i, e in errors.items()
+    ]
+
+
+def test_a_point_whose_distances_disagree_is_flagged_on_the_page() -> None:
+    fits = [MarkFit(5, (1.0, 2.0, 0.0), distance_error=0.07), MarkFit(1, (0.0, 0.0, 0.0))]
+    reasons = plausibility(CameraConfig(), fits, {5: 0.4, 1: 0.6}, None, True, disagree="distance", disagree_id=5)
+    marks = [{"id": i, "name": f"P{i}", "kind": "known", "pin": [i, i], "problem": ""} for i in (5, 1)]
+    answer = {"camera": {"fov": 60}, "largest_error": 0.6, "reasons": reasons}
+    answer["marks"] = [
+        {"id": 5, "error": 0.4, "seen": [5, 5], "distance_error": 0.07},
+        {"id": 1, "error": 0.6, "seen": [1, 1]},
+    ]
+    out = run_wizard_js(
+        "(function() { var s = solveFromAnswer(marks, 200, data);"
+        " return marks.map(function(m) { return [chipFor(m, s), pinFlagged(s, m.id)]; }); })()",
+        functions=(*_REASON_FUNCTIONS, "solveFromAnswer", *_CHIP_FUNCTIONS),
+        variables=("DISTANCE_SIGMA",),
+        prelude=_reason_page() + length_page("metric", {}),
+        marks=marks,
+        data=answer,
+    )
+    assert out == [
+        ['<span class="stat-chip warn">0.4 px · 7 cm</span>', True],
+        ['<span class="stat-chip ok">0.6 px</span>', False],
     ]
 
 

@@ -846,21 +846,36 @@ def test_a_camera_looking_up_is_named(pitch, fires) -> None:
     assert ("up" in _kinds(reasons)) is fires
 
 
-def test_without_a_disagreement_no_pin_is_named_however_far_off() -> None:
-    reasons = plausibility(_camera(), _AT_ORIGIN, {1: 30.0}, None, per_axis=True)
-    assert reasons == []
+@pytest.mark.parametrize("disagree", ["", "distance"])
+def test_a_pin_is_not_named_unless_the_pins_disagree(disagree: str) -> None:
+    fits = (MarkFit(1, (0.0, 0.0, 0.0)), MarkFit(5, (1.0, 2.0, 0.0), distance_error=0.05))
+    reasons = plausibility(_camera(), fits, {1: 19.0, 5: 0.4}, None, per_axis=True, disagree=disagree, disagree_id=5)
+    assert _kinds(reasons) == ([] if disagree == "" else ["distance"])
 
 
 def test_a_disagreement_names_the_pin_furthest_off_only() -> None:
     fits = tuple(MarkFit(i, (float(i), 0.0, 0.0)) for i in (1, 2, 3, 4, 5))
     errors = {1: 0.4, 2: 3.1, 3: 6.0, 4: 5.9, 5: 1.0}
-    reasons = plausibility(_camera(), fits, errors, None, per_axis=True, disagree=True)
+    reasons = plausibility(_camera(), fits, errors, None, per_axis=True, disagree="pin")
     assert reasons == [{"kind": "pixel", "id": 3, "px": 6.0}]
+
+
+@pytest.mark.parametrize(("px", "named"), [(cp.FAR_PX, False), (cp.FAR_PX + 0.01, True)])
+def test_a_pin_past_the_save_limit_is_named_whatever_the_verdict(px: float, named: bool) -> None:
+    """Save and finish stays off past it, so the caution must say which pin."""
+    reasons = plausibility(_camera(), _AT_ORIGIN, {1: px}, None, per_axis=True)
+    assert reasons == ([{"kind": "pixel", "id": 1, "px": px}] if named else [])
 
 
 def test_a_disagreement_with_no_pin_measured_names_none() -> None:
     """Every pin behind the camera: there is no error to point at."""
-    assert plausibility(_camera(), _AT_ORIGIN, {}, None, per_axis=True, disagree=True) == []
+    assert plausibility(_camera(), _AT_ORIGIN, {}, None, per_axis=True, disagree="pin") == []
+
+
+def test_a_distance_that_disagrees_is_named_once_under_12_cm_too() -> None:
+    fits = (MarkFit(4, (1.0, 2.0, 0.0), distance_error=0.07), MarkFit(5, (2.0, 2.0, 0.0), distance_error=0.2))
+    reasons = plausibility(_camera(), fits, {}, None, per_axis=True, disagree="distance", disagree_id=4)
+    assert reasons == [{"kind": "distance", "id": 4, "m": 0.07}, {"kind": "distance", "id": 5, "m": 0.2}]
 
 
 # The verdict: one test over every pin, each known mark's in its pin's and its position's error
@@ -888,46 +903,73 @@ def _five(typed_off: float) -> list[Mark]:
 def test_marks_as_measured_do_not_disagree() -> None:
     solved = solve_marks(_five(0.0), W, H, (0.0, 13.0, 12.0))
     _assert_true_camera(solved.camera)
-    assert solved.disagree is False
+    assert (solved.disagree, solved.disagree_id) == ("", None)
 
 
 @pytest.mark.parametrize(
     ("accuracy_mm", "typed_off", "disagree"),
     [
-        (30.0, 0.05, False),
-        (30.0, 0.15, True),
-        (100.0, 0.15, False),
-        (5.0, 0.08, True),
-        (30.0, 0.08, False),
-        (100.0, 1.0, True),
+        (30.0, 0.05, ""),
+        (30.0, 0.15, "pin"),
+        (100.0, 0.15, ""),
+        (5.0, 0.08, "pin"),
+        (30.0, 0.08, ""),
+        (100.0, 1.0, "pin"),
     ],
 )
 def test_a_mistyped_mark_disagrees_beyond_the_points_accuracy(accuracy_mm, typed_off, disagree) -> None:
     solved = solve_marks(_five(typed_off), W, H, (0.0, 13.0, 12.0), point_accuracy_mm=accuracy_mm)
-    assert solved.disagree is disagree
+    assert solved.disagree == disagree
 
 
 def test_the_points_accuracy_defaults_to_the_configs() -> None:
-    assert solve_marks(_five(0.15), W, H, (0.0, 13.0, 12.0)).disagree is True
+    assert solve_marks(_five(0.15), W, H, (0.0, 13.0, 12.0)).disagree == "pin"
     assert CameraConfig().calibration_point_accuracy_mm == 30.0
 
 
 def test_four_corners_one_mistyped_by_a_metre_disagree() -> None:
     corners = [_known(i, place) for i, place in enumerate((DSL, DSR, USR, USL), start=1)]
     corners[0] = _known(1, DSL, typed=(DSL[0] + 1.0, DSL[1], DSL[2]))
-    assert solve_marks(corners, W, H, (0.0, 13.0, 12.0)).disagree is True
+    assert solve_marks(corners, W, H, (0.0, 13.0, 12.0)).disagree == "pin"
 
 
-@pytest.mark.parametrize(("err_a", "disagree"), [(0.0, False), (0.1, False), (0.3, True)])
-def test_a_measured_distance_counts_in_its_own_error(err_a: float, disagree: bool) -> None:
-    assert solve_marks(_advanced(err_a), W, H, (0.0, 13.0, 12.0)).disagree is disagree
+@pytest.mark.parametrize(("err_a", "disagree"), [(0.1, ("", None)), (0.2, ("distance", 5)), (0.5, ("distance", 5))])
+def test_a_mismeasured_distance_is_what_disagrees_not_a_pin(err_a: float, disagree: tuple) -> None:
+    corners = [_known(i, place) for i, place in enumerate((DSL, DSR, USR, USL), start=1)]
+    marks = [*corners, _triangulated(5, (1.0, 3.0, 0.0), (1, DSL), (2, DSR), err_a=err_a)]
+    solved = solve_marks(marks, W, H, (0.0, 13.0, 12.0))
+    assert (solved.disagree, solved.disagree_id) == disagree
 
 
-@pytest.mark.parametrize(("error", "fires"), [(0.119, False), (cp.FLAG_DISTANCE_M, False), (0.121, True)])
-def test_distances_more_than_12_cm_off_are_named(error, fires) -> None:
-    fits = (MarkFit(3, (1.0, 2.0, 0.0), distance_error=error),)
-    reasons = plausibility(_camera(), fits, {}, None, per_axis=True)
-    assert reasons == ([{"kind": "distance", "id": 3, "m": error}] if fires else [])
+# A camera 2.5 m up and 3 m behind its marks: their pins' allowances differ several times over.
+_CLOSE = np.array([0.0, -3.0, 2.5, *look_at((0.0, -3.0, 2.5), (0.0, 2.0, 0.0)), 0.0, 90.0])
+
+
+@pytest.mark.parametrize("seed", [5, 41, 51])
+def test_a_careful_calibration_from_a_close_camera_does_not_disagree(seed: int) -> None:
+    """Pins within 1 px and points within 3 cm: the fit takes up part of the error, which the test allows for."""
+    rng = np.random.default_rng(seed)
+    places = [np.array([x, y, 0.0]) for x, y in ((-2, 0), (2, 0), (2, 4), (-2, 4), (0, 2))]
+    pins = project_points(_CLOSE, np.array(places), W, H) + rng.normal(0, 1, (5, 2))
+    typed = np.clip(rng.normal(0, 0.03, (5, 2)), -0.05, 0.05)
+    marks = [
+        Mark(i, "known", 0.0, (float(at[0] + off[0]), float(at[1] + off[1])), pin=(float(pin[0]), float(pin[1])))
+        for i, (at, off, pin) in enumerate(zip(places, typed, pins, strict=True), start=1)
+    ]
+    assert solve_marks(marks, W, H, (0.0, -3.0, 2.5)).disagree == ""
+
+
+def test_without_a_derivative_at_the_fit_the_residuals_are_tested_as_they_are() -> None:
+    """A fit that ended on a failed derivative has no directions to take out: the test reads its residuals.
+    At the true camera one corner 12 px off is what four corners can take up by moving the camera."""
+    marks = _simple(off_px=(12.0, 0.0))
+    known = {m.id: np.array([*m.position, m.z]) for m in marks if m.position is not None}
+    problem = cp._Problem(known, [], marks, (W, H))
+    r = problem.residuals(TRUE)
+    assert r is not None
+    assert cp._disagreement(problem, TRUE, r, 0.03) == ("", None)
+    problem.jacobian = lambda x, rows: None  # type: ignore[method-assign]
+    assert cp._disagreement(problem, TRUE, r, 0.03) == ("pin", None)
 
 
 # pin_errors: how far each saved pin is from where the saved camera sees its mark

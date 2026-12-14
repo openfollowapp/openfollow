@@ -39,6 +39,7 @@ HEIGHT_SIGMA = 0.01  # m: an entered camera height, measured to the lens
 STEEP_PITCH = -82.5
 # A calibration whose pins and points err only as much as they may is named as disagreeing this often.
 DISAGREE_ALPHA = 0.01
+FAR_PX = 20.0  # a pin further off keeps Save and finish off, so it is always named
 FLAG_DISTANCE_M = 3.0 * DISTANCE_SIGMA
 SEED_FOVS = (40.0, 90.0)  # tried beside the saved FOV from a camera position
 # Looking at 0/0/0 steeper than this, a camera position 2 m off turns the bearing 20° or more from 10 m up, and
@@ -110,7 +111,9 @@ class MarkSolve:
     error: str = ""
     floor_off: bool = False  # :func:`_floor_holds` fails against the level marks' camera, neither one steep
     steep: bool = False  # pitch below STEEP_PITCH, where flat marks cannot tell the height from the FOV
-    disagree: bool = False  # the pins disagree with each other more than their errors allow
+    # What disagrees beyond its errors: "pin", "distance" (of triangulated mark disagree_id), or "" for nothing.
+    disagree: str = ""
+    disagree_id: int | None = None
 
 
 def trilaterate(
@@ -397,10 +400,16 @@ def chi2_survival(value: float, df: int) -> float:
     return min(total, 1.0)
 
 
-def _disagrees(problem: _Problem, x: npt.NDArray[np.float64], r: npt.NDArray[np.float64], accuracy: float) -> bool:
-    """Whether the fit at ``x`` leaves residuals ``r`` beyond what pins and points may err by. A known mark's pin
-    may be off by PIXEL_SIGMA, plus ``accuracy`` (m) of its position on the floor as the camera sees it; the
-    other residuals are already in their own errors."""
+def _disagreement(
+    problem: _Problem, x: npt.NDArray[np.float64], r: npt.NDArray[np.float64], accuracy: float
+) -> tuple[str, int | None]:
+    """What disagrees beyond what pins and measurements may err by in the fit at ``x`` with residuals ``r``:
+    ``("pin", None)``, ``("distance", id)`` of a triangulated mark, or ``("", None)``.
+
+    A known mark's pin may be off by PIXEL_SIGMA plus ``accuracy`` (m) of its floor position as the camera sees
+    it, and a distance measured from it by DISTANCE_SIGMA and ``accuracy`` together. The test is on the
+    residuals weighted so, less what the fit's own parameters could still take up; an entered height is held
+    by the fit, so its disagreement shows in the pins."""
     known = [(row, problem.known[mark.id]) for row, mark in enumerate(problem.pinned) if mark.id in problem.known]
     probes = [at + step for _, at in known for step in ((1e-5, 0, 0), (-1e-5, 0, 0), (0, 1e-5, 0), (0, -1e-5, 0))]
     seen = project_points(x[:7], np.array(probes, dtype=np.float64).reshape(-1, 3), *problem.canvas)
@@ -413,8 +422,24 @@ def _disagrees(problem: _Problem, x: npt.NDArray[np.float64], r: npt.NDArray[np.
         )
         cov = np.eye(2) + accuracy**2 * moves @ moves.T
         whiten[2 * row : 2 * row + 2, 2 * row : 2 * row + 2] = np.linalg.inv(np.linalg.cholesky(cov))
+    base = 2 * len(problem.pinned)
+    for i, mark in enumerate(problem.live):
+        for k, parent in enumerate((mark.from_a, mark.from_b)):
+            if parent in problem.known:
+                whiten[base + 2 * i + k, base + 2 * i + k] = DISTANCE_SIGMA / math.hypot(DISTANCE_SIGMA, accuracy)
     w = whiten @ r
-    return chi2_survival(float(w @ w), r.size - x.size) < DISAGREE_ALPHA
+    jac = problem.jacobian(x, r.size)
+    if jac is not None:
+        weighted = whiten @ jac
+        w = w - weighted @ np.linalg.lstsq(weighted, w, rcond=None)[0]
+    if chi2_survival(float(w @ w), r.size - x.size) >= DISAGREE_ALPHA:
+        return "", None
+    blocks: list[tuple[str, int | None, npt.NDArray[np.float64]]] = [
+        ("pin", None, w[2 * i : 2 * i + 2]) for i in range(len(problem.pinned))
+    ]
+    blocks += [("distance", m.id, w[base + 2 * i : base + 2 * i + 2]) for i, m in enumerate(problem.live)]
+    kind, mark_id, _ = max(blocks, key=lambda block: float(block[2] @ block[2]))
+    return kind, mark_id
 
 
 def _fit(
@@ -596,8 +621,15 @@ def solve_marks(
                 distance_error,
             )
         )
-    disagree = _disagrees(best["problem"], x, best["r"], point_accuracy_mm / 1000.0)
-    return MarkSolve(camera, tuple(fits), floor_off=floor_off, steep=pitch < STEEP_PITCH, disagree=disagree)
+    disagree, disagree_id = _disagreement(best["problem"], x, best["r"], point_accuracy_mm / 1000.0)
+    return MarkSolve(
+        camera,
+        tuple(fits),
+        floor_off=floor_off,
+        steep=pitch < STEEP_PITCH,
+        disagree=disagree,
+        disagree_id=disagree_id,
+    )
 
 
 def plausibility(
@@ -608,12 +640,15 @@ def plausibility(
     per_axis: bool,
     *,
     floor_off: bool = False,
-    disagree: bool = False,
+    disagree: str = "",
+    disagree_id: int | None = None,
 ) -> list[dict[str, Any]]:
     """What looks implausible about a solve, as data for the page to word in its units.
 
-    ``errors`` is each pinned mark's distance from where the camera sees it, on the snapshot as shown. With
-    ``disagree`` (:attr:`MarkSolve.disagree`) the pin furthest off is named.
+    ``errors`` is each pinned mark's distance from where the camera sees it, on the snapshot as shown.
+    ``disagree`` and ``disagree_id`` are :attr:`MarkSolve.disagree` and :attr:`MarkSolve.disagree_id`: the pin
+    furthest off is named for ``pin`` and whenever it is past FAR_PX; a triangulated mark's distances for
+    ``distance`` and whenever they are past FLAG_DISTANCE_M.
     ``per_axis`` is Advanced's check of the camera position: any axis off by more than max(2.5 m, 10 % of the
     camera's distance to the marks); Simple checks the whole gap against max(1 m, 10 %).
     ``floor_off`` is :attr:`MarkSolve.floor_off`.
@@ -644,11 +679,14 @@ def plausibility(
         out.append({"kind": "up"})
     if floor_off:
         out.append({"kind": "reach"})
-    furthest = max(errors, key=errors.__getitem__) if disagree and errors else None
+    furthest = max(errors, key=errors.__getitem__, default=None)
+    if furthest is not None and disagree != "pin" and errors[furthest] <= FAR_PX:
+        furthest = None
     for fit in fits:
         if fit.id == furthest:
             out.append({"kind": "pixel", "id": fit.id, "px": errors[fit.id]})
-        if fit.distance_error is not None and fit.distance_error > FLAG_DISTANCE_M:
+        named = disagree == "distance" and fit.id == disagree_id
+        if fit.distance_error is not None and (fit.distance_error > FLAG_DISTANCE_M or named):
             out.append({"kind": "distance", "id": fit.id, "m": fit.distance_error})
     return out
 

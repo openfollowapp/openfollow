@@ -2943,7 +2943,7 @@ PREDICTION_HORIZON_MAX_MS = 1000
 PREDICTION_RETURN_MAX_MS = 2000
 
 
-def coerce_prediction_return_ms(raw: object, default: int = 400) -> int:
+def coerce_prediction_return_ms(raw: object, default: int = MarkerConfig.prediction_return_ms) -> int:
     """A prediction return time in whole ms, clamped to ``0..PREDICTION_RETURN_MAX_MS``; *default* when no number."""
     return _coerce_int(raw, default, lo=0, hi=PREDICTION_RETURN_MAX_MS)
 

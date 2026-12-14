@@ -4043,12 +4043,29 @@
     if (p.kind === 'centre') return { error: 'With this lens centre, the overlay cannot follow the picture out to its corners.', action: 'Set the lens centre closer to 0 in the Lens step before you finish.' };
     return { error: 'With these lens values, the overlay cannot follow the picture out to its corners.', action: 'Set one of the lens values closer to 0 in the Lens step before you finish.' };
   }
+  // The picture the points were pinned on goes to the Media Gallery with the camera saved at ``savedAt``;
+  // leaving waits for it a few seconds at most.
+  var KEEP_SNAPSHOT_WAIT_MS = 5000;
+  function keepWizardSnapshot(savedAt) {
+    if (!snapshotUrl) return Promise.resolve();
+    return new Promise(function(done) {
+      var timer = setTimeout(done, KEEP_SNAPSHOT_WAIT_MS);
+      fetch(snapshotUrl).then(function(r) { return r.blob(); }).then(function(blob) {
+        var url = '/api/wizard/gallery-snapshot?calibration_time=' + encodeURIComponent(savedAt);
+        return fetch(url, { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: blob });
+      }).catch(function() {}).then(function() { clearTimeout(timer); done(); });
+    });
+  }
   // Simple writes its rectangle as the grid before the camera: a grid write that moves the corners unpins the saved corners.
   // Advanced writes its floor height after the camera, so a refused camera leaves the station's grid as it was.
+  // A press while the last one is saving does nothing: it would save again and keep the picture twice.
+  var finishInFlight = false;
+  // A page the browser brings back from its back/forward cache takes a press again.
+  window.addEventListener('pageshow', function(e) { if (e.persisted) finishInFlight = false; });
   window.applyAndFinish = function() {
     var saveError = window.OpenFollow.saveError, reviewBox = document.querySelector('#wizard-step-review .section');
     var s = S.solve;
-    if (!s || !s.cam || solvePending || applyBlocked(s) || marksIncomplete(s)) return;
+    if (finishInFlight || !s || !s.cam || solvePending || applyBlocked(s) || marksIncomplete(s)) return;
     if (!wizLensValid()) {
       saveError.show(reviewBox, wizLensSaveError(wizLensProblem()), 'Not saved.');
       return;
@@ -4070,6 +4087,8 @@
       return;
     }
     var writeGrid = function(body) { return fetch('/api/config/grid', { method: 'POST', headers: headers, body: JSON.stringify(body) }); };
+    finishInFlight = true;
+    var left = false;
     var gridFirst = S.mode === 'simple' ? writeGrid({ width: g.w, depth: g.d, x_offset: g.cx, y_offset: g.cy, z_offset: g.z }) : Promise.resolve(null);
     gridFirst.then(async function(grid) {
       if (grid && !grid.ok) { saveError.show(reviewBox, await saveError.fromResponse(grid), 'The grid settings were not saved.'); return; }
@@ -4079,9 +4098,12 @@
         var floorWrite = await writeGrid({ z_offset: floor });
         if (!floorWrite.ok) { saveError.show(reviewBox, await saveError.fromResponse(floorWrite), 'The floor height was not saved.'); return; }
       }
+      await keepWizardSnapshot(camera.calibration_time);
       try { sessionStorage.removeItem(STORAGE_KEY); } catch (e) {}
+      left = true;
       window.location.href = {{!json.dumps(_settings_url)}};
-    }).catch(function() { saveError.show(reviewBox, saveError.UNREACHABLE, 'Not saved.'); });
+    }).catch(function() { saveError.show(reviewBox, saveError.UNREACHABLE, 'Not saved.'); })
+      .finally(function() { if (!left) finishInFlight = false; });
   };
   window.discardAndLeave = function() {
     openModal({

@@ -42,7 +42,7 @@ The distances between every pair of points, from the positions you typed and the
 
 ## Something might be wrong
 
-You can still save, unless a point is more than 20 px off or behind the camera: then **Save and finish** stays off. It lists: a camera far from the entered position, an unusual field of view, a camera below the floor or pointing upwards, a camera that puts the far floor more than twice as far or as near as the floor points alone do, a point that disagrees with the others, or a triangulated point whose distances disagree with the picture.
+You can still save, unless a point is more than 20 px off or behind the camera: then **Save and finish** stays off. It lists: a camera far from the entered position, an unusual field of view, a camera below the floor or pointing upwards, a camera that puts the far floor more than twice as far or as near as the floor points alone do, or a pin, a typed X/Y or a measured distance that disagrees with the rest.
 
 ## Switching to Simple
 

@@ -457,8 +457,9 @@ def _disagreement(
         alone = left <= 0 or chi2_survival(total - taken, left) >= DISAGREE_ALPHA
         explained.append((taken, alone, kind, mark_id))
     named = tuple(dict.fromkeys((kind, mark_id) for _, alone, kind, mark_id in explained if alone))
-    _, _, kind, mark_id = max(explained, key=lambda block: block[0])
-    return named or ((kind, mark_id),)
+    # Blocks that span the same columns explain the same, but for rounding: the most is every one of them.
+    most = max(taken for taken, *_ in explained)
+    return named or tuple((kind, mark_id) for taken, _, kind, mark_id in explained if taken >= most * (1 - 1e-9))
 
 
 def _fit(

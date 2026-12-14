@@ -1027,6 +1027,19 @@ def test_when_no_one_point_explains_it_the_one_that_explains_most_is_named() -> 
     assert solve_marks(marks, W, H, (0.0, 13.0, 12.0)).disagree == _pins(7)
 
 
+@pytest.mark.parametrize("err", [0.6, 1.0, 2.0])
+def test_when_a_pin_and_its_distances_explain_alike_both_are_named_and_worded_as_distances(err: float) -> None:
+    """Nothing is measured from P5, so its pin and its distances free the same columns; rounding must not pick one."""
+    marks = [_known(i, place) for i, place in enumerate((DSL, DSR, USR, USL), start=1)]
+    marks[2] = _known(3, USR, typed=(USR[0] + 0.6, USR[1], USR[2]))
+    marks += [_known(6, (0.0, 3.0, 0.0)), _known(7, (0.0, 1.5, 0.0))]
+    marks.append(_triangulated(5, (1.0, 3.0, 0.0), (1, DSL), (2, DSR), err_a=err, err_b=-err))
+    solved = solve_marks(marks, W, H, (0.0, 13.0, 12.0))
+    assert solved.disagree == (("pin", 5), ("distance", 5))
+    reasons = plausibility(solved.camera, solved.marks, {}, None, True, disagree=solved.disagree)
+    assert [(r["kind"], r["id"]) for r in reasons] == [("distance", 5)]
+
+
 @pytest.mark.parametrize("height", [12.0, 12.5])
 def test_four_corners_and_a_height_name_all_four(height: float) -> None:
     """The held height leaves two numbers to spare, and freeing any corner takes both."""

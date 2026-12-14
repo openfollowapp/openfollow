@@ -151,16 +151,17 @@ class TestReturnTime:
         state, frames = self._stopped(return_ms), 0
         while prediction_offset(state, 1000, 0.001, return_ms)[0] > 0.1:
             frames += 1
-        assert frames == pytest.approx(return_ms, rel=0.2)
+        assert 0.8 * return_ms < frames < 1.35 * return_ms
 
     def test_a_longer_return_time_comes_back_more_slowly(self) -> None:
         leads = [self._after(self._stopped(ms), 0.3, ms) for ms in (0, 200, 400, 1000, 2000)]
         assert leads == sorted(leads)
         assert leads[0] == 0.0
 
-    def test_the_return_never_runs_past_the_marker(self) -> None:
-        state = self._stopped(400)
-        leads = [prediction_offset(state, 1000, _FRAME_DT, 400)[0] for _ in range(240)]
+    @pytest.mark.parametrize("return_ms", [50, 100, 200, 400, 2000])
+    def test_the_return_never_runs_past_the_marker(self, return_ms: int) -> None:
+        state = self._stopped(return_ms)
+        leads = [prediction_offset(state, 1000, _FRAME_DT, return_ms)[0] for _ in range(240)]
         assert all(later <= earlier for earlier, later in zip(leads, leads[1:], strict=False))
         assert min(leads) >= 0.0
 

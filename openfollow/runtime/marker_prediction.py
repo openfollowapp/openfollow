@@ -66,20 +66,21 @@ def prediction_offset(
     seconds = max(dt, 0.0)
     if return_ms > 0:
         target_length, length = math.hypot(tx, ty), state.prediction_target_length
-        share = RETURN_UNTIL if state.prediction_returning else RETURN_BELOW
-        bound = share * math.hypot(*state.prediction)
-        returning = target_length + (length - target_length) * math.exp(-seconds / _PACE_SMOOTHING_S) < bound
+        smoothed = target_length + (length - target_length) * math.exp(-seconds / _PACE_SMOOTHING_S)
         rise_s = 0.0
-        if returning and not state.prediction_returning and length >= bound:
-            # Take the rise's pace up to the instant the smoothed length crosses, so the frame rate cannot move it.
-            rise_s = min(_PACE_SMOOTHING_S * math.log((length - target_length) / (bound - target_length)), seconds)
-            state.prediction, state.prediction_rate = _followed(state, (tx, ty), rise_s, _RISE_OMEGA)
+        if state.prediction_returning:
+            # The target itself must be back too: a short return outruns the smoothing.
+            returning = min(smoothed, target_length) < RETURN_UNTIL * math.hypot(*state.prediction)
+        else:
+            bound = RETURN_BELOW * math.hypot(*state.prediction)
+            returning = smoothed < bound
+            if returning and length >= bound:
+                # Take the rise's pace up to the instant the smoothed length crosses, so the frame rate barely moves it.
+                rise_s = min(_PACE_SMOOTHING_S * math.log((length - target_length) / (bound - target_length)), seconds)
+                state.prediction, state.prediction_rate = _followed(state, (tx, ty), rise_s, _RISE_OMEGA)
         omega = RETURN_TIME_CONSTANTS * 1000.0 / return_ms if returning else _RISE_OMEGA
         state.prediction, state.prediction_rate = _followed(state, (tx, ty), seconds - rise_s, omega)
-        state.prediction_returning = returning
-        state.prediction_target_length = target_length + (length - target_length) * math.exp(
-            -seconds / _PACE_SMOOTHING_S
-        )
+        state.prediction_returning, state.prediction_target_length = returning, smoothed
         return state.prediction
     px, py = state.prediction
     k = 1.0 - math.exp(-seconds / PREDICTION_RISE_S)

@@ -2311,6 +2311,7 @@ _SECTION_FIELD_PARSERS: dict[str, dict[str, _FieldParser]] = {
         "calibration_lens_rating": _as_str,
         "calibration_time": _as_str,
         "calibration_source": _as_str,
+        "calibration_point_accuracy_mm": _as_number,
     },
     "grid": {
         "visible": _as_bool,
@@ -11327,7 +11328,10 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             for m, _ in marks
         ]
         try:
-            solved = solve_marks(solve_input, img_w, img_h, hint, saved_fov, stale=stale, height=height)
+            accuracy = _request_scoped_config().camera.calibration_point_accuracy_mm
+            solved = solve_marks(
+                solve_input, img_w, img_h, hint, saved_fov, stale=stale, height=height, point_accuracy_mm=accuracy
+            )
         except SolveSuperseded:
             response.status = 409
             return _SUPERSEDED
@@ -11371,7 +11375,13 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
                 "steep": solved.steep,
                 "floor": None if floor is None else {"z": floor[0], "ids": list(floor[1])},
                 "reasons": plausibility(
-                    cam, solved.marks, errors, hint, mode == "advanced", floor_off=solved.floor_off
+                    cam,
+                    solved.marks,
+                    errors,
+                    hint,
+                    mode == "advanced",
+                    floor_off=solved.floor_off,
+                    disagree=solved.disagree,
                 ),
             }
         )

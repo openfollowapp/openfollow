@@ -548,7 +548,7 @@ class TestWizardHelpCopy:
 
     def test_the_advanced_caution_list_names_the_distances(self) -> None:
         caution = self._help("wizard-calibration-advanced").split("## Something might be wrong")[1]
-        assert "a triangulated point whose distances disagree with the picture" in caution
+        assert "a pin, a typed X/Y, a measured distance or the camera height that disagrees with the rest" in caution
 
     def test_review_says_apply_waits_for_incomplete_points(self) -> None:
         assert "stays off while a point is not complete" in self._help("wizard-review")

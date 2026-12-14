@@ -10463,6 +10463,41 @@ def test_a_hand_edited_calibration_height_is_read_through_load_config(tmp_path, 
     assert load_config(str(path)).camera.calibration_height == 7.25
 
 
+# CameraConfig.calibration_point_accuracy_mm: how closely the known points were measured
+
+
+@pytest.mark.parametrize(("raw", "expected"), [(30.0, 30.0), (5, 5.0), (100.0, 100.0), (12.5, 12.5), ("10", 10.0)])
+def test_a_point_accuracy_in_range_is_kept_in_mm(raw, expected: float) -> None:
+    accuracy = CameraConfig(calibration_point_accuracy_mm=raw).calibration_point_accuracy_mm
+    assert accuracy == expected and isinstance(accuracy, float)
+
+
+@pytest.mark.parametrize(("raw", "expected"), [(4.9, 5.0), (0.0, 5.0), (-3.0, 5.0), (100.1, 100.0), (1e300, 100.0)])
+def test_a_point_accuracy_out_of_range_is_clamped(raw: float, expected: float) -> None:
+    assert CameraConfig(calibration_point_accuracy_mm=raw).calibration_point_accuracy_mm == expected
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [None, "abc", "", True, False, [10.0], {"mm": 10.0}, float("nan"), float("inf")],
+    ids=["none", "text", "empty", "true", "false", "list", "table", "nan", "inf"],
+)
+def test_a_point_accuracy_of_the_wrong_type_reads_as_30_mm(raw) -> None:
+    assert CameraConfig().calibration_point_accuracy_mm == 30.0
+    assert CameraConfig(calibration_point_accuracy_mm=raw).calibration_point_accuracy_mm == 30.0
+
+
+def test_a_hand_edited_point_accuracy_survives_a_toml_round_trip(tmp_path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text("[camera]\ncalibration_point_accuracy_mm = 10\n", encoding="utf-8")
+    cfg = load_config(str(path))
+    assert cfg.camera.calibration_point_accuracy_mm == 10.0
+    save_config(cfg, path)
+    assert load_config(str(path)).camera.calibration_point_accuracy_mm == 10.0
+    path.write_text('[camera]\ncalibration_point_accuracy_mm = "precise"\n', encoding="utf-8")
+    assert load_config(str(path)).camera.calibration_point_accuracy_mm == 30.0
+
+
 # CameraConfig's calibration record: the lens rating, time and video source of the Setup Wizard's save
 
 

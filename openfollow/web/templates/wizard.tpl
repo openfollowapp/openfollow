@@ -1193,7 +1193,7 @@
     ['sr', 'Stage Right', [-10, 4, 6]]
   ];
   var PIN_PROBLEM = 'Pin it on the picture. Its two distances allow two places, mirrored across the line between its two points.';
-  var DISTANCE_SIGMA = 0.04, MEET_TOL = 3 * Math.SQRT2 * DISTANCE_SIGMA, FLAG_PX = 5, FLAG_PX_FOUR = 4, MARK_REACH_M = 10000;
+  var DISTANCE_SIGMA = 0.04, MEET_TOL = 3 * Math.SQRT2 * DISTANCE_SIGMA, MARK_REACH_M = 10000;
   var S = {
     mode: 'simple', simpleLoc: '',
     rect: { w: '', d: '', origin: '', cx: '', cy: '', z: '' },
@@ -1407,9 +1407,10 @@
     });
     // A pin the camera puts behind itself has no error to measure, and is as wrong as one far off.
     var behind = marks.filter(function(m) { return m.pin && !m.problem && res[m.id] && res[m.id].px == null; }).map(function(m) { return { kind: 'behind', id: m.id }; });
-    var behindIds = {};
+    var behindIds = {}, flagged = {};
     behind.forEach(function(b) { behindIds[b.id] = true; });
-    return { marks: marks, cam: data.camera, steep: data.steep === true, floor: data.floor || null, positions: positions, res: res, worst: data.largest_error, pinned: sent, behind: behind.length, behindIds: behindIds,
+    (data.reasons || []).forEach(function(r) { (r.kind === 'either' || r.kind === 'far' ? r.ids : r.kind === 'pixel' || r.kind === 'point' || r.kind === 'distance' ? [r.id] : []).forEach(function(id) { flagged[id] = true; }); });
+    return { marks: marks, cam: data.camera, steep: data.steep === true, floor: data.floor || null, positions: positions, res: res, worst: data.largest_error, pinned: sent, behind: behind.length, behindIds: behindIds, flagged: flagged,
       reasons: wordReasons((data.reasons || []).concat(behind), marks) };
   }
   function afterSolve(then) {
@@ -1446,6 +1447,18 @@
       else if (r.kind === 'up') out.push('The calculated camera points upwards.');
       else if (r.kind === 'reach') out.push('The calculated camera puts the far floor more than twice as far, or as near, as the floor points alone do.');
       else if (r.kind === 'pixel') out.push(names[r.id] + ' disagrees with the other points by ' + r.px.toFixed(1) + ' px.');
+      else if (r.kind === 'either') {
+        // A bare name beside a possessive reads as sharing it, so pins are named as pins once a possessive is listed.
+        var pin = r.distances.length || r.positions.length ? '\'s pin' : '';
+        var listed = r.ids.map(function(id) {
+          var typed = r.positions.indexOf(id) >= 0;
+          return names[id] + (r.distances.indexOf(id) >= 0 ? '\'s distances' : typed && r.pins.indexOf(id) >= 0 ? '\'s pin or X/Y' : typed ? '\'s X/Y' : pin);
+        }).concat(r.height ? ['the camera height'] : []);
+        out.push(listed.length > 1 ? 'One of these disagrees with the rest: ' + andList(listed) + '.' : listed[0] + ' disagrees with the rest.');
+      }
+      else if (r.kind === 'far') out.push(andList(r.ids.map(function(id) { return names[id]; })) + (r.ids.length > 1 ? ' are' : ' is') + ' more than ' + APPLY_MAX_PX + ' px off.');
+      else if (r.kind === 'height') out.push('The camera height disagrees with the points.');
+      else if (r.kind === 'point') out.push(names[r.id] + '\'s X/Y disagrees with the distances measured from it.');
       else if (r.kind === 'behind') out.push(names[r.id] + ' lies behind the calculated camera.');
       else if (r.kind === 'distance') out.push(names[r.id] + '\'s distances disagree with the picture by ' + lenSmall(r.m) + '.');
     });
@@ -1460,13 +1473,12 @@
   var APPLY_MAX_PX = 20;
   function applyBlocked(s) { return !!(s && s.cam && (s.worst > APPLY_MAX_PX || s.behind > 0)); }
   function pinBehind(s, id) { return !!(s && s.cam && s.behindIds && s.behindIds[id]); }
-  // As the station: a camera fitted to four or fewer pins with an error flags them sooner.
+  // Four or fewer pins with an error: one number to spare, so a small mistake can fit them.
   function fourPointSolve(s) {
     var n = 0;
     for (var id in s.res) if (s.res[id].px != null) n++;
     return n <= 4;
   }
-  function flagPx(s) { return fourPointSolve(s) ? FLAG_PX_FOUR : FLAG_PX; }
   // The pins a solve sends now, counted as solveFromAnswer counts them.
   function pinsToSend() {
     var marks = currentMarks();
@@ -1477,7 +1489,8 @@
     var at = s.res[id] && s.res[id].at;
     return !!at && at[0] >= 0 && at[1] >= 0 && at[0] <= imageWidth && at[1] <= imageHeight;
   }
-  function pinFlagged(s, id) { var r = s && s.res && s.res[id]; return !!(r && r.px > flagPx(s)) || pinBehind(s, id); }
+  // A point the station names as possibly off.
+  function pinFlagged(s, id) { return !!(s && s.cam && s.flagged && s.flagged[id]) || pinBehind(s, id); }
   // Save and finish writes every point, so a point with a problem keeps it off; Simple's rectangle problem leaves no solve to save.
   function marksIncomplete(s) { return !!(s && s.marks && s.marks.some(function(m) { return m.problem; })); }
   function incompleteLines(s) {
@@ -3179,11 +3192,11 @@
 
   function chipFor(m, solve) {
     if (m.problem && m.problem !== 'rect' && !(m.kind === 'triangulated' && !m.pin)) return '<span class="stat-chip off">Not placed</span>';
-    if (!m.pin) return '<span class="stat-chip">Not pinned</span>';
+    if (!m.pin) return '<span class="stat-chip' + (pinFlagged(solve, m.id) ? ' warn' : '') + '">Not pinned</span>';
     if (pinBehind(solve, m.id)) return '<span class="stat-chip warn">Behind the camera</span>';
     var r = solve && solve.res && solve.res[m.id];
     if (!r || r.px == null) return '<span class="stat-chip">Pinned</span>';
-    var bad = r.px > flagPx(solve) || (r.dist != null && r.dist > 3 * DISTANCE_SIGMA);
+    var bad = pinFlagged(solve, m.id);
     return '<span class="stat-chip ' + (bad ? 'warn' : 'ok') + '">' + r.px.toFixed(1) + ' px' + (r.dist != null ? ' · ' + lenSmall(r.dist) : '') + '</span>';
   }
   function renderCornerRows() {

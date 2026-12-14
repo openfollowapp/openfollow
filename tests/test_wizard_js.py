@@ -1679,6 +1679,27 @@ def test_the_page_flags_the_pins_the_station_names(disagree: tuple) -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    ("disagree", "flagged"),
+    [((("point", 9),), [9]), ((("pin", 1), ("distance", 5)), [1, 5]), ((("distance", 5),), [5]), ((), [])],
+)
+def test_every_mark_the_station_names_is_flagged(disagree: tuple, flagged: list[int]) -> None:
+    fits = [MarkFit(1, (0.0, 0.0, 0.0)), MarkFit(9, (2.0, -1.0, 0.0)), MarkFit(5, (1.0, 2.0, 0.0), distance_error=0.07)]
+    reasons = plausibility(CameraConfig(), fits, {1: 0.6, 5: 0.4}, None, True, disagree=disagree)
+    marks = [{"id": i, "name": f"P{i}", "kind": "known", "pin": [i, i], "problem": ""} for i in (1, 9, 5)]
+    answer = {"camera": {"fov": 60}, "largest_error": 0.6, "reasons": reasons, "marks": []}
+    out = run_wizard_js(
+        "(function() { var s = solveFromAnswer(marks, 200, data);"
+        " return marks.filter(function(m) { return pinFlagged(s, m.id); }).map(function(m) { return m.id; }); })()",
+        functions=(*_REASON_FUNCTIONS, "solveFromAnswer", *_CHIP_FUNCTIONS),
+        variables=("DISTANCE_SIGMA",),
+        prelude=_reason_page() + length_page("metric", {}),
+        marks=marks,
+        data=answer,
+    )
+    assert sorted(out) == flagged
+
+
 def test_a_point_whose_distances_disagree_is_flagged_on_the_page() -> None:
     fits = [MarkFit(5, (1.0, 2.0, 0.0), distance_error=0.07), MarkFit(1, (0.0, 0.0, 0.0))]
     reasons = plausibility(CameraConfig(), fits, {5: 0.4, 1: 0.6}, None, True, disagree=(("distance", 5),))

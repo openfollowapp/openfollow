@@ -1017,6 +1017,14 @@ def test_when_no_one_point_explains_it_the_one_that_explains_most_is_named() -> 
     assert solve_marks(marks, W, H, (0.0, 13.0, 12.0)).disagree == _pins(7)
 
 
+@pytest.mark.parametrize("height", [12.0, 12.5])
+def test_four_corners_and_a_height_name_all_four(height: float) -> None:
+    """The held height leaves two numbers to spare, and freeing any corner takes both."""
+    corners = [_known(i, place) for i, place in enumerate((DSL, DSR, USR, USL), start=1)]
+    corners[0] = _known(1, DSL, typed=(DSL[0] + 0.5, DSL[1], DSL[2]))
+    assert _named(solve_marks(corners, W, H, (0.0, 13.0, 12.0), height=height)) == [1, 2, 3, 4]
+
+
 @pytest.mark.parametrize(("off", "axis"), [(0.3, 0), (0.5, 0), (0.5, 1), (1.0, 0), (1.0, 1)])
 def test_a_mistyped_known_mark_that_distances_were_measured_from_is_named_alone(off: float, axis: int) -> None:
     """Its slip moves its pin and both triangulated marks measured from it, so neither of those is named."""

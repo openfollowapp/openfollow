@@ -7,7 +7,7 @@
       hx-post="/section/movement" hx-target="#movement-section" hx-swap="outerHTML" hx-trigger="submit">
     <div class="section-head">
         <h2>Marker Movement</h2>
-        <span class="section-note">Marker speed limits, default speed, default position, control frame, and prediction return</span>
+        <span class="section-note">Marker speed limits, default speed, default position, and control frame</span>
     </div>
 
     <div class="group">

@@ -483,8 +483,8 @@ _MDNS_NAME_WAIT_S = 2.0
 def _allowed_request_hosts(fqdn: str = "") -> set[str]:
     """Host names this device legitimately answers to: loopback, its own LAN
     IPs, its hostname, the name mDNS publishes for it and its FQDN (on a Mac,
-    the system's own name). A state-changing request whose ``Origin`` names anything else is a
-    cross-origin / DNS-rebound forgery."""
+    the system's own name). A state-changing request whose ``Origin`` names
+    anything else is a cross-origin / DNS-rebound forgery."""
     hosts = {"127.0.0.1", "::1", "localhost"}
     hosts.update(_get_local_ips())
     host = socket.gethostname().strip().lower()

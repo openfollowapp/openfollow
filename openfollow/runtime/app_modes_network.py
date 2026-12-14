@@ -326,7 +326,7 @@ def _station_fqdn(app: OpenFollowApp) -> str:
 
 
 def _fqdn_removable(fqdn: str) -> bool:
-    """A configured name can be removed here; one macOS gives the station cannot."""
+    """The name in use can be removed here; one macOS gives the station cannot."""
     return bool(fqdn) and not station_fqdn.macos_owns_fqdn()
 
 

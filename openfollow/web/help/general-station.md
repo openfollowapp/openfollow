@@ -24,7 +24,7 @@ What comes from macOS.
 
 The mDNS address is the Local hostname set under System Settings → General → Sharing.
 
-The custom domain name is the Mac's own name: the one set in Terminal with `sudo scutil --set HostName of-1.stage.example.com`, else the one the network gives the Mac. It shows only when that is a full name outside `.local`, and follows the network the Mac is on. A Mac does not send it by DHCP, so it has to be in the venue's DNS.
+The custom domain name is the Mac's own name: the one set in Terminal with `sudo scutil --set HostName of-1.stage.example.com`, else the one the network gives the Mac, which changes with the network. It shows only when that is a full name outside `.local`. A Mac does not send it by DHCP, so it has to be in the venue's DNS.
 
 ### Surface Lock
 

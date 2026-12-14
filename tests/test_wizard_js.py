@@ -1388,6 +1388,7 @@ _MARK_FUNCTIONS = (
     "incompleteLines",
     "fourPointSolve",
     "seenOnPicture",
+    "pinsToSend",
 )
 _MARK_VARS = ("exactLen", "CORNERS", "PIN_PROBLEM", "DISTANCE_SIGMA")
 # What the hints read of a partly filled camera.
@@ -7005,6 +7006,7 @@ _SPARE = ["Pin P5 on the picture to verify the result.", _FIFTH[1]]
         # A fifth known point the camera sees: the hint names it rather than asking for another.
         (5, 4, {"pinned": 4, "res": {**_res(1, 1, 1, 1), 5: {"px": None, "at": [640, 360]}}}, _SPARE),
         (5, 4, {"pinned": 4, "res": {**_res(1, 1, 1, 1), 5: {"px": None, "at": [1280, 720]}}}, _SPARE),
+        (5, 4, {"pinned": 4, "res": {**_res(1, 1, 1, 1), 5: {"px": None, "at": [0, 0]}}}, _SPARE),
         # One off the picture or behind the camera cannot be pinned.
         (5, 4, {"pinned": 4, "res": {**_res(1, 1, 1, 1), 5: {"px": None, "at": [-1, 360]}}}, _FIFTH),
         (5, 4, {"pinned": 4, "res": {**_res(1, 1, 1, 1), 5: {"px": None, "at": [640, -1]}}}, _FIFTH),
@@ -7024,6 +7026,7 @@ _SPARE = ["Pin P5 on the picture to verify the result.", _FIFTH[1]]
         "six",
         "fifth on the picture",
         "fifth at the picture's far corner",
+        "fifth at its first pixel",
         "fifth left of the picture",
         "fifth above it",
         "fifth right of it",
@@ -7052,6 +7055,36 @@ def test_the_advanced_hint_asks_for_a_fifth_point_while_the_camera_is_solved_fro
         " function showHint(area, h, sub) { shown = [h, sub]; } function lockSimpleSteps() {}",
     )
     assert out == shown
+
+
+def test_the_advanced_hint_counts_pins_as_the_solve_sends_them() -> None:
+    # P6 is triangulated from P5, which lacks its Z: the solve leaves P6's pin out and fits four.
+    points = [_known(i, str(i), "1", "0", [100 * i, 100]) for i in range(1, 5)]
+    points += [_known(5, "5", "1", "", None), _tri(6, 1, 5, pin=[600, 300])]
+    answer = {
+        "camera": {"fov": 60},
+        "largest_error": 1,
+        "marks": [{"id": i, "error": 1.0, "seen": [100 * i, 100]} for i in range(1, 5)],
+    }
+    out = run_wizard_js(
+        "(function() { var st = solveState(); S.solve = solveFromAnswer(st.marks, 200, answer);"
+        " renderReq(); return shown; })()",
+        functions=tuple(
+            dict.fromkeys(
+                (*_MARK_FUNCTIONS, *_CAM_HINT_FUNCTIONS, *_REASON_FUNCTIONS, "esc", "renderReq", "solveState")
+                + ("solveFromAnswer", "lenSmall")
+            )
+        ),
+        variables=(*_MARK_VARS, "camNamed"),
+        prelude=length_page("metric", {})
+        + _DOM
+        + "var S = { mode: 'advanced', cam: { x: 0, y: 10, z: 8 }, camPartial: false, rect: {},"
+        f" points: {json.dumps(points)}, solve: null }};"
+        " var SAVED = { max_marks: 12, fov: 60 }, shown = null, imageWidth = 1280, imageHeight = 720;"
+        f" var answer = {json.dumps(answer)};"
+        " function showHint(area, h, sub) { shown = [h, sub]; } function lockSimpleSteps() {}",
+    )
+    assert out == _FIFTH
 
 
 def test_simple_never_asks_for_a_fifth_point() -> None:

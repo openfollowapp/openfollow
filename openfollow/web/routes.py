@@ -1206,7 +1206,7 @@ _DEVICE_LOCAL_FIELDS_BY_SECTION: dict[str, frozenset[str]] = {
         for section, attr in _SECTION_CONFIG_ATTRS.items()
         if attr == "controller"
     },
-    # A setup aid for this station's own predictions, which a push leaves alone too.
+    # The ghost and the return time belong with this station's own predictions, which a push leaves alone too.
     **{
         section: frozenset({"predicted_position_visible", "prediction_return_ms"})
         for section, attr in _SECTION_CONFIG_ATTRS.items()
@@ -3570,7 +3570,7 @@ def _apply_file_import_data(cfg: AppConfig, data: dict[str, Any]) -> None:
     That is this station's own setup: its marker selection and predictions, detection masks, the
     fields of every video input rather than only the running one's, its 3D Mouse,
     operator messages, MIDI patches, virtual faders, gamepad mapping, whether it
-    draws paths and the predicted position, and the settings read at startup
+    draws paths and the predicted position, its prediction return time, and the settings read at startup
     (network backend, update and time sync).
     """
     for name in ("controlled_marker_ids", "viewer_marker_ids", "parked_marker_ids"):

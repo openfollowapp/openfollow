@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import math
+import random
+from collections.abc import Callable
 
 import pytest
 from conftest import PsnStepClock as _StepClock
@@ -175,12 +177,23 @@ class TestReturnTime:
     def test_a_long_stall_lands_on_the_marker(self) -> None:
         assert prediction_offset(self._stopped(400), 1000, 10.0, 400) == (0.0, 0.0)
 
-    def test_walking_on_during_a_return_builds_from_where_it_is(self) -> None:
+    def test_walking_on_during_a_return_carries_on_from_its_speed(self) -> None:
+        """The return turns round smoothly rather than jumping to the rise's pace."""
         state = self._stopped(400)
-        returning = self._after(state, 0.2, 400)
+        self._after(state, 0.2, 400)
+        before = state.prediction[0]
+        moving_back = prediction_offset(state, 1000, _FRAME_DT, 400)[0] - before
         state.velocity = (1.0, 0.0, 0.0)
-        k = 1.0 - math.exp(-_FRAME_DT / PREDICTION_RISE_S)
-        assert prediction_offset(state, 1000, _FRAME_DT, 400)[0] == pytest.approx(returning + (1.0 - returning) * k)
+        at = state.prediction[0]
+        resumed = prediction_offset(state, 1000, _FRAME_DT, 400)[0] - at
+        assert moving_back < resumed < 0.0
+
+    def test_a_return_hands_over_once_it_has_caught_up(self) -> None:
+        state = self._stopped(400)
+        self._after(state, 0.1, 400)
+        state.velocity = (1.0, 0.0, 0.0)
+        assert self._after(state, 3.0, 400) == pytest.approx(1.0)
+        assert not state.prediction_returning
         assert state.prediction_rate == (0.0, 0.0)
 
     def test_slowing_down_eases_to_the_shorter_lead(self) -> None:
@@ -218,6 +231,49 @@ def _stop_return_speeds(return_ms: int) -> tuple[float, float]:
         sent.append(x + prediction_offset(state, 500, 1 / 60, return_ms)[0])
     back = max((earlier - later) * 60 for earlier, later in zip(sent[119:], sent[120:], strict=False))
     return max(sent) - x, back
+
+
+def _sent_speed_steps(profile: Callable[[int], float], horizon_ms: int, return_ms: int, *, noise_m: float = 0.0):
+    """Walk a marker at *profile(frame)* m/s through the velocity estimate; the sent speeds and the leads."""
+    noise = random.Random(7)
+    state = MarkerVelocityState()
+    x, sent, leads = 0.0, [], []
+    for frame in range(1200):
+        x += profile(frame) / 60
+        estimate_marker_velocity(state, (x + noise.gauss(0.0, noise_m), 0.0, 0.0), 1 / 60)
+        lead = prediction_offset(state, horizon_ms, 1 / 60, return_ms)[0]
+        sent.append(x + lead)
+        leads.append(lead)
+    speeds = [(later - earlier) * 60 for earlier, later in zip(sent, sent[1:], strict=False)]
+    return speeds, leads
+
+
+def _largest_speed_step(speeds: list[float]) -> float:
+    return max(abs(later - earlier) for earlier, later in zip(speeds[200:], speeds[201:], strict=False))
+
+
+def test_a_longer_return_time_never_turns_round_more_harshly() -> None:
+    """A marker that reverses at 1 m/s: the sent point's sharpest change of speed is the marker's own, not more."""
+    steps = [
+        _largest_speed_step(_sent_speed_steps(lambda frame: 1.0 if frame < 240 else -1.0, 1000, ms)[0])
+        for ms in (400, 1000, 2000)
+    ]
+    assert steps == sorted(steps, reverse=True)
+    assert steps[-1] < 2.1
+    assert steps[0] < 3.0
+
+
+def test_walking_on_after_a_short_stop_changes_speed_no_more_than_the_marker() -> None:
+    speeds, _ = _sent_speed_steps(lambda frame: 0.0 if 240 <= frame < 252 else 1.0, 400, 400)
+    assert _largest_speed_step(speeds) < 1.1
+
+
+@pytest.mark.parametrize("return_ms", [400, 2000])
+@pytest.mark.parametrize("noise_m", [0.005, 0.01])
+def test_a_noisy_source_keeps_its_lead(return_ms: int, noise_m: float) -> None:
+    """Jitter must not ratchet the lead past velocity times prediction."""
+    _, leads = _sent_speed_steps(lambda frame: 1.0, 1000, return_ms, noise_m=noise_m)
+    assert sum(leads[600:]) / len(leads[600:]) == pytest.approx(1.0, abs=0.02)
 
 
 def test_a_return_time_takes_the_snap_out_of_a_stop() -> None:

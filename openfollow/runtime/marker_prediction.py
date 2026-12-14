@@ -9,10 +9,11 @@ where the marker will be that far ahead. Z is never predicted.
 
 The prediction moves towards that target with a time constant, in length and direction,
 and while the marker keeps its speed is never longer than it: a wobbling stick, a short
-nudge or a turn never swings the sent point at once. Slowing down takes it back over the
-return time, critically damped from rest, so after a stop the sent point halts and eases
-back onto the marker instead of snapping. Below a walking pace it fades out, so a marker
-at rest with a noisy source keeps still.
+nudge or a turn never swings the sent point at once. Slowing down starts a return: the
+prediction follows its target critically damped, from rest, until it has caught up, so after
+a stop the sent point halts and eases back onto the marker instead of snapping, and walking
+on or turning round during a return carries on from the speed it has. Below a walking pace
+it fades out, so a marker at rest with a noisy source keeps still.
 """
 
 from __future__ import annotations
@@ -32,7 +33,7 @@ PREDICTION_RISE_S = 0.25
 PREDICTION_FADE_MPS = (0.2, 0.5)
 # Time constants after which a return from rest is within a tenth of where it started: (1 + x)e^-x = 0.1.
 RETURN_TIME_CONSTANTS = 3.89
-# A returning prediction shorter than this is over.
+# A return this close to its target has caught up.
 _RETURNED_M = 1e-4
 _NO_PREDICTION: tuple[float, float] = (0.0, 0.0)
 
@@ -48,6 +49,7 @@ def prediction_offset(
     if horizon_ms <= 0 or state.since_jump_s < PREDICTION_JUMP_HOLD_S:
         state.prediction = _NO_PREDICTION
         state.prediction_rate = _NO_PREDICTION
+        state.prediction_returning = False
         return _NO_PREDICTION
     vx, vy = state.velocity[0], state.velocity[1]
     speed = math.hypot(vx, vy)
@@ -60,19 +62,21 @@ def prediction_offset(
     k = 1.0 - math.exp(-seconds / PREDICTION_RISE_S)
     nx, ny = px + (tx - px) * k, py + (ty - py) * k
     length, limit = math.hypot(nx, ny), math.hypot(tx, ty)
-    if length <= limit:
-        state.prediction, state.prediction_rate = (nx, ny), _NO_PREDICTION
-    elif return_ms <= 0:
-        state.prediction, state.prediction_rate = (nx * limit / length, ny * limit / length), _NO_PREDICTION
-    else:
-        state.prediction, state.prediction_rate = _returned(state, (tx, ty), seconds, return_ms)
+    if return_ms > 0 and (state.prediction_returning or length > limit):
+        state.prediction, state.prediction_rate, state.prediction_returning = _returned(
+            state, (tx, ty), seconds, return_ms
+        )
+        return state.prediction
+    if length > limit:
+        nx, ny = nx * limit / length, ny * limit / length
+    state.prediction, state.prediction_rate, state.prediction_returning = (nx, ny), _NO_PREDICTION, False
     return state.prediction
 
 
 def _returned(
     state: MarkerVelocityState, target: tuple[float, float], seconds: float, return_ms: int
-) -> tuple[tuple[float, float], tuple[float, float]]:
-    """One exact step of a critically damped return of the prediction towards *target*, and its new rate."""
+) -> tuple[tuple[float, float], tuple[float, float], bool]:
+    """One exact critically damped step towards *target*: the prediction, its rate, and whether it goes on."""
     omega = RETURN_TIME_CONSTANTS * 1000.0 / return_ms
     decay = math.exp(-omega * seconds)
     moved, rate = [], []
@@ -81,6 +85,6 @@ def _returned(
         push = velocity + omega * offset
         moved.append(towards + (offset + push * seconds) * decay)
         rate.append((velocity - omega * push * seconds) * decay)
-    if target == _NO_PREDICTION and math.hypot(*moved) < _RETURNED_M:
-        return _NO_PREDICTION, _NO_PREDICTION
-    return (moved[0], moved[1]), (rate[0], rate[1])
+    if math.dist(moved, target) < _RETURNED_M:
+        return target, _NO_PREDICTION, False
+    return (moved[0], moved[1]), (rate[0], rate[1]), True

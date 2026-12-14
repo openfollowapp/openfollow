@@ -1409,7 +1409,7 @@
     var behind = marks.filter(function(m) { return m.pin && !m.problem && res[m.id] && res[m.id].px == null; }).map(function(m) { return { kind: 'behind', id: m.id }; });
     var behindIds = {}, flagged = {};
     behind.forEach(function(b) { behindIds[b.id] = true; });
-    (data.reasons || []).forEach(function(r) { if (r.kind === 'pixel' || r.kind === 'distance') flagged[r.id] = true; });
+    (data.reasons || []).forEach(function(r) { (r.kind === 'pixels' ? r.ids : r.kind === 'pixel' || r.kind === 'distance' ? [r.id] : []).forEach(function(id) { flagged[id] = true; }); });
     return { marks: marks, cam: data.camera, steep: data.steep === true, floor: data.floor || null, positions: positions, res: res, worst: data.largest_error, pinned: sent, behind: behind.length, behindIds: behindIds, flagged: flagged,
       reasons: wordReasons((data.reasons || []).concat(behind), marks) };
   }
@@ -1447,6 +1447,7 @@
       else if (r.kind === 'up') out.push('The calculated camera points upwards.');
       else if (r.kind === 'reach') out.push('The calculated camera puts the far floor more than twice as far, or as near, as the floor points alone do.');
       else if (r.kind === 'pixel') out.push(names[r.id] + ' disagrees with the other points by ' + r.px.toFixed(1) + ' px.');
+      else if (r.kind === 'pixels') out.push('One of ' + andList(r.ids.map(function(id) { return names[id]; })) + ' disagrees with the other points, by up to ' + r.px.toFixed(1) + ' px.');
       else if (r.kind === 'behind') out.push(names[r.id] + ' lies behind the calculated camera.');
       else if (r.kind === 'distance') out.push(names[r.id] + '\'s distances disagree with the picture by ' + lenSmall(r.m) + '.');
     });
@@ -1477,7 +1478,7 @@
     var at = s.res[id] && s.res[id].at;
     return !!at && at[0] >= 0 && at[1] >= 0 && at[0] <= imageWidth && at[1] <= imageHeight;
   }
-  // A point the station names as disagreeing.
+  // A point the station names as possibly off.
   function pinFlagged(s, id) { return !!(s && s.cam && s.flagged && s.flagged[id]) || pinBehind(s, id); }
   // Save and finish writes every point, so a point with a problem keeps it off; Simple's rectangle problem leaves no solve to save.
   function marksIncomplete(s) { return !!(s && s.marks && s.marks.some(function(m) { return m.problem; })); }

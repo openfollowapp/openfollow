@@ -1160,7 +1160,7 @@ def test_a_point_measured_from_a_triangulated_point_is_placed_after_it() -> None
 # The station's reasons in the page's words
 # ---------------------------------------------------------------------------
 
-_REASON_FUNCTIONS = ("lenRough", "lenSmall", "lensMeasured", "lensHasCurrent", "offsetReason", "wordReasons")
+_REASON_FUNCTIONS = ("andList", "lenRough", "lenSmall", "lensMeasured", "lensHasCurrent", "offsetReason", "wordReasons")
 
 
 def _reason_page(system: str = "metric", *, mode: str = "advanced", origin: str = "dsc",
@@ -1228,14 +1228,19 @@ def test_a_custom_origin_asks_whether_the_camera_was_measured_from_it(mode: str,
 def test_every_reason_the_station_sends_is_worded() -> None:
     camera = CameraConfig(pos_x=0.0, pos_y=-10.0, pos_z=-0.5, pitch=5.0, yaw=0.0, roll=0.0, fov=150.0)
     fits = [MarkFit(1, (0.0, 0.0, 0.0)), MarkFit(2, (4.0, 0.0, 0.0)), MarkFit(3, (2.0, 5.0, 0.0), distance_error=0.3)]
-    reasons = plausibility(camera, fits, {1: 7.5, 2: 0.4}, (0.0, -20.0, 8.0), True, disagree="pin")
-    assert {r["kind"] for r in reasons} == {"offset", "fov", "below", "up", "pixel", "distance"}
+    fits.append(MarkFit(4, (4.0, 5.0, 0.0)))
+    disagree = (("pin", 1), ("distance", 3))
+    reasons = plausibility(camera, fits, {1: 7.5, 2: 0.4, 4: 0.9}, (0.0, -20.0, 8.0), True, disagree=disagree)
+    reasons += plausibility(
+        CameraConfig(), fits, {1: 7.5, 2: 0.4, 4: 0.9}, None, True, disagree=(("pin", 4), ("pin", 2))
+    )
+    assert {r["kind"] for r in reasons} == {"offset", "fov", "below", "up", "pixel", "pixels", "distance"}
     out = run_wizard_js(
         "wordReasons(reasons, marks)",
         functions=_REASON_FUNCTIONS,
         prelude=_reason_page(),
         reasons=reasons,
-        marks=[{"id": 1, "name": "DSL"}, {"id": 2, "name": "DSR"}, {"id": 3, "name": "P3"}],
+        marks=[{"id": 1, "name": "DSL"}, {"id": 2, "name": "DSR"}, {"id": 3, "name": "P3"}, {"id": 4, "name": "P4"}],
     )
     assert out == [
         "The calculated camera is 10.0 m upstage and 8.5 m below the camera position you entered"
@@ -1245,6 +1250,7 @@ def test_every_reason_the_station_sends_is_worded() -> None:
         "The calculated camera points upwards.",
         "DSL disagrees with the other points by 7.5 px.",
         "P3's distances disagree with the picture by 30 cm.",
+        "One of DSR and P4 disagrees with the other points, by up to 0.9 px.",
     ]
 
 
@@ -1646,8 +1652,8 @@ def test_a_pin_behind_the_camera_is_chipped_and_drawn_as_off(mark_id: int, chip:
     assert out == [chip, flagged]
 
 
-@pytest.mark.parametrize("disagree", ["pin", ""])
-def test_the_page_flags_the_pin_the_station_names(disagree: str) -> None:
+@pytest.mark.parametrize("disagree", [(), (("pin", 1),), (("pin", 1), ("pin", 4))])
+def test_the_page_flags_the_pins_the_station_names(disagree: tuple) -> None:
     errors = {1: 6.0, 2: 0.5, 3: 9.0, 4: 0.5}
     fits = [MarkFit(i, (float(i), 0.0, 0.0)) for i in errors]
     reasons = plausibility(CameraConfig(), fits, errors, None, True, disagree=disagree)
@@ -1663,8 +1669,8 @@ def test_the_page_flags_the_pin_the_station_names(disagree: str) -> None:
         marks=marks,
         data=answer,
     )
-    # A 6 px pin beside a 9 px one is not named: the station names only the pin furthest off.
-    named = {3} if disagree else set()
+    # A 9 px pin the station does not name stays unflagged: its error is one the fit spreads, not its own.
+    named = {i for _, i in disagree}
     assert out == [
         [f'<span class="stat-chip {"warn" if i in named else "ok"}">{e:.1f} px</span>', i in named]
         for i, e in errors.items()
@@ -1673,7 +1679,7 @@ def test_the_page_flags_the_pin_the_station_names(disagree: str) -> None:
 
 def test_a_point_whose_distances_disagree_is_flagged_on_the_page() -> None:
     fits = [MarkFit(5, (1.0, 2.0, 0.0), distance_error=0.07), MarkFit(1, (0.0, 0.0, 0.0))]
-    reasons = plausibility(CameraConfig(), fits, {5: 0.4, 1: 0.6}, None, True, disagree="distance", disagree_id=5)
+    reasons = plausibility(CameraConfig(), fits, {5: 0.4, 1: 0.6}, None, True, disagree=(("distance", 5),))
     marks = [{"id": i, "name": f"P{i}", "kind": "known", "pin": [i, i], "problem": ""} for i in (5, 1)]
     answer = {"camera": {"fov": 60}, "largest_error": 0.6, "reasons": reasons}
     answer["marks"] = [

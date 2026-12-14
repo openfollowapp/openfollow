@@ -321,18 +321,19 @@ def test_a_known_mark_without_a_pin_has_no_error_and_is_not_counted(base: str) -
 
 
 def _pixel_ids(data: dict[str, Any]) -> set[int]:
-    return {r["id"] for r in data["reasons"] if r["kind"] == "pixel"}
+    named = [r for r in data["reasons"] if r["kind"] in ("pixel", "pixels")]
+    return {i for r in named for i in r.get("ids", [r.get("id")])}
 
 
-def test_with_four_pins_a_pin_far_off_is_named_alone(base: str) -> None:
+def test_with_four_pins_a_pin_far_off_names_all_four(base: str) -> None:
+    """Four pins share a 24 px slip out between them, and any one of them could take it."""
     marks = _simple_marks()
     marks[0]["pin"] = [marks[0]["pin"][0] + 24.0, marks[0]["pin"][1]]
     status, data = _solve(base, _body("advanced", marks, hint=HINT))
     assert (status, data["count"]) == (200, 4)
-    errors = {m["id"]: m["error"] for m in data["marks"]}
-    # Four pins share a 24 px slip out between them: the pin furthest off is named, not every one.
     assert data["largest_error"] < 24.0
-    assert _pixel_ids(data) == {max(errors, key=errors.__getitem__)}
+    (named,) = data["reasons"]
+    assert (named["kind"], named["ids"]) == ("pixels", [1, 2, 3, 4])
 
 
 def test_a_pin_off_by_what_its_point_may_err_by_is_not_named(base: str) -> None:
@@ -373,10 +374,8 @@ def test_a_triangulated_point_whose_distances_disagree_is_named_not_a_pin(base: 
     marks[4]["distance_b"] += 0.1
     status, data = _solve(base, _body("advanced", marks, hint=HINT))
     assert status == 200
-    # Under 12 cm each: only the test names them.
-    (named,) = data["reasons"]
-    assert (named["kind"], named["id"]) == ("distance", 5)
-    assert named["m"] < cp.FLAG_DISTANCE_M
+    named = [r for r in data["reasons"] if r["kind"] == "distance"]
+    assert [(r["id"], r["m"] < 0.12) for r in named] == [(5, True)]
 
 
 @pytest.mark.parametrize(("mm", "named"), [(5.0, True), (100.0, False)])
@@ -386,7 +385,8 @@ def test_the_stations_point_accuracy_decides_whether_a_mistyped_point_is_named(b
     marks[4]["x"] = 0.1  # typed 10 cm off where it was pinned
     status, data = _solve(base, _body("advanced", marks, hint=HINT))
     assert status == 200
-    assert _pixel_ids(data) == ({5} if named else set())
+    # Five points leave too few numbers to spare to tell a centre point 10 cm off from a corner.
+    assert _pixel_ids(data) == ({1, 2, 3, 4, 5} if named else set())
 
 
 def test_a_camera_position_far_from_the_solve_is_named_in_the_reasons(base: str) -> None:

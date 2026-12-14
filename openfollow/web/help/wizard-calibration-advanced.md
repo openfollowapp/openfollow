@@ -2,7 +2,7 @@
 
 ## The camera
 
-**Where is your camera?** comes first. An estimate within about 2 m per axis is enough. The result is never pulled towards this position.
+**Where is your camera?** comes first. An estimate within 2 m per axis is enough. The result is never pulled towards this position.
 
 ## Points
 
@@ -12,7 +12,7 @@ Up to 12 points. **Known** points have an X/Y/Z that you type. Two known points 
 
 A click on the picture opens **Which point is here?** with the points not pinned yet. Choose the point at that spot. **New known point** and **New triangulated point** turn the menu into fields for a new point. **Place point** adds it, pinned where you clicked.
 
-A click on a pin opens its menu. The arrow keys move the pin by one pixel, **Enter** closes the menu. **Remove pin** keeps the point so you can pin it again. **Delete point** removes it. **×** or **Esc** closes the menu without a change. Edit every point in the list under the picture; its **Add known point** button is for a point outside the picture.
+A click on a pin opens its menu. The arrow keys move the pin 1 px, **Enter** closes the menu. **Remove pin** keeps the point so you can pin it again. **Delete point** removes it. **×** or **Esc** closes the menu without a change. Edit every point in the list under the picture; its **Add known point** button is for a point outside the picture.
 
 ## Calculation
 
@@ -20,9 +20,9 @@ The Setup Wizard needs the camera position, two known points and four pinned poi
 
 ### Four points or five
 
-Pins disagree when they are off by more than 1 px each and points measured to about 3 cm allow. The point furthest off is named.
+Points disagree when off by more than 1 px per pin, 4 cm per distance and 3 cm per point allow. Any point that could alone explain it is named.
 
-The mistake may be in another point. A triangulated point counts as a pinned point. Four points leave the calculation one number to spare: a large mistake still shows, but a small one, such as a point measured 20 to 50 cm off or a point on a riser entered at floor level, can fit them within a few pixels. A fifth point leaves three numbers to spare, so a mistake in one point shows in its error.
+A triangulated point counts as a pinned point. Four points leave the calculation one number to spare: a large mistake still shows, but a small one, such as a point measured 20 to 50 cm off or a point on a riser entered at floor level, can fit them within a few pixels. A fifth point leaves three numbers to spare, so a mistake in one point shows in its error.
 
 ## Camera height
 

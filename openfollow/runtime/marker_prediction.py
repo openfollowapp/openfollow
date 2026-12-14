@@ -55,7 +55,7 @@ def prediction_offset(
     back to within a tenth; ``0`` takes it back at once, the lerp alone.
     """
     if horizon_ms <= 0 or state.since_jump_s < PREDICTION_JUMP_HOLD_S:
-        _rest(state)
+        state.prediction = state.prediction_rate = _NO_PREDICTION
         return _NO_PREDICTION
     vx, vy = state.velocity[0], state.velocity[1]
     speed = math.hypot(vx, vy)
@@ -90,11 +90,6 @@ def prediction_offset(
     state.prediction, state.prediction_rate = (nx, ny), _NO_PREDICTION
     state.prediction_target_length, state.prediction_returning = math.hypot(tx, ty), False
     return state.prediction
-
-
-def _rest(state: MarkerVelocityState) -> None:
-    state.prediction = state.prediction_rate = _NO_PREDICTION
-    state.prediction_target_length, state.prediction_returning = 0.0, False
 
 
 def _followed(

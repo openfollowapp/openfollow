@@ -74,6 +74,7 @@ from openfollow.configuration import (
     OFFERED_FEATURES,
     PLANE_PIN_FIELDS,
     PREDICTION_HORIZON_MAX_MS,
+    PREDICTION_RETURN_MAX_MS,
     VALID_BUTTON_NAMES,
     AppConfig,
     CalibrationMarkConfig,
@@ -5121,6 +5122,25 @@ def _register_marker_catalog_routes(
                 response.status = 409
                 return json.dumps({"error": "This station does not control that marker."})
             cfg.marker_prediction_ms = predictions_applied(cfg.marker_prediction_ms, {marker_id: horizon})
+            save_config(cfg, server.config_path)
+        return json.dumps({"success": True})
+
+    @app.put("/api/markers/prediction-return")
+    def api_put_prediction_return() -> Any:
+        """Set the station's output prediction return time."""
+        response.content_type = "application/json"
+        data = _load_json_body()
+        return_ms = data.get("return_ms") if isinstance(data, dict) else None
+        if (
+            isinstance(return_ms, bool)
+            or not isinstance(return_ms, int)
+            or not 0 <= return_ms <= PREDICTION_RETURN_MAX_MS
+        ):
+            response.status = 400
+            return json.dumps({"error": f"Return time must be a whole number from 0 to {PREDICTION_RETURN_MAX_MS} ms."})
+        with _config_write_lock:
+            cfg = _config_for_save(server)
+            cfg.marker.prediction_return_ms = return_ms
             save_config(cfg, server.config_path)
         return json.dumps({"success": True})
 

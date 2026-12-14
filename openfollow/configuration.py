@@ -876,7 +876,7 @@ class MarkerConfig:
         self.ground_circle_filled = _coerce_bool(self.ground_circle_filled, False)
         self.z_display_from_stage = _coerce_bool(self.z_display_from_stage, True)
         self.predicted_position_visible = _coerce_bool(self.predicted_position_visible, False)
-        self.prediction_return_ms = _coerce_int(self.prediction_return_ms, 400, lo=0, hi=PREDICTION_RETURN_MAX_MS)
+        self.prediction_return_ms = coerce_prediction_return_ms(self.prediction_return_ms)
         self.ball_size = _coerce_float(self.ball_size, 0.15, lo=0.0)
         self.transparency = _coerce_float(self.transparency, 0.3, lo=0.0, hi=1.0)
         self.crosshair_size = _coerce_float(self.crosshair_size, 0.3, lo=0.0)
@@ -2943,6 +2943,11 @@ PREDICTION_HORIZON_MAX_MS = 1000
 PREDICTION_RETURN_MAX_MS = 2000
 
 
+def coerce_prediction_return_ms(raw: object, default: int = 400) -> int:
+    """A prediction return time in whole ms, clamped to ``0..PREDICTION_RETURN_MAX_MS``; *default* when no number."""
+    return _coerce_int(raw, default, lo=0, hi=PREDICTION_RETURN_MAX_MS)
+
+
 def coerce_marker_prediction_ms(raw: object) -> dict[int, int]:
     """``{marker_id: horizon_ms}`` from TOML, JSON or a form: ids >= 1, horizons clamped to
     ``0..PREDICTION_HORIZON_MAX_MS``; a bad pair or a zero horizon is dropped."""
@@ -4105,6 +4110,30 @@ def save_prediction_changes(config: AppConfig, path: str, changes: Mapping[int, 
             target.marker_prediction_ms = predictions
             save_config(target, path)
         _prediction_files[path] = (_file_signature(path), predictions)
+        return written
+
+
+# Per file: its stat signature when last read or written here, and the return time it then held.
+_prediction_return_files: dict[str, tuple[tuple[int, int, int] | None, int]] = {}
+
+
+def save_prediction_return(config: AppConfig, path: str, return_ms: int) -> bool:
+    """Write *return_ms* as the prediction return time of the file at *path*, as :func:`save_prediction_changes` does.
+
+    The rest of the file is its own, and a file unchanged since it last held this return time is not read
+    again. Returns whether the file was written.
+    """
+    with config_write_lock:
+        signature = _file_signature(path)
+        if signature is not None and _prediction_return_files.get(path) == (signature, return_ms):
+            return False
+        on_disk = read_config_whole(path)
+        target = copy.deepcopy(config) if on_disk is None else on_disk
+        written = on_disk is None or on_disk.marker.prediction_return_ms != return_ms
+        if written:
+            target.marker.prediction_return_ms = return_ms
+            save_config(target, path)
+        _prediction_return_files[path] = (_file_signature(path), return_ms)
         return written
 
 

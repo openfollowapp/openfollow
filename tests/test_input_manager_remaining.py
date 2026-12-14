@@ -137,6 +137,7 @@ class _FakeOscHandler:
     next_updates: dict[int, tuple[float, float, float]] = {}
     next_parks: dict[int, bool] = {}
     next_predictions: dict[int, float] = {}
+    next_prediction_return: float | None = None
 
     def __init__(
         self,
@@ -180,6 +181,10 @@ class _FakeOscHandler:
     def flush_predictions(self) -> dict[int, float]:
         predictions, _FakeOscHandler.next_predictions = _FakeOscHandler.next_predictions, {}
         return predictions
+
+    def flush_prediction_return(self) -> float | None:
+        return_ms, _FakeOscHandler.next_prediction_return = _FakeOscHandler.next_prediction_return, None
+        return return_ms
 
 
 class _FakePathOscAdapter:
@@ -294,6 +299,7 @@ def _patch_handlers(monkeypatch: pytest.MonkeyPatch) -> None:
     _FakeOscHandler.next_updates = {}
     _FakeOscHandler.next_parks = {}
     _FakeOscHandler.next_predictions = {}
+    _FakeOscHandler.next_prediction_return = None
     _FakeOperatorMessageAdapter.instances = []
     _FakeKeyboardHandler.next_velocity = None
     _FakeGamepadHandler.next_update = GamepadUpdate()
@@ -500,6 +506,51 @@ class TestOscPark:
         assert app._parked_ids == {10}
         assert Path(app._config_path).read_text(encoding="utf-8") == "not [[ toml"
         assert "Failed to save the parked markers." in caplog.text
+
+
+class TestOscPredictionReturn:
+    @pytest.fixture
+    def app(self, tmp_path) -> _DummyApp:  # noqa: ANN001
+        app = _DummyApp(osc_enabled=True)
+        app._config_path = str(tmp_path / "config.toml")
+        save_config(app._config, app._config_path)
+        return app
+
+    @pytest.mark.parametrize(("sent", "want"), [(900.0, 900), (0.0, 0), (250.7, 250), (-40.0, 0), (5000.0, 2000)])
+    def test_a_return_time_applies_live_and_in_the_file(self, app: _DummyApp, sent: float, want: int) -> None:
+        manager = InputManager(app)
+        _FakeOscHandler.next_prediction_return = sent
+        manager.update(0.016)
+        assert app._config.marker.prediction_return_ms == want
+        assert load_config(app._config_path).marker.prediction_return_ms == want
+
+    def test_no_message_leaves_the_return_time_alone(self, app: _DummyApp) -> None:
+        app._config.marker.prediction_return_ms = 700
+        manager = InputManager(app)
+        manager.update(0.016)
+        assert app._config.marker.prediction_return_ms == 700
+        assert load_config(app._config_path).marker.prediction_return_ms == 400
+
+    def test_a_resent_return_time_leaves_the_file_alone(self, app: _DummyApp) -> None:
+        manager = InputManager(app)
+        _FakeOscHandler.next_prediction_return = 650.0
+        manager.update(0.016)
+        os.utime(app._config_path, ns=(1_000_000_000, 1_000_000_000))
+        for _ in range(3):
+            _FakeOscHandler.next_prediction_return = 650.0
+            manager.update(0.016)
+        assert Path(app._config_path).stat().st_mtime_ns == 1_000_000_000
+        assert load_config(app._config_path).marker.prediction_return_ms == 650
+
+    def test_a_setting_saved_by_the_web_ui_the_running_config_has_not_seen_survives(self, app: _DummyApp) -> None:
+        on_disk = load_config(app._config_path)
+        on_disk.marker.ball_size = 0.4
+        save_config(on_disk, app._config_path)
+        manager = InputManager(app)
+        _FakeOscHandler.next_prediction_return = 800.0
+        manager.update(0.016)
+        saved = load_config(app._config_path)
+        assert (saved.marker.prediction_return_ms, saved.marker.ball_size) == (800, 0.4)
 
 
 class TestOscPrediction:

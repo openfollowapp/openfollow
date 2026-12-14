@@ -17,6 +17,7 @@ from openfollow.configuration import (
     SlotMarkerConfig,
     SlotPinConfig,
     _apply_with_fallback,
+    coerce_prediction_return_ms,
     feature_gated,
     feature_on,
     park_changes_applied,
@@ -25,6 +26,7 @@ from openfollow.configuration import (
     save_config_fields,
     save_park_changes,
     save_prediction_changes,
+    save_prediction_return,
 )
 from openfollow.input.control_frame import ControlFrame
 from openfollow.input.controller_identity import port_label, usb_host_paths
@@ -623,6 +625,7 @@ class InputManager:
         try:
             self._apply_osc_parks(self.osc_handler.flush_parks())
             self._apply_osc_predictions(self.osc_handler.flush_predictions())
+            self._apply_osc_prediction_return(self.osc_handler.flush_prediction_return())
         except Exception:
             self._osc_apply_err_log.log()
 
@@ -682,6 +685,17 @@ class InputManager:
             save_prediction_changes(config, self.app._config_path, predictions)
         except Exception:
             logger.exception("Failed to save the marker predictions.")
+
+    def _apply_osc_prediction_return(self, return_ms: float | None) -> None:
+        """Set the prediction return time from OSC, live and in the file."""
+        if return_ms is None:
+            return
+        config = self.app._config
+        config.marker.prediction_return_ms = coerce_prediction_return_ms(return_ms, config.marker.prediction_return_ms)
+        try:
+            save_prediction_return(config, self.app._config_path, config.marker.prediction_return_ms)
+        except Exception:
+            logger.exception("Failed to save the prediction return time.")
 
     def _apply_osc_position(self, marker_id: int, axes: dict[str, float], paths: PathEngine | None) -> None:
         if marker_id not in self.app._controlled_ids or holds(self.app, marker_id):

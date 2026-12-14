@@ -145,8 +145,8 @@ the Network page sets addresses only once NetworkManager is installed
 `/etc/network/interfaces` unmanaged until that stanza is removed.
 `network-manager` is deliberately neither a `Depends` nor a `Recommends`: an
 offline station cannot download it, and an update by hand with `apt` installs
-both (the in-app updater installs no `Recommends` from the release that ships
-the check below on).
+both (from the release with the offline-update check below on, the in-app
+updater installs no `Recommends`).
 
 > In a chroot/image-build context (no running systemd), the maintainer scripts
 > enable the units but skip the live start – exactly what `rpi-image-gen` needs.
@@ -235,8 +235,7 @@ tar xf openfollow_<version>_<arch>.ofupdate openfollow_<version>_<arch>.deb
 
 An update installs offline only when the station already has every package it
 pulls in. `make ci` therefore checks each `Depends` and `Recommends` relation
-of `control.in`,
-its placeholders filled with the release host's values
+of `control.in`, its placeholders filled with the release host's values
 (`packaging/debian/release-build.env`), against
 `packaging/debian/depends-baseline`: what v0.5.0 shipped, plus each later
 addition with the reason it was accepted. A new package, or a changed version

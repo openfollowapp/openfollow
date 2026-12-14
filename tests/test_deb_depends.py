@@ -158,7 +158,7 @@ def test_a_new_python_fails(control_in: Path) -> None:
 
 
 def test_a_new_recommends_fails(control_in: Path) -> None:
-    """A station updating with the updater of v0.5.0 or older installs it."""
+    """An updater older than this check installs it."""
     control_in.write_text(
         control_in.read_text(encoding="utf-8").replace("Recommends: extra", "Recommends: extra, more")
     )

@@ -33,11 +33,11 @@ def _run(
     dpkg_exit: int = 0,
     fetch_exit: int = 0,
     fetch_output: str = "",
-    translated: bool = False,
+    locale_aware: bool = False,
 ) -> tuple[list[str], dict]:
     """Run the script against stubs; ``systemctl_exits`` overrides ``systemctl_exit`` per subcommand, and the
-    ``fetch_*`` values answer apt's ``--download-only`` run, in German unless apt runs untranslated when
-    ``translated``."""
+    ``fetch_*`` values answer apt's ``--download-only`` run. A ``locale_aware`` apt answers in German unless
+    ``LC_ALL=C``."""
     if not _SCRIPT.is_file():
         pytest.skip("no packaging/debian/apply-update.sh in this tree")
     source = _SCRIPT.read_text(encoding="utf-8")
@@ -57,7 +57,7 @@ def _run(
     fetch.write_text(fetch_output, encoding="utf-8")
     german = '[ "$LC_ALL" = C ] || { echo "E: Fehlschlag beim Holen von http://x/pool/a_1_all.deb"; exit 100; }; '
     fetching = (
-        f'case "$*" in *--download-only*) {german if translated else ""}cat "{fetch}"; exit {fetch_exit} ;; esac\n'
+        f'case "$*" in *--download-only*) {german if locale_aware else ""}cat "{fetch}"; exit {fetch_exit} ;; esac\n'
     )
     stubs = (("apt-get", apt_exit, apt_output), ("systemctl", systemctl_exit, ""), ("dpkg", dpkg_exit, ""))
     for name, code, output in stubs:
@@ -197,6 +197,11 @@ The following packages have unmet dependencies:
 E: Unable to correct problems, you have held broken packages.
    2. openfollow:arm64=9.9.9 Depends no-such-pkg
 """
+# ...and for a version of one it does not know.
+_VERSIONED_NOT_INSTALLABLE = """\
+ satisfy:command-line : Depends: no-such-pkg (>= 2.0) but it is not installable
+E: Unable to correct problems, you have held broken packages.
+"""
 _OFFLINE = ": connect the station to the internet and update again."
 
 
@@ -222,10 +227,7 @@ def test_no_recommends_is_installed(tmp_path: Path) -> None:
     [
         (_FETCH_FAILED, "cowsay, sl"),
         (_NOT_INSTALLABLE, "no-such-pkg"),
-        (
-            " openfollow : Depends: no-such-pkg (>= 2.0) but it is not installable\nE: held broken packages.\n",
-            "no-such-pkg",
-        ),
+        (_VERSIONED_NOT_INSTALLABLE, "no-such-pkg"),
     ],
     ids=["fetch", "unknown", "versioned"],
 )
@@ -241,7 +243,7 @@ def test_a_package_the_station_lacks_stops_the_update_before_it_starts(tmp_path:
 
 def test_apt_is_read_untranslated(tmp_path: Path) -> None:
     """A station with a German locale still names what it lacks."""
-    _calls, state = _run(tmp_path, fetch_exit=100, fetch_output=_FETCH_FAILED, translated=True)
+    _calls, state = _run(tmp_path, fetch_exit=100, fetch_output=_FETCH_FAILED, locale_aware=True)
     assert state["message"] == f"This update needs cowsay, sl{_OFFLINE}"
 
 

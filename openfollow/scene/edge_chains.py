@@ -95,12 +95,11 @@ _STEP_SHARE = 0.5
 # the same contrast then score alike.
 _RIDGE_TO_EDGE = 0.6
 # A black bar: columns from the frame edge near black and even end to end (mean, spread), one level across
-# (flat), as wide within the symmetry (scaled px, or that share of the width) as those down the other side.
+# (flat), as wide within that share of the width as those down the other side.
 # Left out with the margin the blur and the gradient spread its edge over.
 _BAR_LEVEL = 32.0
 _BAR_SPREAD = 6.0
 _BAR_FLAT = 4.0
-_BAR_SYMMETRY = 2
 _BAR_SYMMETRY_SHARE = 0.005
 _BAR_MARGIN = len(_BLUR) // 2 + 1
 _SECTORS = ((1, 0), (1, 1), (0, 1), (-1, 1))
@@ -182,8 +181,7 @@ def _bars(luma: npt.NDArray[np.float64]) -> tuple[int, int]:
     dark = (level <= _BAR_LEVEL) & (luma.std(axis=0) <= _BAR_SPREAD)
     # The first column that is no bar; 0 where the first already is not, and where all are.
     before, after = int(np.argmin(dark)), int(np.argmin(dark[::-1]))
-    symmetry = max(_BAR_SYMMETRY, round(_BAR_SYMMETRY_SHARE * luma.shape[1]))
-    if min(before, after) == 0 or abs(before - after) > symmetry:
+    if min(before, after) == 0 or abs(before - after) > round(_BAR_SYMMETRY_SHARE * luma.shape[1]):
         return 0, 0
     # A fill is one level; masking drifts across its width. Columns its edge blurs into are not judged.
     for run in (level[: max(before - _BAR_MARGIN, 1)], level[::-1][: max(after - _BAR_MARGIN, 1)]):

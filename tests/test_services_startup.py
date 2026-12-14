@@ -3911,11 +3911,24 @@ def test_what_dhcp_could_not_do_is_reported_for_the_configured_name_only(fqdn_se
     ids=["read-only", "no-backend", "read-only-no-name", "writable"],
 )
 def test_a_station_that_cannot_send_its_name_says_so(fqdn_services, adapter, fqdn: str, problems) -> None:
-    """A Mac stores the name but sends it nowhere; saying nothing reads as sent."""
+    """A Linux station that cannot send its name says so; saying nothing reads as sent."""
     services, _ = fqdn_services
     services._network_adapter = adapter
     services._app._config.station_fqdn = fqdn
     assert services.station_fqdn_problems() == problems
+
+
+@pytest.mark.parametrize("adapter", [_FqdnAdapter(writable=False), None], ids=["read-only", "no-backend"])
+def test_a_mac_cautions_about_no_name_left_in_its_config(fqdn_services, monkeypatch, adapter) -> None:
+    """macOS names a Mac, so a configured name is unused there and nothing here can clear it."""
+    from openfollow import station_fqdn
+
+    services, _ = fqdn_services
+    monkeypatch.setattr(station_fqdn, "macos_owns_fqdn", lambda: True)
+    services._network_adapter = adapter
+    services._app._config.station_fqdn = "of-1.stage.example.com"
+    assert services.station_fqdn_problems() == ()
+    assert services.station_fqdn_problems("of-1.stage.example.com") == ()
 
 
 def test_a_save_on_a_read_only_station_keeps_its_caution(fqdn_services) -> None:

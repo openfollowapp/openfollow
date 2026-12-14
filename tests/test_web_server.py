@@ -9423,6 +9423,48 @@ def test_a_mac_opened_through_its_bonjour_name_shows_no_refusal_and_names_it(liv
     assert 'value="Studio-Mac.local"' in field.group(0)
 
 
+@pytest.fixture()
+def mac_named_by_its_network(monkeypatch):
+    """A Mac the network named ``studio-mac.venue.example``, with another name left in its config."""
+    import socket
+
+    from openfollow import station_fqdn
+
+    monkeypatch.setattr(station_fqdn, "macos_owns_fqdn", lambda: True)
+    monkeypatch.setattr(socket, "gethostname", lambda: "Studio-Mac.Venue.Example")
+
+
+def test_a_mac_shows_its_own_domain_name_read_only(live_server, mac_named_by_its_network) -> None:
+    server, base = live_server
+    save_config(AppConfig(station_fqdn="of-1.stage.example.com"), server.config_path)
+    status, body = _get(base, "/")
+    assert status == 200
+    field = re.search(r'<input id="general-station-fqdn"[^>]*>', body)
+    assert field is not None
+    assert 'value="studio-mac.venue.example"' in field.group(0)
+    assert "disabled" in field.group(0)
+    assert 'name="station_fqdn"' not in field.group(0)
+    for host, refused in (("of-1.stage.example.com", True), ("studio-mac.venue.example", False)):
+        page = _raw_request(base, "/", headers={"Host": host}, method="GET")[1]
+        assert ("does not accept changes made through" in page) is refused, host
+
+
+def test_a_mac_answers_to_its_own_domain_name_and_never_saves_one(live_server, mac_named_by_its_network) -> None:
+    server, base = live_server
+    save_config(AppConfig(station_fqdn="of-1.stage.example.com"), server.config_path)
+    form = {"HX-Request": "true", "Content-Type": "application/x-www-form-urlencoded"}
+    rename = urllib.parse.urlencode({"psn_system_name": "Stage Left", "station_fqdn": "of-2"}).encode()
+    via_config = {**form, "Origin": "http://of-1.stage.example.com"}
+    assert _raw_request(base, "/section/general", headers=via_config, data=rename)[0] == 403
+    via_own = {**form, "Origin": "http://studio-mac.venue.example"}
+    assert _raw_request(base, "/section/general", headers=via_own, data=rename)[0] == 200
+    stored = load_config(server.config_path)
+    assert (stored.station_fqdn, stored.psn_system_name) == ("of-1.stage.example.com", "Stage Left")
+    named = urllib.parse.urlencode({"station_fqdn": "of-3.stage.example.com"}).encode()
+    assert _raw_request(base, "/section/general", headers=via_own, data=named)[0] == 200
+    assert load_config(server.config_path).station_fqdn == "of-1.stage.example.com"
+
+
 def test_the_fqdn_field_is_saved_and_redrawn_with_the_station_settings_form(live_server) -> None:
     """It sits in Advanced Settings, outside the name and PIN form: ``form=`` puts it in
     that form's POST, and the form re-renders the field's group out of band."""

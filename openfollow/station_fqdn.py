@@ -5,12 +5,15 @@
 
 One rule for every surface that reads or writes it: the config load, the web form, the
 web server's accepted hosts and the HUD. Never resolved: the station only compares it.
+On macOS the Mac's own settings name it, and the station only reads it.
 """
 
 from __future__ import annotations
 
 import logging
 import re
+import socket
+import sys
 
 from openfollow.mdns_host import mdns_label
 
@@ -77,6 +80,26 @@ def mdns_name(wait_s: float = 0.0) -> str:
     """
     name = mdns_label(wait_s)
     return f"{name}.local" if name and name != "localhost" else ""
+
+
+def macos_owns_fqdn() -> bool:
+    """True where the system names the station and its config does not."""
+    return sys.platform == "darwin"
+
+
+def system_fqdn() -> str:
+    """The host's own name when it is a station FQDN, else "".
+
+    On macOS that is the HostName set by ``scutil``, else the name the network gave the Mac,
+    else ``<LocalHostName>.local``, which is not one. Read live: it follows the network.
+    """
+    name = canonical_host(socket.gethostname())
+    return name if name and fqdn_problem(name) is None else ""
+
+
+def fqdn_in_use(configured: str) -> str:
+    """The FQDN the station answers to and shows: the system's on macOS, else *configured*."""
+    return system_fqdn() if macos_owns_fqdn() else configured
 
 
 def web_ui_host(fqdn: str) -> str:

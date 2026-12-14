@@ -147,6 +147,17 @@ def _no_loopback_interface(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _fqdn_from_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The station FQDN comes from config on every host, so a test reads the same on a Mac as on a Pi.
+
+    A test of macOS naming the station itself switches ``macos_owns_fqdn`` back on.
+    """
+    from openfollow import station_fqdn
+
+    monkeypatch.setattr(station_fqdn, "macos_owns_fqdn", lambda: False)
+
+
+@pytest.fixture(autouse=True)
 def _no_host_adapters(tmp_path: Path) -> Iterator[None]:
     """No test may describe the host's own network adapters.
 

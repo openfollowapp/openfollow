@@ -47,7 +47,7 @@ from openfollow.runtime.paths_runtime import RECORDING_FLAG, recording_row
 from openfollow.runtime.services_detection_pin import is_assist_controlled
 from openfollow.runtime.state_maps import get_or_create, prune_to_keep
 from openfollow.runtime.still_image import RECOVERED_FLAG, settings_keys
-from openfollow.station_fqdn import web_ui_host
+from openfollow.station_fqdn import fqdn_in_use, web_ui_host
 from openfollow.units import UnitSystem
 from openfollow.video.failure import SourceKind, VideoFailure, failure_action, failure_chip, failure_sentence
 from openfollow.video.source_limits import limits_row
@@ -582,7 +582,7 @@ def build_marker_visual_state(
     # Carries the port for the same reason the IP row does: on a fallback bind
     # the UI is not on 80, and a name pointing at a dead port is worse than no
     # name at all.
-    hostname = web_ui_host(app._config.station_fqdn)
+    hostname = web_ui_host(fqdn_in_use(app._config.station_fqdn))
     state.hostname_text = hostname + _port_suffix(web_port) if hostname else ""
 
     # The station name is the operator-set ``psn_system_name`` (the

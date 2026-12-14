@@ -12,7 +12,7 @@ This station's name, web access and display units, plus the settings you set onc
 
 **mDNS address** – the station's `.local` name, which computers on the same network open it by. Read only. On a Raspberry Pi it follows the station name.
 
-**Custom domain name (FQDN)** – this station's name on a venue network with its own DNS, such as `of-1.stage.example.com`. It has to resolve to this station in the venue's DNS. The Operator Screen then shows it in place of the `.local` name, which keeps working. **Saving a changed name reconnects every network interface**: each link drops for a few seconds. **Remove FQDN** on the Operator Screen's Network screen clears it.
+**Custom domain name (FQDN)** – this station's name on a venue network with its own DNS, such as `of-1.stage.example.com`. It has to resolve to this station in the venue's DNS. The Operator Screen then shows it in place of the `.local` name, which keeps working. On Linux, **saving a changed name reconnects every network interface** (each link drops for a few seconds), and **Remove FQDN** on the Operator Screen's Network screen clears it. On a Mac it is read only.
 
 **Autostart** – whether OpenFollow starts when the station powers on. Switching it off leaves the running station untouched, but this web UI is gone after the next reboot, and switching it back on takes SSH or a keyboard on the station. Absent on macOS.
 
@@ -22,7 +22,9 @@ This station's name, web access and display units, plus the settings you set onc
 
 What comes from macOS.
 
-The mDNS address is the Local hostname set under System Settings → General → Sharing. A Mac cannot send the custom domain name by DHCP, so it has to be in the venue's DNS.
+The mDNS address is the Local hostname set under System Settings → General → Sharing.
+
+The custom domain name is the Mac's own name: the one set in Terminal with `sudo scutil --set HostName of-1.stage.example.com`, else the one the network gives the Mac, which changes with the network. It shows only when that is a full name outside `.local`. A Mac does not send it by DHCP, so it has to be in the venue's DNS.
 
 ### Surface Lock
 

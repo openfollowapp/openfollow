@@ -54,7 +54,7 @@ if TYPE_CHECKING:
     from openfollow.web.discovery import PeerInfo
     from openfollow.web.server import ConfigWebServer
 
-from openfollow import config_restore, optional_packages, platform_support, restore_hold
+from openfollow import config_restore, optional_packages, platform_support, restore_hold, station_fqdn
 from openfollow.button_names import ButtonNameStyle, name_style
 from openfollow.configuration import (
     CALIBRATION_CORNERS,
@@ -152,7 +152,7 @@ from openfollow.privilege.camera_config import AUTOMATIC
 from openfollow.runtime.diagnostics_export import WEB, ExportStatus, status_lines
 from openfollow.runtime.latency_probe import MEDIA_GALLERY, LatencyFailure
 from openfollow.scene.edge_snap import LumaBand, NearEdge
-from openfollow.station_fqdn import canonical_host, fqdn_problem, mdns_name
+from openfollow.station_fqdn import canonical_host, fqdn_in_use, fqdn_problem, mdns_name
 from openfollow.surface_lock import SOURCE_API, SOURCE_WEB, SurfaceLock
 from openfollow.templates import (
     TEMPLATE_FILE_SUFFIX,
@@ -482,9 +482,9 @@ _MDNS_NAME_WAIT_S = 2.0
 
 def _allowed_request_hosts(fqdn: str = "") -> set[str]:
     """Host names this device legitimately answers to: loopback, its own LAN
-    IPs, its hostname, the name mDNS publishes for it and the FQDN configured
-    for it. A state-changing request whose ``Origin`` names anything else is a
-    cross-origin / DNS-rebound forgery."""
+    IPs, its hostname, the name mDNS publishes for it and its FQDN (on a Mac,
+    the system's own name). A state-changing request whose ``Origin`` names
+    anything else is a cross-origin / DNS-rebound forgery."""
     hosts = {"127.0.0.1", "::1", "localhost"}
     hosts.update(_get_local_ips())
     host = socket.gethostname().strip().lower()
@@ -580,7 +580,7 @@ def _page_host_context(cfg: AppConfig, server: ConfigWebServer | None = None) ->
         host = urlsplit(f"//{raw}").hostname if raw else None
     except ValueError:
         host = None
-    return {"host_refusal": _host_refusal(host, cfg.station_fqdn), **_platform_context(cfg, server)}
+    return {"host_refusal": _host_refusal(host, fqdn_in_use(cfg.station_fqdn)), **_platform_context(cfg, server)}
 
 
 def _is_navigation() -> bool:
@@ -1880,7 +1880,8 @@ def _apply_section(cfg: AppConfig, section: str, data: Mapping[str, Any]) -> boo
             pin = _as_str(data["web_pin"], cfg.web_pin).strip()
             if _is_valid_web_pin(pin):
                 cfg.web_pin = pin
-        if "station_fqdn" in data:
+        # macOS names the station itself; its config never does.
+        if "station_fqdn" in data and not station_fqdn.macos_owns_fqdn():
             fqdn = _as_str(data["station_fqdn"], cfg.station_fqdn)
             if fqdn_problem(fqdn) is None:
                 cfg.station_fqdn = canonical_host(fqdn)
@@ -6049,7 +6050,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         # always send the header on a state-changing request; its absence
         # means a non-browser client, which this threat model does not cover.
         if request.method not in _SAFE_HTTP_METHODS:
-            refusal = _host_refusal(_request_origin_host(), cfg.station_fqdn)
+            refusal = _host_refusal(_request_origin_host(), fqdn_in_use(cfg.station_fqdn))
             if refusal is not None:
                 raise _refused(refusal)
 
@@ -7744,7 +7745,11 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         form_data = dict(request.forms)
         # A name the form would refuse fails the whole save rather than quietly keeping
         # the stored one: the operator sees why, and the field keeps what they typed.
-        fqdn_refusal = fqdn_problem(_as_str(form_data["station_fqdn"], "")) if "station_fqdn" in form_data else None
+        fqdn_refusal = (
+            fqdn_problem(_as_str(form_data["station_fqdn"], ""))
+            if "station_fqdn" in form_data and not station_fqdn.macos_owns_fqdn()
+            else None
+        )
         if fqdn_refusal is not None:
             return _save_failed(422, f"Custom domain name: {fqdn_refusal}")
         with _config_write_lock:

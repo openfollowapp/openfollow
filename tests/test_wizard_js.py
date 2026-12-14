@@ -1231,7 +1231,8 @@ def test_every_reason_the_station_sends_is_worded() -> None:
     fits.append(MarkFit(4, (4.0, 5.0, 0.0)))
     errors = {1: 7.5, 2: 0.4, 4: 0.9}
     reasons = plausibility(camera, fits, errors, (0.0, -20.0, 8.0), True, disagree=(("pin", 1),))
-    for disagree, seen in (((("distance", 3),), errors), ((("pin", 4), ("pin", 2), ("distance", 3)), errors)):
+    either = (("pin", 4), ("point", 1), ("distance", 3))
+    for disagree, seen in (((("distance", 3),), errors), (either, errors)):
         reasons += plausibility(CameraConfig(), fits, seen, None, True, disagree=disagree)
     reasons += plausibility(CameraConfig(), fits, {2: 0.4, 4: 0.9}, None, True, disagree=(("point", 1),))
     kinds = {"offset", "fov", "below", "up", "pixel", "distance", "either", "point"}
@@ -1251,7 +1252,7 @@ def test_every_reason_the_station_sends_is_worded() -> None:
         "The calculated camera points upwards.",
         "DSL disagrees with the other points by 7.5 px.",
         "P3's distances disagree with the picture by 30 cm.",
-        "One of these disagrees with the rest: DSR, P3's distances and P4.",
+        "One of these disagrees with the rest: DSL's X/Y, P3's distances and P4.",
         "DSL's X/Y disagrees with the distances measured from it.",
     ]
 
@@ -1624,7 +1625,7 @@ def test_the_solve_counts_the_pins_the_page_sent_and_names_the_one_behind() -> N
     assert out == [5, 1, {"5": True}, ["P5 lies behind the calculated camera."]]
 
 
-_CHIP_FUNCTIONS = ("lenSmall", "pinBehind", "fourPointSolve", "pinFlagged", "chipFor")
+_CHIP_FUNCTIONS = ("lenSmall", "pinBehind", "pinFlagged", "chipFor")
 
 
 @pytest.mark.parametrize(
@@ -1646,7 +1647,6 @@ def test_a_pin_behind_the_camera_is_chipped_and_drawn_as_off(mark_id: int, chip:
     out = run_wizard_js(
         "[chipFor({ id: id, kind: 'known', pin: [1, 1], problem: '' }, solve), pinFlagged(solve, id)]",
         functions=_CHIP_FUNCTIONS,
-        variables=("DISTANCE_SIGMA",),
         prelude=length_page("metric", {}),
         solve=solve,
         id=mark_id,
@@ -1666,7 +1666,6 @@ def test_the_page_flags_the_pins_the_station_names(disagree: tuple) -> None:
         "(function() { var s = solveFromAnswer(marks, 200, data);"
         " return marks.map(function(m) { return [chipFor(m, s), pinFlagged(s, m.id)]; }); })()",
         functions=(*_REASON_FUNCTIONS, "solveFromAnswer", *_CHIP_FUNCTIONS),
-        variables=("DISTANCE_SIGMA",),
         prelude=_reason_page() + length_page("metric", {}),
         marks=marks,
         data=answer,
@@ -1692,12 +1691,25 @@ def test_every_mark_the_station_names_is_flagged(disagree: tuple, flagged: list[
         "(function() { var s = solveFromAnswer(marks, 200, data);"
         " return marks.filter(function(m) { return pinFlagged(s, m.id); }).map(function(m) { return m.id; }); })()",
         functions=(*_REASON_FUNCTIONS, "solveFromAnswer", *_CHIP_FUNCTIONS),
-        variables=("DISTANCE_SIGMA",),
         prelude=_reason_page() + length_page("metric", {}),
         marks=marks,
         data=answer,
     )
     assert sorted(out) == flagged
+
+
+@pytest.mark.parametrize(("disagree", "chip"), [((("point", 9),), "stat-chip warn"), ((), "stat-chip")])
+def test_an_unpinned_known_point_the_station_names_shows_on_its_chip(disagree: tuple, chip: str) -> None:
+    reasons = plausibility(CameraConfig(), [MarkFit(9, (2.0, -1.0, 0.0))], {}, None, True, disagree=disagree)
+    marks = [{"id": 9, "name": "P9", "kind": "known", "pin": None, "problem": ""}]
+    out = run_wizard_js(
+        "chipFor(marks[0], solveFromAnswer(marks, 200, data))",
+        functions=(*_REASON_FUNCTIONS, "solveFromAnswer", *_CHIP_FUNCTIONS),
+        prelude=_reason_page() + length_page("metric", {}),
+        marks=marks,
+        data={"camera": {"fov": 60}, "largest_error": 0.0, "reasons": reasons, "marks": []},
+    )
+    assert out == f'<span class="{chip}">Not pinned</span>'
 
 
 def test_a_point_whose_distances_disagree_is_flagged_on_the_page() -> None:
@@ -1713,7 +1725,6 @@ def test_a_point_whose_distances_disagree_is_flagged_on_the_page() -> None:
         "(function() { var s = solveFromAnswer(marks, 200, data);"
         " return marks.map(function(m) { return [chipFor(m, s), pinFlagged(s, m.id)]; }); })()",
         functions=(*_REASON_FUNCTIONS, "solveFromAnswer", *_CHIP_FUNCTIONS),
-        variables=("DISTANCE_SIGMA",),
         prelude=_reason_page() + length_page("metric", {}),
         marks=marks,
         data=answer,
@@ -1727,8 +1738,7 @@ def test_a_point_whose_distances_disagree_is_flagged_on_the_page() -> None:
 def test_a_pin_behind_the_camera_is_drawn_flagged_on_the_picture() -> None:
     out = run_wizard_js(
         '(function() { renderCalibOverlay(); return $(\'cal-pins\').innerHTML.match(/<g class="[^"]*"/g); })()',
-        functions=("esc", "pinBehind", "fourPointSolve", "pinFlagged", "pinLabel", "renderCalibOverlay"),
-        variables=("DISTANCE_SIGMA",),
+        functions=("esc", "pinBehind", "pinFlagged", "pinLabel", "renderCalibOverlay"),
         prelude=_DOM + _REVIEW_STUBS + "imageWidth = 1920; imageHeight = 1080;"
         " var S = { mode: 'advanced', pair: 0, selPin: null, selCorner: null, pinMenu: null };"
         " S.solve = { cam: { fov: 60 }, res: { 1: { px: 0.5 }, 5: { px: null } }, behindIds: { 5: true } };"
@@ -6006,7 +6016,6 @@ def test_both_pictures_place_their_names_clear_of_the_full_screen_button() -> No
         functions=(
             *_REVIEW_FUNCTIONS,
             "pinBehind",
-            "fourPointSolve",
             "pinFlagged",
             "pinLabel",
             "renderCalibOverlay",
@@ -7362,13 +7371,11 @@ def test_a_panels_spot_is_marked_with_a_crosshair(panel: bool, cross: bool) -> N
         functions=(
             "esc",
             "pinBehind",
-            "fourPointSolve",
             "pinFlagged",
             "pinLabel",
             "pendingMark",
             "renderCalibOverlay",
         ),
-        variables=("DISTANCE_SIGMA",),
         prelude=_DOM + _REVIEW_STUBS + "imageWidth = 1920; imageHeight = 1080;"
         " var S = { mode: 'advanced', pair: 0, selPin: null, selCorner: null, pinMenu: null, solve: null };"
         " function currentMarks() { return [{ id: 1, name: 'DSL', pin: [10, 10] }]; }",

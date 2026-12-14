@@ -273,7 +273,8 @@ class TestAdvanced:
             solved.camera, solved.marks, {}, (0.0, 13.0, 12.0), per_axis=True, disagree=solved.disagree
         )
         # P5's pin or tape, or DSL typed where the tape was not measured from: one of them.
-        assert [r for r in reasons if r["kind"] == "either"] == [{"kind": "either", "ids": [1, 5], "distances": []}]
+        either = [{"kind": "either", "ids": [1, 5], "distances": [5], "positions": [1]}]
+        assert [r for r in reasons if r["kind"] == "either"] == either
 
     def test_a_mistyped_known_coordinate_moves_the_camera_off_its_position(self) -> None:
         hint = (0.0, 13.0, 12.0)
@@ -873,10 +874,10 @@ def test_marks_the_test_names_together_are_one_reason_in_the_points_order() -> N
         MarkFit(6, (6.0, 0.0, 0.0), distance_error=0.1),
     )
     errors = {1: 0.4, 2: 3.1, 3: 6.0, 4: 5.9, 5: 1.0, 6: 0.3}
-    disagree = (("distance", 6), ("point", 5), ("pin", 2), ("distance", 5), ("pin", 4))
+    disagree = (("distance", 6), ("point", 5), ("pin", 2), ("pin", 6), ("point", 4), ("pin", 4))
     reasons = plausibility(_camera(), fits, errors, None, per_axis=True, disagree=disagree)
-    # Mark 5 is named as a point and by its distances: as a point.
-    assert reasons == [{"kind": "either", "ids": [2, 4, 5, 6], "distances": [6]}]
+    # 5 only by its typed position, 6 by its distances (its pin with them), 4 by pin and position alike.
+    assert reasons == [{"kind": "either", "ids": [2, 4, 5, 6], "distances": [6], "positions": [5]}]
 
 
 @pytest.mark.parametrize(("px", "named"), [(cp.FAR_PX, False), (cp.FAR_PX + 0.01, True)])
@@ -896,13 +897,22 @@ def test_a_pin_past_the_save_limit_among_several_named_is_not_named_again() -> N
     """A sentence of its own would say it is the one off, beside the reason saying any of them may be."""
     errors = {1: 30.0, 2: 22.0, 3: 1.0, 4: 1.0, 5: 19.0}
     reasons = plausibility(_camera(), _FIVE_FITS, errors, None, per_axis=True, disagree=(("pin", 1), ("pin", 3)))
-    assert reasons == [{"kind": "either", "ids": [1, 3], "distances": []}, {"kind": "pixel", "id": 2, "px": 22.0}]
+    either = {"kind": "either", "ids": [1, 3], "distances": [], "positions": []}
+    assert reasons == [either, {"kind": "pixel", "id": 2, "px": 22.0}]
 
 
-def test_a_named_known_mark_without_a_pin_is_named_by_its_position() -> None:
-    """Only the distances measured from it can disagree with it."""
-    reasons = plausibility(_camera(), _AT_ORIGIN, {}, None, per_axis=True, disagree=(("point", 1),))
+@pytest.mark.parametrize("errors", [{}, {1: 3.9}])
+def test_a_known_mark_named_by_its_typed_position_alone_is_named_by_it(errors: dict) -> None:
+    """Its pin alone would not explain it, so moving the pin would not help, pinned or not."""
+    reasons = plausibility(_camera(), _AT_ORIGIN, errors, None, per_axis=True, disagree=(("point", 1),))
     assert reasons == [{"kind": "point", "id": 1}]
+
+
+def test_a_mark_named_by_its_pin_and_its_distances_is_named_by_its_distances() -> None:
+    """Without marks measured from it, its distances against the picture are its pin's error as well."""
+    fits = (MarkFit(5, (1.0, 2.0, 0.0), distance_error=0.89),)
+    reasons = plausibility(_camera(), fits, {5: 7.0}, None, per_axis=True, disagree=(("pin", 5), ("distance", 5)))
+    assert reasons == [{"kind": "distance", "id": 5, "m": 0.89}]
 
 
 def test_a_distance_is_named_only_when_the_test_names_it() -> None:
@@ -983,7 +993,7 @@ def test_four_corners_one_mistyped_by_a_metre_name_all_four() -> None:
     [
         (0.1, ()),
         (0.16, ()),
-        (0.2, (*_pins(2, 4, 5), ("point", 1), ("point", 4), ("distance", 5))),
+        (0.2, (*_pins(2, 4, 5), ("point", 1), ("distance", 5))),
         (0.5, (*_pins(5), ("point", 1), ("distance", 5))),
     ],
 )

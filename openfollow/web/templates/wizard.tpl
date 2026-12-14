@@ -1447,7 +1447,7 @@
       else if (r.kind === 'up') out.push('The calculated camera points upwards.');
       else if (r.kind === 'reach') out.push('The calculated camera puts the far floor more than twice as far, or as near, as the floor points alone do.');
       else if (r.kind === 'pixel') out.push(names[r.id] + ' disagrees with the other points by ' + r.px.toFixed(1) + ' px.');
-      else if (r.kind === 'either') out.push('One of these disagrees with the rest: ' + andList(r.ids.map(function(id) { return r.distances.indexOf(id) < 0 ? names[id] : names[id] + '\'s distances'; })) + '.');
+      else if (r.kind === 'either') out.push('One of these disagrees with the rest: ' + andList(r.ids.map(function(id) { return names[id] + (r.distances.indexOf(id) >= 0 ? '\'s distances' : r.positions.indexOf(id) >= 0 ? '\'s X/Y' : ''); })) + '.');
       else if (r.kind === 'point') out.push(names[r.id] + '\'s X/Y disagrees with the distances measured from it.');
       else if (r.kind === 'behind') out.push(names[r.id] + ' lies behind the calculated camera.');
       else if (r.kind === 'distance') out.push(names[r.id] + '\'s distances disagree with the picture by ' + lenSmall(r.m) + '.');
@@ -3182,7 +3182,7 @@
 
   function chipFor(m, solve) {
     if (m.problem && m.problem !== 'rect' && !(m.kind === 'triangulated' && !m.pin)) return '<span class="stat-chip off">Not placed</span>';
-    if (!m.pin) return '<span class="stat-chip">Not pinned</span>';
+    if (!m.pin) return '<span class="stat-chip' + (pinFlagged(solve, m.id) ? ' warn' : '') + '">Not pinned</span>';
     if (pinBehind(solve, m.id)) return '<span class="stat-chip warn">Behind the camera</span>';
     var r = solve && solve.res && solve.res[m.id];
     if (!r || r.px == null) return '<span class="stat-chip">Pinned</span>';

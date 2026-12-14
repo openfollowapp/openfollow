@@ -445,9 +445,10 @@ def _disagreement(
     total, df = float(w @ w), r.size - basis.shape[1]
     if chi2_survival(total, df) >= DISAGREE_ALPHA:
         return ()
-    # A known mark typed wrong moves its pin and every distance from it together: its spread is a suspect too.
+    # A known mark typed wrong moves its pin and every distance from it together; without distances it is its pin.
+    parents = {parent for mark in problem.live for parent in (mark.from_a, mark.from_b)}
     blocks = [("pin", mark.id, whiten[:, 2 * i : 2 * i + 2]) for i, mark in enumerate(problem.pinned)]
-    blocks += [("point", mark_id, whiten @ spread[:, at : at + 2]) for mark_id, at in column.items()]
+    blocks += [("point", k, whiten @ spread[:, at : at + 2]) for k, at in column.items() if k in parents]
     blocks += [("distance", m.id, whiten[:, base + 2 * i : base + 2 * i + 2]) for i, m in enumerate(problem.live)]
     explained = []
     for kind, mark_id, cols in blocks:
@@ -661,9 +662,9 @@ def plausibility(
     """What looks implausible about a solve, as data for the page to word in its units.
 
     ``errors`` is each pinned mark's distance from where the camera sees it, on the snapshot as shown.
-    ``disagree`` is :attr:`MarkSolve.disagree`. One mark it names is a ``pixel`` reason (an unpinned known mark:
-    ``point``), or ``distance`` when only its distances are; several are one ``either`` reason, as any of them may
-    be the one off. Every other pin past FAR_PX is a ``pixel`` reason as well.
+    ``disagree`` is :attr:`MarkSolve.disagree`. One mark it names is a ``distance`` reason when its distances are
+    named, ``point`` when only its typed position is, else ``pixel``; several are one ``either`` reason, as any of
+    them may be the one off. Every pin past FAR_PX that is not named is a ``pixel`` reason as well.
     ``per_axis`` is Advanced's check of the camera position: any axis off by more than max(2.5 m, 10 % of the
     camera's distance to the marks); Simple checks the whole gap against max(1 m, 10 %).
     ``floor_off`` is :attr:`MarkSolve.floor_off`.
@@ -694,19 +695,22 @@ def plausibility(
         out.append({"kind": "up"})
     if floor_off:
         out.append({"kind": "reach"})
-    points = {mark_id for kind, mark_id in disagree if kind in ("pin", "point")}
-    distances = {mark_id for kind, mark_id in disagree if kind == "distance"} - points
-    named = [fit.id for fit in fits if fit.id in points | distances]
+    kinds: dict[int, set[str]] = {}
+    for kind, mark_id in disagree:
+        kinds.setdefault(mark_id, set()).add(kind)
+    named = [fit.id for fit in fits if fit.id in kinds]
+    # A mark's distances against the picture say as much about its pin, so they are worded as the distances.
+    distances = [i for i in named if "distance" in kinds[i]]
+    positions = [i for i in named if kinds[i] == {"point"}]
     if len(named) > 1:
-        out.append({"kind": "either", "ids": named, "distances": [i for i in named if i in distances]})
+        out.append({"kind": "either", "ids": named, "distances": distances, "positions": positions})
     for fit in fits:
-        alone = named == [fit.id]
-        if fit.id in errors and ((alone and fit.id in points) or (fit.id not in named and errors[fit.id] > FAR_PX)):
-            out.append({"kind": "pixel", "id": fit.id, "px": errors[fit.id]})
-        elif alone and fit.id in points:
-            out.append({"kind": "point", "id": fit.id})
-        if alone and fit.id in distances and fit.distance_error is not None:
+        if named == [fit.id] and fit.id in distances and fit.distance_error is not None:
             out.append({"kind": "distance", "id": fit.id, "m": fit.distance_error})
+        elif named == [fit.id] and fit.id in positions:
+            out.append({"kind": "point", "id": fit.id})
+        elif fit.id in errors and (named == [fit.id] or (fit.id not in kinds and errors[fit.id] > FAR_PX)):
+            out.append({"kind": "pixel", "id": fit.id, "px": errors[fit.id]})
     return out
 
 

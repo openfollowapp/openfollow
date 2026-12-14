@@ -3184,7 +3184,7 @@
     if (pinBehind(solve, m.id)) return '<span class="stat-chip warn">Behind the camera</span>';
     var r = solve && solve.res && solve.res[m.id];
     if (!r || r.px == null) return '<span class="stat-chip">Pinned</span>';
-    var bad = pinFlagged(solve, m.id) || (r.dist != null && r.dist > 3 * DISTANCE_SIGMA);
+    var bad = pinFlagged(solve, m.id);
     return '<span class="stat-chip ' + (bad ? 'warn' : 'ok') + '">' + r.px.toFixed(1) + ' px' + (r.dist != null ? ' · ' + lenSmall(r.dist) : '') + '</span>';
   }
   function renderCornerRows() {

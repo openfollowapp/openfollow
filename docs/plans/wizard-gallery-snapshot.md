@@ -1,0 +1,127 @@
+# Plan: keep each Setup Wizard calibration in the Media Gallery
+
+Each time the Setup Wizard's **Save and finish** succeeds, the picture the
+operator calibrated on is stored as a new Media Gallery image, and the camera
+and grid the wizard just saved are written beside it. The station keeps a
+record of every calibration, picture and numbers together, ready to be played
+back through the Media Gallery source. **The UI does not change**: no new
+control, message or step in the wizard or the gallery.
+
+## Decisions
+
+| Question | Decision |
+|---|---|
+| Which picture | The wizard's own snapshot, the one the points were pinned on (the browser holds it and uploads it after the saves succeeded), not a fresh frame at finish time |
+| Which settings | The saved `[camera]` and `[grid]` sections in `config.toml` form, read back from the config after the save, like the bundled `stage_default.toml` / `concert_default.toml` / `festival_default.toml` |
+| Gallery full | Delete the **oldest wizard entry** (an item with a calibration file beside it), never an upload or capture, and store the new one. With no wizard entry to replace, or on any other failure (no snapshot, unreadable picture, write error): skip, log a warning, the wizard finishes as before |
+| Video source is the Media Gallery | Skip: no copy of a gallery picture is stored |
+
+The wizard's own save (grid, camera, floor height) is never affected: the
+gallery entry is written only after it succeeded, and its failure never keeps
+the operator from leaving the wizard.
+
+## Storage
+
+- A wizard entry is an ordinary user image `<id>.jpg` with its thumbnail
+  `<id>.thumb.jpg`, plus `<id>.toml` beside it. The `.toml` is what marks an
+  entry as the wizard's; nothing else is recorded.
+- `<id>.toml`: a one-line header comment (`# The camera and grid saved with
+  <id>.jpg by the Setup Wizard.`), then `[camera]` and `[grid]` exactly as
+  `save_config` writes those sections, so the file loads with the config's own
+  reader and `apply_section_data` turns it back into the same camera and grid.
+- `_USER_FILE_RE` stays `jpg|webm`: the `.toml` is never listed, never a
+  gallery item, never downloadable through `/download/<id>`.
+- The `.toml` bytes are not counted against `MAX_TOTAL_BYTES` (a few kB);
+  the image is, as for every capture.
+- Write order, under `_store_lock`: capacity check (with eviction), `.toml`
+  (atomic `.part` + `os.replace`), then the image. A listed wizard image
+  therefore always has its settings; a failed image write removes the `.toml`.
+- `media_store.delete()` also removes `<id>.toml`, so deleting a wizard entry
+  in the gallery leaves nothing behind.
+- The gallery directory stays device-local: nothing here is exported, pushed
+  or broadcast.
+
+## Trust boundary
+
+The uploaded body comes from a browser, so it is untrusted even though it is
+the station's own snapshot. It is checked for the JPEG magic bytes and the
+`MAX_IMAGE_UPLOAD_BYTES` cap, then **re-encoded** through `_render_jpeg`
+(the `save_uploaded_image` path: a JPEG round-trip that drops trailing or
+polyglot data), never stored verbatim. Snapshots are within the source limits
+(at most 1920 px on the long side), so the round-trip does not downscale them.
+
+`calibration_source` in the `[camera]` section is `_shown_source_text`, the
+input name and its credential-free label; the sidecar adds no URL of its own.
+
+## Flow
+
+1. `applyAndFinish` (`web/templates/wizard.tpl`) saves grid, camera and floor
+   height as today.
+2. On success, before the redirect, it reads the current snapshot blob
+   (`snapshotUrl`) and posts it as `image/jpeg` to
+   `POST /api/wizard/gallery-snapshot`.
+3. The redirect waits for that answer, capped by a short timeout (a few
+   seconds), and happens whatever the answer is. Nothing is shown. `keepalive`
+   cannot carry a full-size JPEG, so the request is awaited, not fired and
+   forgotten.
+4. The route:
+   - answers a missing, empty, oversized or non-JPEG body with **400** JSON,
+     never 500 (wizard API rule);
+   - with `video_source_type` the Media Gallery: logs at info, answers
+     `{"saved": false, "reason": "gallery_source"}`;
+   - reads the saved `camera` and `grid` sections from the config on disk
+     under `_config_write_lock`, so the sidecar holds what was saved, after
+     normalisation;
+   - calls `media_store.save_wizard_snapshot(jpeg, settings_toml)`;
+   - answers `{"saved": true, "media_id": ...}`, or on `MediaStoreError`
+     logs a warning and answers `{"saved": false, "error": <message>}`.
+
+## Eviction
+
+In `save_wizard_snapshot`, under `_store_lock`: when `_enforce_capacity`
+refuses, delete the oldest wizard entry (oldest image mtime among user images
+with a `.toml`) and check again, until it passes or no wizard entry is left;
+then the `MediaStoreError` stands. Uploads and plain captures are never
+deleted. The selected gallery item (`testpattern_selected_media`) cannot be
+the one evicted in practice, since the source is not the gallery when this
+runs; a selection of a deleted id already falls back to Stage.
+
+## Tasks
+
+- [ ] Issue from `.github/ISSUE_TEMPLATE/`:
+  `feat(wizard): keep each calibration snapshot and its settings in the media gallery`, label `enhancement`
+- [ ] `video/media_store.py`: `save_wizard_snapshot(jpeg, settings_toml)` with
+  re-encode, sidecar write order and eviction; `delete()` removes the `.toml`
+- [ ] Serialise `[camera]` and `[grid]` with the same code `save_config` uses
+  (no second serialiser), header comment as above
+- [ ] `web/routes.py`: `POST /api/wizard/gallery-snapshot` as in Flow step 4
+- [ ] `wizard.tpl` `applyAndFinish`: upload after the saves, capped wait, redirect regardless
+- [ ] Tests, `tests/test_media_store.py`:
+  - [ ] sidecar written, entry listed once, `.toml` never listed or downloadable
+  - [ ] `delete()` removes image, thumbnail and `.toml`
+  - [ ] full gallery (`MAX_ITEMS` and `MAX_TOTAL_BYTES` monkeypatched small):
+    oldest wizard entry evicted, newest kept; uploads and captures untouched
+  - [ ] full gallery with no wizard entry: `MediaStoreError`, nothing written
+  - [ ] image write failure removes the `.toml`
+  - [ ] non-JPEG and oversized input refused before any write
+- [ ] Tests, route (`tests/test_wizard.py`):
+  - [ ] valid JPEG: item stored, sidecar loads and `apply_section_data` gives
+    back the saved camera and grid
+  - [ ] Media Gallery source: skipped, nothing written
+  - [ ] parametrized 400s: no body, empty, not JPEG, oversized, wrong content type
+  - [ ] store failure answers JSON with `saved: false`, no 500, config untouched
+- [ ] Tests, wizard script (`tests/_wizard_js.py` harness): the upload is sent
+  only after a successful camera save, the redirect follows a failed or
+  timed-out upload, a refused camera save sends no upload
+- [ ] Docs: `docs/architecture/video.md` (Media Gallery: wizard entries and
+  their `.toml`), `docs/architecture/web.md` (wizard Save and finish),
+  help drawer `openfollow/web/help/wizard-review.md` (one sentence: Save and
+  finish also keeps the picture and its settings in the Media Gallery)
+- [ ] `make ci-remote` green, `/code-review` until no major finding, PR from the template
+
+## Out of scope
+
+- Any UI: a badge for wizard entries, a "load this calibration" action, a
+  setting to turn the feature off. The `.toml` makes all of them possible later.
+- Writing a sidecar for uploads or captures.
+- Video source settings in the sidecar.

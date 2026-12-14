@@ -46,6 +46,6 @@ Two things this does **not** change, because they already follow the picture:
 
 Shown while **Output prediction** is on under Features.
 
-**Return time (ms)** – how long the sent point takes to come back onto a marker that stops or clearly slows down, `0` to `2000`. Default `400`. After a stop the sent point halts where it is and eases back, starting slowly, so lights do not snap back from their overshoot. Longer is calmer, but the lights stay past the stop for longer before they come back; how far they run past it does not change. Below `200` it comes back as at `200`; `0` takes the prediction back at once. Applies to every marker. Kept by export and import, never pushed to other stations. OSC sets it too: `/prediction/return <ms>`.
+**Return time (ms)** – how long the sent point takes to come back onto a marker that stops or clearly slows down, `0` to `2000`. Default `400`. After a stop the sent point halts where it is and eases back, starting slowly, so lights do not snap back from their overshoot; a return time well under the marker's prediction still pulls them back quickly. Longer is calmer, but the lights stay past the stop for longer before they come back; how far they run past it does not change. Below `200` it comes back as at `200`; `0` takes the prediction back at once. Applies to every marker. Kept by export and import, never pushed to other stations. OSC sets it too: `/prediction/return <ms>`.
 
 **Save** – write the current values to this station's configuration. Settings apply immediately but are not stored until you save.

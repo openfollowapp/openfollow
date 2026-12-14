@@ -5162,6 +5162,7 @@ _RESTORED_BY_A_FILE_ONLY = (
     "ui.developer_mode",
     "paths.show_paths",
     "marker.predicted_position_visible",
+    "marker.prediction_return_ms",
     "network.backend",
     "update_include_prereleases",
     "auto_update_check",
@@ -8073,6 +8074,42 @@ def test_marker_visuals_renders_the_predicted_position_group(live_server, shown:
     assert group is not None
     assert ("checked" in group.group(1)) is shown
     assert "Show as a ghost marker" in body
+
+
+@pytest.mark.parametrize(("raw", "want"), [("900", 900), ("0", 0), ("-20", 0), ("99999", 2000)])
+def test_movement_save_sets_the_prediction_return_time(live_server, raw: str, want: int) -> None:
+    server, base = live_server
+
+    status, _ = _post_form(base, "/section/movement", {"prediction_return_ms": raw})
+
+    assert status == 200
+    assert load_config(server.config_path).marker.prediction_return_ms == want
+
+
+def test_movement_save_keeps_the_prediction_return_time_on_a_bad_value(live_server) -> None:
+    server, base = live_server
+    cfg = load_config(server.config_path)
+    cfg.marker.prediction_return_ms = 650
+    save_config(cfg, server.config_path)
+
+    _post_form(base, "/section/movement", {"prediction_return_ms": "soon"})
+
+    assert load_config(server.config_path).marker.prediction_return_ms == 650
+
+
+def test_marker_movement_renders_the_prediction_return_time(live_server) -> None:
+    server, base = live_server
+    cfg = load_config(server.config_path)
+    cfg.marker.prediction_return_ms = 1250
+    save_config(cfg, server.config_path)
+
+    status, body = _get(base, "/section/movement")
+
+    assert status == 200
+    field = re.search(r'data-feature="output_prediction">.*?(<input[^>]*name="prediction_return_ms"[^>]*>)', body, re.S)
+    assert field is not None
+    assert 'value="1250"' in field.group(1)
+    assert 'name="prediction_return_ms"' not in _get(base, "/section/marker")[1]
 
 
 def test_marker_save_preserves_the_control_frame(live_server) -> None:

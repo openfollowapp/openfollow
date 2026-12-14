@@ -1208,7 +1208,7 @@ _DEVICE_LOCAL_FIELDS_BY_SECTION: dict[str, frozenset[str]] = {
     },
     # A setup aid for this station's own predictions, which a push leaves alone too.
     **{
-        section: frozenset({"predicted_position_visible"})
+        section: frozenset({"predicted_position_visible", "prediction_return_ms"})
         for section, attr in _SECTION_CONFIG_ATTRS.items()
         if attr == "marker"
     },
@@ -2340,6 +2340,7 @@ _SECTION_FIELD_PARSERS: dict[str, dict[str, _FieldParser]] = {
         "default_pos_z": _as_float,
         "control_frame": _as_str,
         "control_heading": _as_heading,
+        "prediction_return_ms": _as_int,
     },
     "marker": {
         "marker_style": _as_str,
@@ -3557,7 +3558,7 @@ _FILE_IMPORT_FIELDS: dict[str, tuple[str, ...]] = {
     "ui": ("developer_mode",),
     "paths": ("show_paths",),
     "network": ("backend",),
-    "marker": ("predicted_position_visible",),
+    "marker": ("predicted_position_visible", "prediction_return_ms"),
 }
 # Read once at startup: the reload never applies them, so an import takes effect at the next start.
 _STARTUP_ONLY_FIELDS = ("update_include_prereleases", "auto_update_check", "auto_time_sync", "time_sync_server")

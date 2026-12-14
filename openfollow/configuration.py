@@ -843,6 +843,8 @@ class MarkerConfig:
     z_display_from_stage: bool = True
     # Draws a ghost where the outputs send each controlled marker while output prediction is on.
     predicted_position_visible: bool = False
+    # How long output prediction takes to come back onto a marker that slowed down; 0 is at once.
+    prediction_return_ms: int = 400
 
     def __post_init__(self) -> None:
         # Speeds feed the motion integrator (bad types would crash the input
@@ -874,6 +876,7 @@ class MarkerConfig:
         self.ground_circle_filled = _coerce_bool(self.ground_circle_filled, False)
         self.z_display_from_stage = _coerce_bool(self.z_display_from_stage, True)
         self.predicted_position_visible = _coerce_bool(self.predicted_position_visible, False)
+        self.prediction_return_ms = _coerce_int(self.prediction_return_ms, 400, lo=0, hi=PREDICTION_RETURN_MAX_MS)
         self.ball_size = _coerce_float(self.ball_size, 0.15, lo=0.0)
         self.transparency = _coerce_float(self.transparency, 0.3, lo=0.0, hi=1.0)
         self.crosshair_size = _coerce_float(self.crosshair_size, 0.3, lo=0.0)
@@ -2937,6 +2940,7 @@ def migrate_zone_keys(zone_data: Mapping[str, Any], *, partial: bool = False) ->
 
 
 PREDICTION_HORIZON_MAX_MS = 1000
+PREDICTION_RETURN_MAX_MS = 2000
 
 
 def coerce_marker_prediction_ms(raw: object) -> dict[int, int]:

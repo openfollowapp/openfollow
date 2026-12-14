@@ -4751,6 +4751,25 @@ def test_marker_config_hides_the_predicted_position_by_default() -> None:
     assert MarkerConfig().predicted_position_visible is False
 
 
+def test_marker_config_returns_the_prediction_over_400_ms_by_default() -> None:
+    assert MarkerConfig().prediction_return_ms == 400
+
+
+@pytest.mark.parametrize(("raw", "want"), [(0, 0), (250, 250), ("750", 750), (2000, 2000)])
+def test_marker_config_keeps_a_valid_prediction_return_time(raw: object, want: int) -> None:
+    assert MarkerConfig(prediction_return_ms=raw).prediction_return_ms == want  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(("raw", "want"), [(-1, 0), (-500, 0), (2001, 2000), (10**9, 2000)])
+def test_marker_config_clamps_the_prediction_return_time(raw: int, want: int) -> None:
+    assert MarkerConfig(prediction_return_ms=raw).prediction_return_ms == want
+
+
+@pytest.mark.parametrize("raw", ["abc", None, True, False, [400], float("nan")])
+def test_marker_config_falls_back_on_a_bad_prediction_return_time(raw: object) -> None:
+    assert MarkerConfig(prediction_return_ms=raw).prediction_return_ms == 400  # type: ignore[arg-type]
+
+
 def test_marker_config_coerces_all_boolean_flags() -> None:
     # Hand-edited TOML smuggled as strings for every boolean field.
     cfg = MarkerConfig(

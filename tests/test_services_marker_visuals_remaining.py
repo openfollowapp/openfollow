@@ -2043,11 +2043,34 @@ class TestOutputPrediction:
         self._walk(app, marker, vx=1.5, frames=10)
         assert 0.0 < _shift(marker)[0] < 0.75 / 2
 
-    def test_a_stop_takes_the_prediction_back_within_a_few_frames(self) -> None:
+    def test_no_return_time_takes_the_prediction_back_within_a_few_frames(self) -> None:
         app, marker = self._app(horizon_ms=500)
+        app._config.marker.prediction_return_ms = 0
         self._walk(app, marker, vx=1.5)
         for _ in range(15):
             _build(app)
+        assert _shift(marker) == (0.0, 0.0)
+
+    def test_a_stop_eases_back_over_the_return_time(self) -> None:
+        app, marker = self._app(horizon_ms=500)
+        app._config.marker.prediction_return_ms = 1000
+        self._walk(app, marker, vx=1.5)
+        for _ in range(15):
+            _build(app)
+        assert _shift(marker)[0] > 0.5
+        for _ in range(180):
+            _build(app)
+        assert _shift(marker) == (0.0, 0.0)
+
+    def test_a_changed_return_time_applies_from_the_next_frame(self) -> None:
+        app, marker = self._app(horizon_ms=500)
+        app._config.marker.prediction_return_ms = 2000
+        self._walk(app, marker, vx=1.5)
+        for _ in range(10):
+            _build(app)
+        assert _shift(marker)[0] > 0.6
+        app._config.marker.prediction_return_ms = 0
+        _build(app)
         assert _shift(marker) == (0.0, 0.0)
 
     def test_a_received_marker_is_never_predicted(self) -> None:
@@ -2102,9 +2125,18 @@ class TestPredictedPositionGhost:
     def test_a_marker_at_rest_has_no_ghost(self) -> None:
         app, marker = self._app()
         TestOutputPrediction._walk(app, marker, vx=1.5)
-        for _ in range(30):
+        for _ in range(90):
             state = _build(app)
         assert self._ghosts(state) == []
+
+    def test_the_ghost_follows_the_return_after_a_stop(self) -> None:
+        app, marker = self._app()
+        TestOutputPrediction._walk(app, marker, vx=1.5)
+        for _ in range(15):
+            state = _build(app)
+        (ghost,) = self._ghosts(state)
+        assert ghost.x == pytest.approx(marker.sent_pos[0])
+        assert ghost.x > marker.pos[0] + 0.3
 
     @pytest.mark.parametrize(("horizon_ms", "drawn"), [(20, False), (40, True)])
     def test_a_lead_under_a_centimetre_draws_no_ghost(self, horizon_ms: int, drawn: bool) -> None:

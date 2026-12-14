@@ -511,6 +511,7 @@ def build_marker_visual_state(
     velocity_states: dict[int, MarkerVelocityState] = app._marker_velocity_states
     prune_to_keep(velocity_states, controlled_set)
     horizons: dict[int, int] = app._config.marker_prediction_ms if feature_on(app._config, "output_prediction") else {}
+    return_ms = app._config.marker.prediction_return_ms
     for marker_id in controlled_set:
         marker = app._server.get_marker(marker_id)
         if marker is None:
@@ -520,7 +521,7 @@ def build_marker_visual_state(
         # is not, or it would feed back into the velocity it is built from.
         velocity = estimate_marker_velocity(vstate, marker.lifted_pos, dt)
         marker.set_speed(*velocity)
-        marker.set_prediction(*prediction_offset(vstate, horizons.get(marker_id, 0), dt))
+        marker.set_prediction(*prediction_offset(vstate, horizons.get(marker_id, 0), dt, return_ms))
 
     # Fetch controller info once and build a reverse map so the per-marker
     # loop can stamp each marker card with its bound controller without an

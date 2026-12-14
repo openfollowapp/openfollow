@@ -1373,6 +1373,7 @@ def test_another_thread_still_logs_while_the_health_check_runs(temp_config_path,
         mp.setattr(configuration, "config_file_problem", _holding)
         configuration.config_file_health(str(temp_config_path))
     worker.join(5)
+    assert seen.is_set()
     assert [r.getMessage() for r in caplog.records] == ["still heard"]
 
 
@@ -1406,9 +1407,11 @@ def test_a_load_after_the_health_check_still_warns_once(temp_config_path, caplog
     assert len([r for r in caplog.records if said in r.getMessage()]) == 1
 
 
-def test_the_empty_file_words_read_the_backup_quietly(temp_config_path, caplog) -> None:
+def test_the_empty_file_words_read_the_backup_quietly(temp_config_path, caplog, monkeypatch) -> None:
+    from openfollow import configuration
     from openfollow.configuration import config_problem_kind
 
+    monkeypatch.setattr(configuration, "_DEPRECATED_WARNED", set())
     _bak_of(temp_config_path).write_bytes(b"[marker]\ninvert_control_direction = true\n")
     with caplog.at_level(logging.DEBUG):
         assert config_problem_kind(ConfigFileEmptyError("empty", str(temp_config_path))) == "empty-restorable"

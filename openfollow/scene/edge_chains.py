@@ -95,13 +95,14 @@ _STEP_SHARE = 0.5
 # the same contrast then score alike.
 _RIDGE_TO_EDGE = 0.6
 # A black bar: columns from the frame edge near black and even end to end (mean, spread), one level across
-# (flat), as wide within that share of the width as those down the other side.
-# Left out with the margin the blur and the gradient spread its edge over.
+# (flat, judged clear of the ringing an upscaler leaves by its edge), as wide within that share of the frame's
+# width as those at the other end. Left out with the margin the blur and the gradient spread its edge over.
 _BAR_LEVEL = 32.0
 _BAR_SPREAD = 6.0
 _BAR_FLAT = 4.0
 _BAR_SYMMETRY_SHARE = 0.005
 _BAR_MARGIN = len(_BLUR) // 2 + 1
+_BAR_RING = 2 * _BAR_MARGIN
 _SECTORS = ((1, 0), (1, 1), (0, 1), (-1, 1))
 _NEIGHBOURS = tuple((dx, dy) for dy in (-1, 0, 1) for dx in (-1, 0, 1) if dx or dy)
 
@@ -171,7 +172,7 @@ def _suppress_across(
     return kept
 
 
-def _bars(luma: npt.NDArray[np.float64]) -> tuple[int, int]:
+def _bars(luma: npt.NDArray[np.float64], tolerance: int) -> tuple[int, int]:
     """Columns (rows, given the transpose) to leave out at either end for black bars, with their margin; none
     without bars.
 
@@ -181,10 +182,10 @@ def _bars(luma: npt.NDArray[np.float64]) -> tuple[int, int]:
     dark = (level <= _BAR_LEVEL) & (luma.std(axis=0) <= _BAR_SPREAD)
     # The first column that is no bar; 0 where the first already is not, and where all are.
     before, after = int(np.argmin(dark)), int(np.argmin(dark[::-1]))
-    if min(before, after) == 0 or abs(before - after) > round(_BAR_SYMMETRY_SHARE * luma.shape[1]):
+    if min(before, after) == 0 or abs(before - after) > tolerance:
         return 0, 0
-    # A fill is one level; masking drifts across its width. Columns its edge blurs into are not judged.
-    for run in (level[: max(before - _BAR_MARGIN, 1)], level[::-1][: max(after - _BAR_MARGIN, 1)]):
+    # A fill is one level; masking drifts across its width.
+    for run in (level[: max(before - _BAR_RING, 1)], level[::-1][: max(after - _BAR_RING, 1)]):
         if np.ptp(run) > _BAR_FLAT:
             return 0, 0
     return before + _BAR_MARGIN, after + _BAR_MARGIN
@@ -194,8 +195,10 @@ def _picture_area(luma: npt.NDArray[np.float64]) -> npt.NDArray[np.bool_]:
     """The scaled pixels that show the picture: all but black bars down its sides or along its top and bottom."""
     h, w = luma.shape
     area = np.ones((h, w), dtype=bool)
-    left, right = _bars(luma)
-    top, bottom = _bars(luma.T)
+    # A converter misplaces a picture by pixels, whichever way it is boxed.
+    tolerance = round(_BAR_SYMMETRY_SHARE * w)
+    left, right = _bars(luma, tolerance)
+    top, bottom = _bars(luma.T, tolerance)
     area[:, :left] = area[:, w - right :] = False
     area[:top, :] = area[h - bottom :, :] = False
     return area

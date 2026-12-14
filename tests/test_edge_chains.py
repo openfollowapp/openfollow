@@ -527,6 +527,16 @@ def boxed(box, *, bar=0.0, bar_noise: float = 0.0, seed: int = 0) -> np.ndarray:
     return np.where(inside, picture, bars)
 
 
+def ringing_bars(box) -> np.ndarray:
+    """Black pillarbox bars whose last 12 px before the picture ring, as an upscaling filter leaves them."""
+    x0, _, x1, _ = box
+    ring = np.array([4.0, 9.0, 22.0, 17.0, 14.0, 16.0, 4.0, 9.0, 22.0, 17.0, 14.0, 16.0])
+    bar = np.zeros(W)
+    bar[x0 - ring.size : x0] = ring
+    bar[x1 : x1 + ring.size] = ring[::-1]
+    return bar[None, :]
+
+
 def runs_along(candidate, *, x: float | None = None, y: float | None = None) -> bool:
     """Whether every point of the suggestion lies within a few pixels of the column ``x`` or the row ``y``."""
     pts = np.asarray(candidate.points)
@@ -561,6 +571,10 @@ def offers_the_strips(found, box) -> bool:
         ((236, 0, 1676, 1080), 0.0, 0.0),
         # A fill with a little banding across it is still one level.
         (PILLARBOX, 12.0 + 1.5 * np.sin(np.arange(W) / 3.0)[None, :], 0.0),
+        # As off centre top to bottom as the pillarbox above is side to side.
+        ((0, 136, 1920, 936), 0.0, 0.0),
+        # An upscaled picture's scaler rings into the bars beside it.
+        (PILLARBOX, ringing_bars(PILLARBOX), 0.0),
     ],
     ids=[
         "pillarbox",
@@ -570,6 +584,8 @@ def offers_the_strips(found, box) -> bool:
         "noisy-letterbox",
         "off-centre-pillarbox",
         "banded-pillarbox",
+        "off-centre-letterbox",
+        "ringing-pillarbox",
     ],
 )
 def test_no_suggestion_runs_along_the_bars_of_a_boxed_picture(box, bar: float, bar_noise: float) -> None:

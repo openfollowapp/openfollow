@@ -3658,6 +3658,50 @@ def test_save_park_changes_leaves_an_unreadable_file_alone(temp_config_path) -> 
     assert temp_config_path.read_text(encoding="utf-8") == "not [[ toml"
 
 
+def test_save_prediction_return_writes_only_a_changed_return_time(temp_config_path) -> None:
+    from openfollow.configuration import save_prediction_return
+
+    save_config(AppConfig(marker=MarkerConfig(prediction_return_ms=600)), str(temp_config_path))
+    os.utime(temp_config_path, ns=(1_000_000_000, 1_000_000_000))
+    assert save_prediction_return(AppConfig(), str(temp_config_path), 600) is False
+    assert temp_config_path.stat().st_mtime_ns == 1_000_000_000
+    assert save_prediction_return(AppConfig(), str(temp_config_path), 900) is True
+    assert load_config(str(temp_config_path)).marker.prediction_return_ms == 900
+
+
+def test_save_prediction_return_reads_an_unchanged_file_once(temp_config_path, monkeypatch) -> None:
+    import openfollow.configuration as configuration
+
+    save_config(AppConfig(marker=MarkerConfig(prediction_return_ms=600)), str(temp_config_path))
+    reads = []
+    real_read = configuration.read_config_whole
+    monkeypatch.setattr(configuration, "read_config_whole", lambda path: reads.append(path) or real_read(path))
+    for _ in range(5):
+        assert configuration.save_prediction_return(AppConfig(), str(temp_config_path), 600) is False
+    assert len(reads) == 1
+
+
+def test_save_prediction_return_sees_a_file_written_elsewhere_between_resends(temp_config_path) -> None:
+    from openfollow.configuration import save_prediction_return
+
+    save_config(AppConfig(marker=MarkerConfig(prediction_return_ms=600)), str(temp_config_path))
+    assert save_prediction_return(AppConfig(), str(temp_config_path), 600) is False
+    save_config(AppConfig(marker=MarkerConfig(prediction_return_ms=100)), str(temp_config_path))
+    assert save_prediction_return(AppConfig(), str(temp_config_path), 600) is True
+    assert load_config(str(temp_config_path)).marker.prediction_return_ms == 600
+
+
+def test_save_prediction_return_writes_a_missing_file_from_the_running_config(temp_config_path) -> None:
+    from openfollow.configuration import save_prediction_return
+
+    temp_config_path.unlink(missing_ok=True)
+    running = AppConfig(controlled_marker_ids=[3])
+    assert save_prediction_return(running, str(temp_config_path), 1200) is True
+    saved = load_config(str(temp_config_path))
+    assert (saved.marker.prediction_return_ms, saved.controlled_marker_ids) == (1200, [3])
+    assert running.marker.prediction_return_ms == 400
+
+
 def test_save_prediction_changes_writes_only_a_changed_prediction(temp_config_path) -> None:
     from openfollow.configuration import save_prediction_changes
 
@@ -4749,6 +4793,25 @@ def test_marker_config_predicted_position_takes_booleans_only(raw: object, want:
 
 def test_marker_config_hides_the_predicted_position_by_default() -> None:
     assert MarkerConfig().predicted_position_visible is False
+
+
+def test_marker_config_returns_the_prediction_over_400_ms_by_default() -> None:
+    assert MarkerConfig().prediction_return_ms == 400
+
+
+@pytest.mark.parametrize(("raw", "want"), [(0, 0), (250, 250), ("750", 750), (2000, 2000)])
+def test_marker_config_keeps_a_valid_prediction_return_time(raw: object, want: int) -> None:
+    assert MarkerConfig(prediction_return_ms=raw).prediction_return_ms == want  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(("raw", "want"), [(-1, 0), (-500, 0), (2001, 2000), (10**9, 2000)])
+def test_marker_config_clamps_the_prediction_return_time(raw: int, want: int) -> None:
+    assert MarkerConfig(prediction_return_ms=raw).prediction_return_ms == want
+
+
+@pytest.mark.parametrize("raw", ["abc", None, True, False, [400], float("nan")])
+def test_marker_config_falls_back_on_a_bad_prediction_return_time(raw: object) -> None:
+    assert MarkerConfig(prediction_return_ms=raw).prediction_return_ms == 400  # type: ignore[arg-type]
 
 
 def test_marker_config_coerces_all_boolean_flags() -> None:

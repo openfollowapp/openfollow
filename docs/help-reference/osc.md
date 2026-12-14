@@ -24,6 +24,8 @@ Two more addresses park and unpark a marker this station controls: `/marker/{id}
 
 `/marker/{id}/prediction` with one number sets the marker's output prediction in milliseconds, as the Prediction (ms) column in Markers & Zones does: `0` turns it off, a value above `1000` is capped at `1000`. It is ignored for a marker this station does not control.
 
+`/prediction/return` with one number sets how long every marker's prediction takes to come back after a stop, in milliseconds, as Return time under Marker Movement does: `0` returns at once, a value outside `0` to `2000` is moved to the nearer end, and a value that is not a number is ignored.
+
 ## Saving
 
 - **Save** – writes the current settings and restarts the OSC receiver if the port or enabled state changed. Changes take effect immediately after saving.

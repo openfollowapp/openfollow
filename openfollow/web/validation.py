@@ -25,6 +25,7 @@ from openfollow.configuration import (
     MOUSE3D_BUTTON_FIELDS,
     NETWORK_MODES,
     OFFERED_FEATURES,
+    PREDICTION_RETURN_MAX_MS,
     RESERVED_MOVEMENT_KEYS,
     VALID_BUTTON_NAMES,
     VALID_CURVES,
@@ -476,6 +477,12 @@ FIELD_RULES: dict[str, dict[str, FieldRule]] = {
             human_error="Control frame must be 'stage', 'heading', 'camera' or 'screen'.",
         ),
         "control_heading": FieldRule(_as_heading, human_error="Heading must be a number of degrees."),
+        "prediction_return_ms": FieldRule(
+            _as_int,
+            lo=0,
+            hi=PREDICTION_RETURN_MAX_MS,
+            human_error=f"Return time must be a whole number of ms between 0 and {PREDICTION_RETURN_MAX_MS}.",
+        ),
     },
     "marker": {
         "marker_style": FieldRule(

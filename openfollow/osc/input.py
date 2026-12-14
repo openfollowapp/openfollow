@@ -56,6 +56,7 @@ class OscMarkerAdapter:
     # Park state per address; arguments are ignored, so a press and its release land on one state.
     _PARK_PATTERNS: dict[str, bool] = {"/marker/*/park": True, "/marker/*/unpark": False}
     _PREDICTION_PATTERN = "/marker/*/prediction"
+    _PREDICTION_RETURN_ADDRESS = "/prediction/return"
     # Surface Lock per address; arguments are ignored like the park addresses'.
     _SURFACE_PATTERNS: dict[str, bool] = {"/surface/lock": True, "/surface/unlock": False}
 
@@ -93,6 +94,7 @@ class OscMarkerAdapter:
         self._splits: dict[int, tuple[int, float]] = {}
         self._pending_parks: dict[int, bool] = {}
         self._pending_predictions: dict[int, float] = {}
+        self._pending_prediction_return: float | None = None
         self._pending_surface: bool | None = None
         self._started = False
 
@@ -102,6 +104,7 @@ class OscMarkerAdapter:
             *(self._AXIS_PATTERN_FMT.format(axis=a) for a in _AXES),
             *self._PARK_PATTERNS,
             self._PREDICTION_PATTERN,
+            self._PREDICTION_RETURN_ADDRESS,
             *self._SURFACE_PATTERNS,
         )
 
@@ -121,6 +124,7 @@ class OscMarkerAdapter:
         for pattern, parked in self._PARK_PATTERNS.items():
             self._service.subscribe(pattern, functools.partial(self._handle_park, parked))
         self._service.subscribe(self._PREDICTION_PATTERN, self._handle_prediction)
+        self._service.subscribe(self._PREDICTION_RETURN_ADDRESS, self._handle_prediction_return)
         for pattern, locked in self._SURFACE_PATTERNS.items():
             self._service.subscribe(pattern, functools.partial(self._handle_surface, locked))
         try:
@@ -230,6 +234,12 @@ class OscMarkerAdapter:
             self._pending_predictions.clear()
         return predictions
 
+    def flush_prediction_return(self) -> float | None:
+        """Return the latest prediction return time in ms asked for (``None`` when none) and clear it."""
+        with self._lock:
+            return_ms, self._pending_prediction_return = self._pending_prediction_return, None
+        return return_ms
+
     @property
     def port(self) -> int:
         """Configured listener port."""
@@ -333,3 +343,16 @@ class OscMarkerAdapter:
         with self._lock:
             self._pending_predictions[marker_id] = value
         logger.debug("OSC → marker %d prediction=%.0f ms", marker_id, value)
+
+    def _handle_prediction_return(self, address: str, *args: Any) -> None:
+        if address != self._PREDICTION_RETURN_ADDRESS or len(args) != 1:
+            return
+        try:
+            value = _number(args[0])
+        except (TypeError, ValueError):
+            return
+        if not math.isfinite(value):
+            return
+        with self._lock:
+            self._pending_prediction_return = value
+        logger.debug("OSC → prediction return=%.0f ms", value)

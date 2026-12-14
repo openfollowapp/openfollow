@@ -80,6 +80,9 @@ class _Osc:
     def flush_predictions(self) -> dict[int, float]:
         return {}
 
+    def flush_prediction_return(self) -> float | None:
+        return None
+
     def flush_surface(self) -> bool | None:
         surface, self.surface = self.surface, None
         return surface

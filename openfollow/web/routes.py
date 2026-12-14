@@ -74,6 +74,7 @@ from openfollow.configuration import (
     OFFERED_FEATURES,
     PLANE_PIN_FIELDS,
     PREDICTION_HORIZON_MAX_MS,
+    PREDICTION_RETURN_MAX_MS,
     VALID_BUTTON_NAMES,
     AppConfig,
     CalibrationMarkConfig,
@@ -1206,9 +1207,9 @@ _DEVICE_LOCAL_FIELDS_BY_SECTION: dict[str, frozenset[str]] = {
         for section, attr in _SECTION_CONFIG_ATTRS.items()
         if attr == "controller"
     },
-    # A setup aid for this station's own predictions, which a push leaves alone too.
+    # The ghost and the return time belong with this station's own predictions, which a push leaves alone too.
     **{
-        section: frozenset({"predicted_position_visible"})
+        section: frozenset({"predicted_position_visible", "prediction_return_ms"})
         for section, attr in _SECTION_CONFIG_ATTRS.items()
         if attr == "marker"
     },
@@ -2340,6 +2341,7 @@ _SECTION_FIELD_PARSERS: dict[str, dict[str, _FieldParser]] = {
         "default_pos_z": _as_float,
         "control_frame": _as_str,
         "control_heading": _as_heading,
+        "prediction_return_ms": _as_int,
     },
     "marker": {
         "marker_style": _as_str,
@@ -3557,7 +3559,7 @@ _FILE_IMPORT_FIELDS: dict[str, tuple[str, ...]] = {
     "ui": ("developer_mode",),
     "paths": ("show_paths",),
     "network": ("backend",),
-    "marker": ("predicted_position_visible",),
+    "marker": ("predicted_position_visible", "prediction_return_ms"),
 }
 # Read once at startup: the reload never applies them, so an import takes effect at the next start.
 _STARTUP_ONLY_FIELDS = ("update_include_prereleases", "auto_update_check", "auto_time_sync", "time_sync_server")
@@ -3569,7 +3571,7 @@ def _apply_file_import_data(cfg: AppConfig, data: dict[str, Any]) -> None:
     That is this station's own setup: its marker selection and predictions, detection masks, the
     fields of every video input rather than only the running one's, its 3D Mouse,
     operator messages, MIDI patches, virtual faders, gamepad mapping, whether it
-    draws paths and the predicted position, and the settings read at startup
+    draws paths and the predicted position, its prediction return time, and the settings read at startup
     (network backend, update and time sync).
     """
     for name in ("controlled_marker_ids", "viewer_marker_ids", "parked_marker_ids"):
@@ -5120,6 +5122,25 @@ def _register_marker_catalog_routes(
                 response.status = 409
                 return json.dumps({"error": "This station does not control that marker."})
             cfg.marker_prediction_ms = predictions_applied(cfg.marker_prediction_ms, {marker_id: horizon})
+            save_config(cfg, server.config_path)
+        return json.dumps({"success": True})
+
+    @app.put("/api/markers/prediction-return")
+    def api_put_prediction_return() -> Any:
+        """Set the station's output prediction return time."""
+        response.content_type = "application/json"
+        data = _load_json_body()
+        return_ms = data.get("return_ms") if isinstance(data, dict) else None
+        if (
+            isinstance(return_ms, bool)
+            or not isinstance(return_ms, int)
+            or not 0 <= return_ms <= PREDICTION_RETURN_MAX_MS
+        ):
+            response.status = 400
+            return json.dumps({"error": f"Return time must be a whole number from 0 to {PREDICTION_RETURN_MAX_MS} ms."})
+        with _config_write_lock:
+            cfg = _config_for_save(server)
+            cfg.marker.prediction_return_ms = return_ms
             save_config(cfg, server.config_path)
         return json.dumps({"success": True})
 

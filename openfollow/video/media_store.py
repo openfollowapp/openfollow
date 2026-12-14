@@ -39,6 +39,7 @@ import shutil
 import stat
 import threading
 from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -123,6 +124,8 @@ _USER_ID_RE = re.compile(r"\A[0-9a-f]{16}\Z")
 _IMAGE_EXT = "jpg"
 _VIDEO_EXT = "webm"
 _THUMB_SUFFIX = ".thumb.jpg"
+# A Setup Wizard entry's saved camera and grid, ``<id>.toml``; its presence is what makes the entry the wizard's.
+_SETTINGS_SUFFIX = ".toml"
 _USER_FILE_RE = re.compile(r"\A(?P<id>[0-9a-f]{16})\.(?P<ext>jpg|webm)\Z")
 
 
@@ -220,7 +223,8 @@ def _new_user_id(storage: Path) -> str:
     """A fresh 16-hex id with no existing file collision."""
     while True:
         candidate = secrets.token_hex(8)
-        if not any((storage / f"{candidate}.{ext}").exists() for ext in (_IMAGE_EXT, _VIDEO_EXT)):
+        taken = (f"{candidate}.{_IMAGE_EXT}", f"{candidate}.{_VIDEO_EXT}", f"{candidate}{_SETTINGS_SUFFIX}")
+        if not any((storage / name).exists() for name in taken):
             return candidate
 
 
@@ -332,13 +336,20 @@ def _current_usage(storage: Path) -> tuple[int, int]:
     return len(files), sum(info.st_size for _, info in files)
 
 
-def _enforce_capacity(storage: Path, incoming_bytes: int) -> None:
-    count, total = _current_usage(storage)
+def _capacity_refusal(count: int, total: int, incoming_bytes: int) -> str | None:
+    """Why one more file of ``incoming_bytes`` does not fit beside ``count`` files of ``total`` bytes, or ``None``."""
     if count + 1 > MAX_ITEMS:
-        raise MediaStoreError(f"Gallery is full ({MAX_ITEMS} items). Delete some media first.")
+        return f"Gallery is full ({MAX_ITEMS} items). Delete some media first."
     if total + incoming_bytes > MAX_TOTAL_BYTES:
         limit_mb = MAX_TOTAL_BYTES // BYTES_PER_MB
-        raise MediaStoreError(f"Gallery storage limit reached ({limit_mb} MB). Delete some media first.")
+        return f"Gallery storage limit reached ({limit_mb} MB). Delete some media first."
+    return None
+
+
+def _enforce_capacity(storage: Path, incoming_bytes: int) -> None:
+    refusal = _capacity_refusal(*_current_usage(storage), incoming_bytes)
+    if refusal is not None:
+        raise MediaStoreError(refusal)
 
 
 # -- Format sniffing ----------------------------------------------------------
@@ -412,24 +423,169 @@ def _write_thumb(storage: Path, media_id: str, source: Path) -> None:
     except MediaStoreError:
         logger.warning("Thumbnail render failed for %s", media_id)
         return
-    _write_atomic(storage / f"{media_id}{_THUMB_SUFFIX}", data)
+    try:
+        _write_atomic(storage / f"{media_id}{_THUMB_SUFFIX}", data)
+    except OSError:
+        logger.warning("Thumbnail write failed for %s", media_id, exc_info=True)
 
 
-def _commit_media(storage: Path, ext: str, incoming_bytes: int, writer: Callable[[Path], object]) -> MediaItem:
+def _commit_media(
+    storage: Path,
+    ext: str,
+    incoming_bytes: int,
+    writer: Callable[[Path], object],
+    *,
+    replaces: Callable[[Path, int], list[str]] | None = None,
+    keep: Callable[[], str] = str,
+    keep_guard: AbstractContextManager[object] | None = None,
+) -> MediaItem:
     """Allocate an id and store one media file, then derive its thumbnail.
 
     The capacity check and the write are serialised under ``_store_lock`` so two
     concurrent uploads can't both pass the check and overshoot the caps.
     ``writer`` performs the kind-specific write (re-encoded image, verbatim
-    JPEG, or a clip move) into the ``dest`` path it is handed.
+    JPEG, or a clip move) into the ``dest`` path it is handed. ``replaces``,
+    in place of the capacity check, names the items that make room; they are
+    deleted only once the write succeeded (``_replace``), under ``keep_guard``:
+    the lock every writer of the selection, read by ``keep``, holds.
     """
     with _store_lock:
-        _enforce_capacity(storage, incoming_bytes)
+        doomed: list[str] = []
+        if replaces is None:
+            _enforce_capacity(storage, incoming_bytes)
+        else:
+            doomed = replaces(storage, incoming_bytes)
         media_id = _new_user_id(storage)
         dest = storage / f"{media_id}.{ext}"
         writer(dest)
+        if doomed:
+            _replace(storage, media_id, incoming_bytes, doomed, keep, keep_guard)
     _write_thumb(storage, media_id, dest)
     return _user_item(dest)
+
+
+def _replace(
+    storage: Path,
+    new_id: str,
+    incoming_bytes: int,
+    doomed: list[str],
+    keep: Callable[[], str],
+    keep_guard: AbstractContextManager[object] | None,
+) -> None:
+    """Delete ``doomed`` to make room for the just-written ``new_id``.
+
+    When the room cannot be freed (one of them was selected meanwhile, the
+    selection cannot be read, a delete fails), ``new_id`` is deleted again and
+    the capacity refusal raised, so the gallery stays within its caps unless
+    that delete fails too.
+    """
+    with keep_guard or nullcontext():
+        try:
+            selected: str | None = keep()
+        except Exception:
+            logger.warning("Media Gallery full: the selection cannot be read, nothing replaced", exc_info=True)
+            selected = None
+        if selected is not None and selected not in doomed:
+            for old_id in doomed:
+                try:
+                    delete(old_id)
+                except MediaStoreError:
+                    continue  # deleted by a gallery request meanwhile: its room is free all the same
+                except OSError:
+                    logger.warning("Media Gallery full: could not delete wizard entry %s", old_id, exc_info=True)
+                    continue
+                logger.info("Media Gallery full: replaced the oldest Setup Wizard entry %s", old_id)
+    count, total = _current_usage(storage)
+    refusal = _capacity_refusal(count - 1, total - incoming_bytes, incoming_bytes)
+    if refusal is not None:
+        try:
+            delete(new_id)
+        except MediaStoreError:
+            pass  # deleted by a gallery request meanwhile
+        except OSError:
+            logger.warning("Media Gallery full: could not delete the refused entry %s", new_id, exc_info=True)
+        raise MediaStoreError(refusal)
+
+
+def is_jpeg(path: Path) -> bool:
+    """True when the file starts as a JPEG."""
+    return _sniff_format(_read_header(path)) == "jpeg"
+
+
+def _wizard_entries_to_replace(storage: Path, incoming_bytes: int, keep: str) -> list[str]:
+    """The oldest wizard entries but ``keep`` whose room lets the new one fit; raises when all of them would not.
+
+    Settings left without their picture by an interrupted save are removed first.
+    """
+    for settings in storage.glob(f"*{_SETTINGS_SUFFIX}"):
+        media_id = settings.name.removesuffix(_SETTINGS_SUFFIX)
+        if _USER_ID_RE.match(media_id) and not (storage / f"{media_id}.{_IMAGE_EXT}").exists():
+            settings.unlink(missing_ok=True)
+    files = _stat_user_files(storage)
+    count, total = len(files), sum(info.st_size for _, info in files)
+    doomed: list[str] = []
+    for path, info in reversed(files):
+        if _capacity_refusal(count, total, incoming_bytes) is None:
+            break
+        media_id = path.name.removesuffix(f".{_IMAGE_EXT}")
+        if (
+            path.suffix == f".{_IMAGE_EXT}"
+            and media_id != keep
+            and (storage / f"{media_id}{_SETTINGS_SUFFIX}").is_file()
+        ):
+            doomed.append(media_id)
+            count, total = count - 1, total - info.st_size
+    refusal = _capacity_refusal(count, total, incoming_bytes)
+    if refusal is not None:
+        raise MediaStoreError(refusal)
+    return doomed
+
+
+def save_wizard_snapshot(
+    staged: Path,
+    settings: str,
+    *,
+    keep: Callable[[], str] = str,
+    keep_guard: AbstractContextManager[object] | None = None,
+) -> MediaItem:
+    """Store the Setup Wizard's snapshot as a gallery image, with ``settings`` beside it as ``<id>.toml``.
+
+    The snapshot is re-encoded like an upload, never stored verbatim. A full
+    gallery gives up its oldest wizard entries, never the id ``keep`` returns
+    (read again under ``keep_guard`` before anything is deleted), and only
+    once the new entry is written; uploads, captures and the bundled defaults
+    are never replaced. The settings file is written first, so a listed
+    wizard image always has it.
+    """
+    if staged.stat().st_size > MAX_IMAGE_UPLOAD_BYTES:
+        limit_mb = MAX_IMAGE_UPLOAD_BYTES // BYTES_PER_MB
+        raise MediaStoreError(f"Snapshot too large (max {limit_mb} MB).")
+    if not is_jpeg(staged):
+        raise MediaStoreError("The snapshot is not a JPEG.")
+    storage = _ensure_storage_dir()
+    normalised = _render_jpeg(staged, max_dim=IMAGE_MAX_DIM)
+
+    def write(dest: Path) -> None:
+        sidecar = dest.with_suffix(_SETTINGS_SUFFIX)
+        _write_atomic(sidecar, settings.encode("utf-8"))
+        try:
+            _write_atomic(dest, normalised)
+        except BaseException:
+            sidecar.unlink(missing_ok=True)
+            raise
+
+    def replaces(storage: Path, incoming_bytes: int) -> list[str]:
+        try:
+            selected = keep()
+        except Exception:
+            # Planned as if nothing were selected: ``_replace`` reads it again before deleting anything.
+            logger.warning("Media Gallery: the selection cannot be read", exc_info=True)
+            selected = ""
+        return _wizard_entries_to_replace(storage, incoming_bytes, selected)
+
+    return _commit_media(
+        storage, _IMAGE_EXT, len(normalised), write, replaces=replaces, keep=keep, keep_guard=keep_guard
+    )
 
 
 def save_uploaded_image(staged: Path) -> MediaItem:
@@ -503,14 +659,16 @@ def save_upload(staged: Path) -> MediaItem:
 
 
 def delete(media_id: str) -> None:
-    """Remove a user media file and its thumbnail. Refuses defaults / unknowns."""
+    """Remove a user media file, its thumbnail and its saved settings. Refuses defaults / unknowns."""
     if is_read_only(media_id):
         raise MediaStoreError("Default media cannot be deleted.")
     item = resolve(media_id)
     if item is None or item.path is None:
         raise MediaStoreError("Media not found.")
     item.path.unlink(missing_ok=True)
-    (resolve_media_storage_path() / f"{media_id}{_THUMB_SUFFIX}").unlink(missing_ok=True)
+    storage = resolve_media_storage_path()
+    for suffix in (_THUMB_SUFFIX, _SETTINGS_SUFFIX):
+        (storage / f"{media_id}{suffix}").unlink(missing_ok=True)
 
 
 # -- GStreamer seams ----------------------------------------------------------

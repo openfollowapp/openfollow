@@ -40,7 +40,7 @@ Calculated from the positions you typed and the calculated positions, for every 
 
 ## Something might be wrong
 
-You can still save the result, unless a point is more than 20 px off or behind the camera: then **Save and finish** stays off until it is corrected. The warning lists what looks wrong or could not be checked: a camera far from the entered position, an unusual field of view, a camera below the floor or pointing upwards, a camera that puts the far floor more than twice as far or as near as the floor points alone do, a pin that disagrees with the others, a known point whose typed X/Y disagrees with the distances measured from it, a triangulated point whose distances disagree with the picture, or an entered camera height that disagrees with the pins.
+You can still save the result, unless a point is more than 20 px off or behind the camera: then **Save and finish** stays off until it is corrected. The warning lists what looks wrong or could not be checked: a camera far from the entered position, an unusual field of view, a camera below the floor or pointing upwards, a camera that puts the far floor more than twice as far or as near as the floor points alone do, a pin that disagrees with the others, a known point whose typed X/Y disagrees with the distances measured from it, a triangulated point whose distances disagree with the picture, or an entered camera height that disagrees with the points.
 
 ## Full screen
 

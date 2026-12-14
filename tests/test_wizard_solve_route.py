@@ -332,7 +332,14 @@ def test_with_four_pins_a_pin_far_off_names_all_four(base: str) -> None:
     status, data = _solve(base, _body("advanced", marks, hint=HINT))
     assert (status, data["count"]) == (200, 4)
     assert data["largest_error"] < 24.0
-    either = {"kind": "either", "ids": [1, 2, 3, 4], "distances": [], "positions": [], "height": False}
+    either = {
+        "kind": "either",
+        "ids": [1, 2, 3, 4],
+        "distances": [],
+        "positions": [],
+        "pins": [1, 2, 3, 4],
+        "height": False,
+    }
     assert data["reasons"] == [either]
 
 
@@ -377,7 +384,9 @@ def test_a_triangulated_point_whose_distances_disagree_is_named_with_the_marks_m
     status, data = _solve(base, _body("advanced", marks, hint=HINT))
     assert status == 200
     # Its tape, its pin, or DSL typed where it was not measured from: any one of them.
-    assert data["reasons"] == [{"kind": "either", "ids": [1, 5], "distances": [5], "positions": [1], "height": False}]
+    assert data["reasons"] == [
+        {"kind": "either", "ids": [1, 5], "distances": [5], "positions": [1], "pins": [], "height": False}
+    ]
 
 
 @pytest.mark.parametrize(("mm", "named"), [(5.0, True), (100.0, False)])

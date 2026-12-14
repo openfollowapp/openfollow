@@ -665,7 +665,7 @@ def plausibility(
     ``disagree`` is :attr:`MarkSolve.disagree`. One mark it names is a ``distance`` reason when its distances are
     named, ``point`` when only its typed position is, else ``pixel``; the camera height alone is ``height``; more
     than one suspect is one ``either`` reason, as any of them may be the one off. Every pin past FAR_PX that is
-    not named is a ``pixel`` reason as well.
+    not named is a ``pixel`` reason as well, unless the height is named.
     ``per_axis`` is Advanced's check of the camera position: any axis off by more than max(2.5 m, 10 % of the
     camera's distance to the marks); Simple checks the whole gap against max(1 m, 10 %).
     ``floor_off`` is :attr:`MarkSolve.floor_off`.
@@ -704,18 +704,31 @@ def plausibility(
     named = [fit.id for fit in fits if fit.id in kinds]
     # A mark's distances against the picture say as much about its pin, so they are worded as the distances.
     distances = [i for i in named if "distance" in kinds[i]]
-    positions = [i for i in named if kinds[i] == {"point"}]
+    positions = [i for i in named if "point" in kinds[i] and i not in distances]
+    pins = [i for i in named if "pin" in kinds[i] and i not in distances]
     alone = named if len(named) == 1 and not height else []
     if len(named) + height > 1:
-        out.append({"kind": "either", "ids": named, "distances": distances, "positions": positions, "height": height})
+        out.append(
+            {
+                "kind": "either",
+                "ids": named,
+                "distances": distances,
+                "positions": positions,
+                "pins": pins,
+                "height": height,
+            }
+        )
     elif height:
         out.append({"kind": "height"})
     for fit in fits:
         if alone == [fit.id] and fit.id in distances and fit.distance_error is not None:
             out.append({"kind": "distance", "id": fit.id, "m": fit.distance_error})
-        elif alone == [fit.id] and fit.id in positions:
+        elif alone == [fit.id] and kinds[fit.id] == {"point"}:
             out.append({"kind": "point", "id": fit.id})
-        elif fit.id in errors and (alone == [fit.id] or (fit.id not in kinds and errors[fit.id] > FAR_PX)):
+        # A wrong height moves every pin, so a pin it pushed past FAR_PX is no suspect of its own.
+        elif fit.id in errors and (
+            alone == [fit.id] or (fit.id not in kinds and not height and errors[fit.id] > FAR_PX)
+        ):
             out.append({"kind": "pixel", "id": fit.id, "px": errors[fit.id]})
     return out
 

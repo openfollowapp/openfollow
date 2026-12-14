@@ -1448,11 +1448,14 @@
       else if (r.kind === 'reach') out.push('The calculated camera puts the far floor more than twice as far, or as near, as the floor points alone do.');
       else if (r.kind === 'pixel') out.push(names[r.id] + ' disagrees with the other points by ' + r.px.toFixed(1) + ' px.');
       else if (r.kind === 'either') {
-        // A bare name beside a possessive reads as sharing it, so pins are named as pins once anything else is listed.
-        var pin = r.distances.length || r.positions.length || r.height ? '\'s pin' : '';
-        out.push('One of these disagrees with the rest: ' + andList(r.ids.map(function(id) { return names[id] + (r.distances.indexOf(id) >= 0 ? '\'s distances' : r.positions.indexOf(id) >= 0 ? '\'s X/Y' : pin); }).concat(r.height ? ['the camera height'] : [])) + '.');
+        // A bare name beside a possessive reads as sharing it, so pins are named as pins once a possessive is listed.
+        var pin = r.distances.length || r.positions.length ? '\'s pin' : '';
+        out.push('One of these disagrees with the rest: ' + andList(r.ids.map(function(id) {
+          var typed = r.positions.indexOf(id) >= 0;
+          return names[id] + (r.distances.indexOf(id) >= 0 ? '\'s distances' : typed && r.pins.indexOf(id) >= 0 ? '\'s pin or X/Y' : typed ? '\'s X/Y' : pin);
+        }).concat(r.height ? ['the camera height'] : [])) + '.');
       }
-      else if (r.kind === 'height') out.push('The camera height disagrees with the pins.');
+      else if (r.kind === 'height') out.push('The camera height disagrees with the points.');
       else if (r.kind === 'point') out.push(names[r.id] + '\'s X/Y disagrees with the distances measured from it.');
       else if (r.kind === 'behind') out.push(names[r.id] + ' lies behind the calculated camera.');
       else if (r.kind === 'distance') out.push(names[r.id] + '\'s distances disagree with the picture by ' + lenSmall(r.m) + '.');

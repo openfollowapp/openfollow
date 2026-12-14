@@ -20,9 +20,9 @@ The Setup Wizard needs the camera position, two known points and four pinned poi
 
 ### Four points or five
 
-Points disagree beyond 1 px per pin, 4 cm per distance and 3 cm per point. Each point that could alone explain it is named; if none could, the one that explains most.
+Points disagree beyond 1 px per pin, 4 cm per distance, 3 cm per point and 1 cm of camera height. Each point that alone could explain it is named, else the one that explains most.
 
-A triangulated point counts as a pinned point. Four points leave the calculation one number to spare: a large mistake still shows, but a small one, such as a point measured 20 to 50 cm off or a point on a riser entered at floor level, can fit them within a few pixels. A fifth point leaves three numbers to spare, so a mistake in one point shows in its error.
+A triangulated point counts as a pinned point. Four points leave the calculation one number to spare: a large mistake still shows, but a small one, such as a point measured 20 to 50 cm off or a point on a riser entered at floor level, can fit them within a few pixels. A fifth point leaves three numbers to spare, so one mistake is more often named alone.
 
 ## Camera height
 

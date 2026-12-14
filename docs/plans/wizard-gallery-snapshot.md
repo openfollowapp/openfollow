@@ -82,7 +82,11 @@ In `save_wizard_snapshot`, under `_store_lock`: when `_enforce_capacity`
 refuses, delete the oldest wizard entry (oldest image mtime among user images
 with a `.toml`) and check again, until it passes or no wizard entry is left;
 then the `MediaStoreError` stands. Uploads and plain captures are never
-deleted. The selected gallery item (`testpattern_selected_media`) cannot be
+deleted. The bundled defaults (Stage, Concert, Festival, Grey) are never
+candidates: they and their `.toml` live in the package's
+`video/inputs/assets/`, not in the gallery directory; candidates come only
+from `_stat_user_files` (16-hex ids in the gallery directory); and eviction
+goes through `delete()`, which refuses every read-only id. The selected gallery item (`testpattern_selected_media`) cannot be
 the one evicted in practice, since the source is not the gallery when this
 runs; a selection of a deleted id already falls back to Stage.
 
@@ -101,6 +105,9 @@ runs; a selection of a deleted id already falls back to Stage.
   - [ ] `delete()` removes image, thumbnail and `.toml`
   - [ ] full gallery (`MAX_ITEMS` and `MAX_TOTAL_BYTES` monkeypatched small):
     oldest wizard entry evicted, newest kept; uploads and captures untouched
+  - [ ] full gallery: every bundled default and its `.toml` still resolves
+    and exists afterwards, also with a `<id>.toml`-shaped file placed beside
+    a default asset
   - [ ] full gallery with no wizard entry: `MediaStoreError`, nothing written
   - [ ] image write failure removes the `.toml`
   - [ ] non-JPEG and oversized input refused before any write

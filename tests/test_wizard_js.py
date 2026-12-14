@@ -7004,10 +7004,12 @@ def test_the_advanced_hint_names_the_camera_height_when_no_camera_fits_at_it(sol
             {"pinned": 4, "res": _res(1, 1, 1, 1)},
             ["Pin P5 on the picture to verify the result.", _FIFTH[1]],
         ),
+        # Five sent, one refused by the station: the camera is fitted to four, as the chips count.
+        (4, {"pinned": 5, "res": _res(1, 1, 1, 1, None)}, _FIFTH),
         # Five pinned, one behind the camera: that pin is the problem, not the count.
         (5, {"pinned": 5, "res": _res(1, 1, 1, 1, None), "behind": 1}, _CHECK),
     ],
-    ids=["four", "five", "six", "fifth entered unpinned", "one of five behind the camera"],
+    ids=["four", "five", "six", "fifth entered unpinned", "one of five refused", "one of five behind the camera"],
 )
 def test_the_advanced_hint_asks_for_a_fifth_point_while_the_camera_is_solved_from_four(
     marks: int, solve: dict, shown: list

@@ -82,17 +82,20 @@ apt_detail() {
     printf '%s' "$_d"
 }
 
-# Packages other than openfollow that apt could not fetch or find, from a
-# failed run's output: "Failed to fetch .../<name>_<version>_<arch>.deb" and
-# "openfollow : Depends: <name> but it is not installable".
+# Packages other than openfollow that apt could not fetch or does not know,
+# from a failed run's output: "Failed to fetch .../<name>_<version>_<arch>.deb"
+# (a "+" in the name comes URL-encoded) and "Depends: <name> but it is not
+# installable". A conflict or a held package needs no internet and is not named.
 missing_packages() {
     printf '%s\n' "$1" | sed -n \
         -e 's|.*Failed to fetch [^ ]*/\([^/_ ]*\)_[^/ ]*\.deb.*|\1|p' \
-        -e 's|.*Depends: \([^ ]*\).*|\1|p' \
-        | grep -vx openfollow | sort -u | tr '\n' ' ' | sed 's/ *$//; s/ /, /g'
+        -e 's|.*Depends: \([^ ]*\) but it is not installable.*|\1|p' \
+        | sed 's/%2b/+/g' | grep -vx openfollow | sort -u | tr '\n' ' ' | sed 's/ *$//; s/ /, /g'
 }
 
 export DEBIAN_FRONTEND=noninteractive
+# apt's messages untranslated, so missing_packages can read them.
+export LC_ALL=C
 
 [ -f "$SPEC" ] || fail "Staged update not found."
 write_state running "Installing update…"

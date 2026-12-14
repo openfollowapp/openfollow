@@ -233,15 +233,17 @@ tar xf openfollow_<version>_<arch>.ofupdate openfollow_<version>_<arch>.deb
 ### Depends and offline updates
 
 An update installs offline only when the station already has every package it
-depends on. `make ci` therefore checks each `Depends` relation of `control.in`,
+pulls in. `make ci` therefore checks each `Depends` and `Recommends` relation
+of `control.in`,
 its placeholders filled with the release host's values
 (`packaging/debian/release-build.env`), against
 `packaging/debian/depends-baseline`: what v0.5.0 shipped, plus each later
 addition with the reason it was accepted. A new package, or a changed version
 relation, fails the gate until it is listed there. Unless every station already
 has it, the release notes tell operators to update with an internet connection.
-The baseline only grows, since a station keeps a package `Depends` no longer
-names. `build-deb.sh` refuses to build a release on a host whose Python or ALSA
+`Recommends` counts because the updater of v0.5.0 and older installs them. A
+relation stays listed after `control.in` drops it, since a station keeps the
+package. `build-deb.sh` refuses to build a release on a host whose Python or ALSA
 package differs from `release-build.env`, and only warns on a local build.
 
 On the station, `apply-update.sh` first fetches the update with
@@ -250,6 +252,9 @@ update stops before anything is stopped or installed, with "This update needs
 <packages>: connect the station to the internet and update again." It never
 installs a `Recommends`. The station runs its installed release's
 `apply-update.sh`, so this protects updates from the release that ships it on.
+The updater never refreshes the package lists, so a station that is online but
+whose lists name versions the mirror has dropped gets the same message; the
+recorded apt error shows the 404.
 
 ### What's new notes
 

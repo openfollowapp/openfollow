@@ -33,9 +33,11 @@ def _run(
     dpkg_exit: int = 0,
     fetch_exit: int = 0,
     fetch_output: str = "",
+    translated: bool = False,
 ) -> tuple[list[str], dict]:
     """Run the script against stubs; ``systemctl_exits`` overrides ``systemctl_exit`` per subcommand, and the
-    ``fetch_*`` values answer apt's ``--download-only`` run."""
+    ``fetch_*`` values answer apt's ``--download-only`` run, in German unless apt runs untranslated when
+    ``translated``."""
     if not _SCRIPT.is_file():
         pytest.skip("no packaging/debian/apply-update.sh in this tree")
     source = _SCRIPT.read_text(encoding="utf-8")
@@ -53,7 +55,10 @@ def _run(
     per_verb = "".join(f'[ "$1" = {verb} ] && exit {code}\n' for verb, code in (systemctl_exits or {}).items())
     fetch = tmp_path / "fetch-output"
     fetch.write_text(fetch_output, encoding="utf-8")
-    fetching = f'case "$*" in *--download-only*) cat "{fetch}"; exit {fetch_exit} ;; esac\n'
+    german = '[ "$LC_ALL" = C ] || { echo "E: Fehlschlag beim Holen von http://x/pool/a_1_all.deb"; exit 100; }; '
+    fetching = (
+        f'case "$*" in *--download-only*) {german if translated else ""}cat "{fetch}"; exit {fetch_exit} ;; esac\n'
+    )
     stubs = (("apt-get", apt_exit, apt_output), ("systemctl", systemctl_exit, ""), ("dpkg", dpkg_exit, ""))
     for name, code, output in stubs:
         stub = bin_dir / name
@@ -207,9 +212,9 @@ def test_the_update_is_fetched_before_anything_is_installed(tmp_path: Path) -> N
 def test_no_recommends_is_installed(tmp_path: Path) -> None:
     """An offline station could not download one."""
     calls, _state = _run(tmp_path)
-    for line in calls:
-        if line.startswith("apt-get "):
-            assert "--no-install-recommends" in line.split()
+    apt = [line.split() for line in calls if line.startswith("apt-get ")]
+    assert len(apt) == 2
+    assert all("--no-install-recommends" in line for line in apt)
 
 
 @pytest.mark.parametrize(
@@ -223,6 +228,30 @@ def test_a_package_the_station_lacks_stops_the_update_before_it_starts(tmp_path:
     assert state["error"].startswith("E: ")
     assert [line for line in calls if not line.startswith("apt-get ")] == []
     assert len(calls) == 1
+
+
+def test_apt_is_read_untranslated(tmp_path: Path) -> None:
+    """A station with a German locale still names what it lacks."""
+    _calls, state = _run(tmp_path, fetch_exit=100, fetch_output=_FETCH_FAILED, translated=True)
+    assert state["message"] == f"This update needs cowsay, sl{_OFFLINE}"
+
+
+def test_a_plus_in_a_package_name_is_read_back(tmp_path: Path) -> None:
+    output = "E: Failed to fetch http://deb.example/pool/libs/libsigc%2b%2b-2.0-0v5_2.12_arm64.deb  x\n"
+    _calls, state = _run(tmp_path, fetch_exit=100, fetch_output=output)
+    assert state["message"] == f"This update needs libsigc++-2.0-0v5{_OFFLINE}"
+
+
+def test_a_conflict_is_not_a_missing_package(tmp_path: Path) -> None:
+    """No internet connection mends a version conflict or a held package."""
+    output = (
+        " openfollow : Depends: python3 (< 3.14) but 3.14.1-1 is to be installed\n"
+        "              Depends: seatd but it is not going to be installed\n"
+        "E: Unable to correct problems, you have held broken packages.\n"
+    )
+    calls, state = _run(tmp_path, fetch_exit=100, fetch_output=output)
+    assert "This update needs" not in state["message"]
+    assert any(line.startswith("apt-get ") and "--download-only" not in line for line in calls)
 
 
 def test_a_fetch_failure_naming_no_package_is_left_to_the_install(tmp_path: Path) -> None:

@@ -1,8 +1,10 @@
-# Every Depends relation a station running a released OpenFollow already has,
-# so an update that needs only these installs without an internet connection.
-# The Depends check in make ci fails on any relation in control.in that is not
-# listed here, placeholders expanded as the release build does. A relation is
-# never removed, even when Depends drops it: stations still have the package.
+# Every Depends and Recommends relation a station running a released
+# OpenFollow already has, so an update that needs only these installs without
+# an internet connection. Recommends counts: the updater of v0.5.0 and older
+# installs them. The check in make ci fails on any relation in control.in that
+# is not listed here, placeholders expanded as the release build does. A
+# relation is never removed, even when control.in drops it: stations still
+# have the package.
 #
 # As shipped in v0.5.0:
 python3 (>= 3.13)
@@ -35,6 +37,7 @@ xkb-data
 libxkbcommon0
 libegl1
 libgles2
+gir1.2-webkit2-4.1
 
 # Added since, each with the reason it was accepted. Unless every station
 # already has it, the release notes tell operators to update with an internet

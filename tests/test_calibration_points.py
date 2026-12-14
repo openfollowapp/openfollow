@@ -933,7 +933,10 @@ def test_four_corners_one_mistyped_by_a_metre_disagree() -> None:
     assert solve_marks(corners, W, H, (0.0, 13.0, 12.0)).disagree == "pin"
 
 
-@pytest.mark.parametrize(("err_a", "disagree"), [(0.1, ("", None)), (0.2, ("distance", 5)), (0.5, ("distance", 5))])
+# 16 cm off is within 4 cm of tape plus the 3 cm its known mark may be off; at 4 cm alone it would disagree.
+@pytest.mark.parametrize(
+    ("err_a", "disagree"), [(0.1, ("", None)), (0.16, ("", None)), (0.2, ("distance", 5)), (0.5, ("distance", 5))]
+)
 def test_a_mismeasured_distance_is_what_disagrees_not_a_pin(err_a: float, disagree: tuple) -> None:
     corners = [_known(i, place) for i, place in enumerate((DSL, DSR, USR, USL), start=1)]
     marks = [*corners, _triangulated(5, (1.0, 3.0, 0.0), (1, DSL), (2, DSR), err_a=err_a)]

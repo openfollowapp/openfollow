@@ -366,6 +366,19 @@ def accuracy(station: tuple[ConfigWebServer, str]) -> Iterator[Callable[[float],
     put(POINT_ACCURACY_MM)
 
 
+def test_a_triangulated_point_whose_distances_disagree_is_named_not_a_pin(base: str, accuracy) -> None:
+    accuracy(5.0)
+    marks = [*_simple_marks(), _triangulated(5, (1.0, 3.0, 0.0), (1, CORNERS[0]), (2, CORNERS[1]))]
+    marks[4]["distance_a"] += 0.1
+    marks[4]["distance_b"] += 0.1
+    status, data = _solve(base, _body("advanced", marks, hint=HINT))
+    assert status == 200
+    # Under 12 cm each: only the test names them.
+    (named,) = data["reasons"]
+    assert (named["kind"], named["id"]) == ("distance", 5)
+    assert named["m"] < cp.FLAG_DISTANCE_M
+
+
 @pytest.mark.parametrize(("mm", "named"), [(5.0, True), (100.0, False)])
 def test_the_stations_point_accuracy_decides_whether_a_mistyped_point_is_named(base: str, accuracy, mm, named) -> None:
     accuracy(mm)

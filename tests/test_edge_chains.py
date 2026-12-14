@@ -557,8 +557,10 @@ def offers_the_strips(found, box) -> bool:
         # A network feed's own bars: near black, noisy, a few pixels off centre.
         ((244, 0, 1680, 1080), 12.0, 4.0),
         ((0, 139, 1920, 939), 12.0, 4.0),
+        # A converter that places the picture 8 px off centre.
+        ((236, 0, 1676, 1080), 0.0, 0.0),
     ],
-    ids=["pillarbox", "letterbox", "windowbox", "noisy-pillarbox", "noisy-letterbox"],
+    ids=["pillarbox", "letterbox", "windowbox", "noisy-pillarbox", "noisy-letterbox", "off-centre-pillarbox"],
 )
 def test_no_suggestion_runs_along_the_bars_of_a_boxed_picture(box, bar: float, bar_noise: float) -> None:
     found = find(boxed(box, bar=bar, bar_noise=bar_noise))
@@ -577,8 +579,10 @@ def test_no_suggestion_runs_along_the_bars_of_a_boxed_picture(box, bar: float, b
         # Even sides that are not dark.
         (PILLARBOX, 80.0),
         (LETTERBOX, 80.0),
+        # Matching black masking, lit unevenly across its width: dark and even top to bottom, yet no bar.
+        (PILLARBOX, np.interp(np.arange(W), [0, 240, 1680, W], [28.0, 4.0, 4.0, 28.0])[None, :]),
     ],
-    ids=["one-drape", "two-drapes", "uneven-dark", "grey-sides", "grey-top-and-bottom"],
+    ids=["one-drape", "two-drapes", "uneven-dark", "grey-sides", "grey-top-and-bottom", "masking-lit-across"],
 )
 def test_a_dark_or_even_edge_of_the_picture_itself_is_offered(box, bar) -> None:
     found = find(boxed(box, bar=bar))

@@ -11,10 +11,10 @@ direction, split where a chain turns a corner, and kept where a chain is long,
 bows no more than a straight line can through a lens, and reaches a clear edge
 somewhere. A chain that runs
 along a stronger one (the two edges of a strip of tape, the top and the bottom
-of a stage front) is dropped. The black bars around a picture of another shape
-are no picture, their edge with it no edge. The best few are returned as polylines in
-snapshot pixels; whether such an edge is straight in reality is for the
-operator to say.
+of a stage front) is dropped. The black bars around a picture of another
+shape are no picture, so their edge with it is no edge. The best few are
+returned as polylines in snapshot pixels; whether such an edge is straight in
+reality is for the operator to say.
 """
 
 from __future__ import annotations
@@ -94,11 +94,14 @@ _STEP_SHARE = 0.5
 # Puts a thin line's ridge strength beside a step edge's gradient: a line and an edge of
 # the same contrast then score alike.
 _RIDGE_TO_EDGE = 0.6
-# A black bar: columns from the frame edge near black and even end to end (mean, spread), as wide within the
-# symmetry as those down the other side. Left out with the margin the blur and the gradient spread its edge over.
+# A black bar: columns from the frame edge near black and even end to end (mean, spread), one level across
+# (flat), as wide within the symmetry (scaled px, or that share of the width) as those down the other side.
+# Left out with the margin the blur and the gradient spread its edge over.
 _BAR_LEVEL = 32.0
 _BAR_SPREAD = 6.0
+_BAR_FLAT = 4.0
 _BAR_SYMMETRY = 2
+_BAR_SYMMETRY_SHARE = 0.005
 _BAR_MARGIN = len(_BLUR) // 2 + 1
 _SECTORS = ((1, 0), (1, 1), (0, 1), (-1, 1))
 _NEIGHBOURS = tuple((dx, dy) for dy in (-1, 0, 1) for dx in (-1, 0, 1) if dx or dy)
@@ -170,15 +173,22 @@ def _suppress_across(
 
 
 def _bars(luma: npt.NDArray[np.float64]) -> tuple[int, int]:
-    """Columns to leave out at the left and the right for black bars, with their margin; none without bars.
+    """Columns (rows, given the transpose) to leave out at either end for black bars, with their margin; none
+    without bars.
 
     A one-sided or uneven dark, or two of different widths, is the picture's own (a drape, the dark of the scene).
     """
-    dark = (luma.mean(axis=0) <= _BAR_LEVEL) & (luma.std(axis=0) <= _BAR_SPREAD)
+    level = luma.mean(axis=0)
+    dark = (level <= _BAR_LEVEL) & (luma.std(axis=0) <= _BAR_SPREAD)
     # The first column that is no bar; 0 where the first already is not, and where all are.
     before, after = int(np.argmin(dark)), int(np.argmin(dark[::-1]))
-    if min(before, after) == 0 or abs(before - after) > _BAR_SYMMETRY:
+    symmetry = max(_BAR_SYMMETRY, round(_BAR_SYMMETRY_SHARE * luma.shape[1]))
+    if min(before, after) == 0 or abs(before - after) > symmetry:
         return 0, 0
+    # A fill is one level; masking drifts across its width. Columns its edge blurs into are not judged.
+    for run in (level[: max(before - _BAR_MARGIN, 1)], level[::-1][: max(after - _BAR_MARGIN, 1)]):
+        if np.ptp(run) > _BAR_FLAT:
+            return 0, 0
     return before + _BAR_MARGIN, after + _BAR_MARGIN
 
 

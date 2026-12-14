@@ -436,6 +436,9 @@ MAX_MARK_ID = 999
 MAX_MARK_NAME = 60
 MARK_REACH_M = 10_000.0  # a typed coordinate further out is a typing slip
 MAX_MARK_DISTANCE_M = 200.0
+# How closely the known points were measured, in mm: the Setup Wizard's pin check allows for it.
+POINT_ACCURACY_MM = 30.0
+POINT_ACCURACY_RANGE_MM = (5.0, 100.0)
 
 
 def _coerce_measured(value: Any) -> float:
@@ -547,6 +550,7 @@ class CameraConfig:
     calibration_lens_rating: str = ""  # one of CALIBRATION_LENS_RATINGS, "" when none was saved
     calibration_time: str = ""  # ISO 8601 with offset, by the clock of the browser that saved it; "" when none
     calibration_source: str = ""  # the video source the station showed when the calibration was saved
+    calibration_point_accuracy_mm: float = POINT_ACCURACY_MM
 
     def __post_init__(self) -> None:
         # These feed ``project_points`` via a numpy float array. Clamp fov out
@@ -579,6 +583,14 @@ class CameraConfig:
         self.calibration_lens_rating = _coerce_choice(self.calibration_lens_rating, CALIBRATION_LENS_RATINGS, "")
         self.calibration_time = _coerce_calibration_time(self.calibration_time)
         self.calibration_source = _coerce_calibration_source(self.calibration_source)
+        # A TOML true is no measurement: as the number 1 it would clamp to the strictest accuracy.
+        accuracy = self.calibration_point_accuracy_mm
+        lo, hi = POINT_ACCURACY_RANGE_MM
+        self.calibration_point_accuracy_mm = (
+            POINT_ACCURACY_MM
+            if isinstance(accuracy, bool)
+            else _coerce_float(accuracy, POINT_ACCURACY_MM, lo=lo, hi=hi)
+        )
 
 
 def _coerce_calibration_time(value: Any) -> str:

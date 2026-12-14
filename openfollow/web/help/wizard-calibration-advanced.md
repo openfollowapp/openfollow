@@ -20,7 +20,7 @@ The Setup Wizard needs the camera position, two known points and four pinned poi
 
 ### Four points or five
 
-With four pinned points a point disagrees above 4 px, from five above 5 px.
+Points disagree when their pins are further off together than pins and measurements may be: about 1 px per pin, plus as far as 3 cm on the floor moves on the picture. A point near the camera may be further off than a distant one. The point furthest off is named, though the mistake can be in another. For points measured closer than 3 cm, such as a surveyed riser grid, `calibration_point_accuracy_mm` under `[camera]` in config.toml takes 5 to 100.
 
 A triangulated point counts as a pinned point. Four points leave the calculation one number to spare: a large mistake still shows, but a small one, such as a point measured 20 to 50 cm off or a point on a riser entered at floor level, can fit them within a few pixels. A fifth point leaves three numbers to spare, so a mistake in one point shows in its error.
 

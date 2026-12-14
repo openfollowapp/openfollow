@@ -7,6 +7,9 @@ measured by their distances to two other marks plus their height.
 One fit adjusts the 7 camera values and every triangulated point's x, y against the pins, the distances and
 an entered camera height, each residual in its own expected error. Every pin counts the same, and no mark is
 left out: one that disagrees shows in its error and in :func:`plausibility`.
+
+Whether the pins disagree is one test over all of them (:func:`chi2_survival`): the residuals the fit leaves,
+each known pin's in what its pin and its measured position may err by, against what that error allows.
 """
 
 from __future__ import annotations
@@ -19,7 +22,7 @@ from typing import Any, Literal
 import numpy as np
 import numpy.typing as npt
 
-from openfollow.configuration import CameraConfig
+from openfollow.configuration import POINT_ACCURACY_MM, CameraConfig
 from openfollow.scene.solver import (
     apply_overlay_distortion,
     camera_params,
@@ -34,8 +37,8 @@ DISTANCE_SIGMA = 0.04  # m: a hand-held laser or tape on a mark
 HEIGHT_SIGMA = 0.01  # m: an entered camera height, measured to the lens
 # Steeper than this, flat marks cannot tell the camera's height from its field of view.
 STEEP_PITCH = -82.5
-FLAG_PX = 5.0  # a pin further than this from where the camera sees its mark is named
-FLAG_PX_FOUR = 4.0  # the same for four pins or fewer: one number to spare lets a small mistake fit
+# A calibration whose pins and points err only as much as they may is named as disagreeing this often.
+DISAGREE_ALPHA = 0.01
 FLAG_DISTANCE_M = 3.0 * DISTANCE_SIGMA
 SEED_FOVS = (40.0, 90.0)  # tried beside the saved FOV from a camera position
 # Looking at 0/0/0 steeper than this, a camera position 2 m off turns the bearing 20° or more from 10 m up, and
@@ -107,6 +110,7 @@ class MarkSolve:
     error: str = ""
     floor_off: bool = False  # :func:`_floor_holds` fails against the level marks' camera, neither one steep
     steep: bool = False  # pitch below STEEP_PITCH, where flat marks cannot tell the height from the FOV
+    disagree: bool = False  # the pins disagree with each other more than their errors allow
 
 
 def trilaterate(
@@ -381,11 +385,43 @@ class _Problem:
         return r if bool(np.isfinite(r).all()) else None
 
 
+def chi2_survival(value: float, df: int) -> float:
+    """The chance that a chi-squared value with ``df`` degrees of freedom is at least ``value``."""
+    if value <= 0.0:
+        return 1.0
+    half = value / 2.0
+    total, start = (math.erfc(math.sqrt(half)), 0.5) if df % 2 else (0.0, 0.0)
+    for k in range(df // 2):
+        a = k + start
+        total += math.exp(a * math.log(half) - math.lgamma(a + 1.0) - half)
+    return min(total, 1.0)
+
+
+def _disagrees(problem: _Problem, x: npt.NDArray[np.float64], r: npt.NDArray[np.float64], accuracy: float) -> bool:
+    """Whether the fit at ``x`` leaves residuals ``r`` beyond what pins and points may err by. A known mark's pin
+    may be off by PIXEL_SIGMA, plus ``accuracy`` (m) of its position on the floor as the camera sees it; the
+    other residuals are already in their own errors."""
+    known = [(row, problem.known[mark.id]) for row, mark in enumerate(problem.pinned) if mark.id in problem.known]
+    probes = [at + step for _, at in known for step in ((1e-5, 0, 0), (-1e-5, 0, 0), (0, 1e-5, 0), (0, -1e-5, 0))]
+    seen = project_points(x[:7], np.array(probes, dtype=np.float64).reshape(-1, 3), *problem.canvas)
+    whiten = np.eye(r.size)
+    for i, (row, _) in enumerate(known):
+        d = seen[4 * i : 4 * i + 4]
+        # A mark on the camera's horizon has no finite slope: its pin then counts by PIXEL_SIGMA alone.
+        moves = np.nan_to_num(
+            np.column_stack([d[0] - d[1], d[2] - d[3]]) / (2e-5 * PIXEL_SIGMA), posinf=0.0, neginf=0.0
+        )
+        cov = np.eye(2) + accuracy**2 * moves @ moves.T
+        whiten[2 * row : 2 * row + 2, 2 * row : 2 * row + 2] = np.linalg.inv(np.linalg.cholesky(cov))
+    w = whiten @ r
+    return chi2_survival(float(w @ w), r.size - x.size) < DISAGREE_ALPHA
+
+
 def _fit(
     problem: _Problem, x0: npt.NDArray[np.float64], stale: Callable[[], bool] | None, iterations: int
-) -> tuple[npt.NDArray[np.float64], float] | None:
-    """Levenberg-Marquardt from ``x0``. None when the start or its first derivatives are off the valid range;
-    once a step was taken, a later failed derivative ends the fit where it is.
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]] | None:
+    """Levenberg-Marquardt from ``x0``: the parameters and their residuals. None when the start or its first
+    derivatives are off the valid range; once a step was taken, a later failed derivative ends the fit where it is.
     ``stale`` is asked before every iteration and raises :class:`SolveSuperseded` once it answers True."""
     x = x0.copy()
     r = problem.residuals(x)
@@ -397,7 +433,7 @@ def _fit(
             raise SolveSuperseded
         jac = problem.jacobian(x, r.size)
         if jac is None:
-            return None if iteration == 0 else (x, float(r @ r))
+            return None if iteration == 0 else (x, r)
         normal = jac.T @ jac
         gradient = jac.T @ r
         cost = float(r @ r)
@@ -409,12 +445,12 @@ def _fit(
                 break
             damping *= 4.0
         else:
-            return x, cost
+            return x, r
         x, r = x + delta, trial
         damping = max(damping / 3.0, 1e-12)
         if float(np.max(np.abs(delta) / (1.0 + np.abs(x)))) < 1e-12:
             break
-    return x, float(r @ r)
+    return x, r
 
 
 def solve_marks(
@@ -425,9 +461,11 @@ def solve_marks(
     saved_fov: float = 60.0,
     stale: Callable[[], bool] | None = None,
     height: float | None = None,
+    point_accuracy_mm: float = POINT_ACCURACY_MM,
 ) -> MarkSolve:
     """The camera from the marks; ``hint`` is the camera position the operator estimated, or None; ``height``
     is the camera's exact height in m, or None: every seed starts at it, and the fit holds it.
+    ``point_accuracy_mm`` is how closely the known marks were measured, for :attr:`MarkSolve.disagree`.
 
     Every seed (the hint at the saved FOV, 40° and 90°, looking at 0/0/0, at the saved FOV also turned a
     quarter at a time when that look is steep; the homography of four pinned known marks at one height; without
@@ -485,11 +523,19 @@ def solve_marks(
         result = _fit(problem, np.concatenate([camera[:7], *[placed[m.id][:2] for m in live]]), stale, iterations)
         if result is None or not 10.0 < float(result[0][6]) < 170.0:
             return None
-        x, cost = result
+        x, r = result
         places = problem.places(x)
         floor = min(float(p[2]) for p in places.values())
         upright = bool(x[2] >= floor and _upright_angles(x[3], x[4], x[5])[0] <= 0.0)
-        return {"x": x, "cost": cost, "upright": upright, "places": places, "failed": failed}
+        return {
+            "x": x,
+            "cost": float(r @ r),
+            "r": r,
+            "upright": upright,
+            "places": places,
+            "failed": failed,
+            "problem": problem,
+        }
 
     def rank(c: dict[str, Any]) -> tuple[bool, int, float]:
         return c["upright"], -len(c["failed"]), -c["cost"]
@@ -550,7 +596,8 @@ def solve_marks(
                 distance_error,
             )
         )
-    return MarkSolve(camera, tuple(fits), floor_off=floor_off, steep=pitch < STEEP_PITCH)
+    disagree = _disagrees(best["problem"], x, best["r"], point_accuracy_mm / 1000.0)
+    return MarkSolve(camera, tuple(fits), floor_off=floor_off, steep=pitch < STEEP_PITCH, disagree=disagree)
 
 
 def plausibility(
@@ -561,11 +608,12 @@ def plausibility(
     per_axis: bool,
     *,
     floor_off: bool = False,
+    disagree: bool = False,
 ) -> list[dict[str, Any]]:
     """What looks implausible about a solve, as data for the page to word in its units.
 
-    ``errors`` is each pinned mark's distance from where the camera sees it, on the snapshot as shown; with four
-    or fewer, a pin is named above FLAG_PX_FOUR rather than FLAG_PX.
+    ``errors`` is each pinned mark's distance from where the camera sees it, on the snapshot as shown. With
+    ``disagree`` (:attr:`MarkSolve.disagree`) the pin furthest off is named.
     ``per_axis`` is Advanced's check of the camera position: any axis off by more than max(2.5 m, 10 % of the
     camera's distance to the marks); Simple checks the whole gap against max(1 m, 10 %).
     ``floor_off`` is :attr:`MarkSolve.floor_off`.
@@ -596,9 +644,9 @@ def plausibility(
         out.append({"kind": "up"})
     if floor_off:
         out.append({"kind": "reach"})
-    flag_px = FLAG_PX_FOUR if len(errors) <= 4 else FLAG_PX
+    furthest = max(errors, key=errors.__getitem__) if disagree and errors else None
     for fit in fits:
-        if errors.get(fit.id, 0.0) > flag_px:
+        if fit.id == furthest:
             out.append({"kind": "pixel", "id": fit.id, "px": errors[fit.id]})
         if fit.distance_error is not None and fit.distance_error > FLAG_DISTANCE_M:
             out.append({"kind": "distance", "id": fit.id, "m": fit.distance_error})

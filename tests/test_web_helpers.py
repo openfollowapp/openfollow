@@ -4323,6 +4323,24 @@ def test_a_pose_or_fov_changed_without_marks_clears_the_calibration(name: str) -
     assert _record(camera) == dict.fromkeys(_RECORD, "")
 
 
+@pytest.mark.parametrize(
+    ("posted", "expected"), [("10", 10.0), (2, 5.0), (500, 100.0), ("abc", 12.0), (None, 12.0), (True, 12.0)]
+)
+def test_the_point_accuracy_arrives_through_the_camera_section(posted, expected: float) -> None:
+    cfg = AppConfig()
+    cfg.camera.calibration_point_accuracy_mm = 12.0
+    assert apply_section_data(cfg, "camera", {"calibration_point_accuracy_mm": posted})
+    assert cfg.camera.calibration_point_accuracy_mm == expected
+
+
+def test_a_cleared_calibration_keeps_the_point_accuracy() -> None:
+    """It describes how the venue was measured, not one calibration."""
+    cfg = _calibrated()
+    cfg.camera.calibration_point_accuracy_mm = 10.0
+    assert apply_section_data(cfg, "camera", {"pos_x": cfg.camera.pos_x + 1.0})
+    assert (cfg.camera.calibration_marks, cfg.camera.calibration_point_accuracy_mm) == ([], 10.0)
+
+
 @pytest.mark.parametrize("name", ["lens_k1", "lens_k2", "lens_cx", "lens_cy"])
 def test_a_lens_changed_without_its_rating_clears_only_the_rating(name: str) -> None:
     """The rating describes the lens it was measured for; the points still describe the pose."""

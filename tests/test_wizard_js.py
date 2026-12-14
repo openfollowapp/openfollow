@@ -17,8 +17,6 @@ from openfollow.configuration import CameraConfig
 from openfollow.lens_model import C_BOUND, lens_limit_radius, lens_warp_is_valid
 from openfollow.scene.calibration_points import (
     DISTANCE_SIGMA,
-    FLAG_PX,
-    FLAG_PX_FOUR,
     MEET_TOLERANCE,
     REASON_DIFFER,
     REASON_HEIGHT,
@@ -999,8 +997,8 @@ def test_a_loupe_with_no_clear_spot_still_stays_in_the_picture() -> None:
 
 
 def test_the_page_shares_the_stations_tolerances() -> None:
-    out = run_wizard_js("[DISTANCE_SIGMA, MEET_TOL, FLAG_PX, FLAG_PX_FOUR]", variables=("DISTANCE_SIGMA",))
-    assert out == pytest.approx([DISTANCE_SIGMA, MEET_TOLERANCE, FLAG_PX, FLAG_PX_FOUR], abs=1e-15)
+    out = run_wizard_js("[DISTANCE_SIGMA, MEET_TOL]", variables=("DISTANCE_SIGMA",))
+    assert out == pytest.approx([DISTANCE_SIGMA, MEET_TOLERANCE], abs=1e-15)
 
 
 def _trilaterate_js(cases: list[list]) -> list[dict]:
@@ -1229,7 +1227,7 @@ def test_a_custom_origin_asks_whether_the_camera_was_measured_from_it(mode: str,
 def test_every_reason_the_station_sends_is_worded() -> None:
     camera = CameraConfig(pos_x=0.0, pos_y=-10.0, pos_z=-0.5, pitch=5.0, yaw=0.0, roll=0.0, fov=150.0)
     fits = [MarkFit(1, (0.0, 0.0, 0.0)), MarkFit(2, (4.0, 0.0, 0.0)), MarkFit(3, (2.0, 5.0, 0.0), distance_error=0.3)]
-    reasons = plausibility(camera, fits, {1: 7.5, 2: 0.4}, (0.0, -20.0, 8.0), True)
+    reasons = plausibility(camera, fits, {1: 7.5, 2: 0.4}, (0.0, -20.0, 8.0), True, disagree=True)
     assert {r["kind"] for r in reasons} == {"offset", "fov", "below", "up", "pixel", "distance"}
     out = run_wizard_js(
         "wordReasons(reasons, marks)",
@@ -1617,7 +1615,7 @@ def test_the_solve_counts_the_pins_the_page_sent_and_names_the_one_behind() -> N
     assert out == [5, 1, {"5": True}, ["P5 lies behind the calculated camera."]]
 
 
-_CHIP_FUNCTIONS = ("lenSmall", "pinBehind", "fourPointSolve", "flagPx", "pinFlagged", "chipFor")
+_CHIP_FUNCTIONS = ("lenSmall", "pinBehind", "fourPointSolve", "pinFlagged", "chipFor")
 
 
 @pytest.mark.parametrize(
@@ -1634,6 +1632,7 @@ def test_a_pin_behind_the_camera_is_chipped_and_drawn_as_off(mark_id: int, chip:
         "cam": {"fov": 60},
         "res": {"1": {"px": 0.5}, "2": {"px": 6.0}, "5": {"px": None}},
         "behindIds": {"5": True},
+        "flagged": {"2": True},
     }
     out = run_wizard_js(
         "[chipFor({ id: id, kind: 'known', pin: [1, 1], problem: '' }, solve), pinFlagged(solve, id)]",
@@ -1646,37 +1645,35 @@ def test_a_pin_behind_the_camera_is_chipped_and_drawn_as_off(mark_id: int, chip:
     assert out == [chip, flagged]
 
 
-@pytest.mark.parametrize(
-    ("measured", "px", "flagged"),
-    [
-        (4, 4.0, False),
-        (4, 4.01, True),
-        (3, 4.01, True),
-        (5, 4.5, False),
-        (5, 5.0, False),
-        (5, 5.01, True),
-    ],
-)
-def test_the_page_flags_the_pins_the_station_names(measured: int, px: float, flagged: bool) -> None:
-    errors = {1: px} | dict.fromkeys(range(2, measured + 1), 0.5)
-    reasons = plausibility(CameraConfig(), [MarkFit(1, (0.0, 0.0, 0.0))], errors, None, True)
-    # A pin behind the camera has no error and does not count.
-    res = {str(i): {"px": e} for i, e in errors.items()} | {"9": {"px": None}}
+@pytest.mark.parametrize("disagree", [True, False])
+def test_the_page_flags_the_pin_the_station_names(disagree: bool) -> None:
+    errors = {1: 6.0, 2: 0.5, 3: 9.0, 4: 0.5}
+    fits = [MarkFit(i, (float(i), 0.0, 0.0)) for i in errors]
+    reasons = plausibility(CameraConfig(), fits, errors, None, True, disagree=disagree)
+    marks = [{"id": i, "name": f"P{i}", "kind": "known", "pin": [i, i], "problem": ""} for i in errors]
+    answer = {"camera": {"fov": 60}, "largest_error": 9.0, "reasons": reasons}
+    answer["marks"] = [{"id": i, "error": e, "seen": [i, i]} for i, e in errors.items()]
     out = run_wizard_js(
-        "[chipFor({ id: 1, kind: 'known', pin: [1, 1], problem: '' }, solve), pinFlagged(solve, 1)]",
-        functions=_CHIP_FUNCTIONS,
+        "(function() { var s = solveFromAnswer(marks, 200, data);"
+        " return marks.map(function(m) { return [chipFor(m, s), pinFlagged(s, m.id)]; }); })()",
+        functions=(*_REASON_FUNCTIONS, "solveFromAnswer", *_CHIP_FUNCTIONS),
         variables=("DISTANCE_SIGMA",),
-        prelude=length_page("metric", {}),
-        solve={"cam": {"fov": 60}, "res": res, "behindIds": {"9": True}},
+        prelude=_reason_page() + length_page("metric", {}),
+        marks=marks,
+        data=answer,
     )
-    assert out == [f'<span class="stat-chip {"warn" if flagged else "ok"}">{px:.1f} px</span>', flagged]
-    assert any(r["kind"] == "pixel" for r in reasons) is flagged
+    # A 6 px pin beside a 9 px one is not named: the station names only the pin furthest off.
+    named = {3} if disagree else set()
+    assert out == [
+        [f'<span class="stat-chip {"warn" if i in named else "ok"}">{e:.1f} px</span>', i in named]
+        for i, e in errors.items()
+    ]
 
 
 def test_a_pin_behind_the_camera_is_drawn_flagged_on_the_picture() -> None:
     out = run_wizard_js(
         '(function() { renderCalibOverlay(); return $(\'cal-pins\').innerHTML.match(/<g class="[^"]*"/g); })()',
-        functions=("esc", "pinBehind", "fourPointSolve", "flagPx", "pinFlagged", "pinLabel", "renderCalibOverlay"),
+        functions=("esc", "pinBehind", "fourPointSolve", "pinFlagged", "pinLabel", "renderCalibOverlay"),
         variables=("DISTANCE_SIGMA",),
         prelude=_DOM + _REVIEW_STUBS + "imageWidth = 1920; imageHeight = 1080;"
         " var S = { mode: 'advanced', pair: 0, selPin: null, selCorner: null, pinMenu: null };"
@@ -5956,7 +5953,6 @@ def test_both_pictures_place_their_names_clear_of_the_full_screen_button() -> No
             *_REVIEW_FUNCTIONS,
             "pinBehind",
             "fourPointSolve",
-            "flagPx",
             "pinFlagged",
             "pinLabel",
             "renderCalibOverlay",
@@ -7313,7 +7309,6 @@ def test_a_panels_spot_is_marked_with_a_crosshair(panel: bool, cross: bool) -> N
             "esc",
             "pinBehind",
             "fourPointSolve",
-            "flagPx",
             "pinFlagged",
             "pinLabel",
             "pendingMark",

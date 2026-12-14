@@ -846,25 +846,81 @@ def test_a_camera_looking_up_is_named(pitch, fires) -> None:
     assert ("up" in _kinds(reasons)) is fires
 
 
+def test_without_a_disagreement_no_pin_is_named_however_far_off() -> None:
+    reasons = plausibility(_camera(), _AT_ORIGIN, {1: 30.0}, None, per_axis=True)
+    assert reasons == []
+
+
+def test_a_disagreement_names_the_pin_furthest_off_only() -> None:
+    fits = tuple(MarkFit(i, (float(i), 0.0, 0.0)) for i in (1, 2, 3, 4, 5))
+    errors = {1: 0.4, 2: 3.1, 3: 6.0, 4: 5.9, 5: 1.0}
+    reasons = plausibility(_camera(), fits, errors, None, per_axis=True, disagree=True)
+    assert reasons == [{"kind": "pixel", "id": 3, "px": 6.0}]
+
+
+def test_a_disagreement_with_no_pin_measured_names_none() -> None:
+    """Every pin behind the camera: there is no error to point at."""
+    assert plausibility(_camera(), _AT_ORIGIN, {}, None, per_axis=True, disagree=True) == []
+
+
+# The verdict: one test over every pin, each known mark's in its pin's and its position's error
+
+# The 1 % points of the chi-squared distribution, and two medians.
+_CHI2 = [(6.6349, 1, 0.01), (9.2103, 2, 0.01), (11.3449, 3, 0.01), (15.0863, 5, 0.01), (23.2093, 10, 0.01)]
+
+
+@pytest.mark.parametrize(("value", "df", "chance"), [*_CHI2, (0.45494, 1, 0.5), (1.38629, 2, 0.5)])
+def test_the_chance_of_a_chi_squared_value_is_the_tables(value: float, df: int, chance: float) -> None:
+    assert cp.chi2_survival(value, df) == pytest.approx(chance, rel=1e-4)
+
+
+@pytest.mark.parametrize(("value", "chance"), [(0.0, 1.0), (-1.0, 1.0), (1e9, 0.0)])
+def test_the_chance_of_no_error_is_one_and_of_a_huge_one_nothing(value: float, chance: float) -> None:
+    assert cp.chi2_survival(value, 7) == chance
+
+
+def _five(typed_off: float) -> list[Mark]:
+    """The four corners and a fifth known mark typed ``typed_off`` m off across the stage."""
+    corners = [_known(i, place) for i, place in enumerate((DSL, DSR, USR, USL), start=1)]
+    return [*corners, _known(5, (0.0, 3.0, 0.0), typed=(typed_off, 3.0, 0.0))]
+
+
+def test_marks_as_measured_do_not_disagree() -> None:
+    solved = solve_marks(_five(0.0), W, H, (0.0, 13.0, 12.0))
+    _assert_true_camera(solved.camera)
+    assert solved.disagree is False
+
+
 @pytest.mark.parametrize(
-    ("pinned", "px", "fires"),
+    ("accuracy_mm", "typed_off", "disagree"),
     [
-        (4, 4.0, False),
-        (4, 4.01, True),
-        (4, 4.5, True),
-        # A pin behind the camera has no error: the solve used four, three were measured.
-        (3, 4.01, True),
-        (5, 4.5, False),
-        (5, 5.0, False),
-        (5, 5.01, True),
-        (6, 5.0, False),
-        (6, 5.01, True),
+        (30.0, 0.05, False),
+        (30.0, 0.15, True),
+        (100.0, 0.15, False),
+        (5.0, 0.08, True),
+        (30.0, 0.08, False),
+        (100.0, 1.0, True),
     ],
 )
-def test_a_pin_is_named_above_4_px_with_four_pins_and_above_5_px_with_five(pinned, px, fires) -> None:
-    errors = {1: px} | dict.fromkeys(range(2, pinned + 1), 0.5)
-    reasons = plausibility(_camera(), _AT_ORIGIN, errors, None, per_axis=True)
-    assert reasons == ([{"kind": "pixel", "id": 1, "px": px}] if fires else [])
+def test_a_mistyped_mark_disagrees_beyond_the_points_accuracy(accuracy_mm, typed_off, disagree) -> None:
+    solved = solve_marks(_five(typed_off), W, H, (0.0, 13.0, 12.0), point_accuracy_mm=accuracy_mm)
+    assert solved.disagree is disagree
+
+
+def test_the_points_accuracy_defaults_to_the_configs() -> None:
+    assert solve_marks(_five(0.15), W, H, (0.0, 13.0, 12.0)).disagree is True
+    assert CameraConfig().calibration_point_accuracy_mm == 30.0
+
+
+def test_four_corners_one_mistyped_by_a_metre_disagree() -> None:
+    corners = [_known(i, place) for i, place in enumerate((DSL, DSR, USR, USL), start=1)]
+    corners[0] = _known(1, DSL, typed=(DSL[0] + 1.0, DSL[1], DSL[2]))
+    assert solve_marks(corners, W, H, (0.0, 13.0, 12.0)).disagree is True
+
+
+@pytest.mark.parametrize(("err_a", "disagree"), [(0.0, False), (0.1, False), (0.3, True)])
+def test_a_measured_distance_counts_in_its_own_error(err_a: float, disagree: bool) -> None:
+    assert solve_marks(_advanced(err_a), W, H, (0.0, 13.0, 12.0)).disagree is disagree
 
 
 @pytest.mark.parametrize(("error", "fires"), [(0.119, False), (cp.FLAG_DISTANCE_M, False), (0.121, True)])

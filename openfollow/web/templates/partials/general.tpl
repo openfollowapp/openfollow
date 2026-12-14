@@ -95,7 +95,7 @@
         <div class="inline-advanced-content">
             %# The FQDN is saved with the station name: ``form=`` joins that form from
             %# here, and its ``hx-select-oob`` re-renders this row with the stored name.
-            % from openfollow.station_fqdn import mdns_name
+            % from openfollow.station_fqdn import macos_owns_fqdn, mdns_name, system_fqdn
             <div class="group">
                 <div class="row" id="general-station-fqdn-row">
                     <div class="field">
@@ -105,6 +105,10 @@
                     </div>
                     <div class="field">
                         <label for="general-station-fqdn">Custom domain name (FQDN)</label>
+                        % if macos_owns_fqdn():
+                        <input id="general-station-fqdn" type="text" value="{{system_fqdn()}}" placeholder="No domain name"
+                               disabled aria-readonly="true">
+                        % else:
                         <input id="general-station-fqdn" type="text" name="station_fqdn" value="{{config.station_fqdn}}"
                                form="general-network-section" placeholder="of-1.stage.example.com"
                                autocomplete="off" autocapitalize="off" spellcheck="false"
@@ -120,6 +124,7 @@
                             <div class="notice-sub">{{_problem}}</div>
                             % end
                         </div>
+                        % end
                         % end
                     </div>
                 </div>

@@ -1997,6 +1997,20 @@ class TestTheStationFqdn:
         host = next(r for r in anm.build_pi_network_rows(app) if r.get("key") == "web_host")
         assert host["label"] == "http://of-1.stage.example.com:8080"
 
+    def test_a_mac_shows_its_own_name_and_offers_no_removal(self, monkeypatch) -> None:
+        """macOS names the station: a name left in its config is neither shown nor removable here."""
+        import socket
+
+        from openfollow import station_fqdn
+
+        app = self._app(monkeypatch)
+        monkeypatch.setattr(station_fqdn, "macos_owns_fqdn", lambda: True)
+        monkeypatch.setattr(socket, "gethostname", lambda: "studio-mac.venue.example")
+        rows = anm.build_pi_network_rows(app)
+        host = next(r for r in rows if r.get("key") == "web_host")
+        assert (host["label"], host["value"]) == ("http://studio-mac.venue.example", "")
+        assert "fqdn_remove" not in [r.get("key") for r in rows]
+
     def test_remove_fqdn_is_offered_only_while_one_is_set(self, monkeypatch) -> None:
         assert "fqdn_remove" not in self._keys(self._app(monkeypatch, fqdn=""))
         rows = anm.build_pi_network_rows(self._app(monkeypatch))
@@ -3393,6 +3407,18 @@ class TestTheSimpleScreen:
         app = _simple_app(monkeypatch, tmp_path)
         app._config.station_fqdn = "of-1.stage.example.com"
         assert _row(app, "fqdn_remove")["label"] == "Remove FQDN (interrupts network traffic)"
+
+    def test_a_mac_offers_no_removal_of_the_name_it_gives_itself(self, monkeypatch, tmp_path) -> None:
+        import socket
+
+        from openfollow import station_fqdn
+
+        app = _simple_app(monkeypatch, tmp_path)
+        app._config.station_fqdn = "of-1.stage.example.com"
+        monkeypatch.setattr(station_fqdn, "macos_owns_fqdn", lambda: True)
+        monkeypatch.setattr(socket, "gethostname", lambda: "studio-mac.venue.example")
+        assert "fqdn_remove" not in _keys(app)
+        assert _row(app, "web_host")["label"] == "http://studio-mac.venue.example"
 
 
 class TestTheSimpleInterfacePicker:

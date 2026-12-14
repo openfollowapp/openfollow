@@ -520,6 +520,17 @@ class TestHostnameRow:
         state = _build(app)
         assert state.hostname_text == "of-1.stage.example.com" + shown
 
+    def test_a_mac_shows_its_own_domain_name_not_a_configured_one(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import socket
+
+        from openfollow import station_fqdn
+
+        monkeypatch.setattr(station_fqdn, "macos_owns_fqdn", lambda: True)
+        monkeypatch.setattr(socket, "gethostname", lambda: "studio-mac.venue.example")
+        app = _build_app()
+        app._config = replace(app._config, web_port=8080, station_fqdn="of-1.stage.example.com")
+        assert _build(app).hostname_text == "studio-mac.venue.example:8080"
+
     def test_a_mac_shows_the_name_bonjour_publishes(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """The kernel name a DHCP server gave a Mac is not what Bonjour answers on."""
         from types import SimpleNamespace

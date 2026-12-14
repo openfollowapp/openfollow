@@ -6894,6 +6894,18 @@ def test_a_snapshot_of_another_size_shows_the_centre_in_use_again() -> None:
 _NO_SOLVE = {"marks": [], "error": "No camera fits."}
 
 
+_CHECK = [
+    "Check the result.",
+    "Check the grid on the picture and the Distances to check. Then press Next. More known points or"
+    " triangulated points give a better result.",
+]
+_FIFTH = [
+    "Add a fifth known point to verify the result.",
+    "A fifth point shows a small mistake that four points can hide. Or check the grid on the picture and the"
+    " Distances to check, then press Next.",
+]
+
+
 @pytest.mark.parametrize(
     ("solve", "shown"),
     [
@@ -6945,14 +6957,7 @@ def test_the_simple_hint_names_the_camera_height_when_no_camera_fits_at_it(solve
             {**_NO_SOLVE, "withHeight": False},
             ["The camera cannot be calculated from these points.", "Check the pins and the measurements."],
         ),
-        (
-            {"marks": [], "cam": {"fov": 60}, "withHeight": True},
-            [
-                "Check the result.",
-                "Check the grid on the picture and the Distances to check. Then press Next. More known points or"
-                " triangulated points give a better result.",
-            ],
-        ),
+        ({"marks": [], "cam": {"fov": 60}, "withHeight": True, "pinned": 4}, _FIFTH),
     ],
     ids=["at an entered camera height", "without one", "solved at a height"],
 )
@@ -6971,18 +6976,6 @@ def test_the_advanced_hint_names_the_camera_height_when_no_camera_fits_at_it(sol
         " function showHint(area, h, sub) { shown = [h, sub]; } function lockSimpleSteps() {}",
     )
     assert out == shown
-
-
-_CHECK = [
-    "Check the result.",
-    "Check the grid on the picture and the Distances to check. Then press Next. More known points or"
-    " triangulated points give a better result.",
-]
-_FIFTH = [
-    "Add a fifth known point to verify the result.",
-    "A fifth point shows a small mistake that four points can hide. Or check the grid on the picture and the"
-    " Distances to check, then press Next.",
-]
 
 
 @pytest.mark.parametrize(("pinned", "shown"), [(4, _FIFTH), (5, _CHECK), (6, _CHECK)])

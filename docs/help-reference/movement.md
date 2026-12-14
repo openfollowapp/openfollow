@@ -42,4 +42,10 @@ Two things this does **not** change, because they already follow the picture:
 
 > The gamepad's own **Stick Y axis** (Input → Gamepad) and the 3D Mouse's per-axis **Direction** are device feel and apply on top of the control frame.
 
+## Prediction
+
+Shown while **Output prediction** is on under Features.
+
+**Return time (ms)** – how long the sent point takes to come back onto a marker that stops or slows down, `0` to `2000`. Default `400`. After a stop the sent point halts where it is and eases back, starting slowly, so lights do not snap back from their overshoot. Longer is calmer, but the lights run further past the stop before they turn. `0` takes the prediction back at once. Applies to every marker. Kept by export and import, never pushed to other stations. OSC sets it too: `/prediction/return <ms>`.
+
 **Save** – write the current values to this station's configuration. Settings apply immediately but are not stored until you save.

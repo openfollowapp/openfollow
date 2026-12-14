@@ -18,6 +18,7 @@ from openfollow.lens_model import C_BOUND, lens_limit_radius, lens_warp_is_valid
 from openfollow.scene.calibration_points import (
     DISTANCE_SIGMA,
     FLAG_PX,
+    FLAG_PX_FOUR,
     MEET_TOLERANCE,
     REASON_DIFFER,
     REASON_HEIGHT,
@@ -998,8 +999,8 @@ def test_a_loupe_with_no_clear_spot_still_stays_in_the_picture() -> None:
 
 
 def test_the_page_shares_the_stations_tolerances() -> None:
-    out = run_wizard_js("[DISTANCE_SIGMA, MEET_TOL, FLAG_PX]", variables=("DISTANCE_SIGMA",))
-    assert out == pytest.approx([DISTANCE_SIGMA, MEET_TOLERANCE, FLAG_PX], abs=1e-15)
+    out = run_wizard_js("[DISTANCE_SIGMA, MEET_TOL, FLAG_PX, FLAG_PX_FOUR]", variables=("DISTANCE_SIGMA",))
+    assert out == pytest.approx([DISTANCE_SIGMA, MEET_TOLERANCE, FLAG_PX, FLAG_PX_FOUR], abs=1e-15)
 
 
 def _trilaterate_js(cases: list[list]) -> list[dict]:
@@ -1385,6 +1386,9 @@ _MARK_FUNCTIONS = (
     "orderMarks",
     "marksIncomplete",
     "incompleteLines",
+    "fourPointSolve",
+    "seenOnPicture",
+    "pinsToSend",
 )
 _MARK_VARS = ("exactLen", "CORNERS", "PIN_PROBLEM", "DISTANCE_SIGMA")
 # What the hints read of a partly filled camera.
@@ -1613,7 +1617,7 @@ def test_the_solve_counts_the_pins_the_page_sent_and_names_the_one_behind() -> N
     assert out == [5, 1, {"5": True}, ["P5 lies behind the calculated camera."]]
 
 
-_CHIP_FUNCTIONS = ("lenSmall", "pinBehind", "pinFlagged", "chipFor")
+_CHIP_FUNCTIONS = ("lenSmall", "pinBehind", "fourPointSolve", "flagPx", "pinFlagged", "chipFor")
 
 
 @pytest.mark.parametrize(
@@ -1642,10 +1646,37 @@ def test_a_pin_behind_the_camera_is_chipped_and_drawn_as_off(mark_id: int, chip:
     assert out == [chip, flagged]
 
 
+@pytest.mark.parametrize(
+    ("measured", "px", "flagged"),
+    [
+        (4, 4.0, False),
+        (4, 4.01, True),
+        (3, 4.01, True),
+        (5, 4.5, False),
+        (5, 5.0, False),
+        (5, 5.01, True),
+    ],
+)
+def test_the_page_flags_the_pins_the_station_names(measured: int, px: float, flagged: bool) -> None:
+    errors = {1: px} | dict.fromkeys(range(2, measured + 1), 0.5)
+    reasons = plausibility(CameraConfig(), [MarkFit(1, (0.0, 0.0, 0.0))], errors, None, True)
+    # A pin behind the camera has no error and does not count.
+    res = {str(i): {"px": e} for i, e in errors.items()} | {"9": {"px": None}}
+    out = run_wizard_js(
+        "[chipFor({ id: 1, kind: 'known', pin: [1, 1], problem: '' }, solve), pinFlagged(solve, 1)]",
+        functions=_CHIP_FUNCTIONS,
+        variables=("DISTANCE_SIGMA",),
+        prelude=length_page("metric", {}),
+        solve={"cam": {"fov": 60}, "res": res, "behindIds": {"9": True}},
+    )
+    assert out == [f'<span class="stat-chip {"warn" if flagged else "ok"}">{px:.1f} px</span>', flagged]
+    assert any(r["kind"] == "pixel" for r in reasons) is flagged
+
+
 def test_a_pin_behind_the_camera_is_drawn_flagged_on_the_picture() -> None:
     out = run_wizard_js(
         '(function() { renderCalibOverlay(); return $(\'cal-pins\').innerHTML.match(/<g class="[^"]*"/g); })()',
-        functions=("esc", "pinBehind", "pinFlagged", "pinLabel", "renderCalibOverlay"),
+        functions=("esc", "pinBehind", "fourPointSolve", "flagPx", "pinFlagged", "pinLabel", "renderCalibOverlay"),
         variables=("DISTANCE_SIGMA",),
         prelude=_DOM + _REVIEW_STUBS + "imageWidth = 1920; imageHeight = 1080;"
         " var S = { mode: 'advanced', pair: 0, selPin: null, selCorner: null, pinMenu: null };"
@@ -5921,7 +5952,15 @@ def test_both_pictures_place_their_names_clear_of_the_full_screen_button() -> No
     out = run_wizard_js(
         "(function() { renderCalibOverlay(); renderReview();"
         " return [$('cal-pins').innerHTML, $('review-pins').innerHTML]; })()",
-        functions=(*_REVIEW_FUNCTIONS, "pinBehind", "pinFlagged", "pinLabel", "renderCalibOverlay"),
+        functions=(
+            *_REVIEW_FUNCTIONS,
+            "pinBehind",
+            "fourPointSolve",
+            "flagPx",
+            "pinFlagged",
+            "pinLabel",
+            "renderCalibOverlay",
+        ),
         variables=("DISTANCE_SIGMA", "APPLY_MAX_PX"),
         prelude=_DOM
         + _REVIEW_STUBS
@@ -6866,6 +6905,23 @@ def test_a_snapshot_of_another_size_shows_the_centre_in_use_again() -> None:
 _NO_SOLVE = {"marks": [], "error": "No camera fits."}
 
 
+_CHECK = [
+    "Check the result.",
+    "Check the grid on the picture and the Distances to check. Then press Next. More known points or"
+    " triangulated points give a better result.",
+]
+_FIFTH = [
+    "Add a fifth known point to verify the result.",
+    "A fifth point shows a small mistake that four points can hide. You can also check the grid on the picture"
+    " and the Distances to check, then press Next.",
+]
+
+
+def _res(*px: float | None) -> dict:
+    """A solve's per-pin errors, keyed P1, P2, ... as the hint tests' marks are, each pin seen on the picture."""
+    return {i + 1: {"px": e, "at": None if e is None else [100 * (i + 1), 100]} for i, e in enumerate(px)}
+
+
 @pytest.mark.parametrize(
     ("solve", "shown"),
     [
@@ -6917,14 +6973,7 @@ def test_the_simple_hint_names_the_camera_height_when_no_camera_fits_at_it(solve
             {**_NO_SOLVE, "withHeight": False},
             ["The camera cannot be calculated from these points.", "Check the pins and the measurements."],
         ),
-        (
-            {"marks": [], "cam": {"fov": 60}, "withHeight": True},
-            [
-                "Check the result.",
-                "Check the grid on the picture and the Distances to check. Then press Next. More known points or"
-                " triangulated points give a better result.",
-            ],
-        ),
+        ({"marks": [], "cam": {"fov": 60}, "withHeight": True, "pinned": 4, "res": _res(1, 1, 1, 1)}, _FIFTH),
     ],
     ids=["at an entered camera height", "without one", "solved at a height"],
 )
@@ -6943,6 +6992,117 @@ def test_the_advanced_hint_names_the_camera_height_when_no_camera_fits_at_it(sol
         " function showHint(area, h, sub) { shown = [h, sub]; } function lockSimpleSteps() {}",
     )
     assert out == shown
+
+
+_SPARE = ["Pin P5 on the picture to verify the result.", _FIFTH[1]]
+
+
+@pytest.mark.parametrize(
+    ("marks", "pins", "solve", "shown"),
+    [
+        (4, 4, {"pinned": 4, "res": _res(1, 1, 1, 1)}, _FIFTH),
+        (5, 5, {"pinned": 5, "res": _res(1, 1, 1, 1, 1)}, _CHECK),
+        (6, 6, {"pinned": 6, "res": _res(1, 1, 1, 1, 1, 1)}, _CHECK),
+        # A fifth known point the camera sees: the hint names it rather than asking for another.
+        (5, 4, {"pinned": 4, "res": {**_res(1, 1, 1, 1), 5: {"px": None, "at": [640, 360]}}}, _SPARE),
+        (5, 4, {"pinned": 4, "res": {**_res(1, 1, 1, 1), 5: {"px": None, "at": [1280, 720]}}}, _SPARE),
+        (5, 4, {"pinned": 4, "res": {**_res(1, 1, 1, 1), 5: {"px": None, "at": [0, 0]}}}, _SPARE),
+        # One off the picture or behind the camera cannot be pinned.
+        (5, 4, {"pinned": 4, "res": {**_res(1, 1, 1, 1), 5: {"px": None, "at": [-1, 360]}}}, _FIFTH),
+        (5, 4, {"pinned": 4, "res": {**_res(1, 1, 1, 1), 5: {"px": None, "at": [640, -1]}}}, _FIFTH),
+        (5, 4, {"pinned": 4, "res": {**_res(1, 1, 1, 1), 5: {"px": None, "at": [1281, 360]}}}, _FIFTH),
+        (5, 4, {"pinned": 4, "res": {**_res(1, 1, 1, 1), 5: {"px": None, "at": [640, 721]}}}, _FIFTH),
+        (5, 4, {"pinned": 4, "res": {**_res(1, 1, 1, 1), 5: {"px": None, "at": None}}}, _FIFTH),
+        # Five sent, one refused by the station: the camera is fitted to four, as the chips count.
+        (5, 5, {"pinned": 5, "res": _res(1, 1, 1, 1, None)}, _FIFTH),
+        # Five pinned, one behind the camera: that pin is the problem, not the count.
+        (5, 5, {"pinned": 5, "res": _res(1, 1, 1, 1, None), "behind": 1}, _CHECK),
+        # The fifth just pinned, the answer still for four: the hint does not ask for it.
+        (5, 5, {"pinned": 4, "res": _res(1, 1, 1, 1)}, _CHECK),
+    ],
+    ids=[
+        "four",
+        "five",
+        "six",
+        "fifth on the picture",
+        "fifth at the picture's far corner",
+        "fifth at its first pixel",
+        "fifth left of the picture",
+        "fifth above it",
+        "fifth right of it",
+        "fifth below it",
+        "fifth behind the camera",
+        "one of five refused",
+        "one of five behind the camera",
+        "answer still for four",
+    ],
+)
+def test_the_advanced_hint_asks_for_a_fifth_point_while_the_camera_is_solved_from_four(
+    marks: int, pins: int, solve: dict, shown: list
+) -> None:
+    out = run_wizard_js(
+        "(function() { currentMarks = function() { return [1, 2, 3, 4, 5, 6].slice(0, "
+        f"{marks}).map(function(i) {{ return {{ id: i, kind: 'known', name: 'P' + i,"
+        f" pin: i <= {pins} ? [i, i] : null }}; }}); }};"
+        " renderReq(); return shown; })()",
+        functions=(*_MARK_FUNCTIONS, *_CAM_HINT_FUNCTIONS, "esc", "renderReq"),
+        variables=(*_MARK_VARS, "camNamed"),
+        prelude=length_page("metric", {})
+        + _DOM
+        + "var S = { mode: 'advanced', cam: { x: 0, y: 10, z: 8 }, camPartial: false, points: [], rect: {},"
+        f" solve: {json.dumps({'marks': [], 'cam': {'fov': 60}, **solve})} }};"
+        " var SAVED = { max_marks: 12 }, shown = null, imageWidth = 1280, imageHeight = 720;"
+        " function showHint(area, h, sub) { shown = [h, sub]; } function lockSimpleSteps() {}",
+    )
+    assert out == shown
+
+
+def test_the_advanced_hint_counts_pins_as_the_solve_sends_them() -> None:
+    # P6 is triangulated from P5, which lacks its Z: the solve leaves P6's pin out and fits four.
+    points = [_known(i, str(i), "1", "0", [100 * i, 100]) for i in range(1, 5)]
+    points += [_known(5, "5", "1", "", None), _tri(6, 1, 5, pin=[600, 300])]
+    answer = {
+        "camera": {"fov": 60},
+        "largest_error": 1,
+        "marks": [{"id": i, "error": 1.0, "seen": [100 * i, 100]} for i in range(1, 5)],
+    }
+    out = run_wizard_js(
+        "(function() { var st = solveState(); S.solve = solveFromAnswer(st.marks, 200, answer);"
+        " renderReq(); return shown; })()",
+        functions=tuple(
+            dict.fromkeys(
+                (*_MARK_FUNCTIONS, *_CAM_HINT_FUNCTIONS, *_REASON_FUNCTIONS, "esc", "renderReq", "solveState")
+                + ("solveFromAnswer", "lenSmall")
+            )
+        ),
+        variables=(*_MARK_VARS, "camNamed"),
+        prelude=length_page("metric", {})
+        + _DOM
+        + "var S = { mode: 'advanced', cam: { x: 0, y: 10, z: 8 }, camPartial: false, rect: {},"
+        f" points: {json.dumps(points)}, solve: null }};"
+        " var SAVED = { max_marks: 12, fov: 60 }, shown = null, imageWidth = 1280, imageHeight = 720;"
+        f" var answer = {json.dumps(answer)};"
+        " function showHint(area, h, sub) { shown = [h, sub]; } function lockSimpleSteps() {}",
+    )
+    assert out == _FIFTH
+
+
+def test_simple_never_asks_for_a_fifth_point() -> None:
+    out = run_wizard_js(
+        "(function() { renderSimpleReq(); return shown; })()",
+        functions=(*_MARK_FUNCTIONS, *_CAM_HINT_FUNCTIONS, "esc", "lenText", "fmt", "renderSimpleReq"),
+        variables=(*_MARK_VARS, "CORNER_TITLES", "camNamed"),
+        prelude=length_page("metric", {})
+        + _DOM
+        + "var shown = null; function showHint(area, h, sub) { shown = [area, h, sub]; }"
+        f" var S = {{ simpleLoc: 'back', rect: {json.dumps(_RECT)}, solve: {{ cam: {{ fov: 60 }}, pinned: 4 }},"
+        " cornerMoved: { DSL: true, DSR: true, USR: true, USL: true } };",
+    )
+    assert out == [
+        "image",
+        "Check the result.",
+        "The grid on the picture should match the tape marks. Then press Next.",
+    ]
 
 
 def test_the_advanced_hint_names_a_partly_filled_camera_only_once_the_typing_is_done() -> None:
@@ -7149,7 +7309,16 @@ def test_a_panels_spot_is_marked_with_a_crosshair(panel: bool, cross: bool) -> N
         " function n(c) { return (h.match(new RegExp('class=\"' + c + '\"', 'g')) || []).length; }"
         " shown.push([n('pin-pending'), n('pin-pending-cross')]); });"
         " return shown; })()",
-        functions=("esc", "pinBehind", "pinFlagged", "pinLabel", "pendingMark", "renderCalibOverlay"),
+        functions=(
+            "esc",
+            "pinBehind",
+            "fourPointSolve",
+            "flagPx",
+            "pinFlagged",
+            "pinLabel",
+            "pendingMark",
+            "renderCalibOverlay",
+        ),
         variables=("DISTANCE_SIGMA",),
         prelude=_DOM + _REVIEW_STUBS + "imageWidth = 1920; imageHeight = 1080;"
         " var S = { mode: 'advanced', pair: 0, selPin: null, selCorner: null, pinMenu: null, solve: null };"

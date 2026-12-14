@@ -319,6 +319,30 @@ def test_a_known_mark_without_a_pin_has_no_error_and_is_not_counted(base: str) -
     assert data["count"] == 4
 
 
+def _pixel_ids(data: dict[str, Any]) -> set[int]:
+    return {r["id"] for r in data["reasons"] if r["kind"] == "pixel"}
+
+
+def test_with_four_pins_a_pin_more_than_4_px_off_is_named(base: str) -> None:
+    marks = _simple_marks()
+    marks[0]["pin"] = [marks[0]["pin"][0] + 24.0, marks[0]["pin"][1]]
+    status, data = _solve(base, _body("advanced", marks, hint=HINT))
+    assert (status, data["count"]) == (200, 4)
+    errors = {m["id"]: m["error"] for m in data["marks"]}
+    # Four pins fit a 24 px slip to between 4 and 5 px: only the four-pin flag names it.
+    assert cp.FLAG_PX_FOUR < data["largest_error"] < cp.FLAG_PX
+    assert _pixel_ids(data) == {i for i, e in errors.items() if e > cp.FLAG_PX_FOUR} != set()
+
+
+def test_with_five_pins_a_pin_4_to_5_px_off_is_not_named(base: str) -> None:
+    marks = [*_simple_marks(), _known(5, (0.0, 3.0, 0.0))]
+    marks[4]["pin"] = [marks[4]["pin"][0] + 7.0, marks[4]["pin"][1]]
+    status, data = _solve(base, _body("advanced", marks, hint=HINT))
+    assert (status, data["count"]) == (200, 5)
+    assert cp.FLAG_PX_FOUR < data["largest_error"] < cp.FLAG_PX
+    assert _pixel_ids(data) == set()
+
+
 def test_a_pin_that_disagrees_is_named_in_the_reasons(base: str) -> None:
     marks = [*_simple_marks(), _known(7, (0.0, 3.0, 0.0)), _known(8, (3.0, 3.0, 1.0))]
     marks[5]["pin"] = [marks[5]["pin"][0] + 40.0, marks[5]["pin"][1]]

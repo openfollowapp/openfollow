@@ -1193,7 +1193,7 @@
     ['sr', 'Stage Right', [-10, 4, 6]]
   ];
   var PIN_PROBLEM = 'Pin it on the picture. Its two distances allow two places, mirrored across the line between its two points.';
-  var DISTANCE_SIGMA = 0.04, MEET_TOL = 3 * Math.SQRT2 * DISTANCE_SIGMA, FLAG_PX = 5, MARK_REACH_M = 10000;
+  var DISTANCE_SIGMA = 0.04, MEET_TOL = 3 * Math.SQRT2 * DISTANCE_SIGMA, FLAG_PX = 5, FLAG_PX_FOUR = 4, MARK_REACH_M = 10000;
   var S = {
     mode: 'simple', simpleLoc: '',
     rect: { w: '', d: '', origin: '', cx: '', cy: '', z: '' },
@@ -1460,7 +1460,24 @@
   var APPLY_MAX_PX = 20;
   function applyBlocked(s) { return !!(s && s.cam && (s.worst > APPLY_MAX_PX || s.behind > 0)); }
   function pinBehind(s, id) { return !!(s && s.cam && s.behindIds && s.behindIds[id]); }
-  function pinFlagged(s, id) { var r = s && s.res && s.res[id]; return !!(r && r.px > FLAG_PX) || pinBehind(s, id); }
+  // As the station: a camera fitted to four or fewer pins with an error flags them sooner.
+  function fourPointSolve(s) {
+    var n = 0;
+    for (var id in s.res) if (s.res[id].px != null) n++;
+    return n <= 4;
+  }
+  function flagPx(s) { return fourPointSolve(s) ? FLAG_PX_FOUR : FLAG_PX; }
+  // The pins a solve sends now, counted as solveFromAnswer counts them.
+  function pinsToSend() {
+    var marks = currentMarks();
+    orderMarks(marks);
+    return marks.filter(function(m) { return m.pin && !m.problem; }).length;
+  }
+  function seenOnPicture(s, id) {
+    var at = s.res[id] && s.res[id].at;
+    return !!at && at[0] >= 0 && at[1] >= 0 && at[0] <= imageWidth && at[1] <= imageHeight;
+  }
+  function pinFlagged(s, id) { var r = s && s.res && s.res[id]; return !!(r && r.px > flagPx(s)) || pinBehind(s, id); }
   // Save and finish writes every point, so a point with a problem keeps it off; Simple's rectangle problem leaves no solve to save.
   function marksIncomplete(s) { return !!(s && s.marks && s.marks.some(function(m) { return m.problem; })); }
   function incompleteLines(s) {
@@ -3166,7 +3183,7 @@
     if (pinBehind(solve, m.id)) return '<span class="stat-chip warn">Behind the camera</span>';
     var r = solve && solve.res && solve.res[m.id];
     if (!r || r.px == null) return '<span class="stat-chip">Pinned</span>';
-    var bad = r.px > FLAG_PX || (r.dist != null && r.dist > 3 * DISTANCE_SIGMA);
+    var bad = r.px > flagPx(solve) || (r.dist != null && r.dist > 3 * DISTANCE_SIGMA);
     return '<span class="stat-chip ' + (bad ? 'warn' : 'ok') + '">' + r.px.toFixed(1) + ' px' + (r.dist != null ? ' · ' + lenSmall(r.dist) : '') + '</span>';
   }
   function renderCornerRows() {
@@ -3305,6 +3322,12 @@
       sub = 'Click where it is on the picture and choose New known point or New triangulated point.';
     }
     else if (toPin) { h = 'Pin ' + toPin.name + ' on the picture.'; sub = 'Click where it is on the picture, then choose it from the menu. ' + pinned + ' of at least 4 pinned.'; }
+    // Only an answer for this many pins: a stale one would ask for the point just pinned.
+    else if (solved && pinsToSend() === S.solve.pinned && !S.solve.behind && fourPointSolve(S.solve)) {
+      var spare = points.filter(function(m) { return !m.pin && seenOnPicture(S.solve, m.id); })[0];
+      h = spare ? 'Pin ' + spare.name + ' on the picture to verify the result.' : 'Add a fifth known point to verify the result.';
+      sub = 'A fifth point shows a small mistake that four points can hide. You can also check the grid on the picture and the Distances to check, then press Next.';
+    }
     else if (solved) { h = 'Check the result.'; sub = 'Check the grid on the picture and the Distances to check. Then press Next. More known points or triangulated points give a better result.'; }
     else if (S.solve && S.solve.withHeight) { h = 'The camera cannot be calculated at this camera height.'; sub = 'Check the camera height, the pins and the measurements.'; }
     else { h = 'The camera cannot be calculated from these points.'; sub = 'Check the pins and the measurements.'; }

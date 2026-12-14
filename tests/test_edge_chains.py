@@ -630,7 +630,7 @@ def test_a_bar_is_found_where_its_edge_blurs_into_a_dark_picture_edge() -> None:
     """An odd bar width shares a scaled column with the picture; a dark picture edge keeps that column dark."""
     box = (237, 0, 1683, 1080)
     img = boxed(box)
-    img[:, 237:300] = img[:, 1620:1683] = 60.0
+    img[:, 237:500] = img[:, 1420:1683] = 60.0
     found = find(img)
     assert offers_the_strips(found, box)
     assert not [c for c in found for edge in box_edges(box) if runs_along(c, **edge)]

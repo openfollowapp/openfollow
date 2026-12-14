@@ -227,6 +227,12 @@ class TestReturnTime:
         assert 0.99 < first < 1.0
         assert self._after(state, 2.0, 400, horizon_ms=500) == pytest.approx(0.5, abs=1e-4)
 
+    def test_halving_the_speed_returns_at_the_return_time_s_pace(self) -> None:
+        state = _state(2.0, 0.0)
+        _settled(state, 500)
+        state.velocity = (1.0, 0.0, 0.0)
+        assert self._after(state, 0.6, 2000, horizon_ms=500) > 0.75
+
     @pytest.mark.parametrize("since_jump_s", [0.0, PREDICTION_JUMP_HOLD_S / 2])
     def test_a_repositioning_drops_a_return_at_once(self, since_jump_s: float) -> None:
         state = self._stopped(2000)

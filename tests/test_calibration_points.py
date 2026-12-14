@@ -272,7 +272,8 @@ class TestAdvanced:
         reasons = plausibility(
             solved.camera, solved.marks, {}, (0.0, 13.0, 12.0), per_axis=True, disagree=solved.disagree
         )
-        assert [r["id"] for r in reasons if r["kind"] == "distance"] == [5]
+        # P5's pin or tape, or DSL typed where the tape was not measured from: one of them.
+        assert [r for r in reasons if r["kind"] == "either"] == [{"kind": "either", "ids": [1, 5], "distances": []}]
 
     def test_a_mistyped_known_coordinate_moves_the_camera_off_its_position(self) -> None:
         hint = (0.0, 13.0, 12.0)
@@ -858,18 +859,24 @@ def test_a_pin_is_not_named_unless_the_test_names_it(disagree: tuple) -> None:
 _FIVE_FITS = tuple(MarkFit(i, (float(i), 0.0, 0.0)) for i in (1, 2, 3, 4, 5))
 
 
-def test_a_pin_the_test_names_alone_is_named_however_far_off() -> None:
+def test_a_pin_the_test_names_alone_is_named_though_not_the_furthest_off() -> None:
     errors = {1: 0.4, 2: 3.1, 3: 6.0, 4: 5.9, 5: 1.0}
-    reasons = plausibility(_camera(), _FIVE_FITS, errors, None, per_axis=True, disagree=(("pin", 2),))
+    reasons = plausibility(_camera(), _FIVE_FITS, errors, None, per_axis=True, disagree=(("pin", 2), ("point", 2)))
     assert reasons == [{"kind": "pixel", "id": 2, "px": 3.1}]
 
 
-def test_pins_the_test_names_together_are_one_reason_in_the_points_order() -> None:
+def test_marks_the_test_names_together_are_one_reason_in_the_points_order() -> None:
     """Any of them may be the one off, so none is named alone and no pin outside them is."""
-    errors = {1: 0.4, 2: 3.1, 3: 6.0, 4: 5.9, 5: 1.0}
-    disagree = (("pin", 5), ("pin", 2), ("pin", 4))
-    reasons = plausibility(_camera(), _FIVE_FITS, errors, None, per_axis=True, disagree=disagree)
-    assert reasons == [{"kind": "pixels", "ids": [2, 4, 5], "px": 5.9}]
+    fits = (
+        *_FIVE_FITS[:4],
+        MarkFit(5, (5.0, 0.0, 0.0), distance_error=0.2),
+        MarkFit(6, (6.0, 0.0, 0.0), distance_error=0.1),
+    )
+    errors = {1: 0.4, 2: 3.1, 3: 6.0, 4: 5.9, 5: 1.0, 6: 0.3}
+    disagree = (("distance", 6), ("point", 5), ("pin", 2), ("distance", 5), ("pin", 4))
+    reasons = plausibility(_camera(), fits, errors, None, per_axis=True, disagree=disagree)
+    # Mark 5 is named as a point and by its distances: as a point.
+    assert reasons == [{"kind": "either", "ids": [2, 4, 5, 6], "distances": [6]}]
 
 
 @pytest.mark.parametrize(("px", "named"), [(cp.FAR_PX, False), (cp.FAR_PX + 0.01, True)])
@@ -885,16 +892,22 @@ def test_every_pin_past_the_save_limit_is_named_beside_the_verdict() -> None:
     assert [(r["kind"], r["id"]) for r in reasons] == [("pixel", 1), ("pixel", 2), ("pixel", 3)]
 
 
-def test_a_named_pin_with_no_error_measured_is_not_named() -> None:
-    """Behind the camera: there is no error to point at, and its own reason names it."""
-    assert plausibility(_camera(), _AT_ORIGIN, {}, None, per_axis=True, disagree=(("pin", 1),)) == []
-    reasons = plausibility(_camera(), _FIVE_FITS, {2: 3.0}, None, per_axis=True, disagree=(("pin", 1), ("pin", 2)))
-    assert reasons == [{"kind": "pixel", "id": 2, "px": 3.0}]
+def test_a_pin_past_the_save_limit_among_several_named_is_not_named_again() -> None:
+    """A sentence of its own would say it is the one off, beside the reason saying any of them may be."""
+    errors = {1: 30.0, 2: 22.0, 3: 1.0, 4: 1.0, 5: 19.0}
+    reasons = plausibility(_camera(), _FIVE_FITS, errors, None, per_axis=True, disagree=(("pin", 1), ("pin", 3)))
+    assert reasons == [{"kind": "either", "ids": [1, 3], "distances": []}, {"kind": "pixel", "id": 2, "px": 22.0}]
+
+
+def test_a_named_known_mark_without_a_pin_is_named_by_its_position() -> None:
+    """Only the distances measured from it can disagree with it."""
+    reasons = plausibility(_camera(), _AT_ORIGIN, {}, None, per_axis=True, disagree=(("point", 1),))
+    assert reasons == [{"kind": "point", "id": 1}]
 
 
 def test_a_distance_is_named_only_when_the_test_names_it() -> None:
     fits = (MarkFit(4, (1.0, 2.0, 0.0), distance_error=0.07), MarkFit(5, (2.0, 2.0, 0.0), distance_error=0.3))
-    reasons = plausibility(_camera(), fits, {}, None, per_axis=True, disagree=(("distance", 4),))
+    reasons = plausibility(_camera(), fits, {4: 0.5}, None, per_axis=True, disagree=(("distance", 4),))
     assert reasons == [{"kind": "distance", "id": 4, "m": 0.07}]
 
 
@@ -930,25 +943,30 @@ def _pins(*ids: int) -> tuple[tuple[str, int], ...]:
     return tuple(("pin", i) for i in ids)
 
 
+def _named(solved) -> list[int]:
+    """The marks a verdict names, by pin, typed position or distances."""
+    return sorted({mark_id for _, mark_id in solved.disagree})
+
+
 # Five points leave three numbers to spare: a centre point a little off could as well be any corner.
 @pytest.mark.parametrize(
-    ("accuracy_mm", "typed_off", "disagree"),
+    ("accuracy_mm", "typed_off", "named"),
     [
-        (30.0, 0.05, ()),
-        (30.0, 0.15, _pins(1, 2, 3, 4, 5)),
-        (100.0, 0.15, ()),
-        (5.0, 0.08, _pins(1, 2, 3, 4, 5)),
-        (30.0, 0.08, ()),
-        (100.0, 1.0, _pins(2, 5)),
+        (30.0, 0.05, []),
+        (30.0, 0.15, [1, 2, 3, 4, 5]),
+        (100.0, 0.15, []),
+        (5.0, 0.08, [1, 2, 3, 4, 5]),
+        (30.0, 0.08, []),
+        (100.0, 1.0, [2, 5]),
     ],
 )
-def test_a_mistyped_mark_disagrees_beyond_the_points_accuracy(accuracy_mm, typed_off, disagree) -> None:
+def test_a_mistyped_mark_disagrees_beyond_the_points_accuracy(accuracy_mm, typed_off, named) -> None:
     solved = solve_marks(_five(typed_off), W, H, (0.0, 13.0, 12.0), point_accuracy_mm=accuracy_mm)
-    assert solved.disagree == disagree
+    assert _named(solved) == named
 
 
 def test_the_points_accuracy_defaults_to_the_configs() -> None:
-    assert solve_marks(_five(0.15), W, H, (0.0, 13.0, 12.0)).disagree == _pins(1, 2, 3, 4, 5)
+    assert _named(solve_marks(_five(0.15), W, H, (0.0, 13.0, 12.0))) == [1, 2, 3, 4, 5]
     assert CameraConfig().calibration_point_accuracy_mm == 30.0
 
 
@@ -956,13 +974,18 @@ def test_four_corners_one_mistyped_by_a_metre_name_all_four() -> None:
     """One number to spare: any corner moved could take the whole disagreement."""
     corners = [_known(i, place) for i, place in enumerate((DSL, DSR, USR, USL), start=1)]
     corners[0] = _known(1, DSL, typed=(DSL[0] + 1.0, DSL[1], DSL[2]))
-    assert solve_marks(corners, W, H, (0.0, 13.0, 12.0)).disagree == _pins(1, 2, 3, 4)
+    assert _named(solve_marks(corners, W, H, (0.0, 13.0, 12.0))) == [1, 2, 3, 4]
 
 
 # 16 cm off is within 4 cm of tape plus the 3 cm its known mark may be off; at 4 cm alone it would disagree.
 @pytest.mark.parametrize(
     ("err_a", "disagree"),
-    [(0.1, ()), (0.16, ()), (0.2, (*_pins(2, 4, 5), ("distance", 5))), (0.5, (*_pins(5), ("distance", 5)))],
+    [
+        (0.1, ()),
+        (0.16, ()),
+        (0.2, (*_pins(2, 4, 5), ("point", 1), ("point", 4), ("distance", 5))),
+        (0.5, (*_pins(5), ("point", 1), ("distance", 5))),
+    ],
 )
 def test_a_mismeasured_distance_names_it_and_the_pins_that_could_take_it(err_a: float, disagree: tuple) -> None:
     corners = [_known(i, place) for i, place in enumerate((DSL, DSR, USR, USL), start=1)]
@@ -984,15 +1007,31 @@ def _eight(off: tuple[int, str, float] | None) -> list[Mark]:
 
 @pytest.mark.parametrize("off", [(2, "y", -0.5), (5, "y", 0.4), (7, "x", -0.4), (8, "y", 0.5)])
 def test_with_enough_points_the_one_mistyped_is_named_alone(off: tuple[int, str, float]) -> None:
-    assert solve_marks(_eight(off), W, H, (0.0, 13.0, 12.0)).disagree == _pins(off[0])
+    assert _named(solve_marks(_eight(off), W, H, (0.0, 13.0, 12.0))) == [off[0]]
 
 
 def test_when_no_one_point_explains_it_the_one_that_explains_most_is_named() -> None:
     marks = _eight((1, "x", 1.0))
     marks[6] = _known(7, (3.0, 4.5, 0.0), typed=(3.0, 3.5, 0.0))
     marks[7] = _known(8, (-3.0, 1.5, 0.0), typed=(-2.0, 1.5, 0.0))
-    (named,) = solve_marks(marks, W, H, (0.0, 13.0, 12.0)).disagree
-    assert named in _pins(1, 7, 8)
+    assert solve_marks(marks, W, H, (0.0, 13.0, 12.0)).disagree == _pins(7)
+
+
+@pytest.mark.parametrize(("off", "axis"), [(0.3, 0), (0.5, 0), (0.5, 1), (1.0, 0), (1.0, 1)])
+def test_a_mistyped_known_mark_that_distances_were_measured_from_is_named_alone(off: float, axis: int) -> None:
+    """Its slip moves its pin and both triangulated marks measured from it, so neither of those is named."""
+    corners = [_known(i, place) for i, place in enumerate((DSL, DSR, USR, USL), start=1)]
+    typed = list(DSL)
+    typed[axis] += off
+    corners[0] = _known(1, DSL, typed=tuple(typed))
+    p5, p6 = (1.0, 3.0, 0.0), (-2.0, 2.0, 0.0)
+    marks = [
+        *corners,
+        _triangulated(5, p5, (1, DSL), (2, DSR)),
+        _triangulated(6, p6, (1, DSL), (3, USR)),
+        _known(7, (0.0, 5.0, 0.0)),
+    ]
+    assert solve_marks(marks, W, H, (0.0, 13.0, 12.0)).disagree == (("point", 1),)
 
 
 # A camera 2.5 m up and 3 m behind its marks: their pins' allowances differ several times over.
@@ -1020,7 +1059,7 @@ def test_without_a_derivative_at_the_fit_nothing_is_named() -> None:
     problem = cp._Problem(known, [], marks, (W, H))
     r = problem.residuals(TRUE)
     assert r is not None
-    assert cp._disagreement(problem, TRUE, r, 0.03) == _pins(1, 2, 3, 4)
+    assert cp._disagreement(problem, TRUE, r, 0.03) != ()
     problem.jacobian = lambda x, rows: None  # type: ignore[method-assign]
     assert cp._disagreement(problem, TRUE, r, 0.03) == ()
 

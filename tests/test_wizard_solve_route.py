@@ -321,7 +321,7 @@ def test_a_known_mark_without_a_pin_has_no_error_and_is_not_counted(base: str) -
 
 
 def _pixel_ids(data: dict[str, Any]) -> set[int]:
-    named = [r for r in data["reasons"] if r["kind"] in ("pixel", "pixels")]
+    named = [r for r in data["reasons"] if r["kind"] in ("pixel", "either")]
     return {i for r in named for i in r.get("ids", [r.get("id")])}
 
 
@@ -332,8 +332,7 @@ def test_with_four_pins_a_pin_far_off_names_all_four(base: str) -> None:
     status, data = _solve(base, _body("advanced", marks, hint=HINT))
     assert (status, data["count"]) == (200, 4)
     assert data["largest_error"] < 24.0
-    (named,) = data["reasons"]
-    assert (named["kind"], named["ids"]) == ("pixels", [1, 2, 3, 4])
+    assert data["reasons"] == [{"kind": "either", "ids": [1, 2, 3, 4], "distances": []}]
 
 
 def test_a_pin_off_by_what_its_point_may_err_by_is_not_named(base: str) -> None:
@@ -367,15 +366,17 @@ def accuracy(station: tuple[ConfigWebServer, str]) -> Iterator[Callable[[float],
     put(POINT_ACCURACY_MM)
 
 
-def test_a_triangulated_point_whose_distances_disagree_is_named_not_a_pin(base: str, accuracy) -> None:
+def test_a_triangulated_point_whose_distances_disagree_is_named_with_the_marks_measured_from(
+    base: str, accuracy
+) -> None:
     accuracy(5.0)
     marks = [*_simple_marks(), _triangulated(5, (1.0, 3.0, 0.0), (1, CORNERS[0]), (2, CORNERS[1]))]
     marks[4]["distance_a"] += 0.1
     marks[4]["distance_b"] += 0.1
     status, data = _solve(base, _body("advanced", marks, hint=HINT))
     assert status == 200
-    named = [r for r in data["reasons"] if r["kind"] == "distance"]
-    assert [(r["id"], r["m"] < 0.12) for r in named] == [(5, True)]
+    # Its tape, its pin, or DSL typed where it was not measured from: any one of them.
+    assert data["reasons"] == [{"kind": "either", "ids": [1, 5], "distances": []}]
 
 
 @pytest.mark.parametrize(("mm", "named"), [(5.0, True), (100.0, False)])

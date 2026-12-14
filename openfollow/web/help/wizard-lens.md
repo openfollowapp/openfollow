@@ -23,7 +23,7 @@ A middle point that found no edge starts switched off; moving it switches it on.
 
 ## Suggestions
 
-With the experimental **Lens line suggestions** feature on (General tab, Features), edges show as dashed suggested lines. The check mark in a line's bubble uses it, the cross removes it. Use only lines that are straight on the stage; a curtain, cloth or cable is curved. **Refresh Image** suggests again.
+With the experimental **Lens line suggestions** feature on (General tab, Features), edges show as dashed suggested lines. The check mark in a line's bubble uses it, the cross removes it. Use only lines that are straight on the stage; a curtain, cloth or cable is curved. The black bars around a picture of another shape are no picture, so no line is suggested along them. **Refresh Image** suggests again.
 
 ## Rating
 

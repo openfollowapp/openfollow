@@ -10,9 +10,10 @@ where the marker will be that far ahead. Z is never predicted.
 The prediction moves towards that target with a time constant, in length and direction,
 and is never longer than it: a wobbling stick, a short nudge or a turn never swings the
 sent point at once. With a return time it instead follows its target critically damped,
-so the sent point never changes speed in a step: at the rise's pace while the target is
-about as long or longer, and at the return time's once the marker has clearly slowed
-down, so after a stop it halts and eases back onto the marker instead of snapping. Below
+so the sent point never changes speed in a step: at the rise's pace, and at the return time's
+from when the marker has clearly slowed down until the prediction is back near its target,
+so after a stop it halts and eases back onto the marker instead of snapping. The pace is
+chosen on the target's length smoothed, so a noisy source does not bias the lead. Below
 a walking pace it fades out, so a marker at rest with a noisy source keeps still.
 """
 
@@ -35,8 +36,11 @@ PREDICTION_FADE_MPS = (0.2, 0.5)
 RETURN_TIME_CONSTANTS = 3.89
 # With a return time, growth is within a tenth of its way when the rise's lerp is.
 _RISE_OMEGA = RETURN_TIME_CONSTANTS / (PREDICTION_RISE_S * math.log(10.0))
-# The return time's pace takes over below this share of the prediction, so jitter is followed alike both ways.
+# The return time's pace takes over below this share of the prediction and hands back above the second.
 RETURN_BELOW = 0.7
+RETURN_UNTIL = 0.95
+# Time constant of the target length the pace is chosen on, so jitter does not choose it.
+_PACE_SMOOTHING_S = 0.08
 # A prediction returning to none this close to it is over.
 _RETURNED_M = 1e-4
 _NO_PREDICTION: tuple[float, float] = (0.0, 0.0)
@@ -51,8 +55,7 @@ def prediction_offset(
     back to within a tenth; ``0`` takes it back at once, the lerp alone.
     """
     if horizon_ms <= 0 or state.since_jump_s < PREDICTION_JUMP_HOLD_S:
-        state.prediction = _NO_PREDICTION
-        state.prediction_rate = _NO_PREDICTION
+        _rest(state)
         return _NO_PREDICTION
     vx, vy = state.velocity[0], state.velocity[1]
     speed = math.hypot(vx, vy)
@@ -62,9 +65,21 @@ def prediction_offset(
     tx, ty = vx * scale, vy * scale
     seconds = max(dt, 0.0)
     if return_ms > 0:
-        slowed = math.hypot(tx, ty) < RETURN_BELOW * math.hypot(*state.prediction)
-        omega = RETURN_TIME_CONSTANTS * 1000.0 / return_ms if slowed else _RISE_OMEGA
-        state.prediction, state.prediction_rate = _followed(state, (tx, ty), seconds, omega)
+        target_length, length = math.hypot(tx, ty), state.prediction_target_length
+        share = RETURN_UNTIL if state.prediction_returning else RETURN_BELOW
+        bound = share * math.hypot(*state.prediction)
+        returning = target_length + (length - target_length) * math.exp(-seconds / _PACE_SMOOTHING_S) < bound
+        rise_s = 0.0
+        if returning and not state.prediction_returning and length >= bound:
+            # Take the rise's pace up to the instant the smoothed length crosses, so the frame rate cannot move it.
+            rise_s = min(_PACE_SMOOTHING_S * math.log((length - target_length) / (bound - target_length)), seconds)
+            state.prediction, state.prediction_rate = _followed(state, (tx, ty), rise_s, _RISE_OMEGA)
+        omega = RETURN_TIME_CONSTANTS * 1000.0 / return_ms if returning else _RISE_OMEGA
+        state.prediction, state.prediction_rate = _followed(state, (tx, ty), seconds - rise_s, omega)
+        state.prediction_returning = returning
+        state.prediction_target_length = target_length + (length - target_length) * math.exp(
+            -seconds / _PACE_SMOOTHING_S
+        )
         return state.prediction
     px, py = state.prediction
     k = 1.0 - math.exp(-seconds / PREDICTION_RISE_S)
@@ -73,7 +88,13 @@ def prediction_offset(
     if length > limit:
         nx, ny = nx * limit / length, ny * limit / length
     state.prediction, state.prediction_rate = (nx, ny), _NO_PREDICTION
+    state.prediction_target_length, state.prediction_returning = math.hypot(tx, ty), False
     return state.prediction
+
+
+def _rest(state: MarkerVelocityState) -> None:
+    state.prediction = state.prediction_rate = _NO_PREDICTION
+    state.prediction_target_length, state.prediction_returning = 0.0, False
 
 
 def _followed(

@@ -146,12 +146,23 @@ class TestReturnTime:
         assert steps == sorted(steps)
         assert steps[0] < 0.02
 
-    @pytest.mark.parametrize("return_ms", [100, 400, 2000])
+    @pytest.mark.parametrize("return_ms", [200, 400, 2000])
     def test_a_stop_comes_back_to_within_a_tenth_in_about_the_return_time(self, return_ms: int) -> None:
         state, frames = self._stopped(return_ms), 0
         while prediction_offset(state, 1000, 0.001, return_ms)[0] > 0.1:
             frames += 1
         assert 0.8 * return_ms < frames < 1.35 * return_ms
+
+    @pytest.mark.parametrize("return_ms", [1, 50, 100])
+    def test_a_return_time_under_the_shortest_comes_back_as_the_shortest(self, return_ms: int) -> None:
+        assert self._after(self._stopped(return_ms), 0.15, return_ms) == self._after(self._stopped(200), 0.15, 200)
+
+    def test_a_spike_in_the_target_does_not_end_a_return(self) -> None:
+        state = self._stopped(2000)
+        self._after(state, 0.3, 2000)
+        state.velocity = (1.0, 0.0, 0.0)
+        prediction_offset(state, 1000, _FRAME_DT, 2000)
+        assert state.prediction_returning
 
     def test_a_longer_return_time_comes_back_more_slowly(self) -> None:
         leads = [self._after(self._stopped(ms), 0.3, ms) for ms in (0, 200, 400, 1000, 2000)]
@@ -327,6 +338,24 @@ def test_slowing_down_eases_back_once(to_speed: float) -> None:
     for speed in after[after.index(lowest) :]:
         fastest = max(fastest, speed)
         assert speed > fastest - 0.02
+
+
+@pytest.mark.parametrize("return_ms", [50, 100, 400])
+def test_a_noisy_source_stopping_never_sends_the_point_far_behind_it(return_ms: int) -> None:
+    """A tracker writing at 30 Hz with 1 cm of noise stops dead from 2 m/s."""
+    worst = 0.0
+    for seed in range(4):
+        noise, state, x = random.Random(seed), MarkerVelocityState(), 0.0
+        for frame in range(300):
+            if frame < 120:
+                x += 2.0 / 60
+            if frame % 2 == 0:
+                seen = (x + noise.gauss(0.0, 0.01), noise.gauss(0.0, 0.01), 0.0)
+            estimate_marker_velocity(state, seen, 1 / 60)
+            lead = prediction_offset(state, 500, 1 / 60, return_ms)[0]
+            if frame >= 120:
+                worst = min(worst, lead)
+    assert worst > -0.07
 
 
 def test_a_return_time_takes_the_snap_out_of_a_stop() -> None:

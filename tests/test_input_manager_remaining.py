@@ -552,6 +552,16 @@ class TestOscPredictionReturn:
         saved = load_config(app._config_path)
         assert (saved.marker.prediction_return_ms, saved.marker.ball_size) == (800, 0.4)
 
+    def test_an_unreadable_file_keeps_the_return_time_live_and_is_left_alone(self, app: _DummyApp, caplog) -> None:  # noqa: ANN001
+        Path(app._config_path).write_text("not [[ toml", encoding="utf-8")
+        manager = InputManager(app)
+        _FakeOscHandler.next_prediction_return = 900.0
+        with caplog.at_level("ERROR"):
+            manager.update(0.016)
+        assert app._config.marker.prediction_return_ms == 900
+        assert Path(app._config_path).read_text(encoding="utf-8") == "not [[ toml"
+        assert "Failed to save the prediction return time." in caplog.text
+
 
 class TestOscPrediction:
     @pytest.fixture

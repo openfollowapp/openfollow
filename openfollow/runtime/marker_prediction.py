@@ -41,6 +41,8 @@ RETURN_BELOW = 0.7
 RETURN_UNTIL = 0.95
 # Time constant of the target length the pace is chosen on, so jitter does not choose it.
 _PACE_SMOOTHING_S = 0.08
+# A shorter return would follow the velocity estimate's noise and step the sent point's speed.
+_RETURN_MIN_S = 0.2
 # A prediction returning to none this close to it is over.
 _RETURNED_M = 1e-4
 _NO_PREDICTION: tuple[float, float] = (0.0, 0.0)
@@ -69,8 +71,7 @@ def prediction_offset(
         smoothed = target_length + (length - target_length) * math.exp(-seconds / _PACE_SMOOTHING_S)
         rise_s = 0.0
         if state.prediction_returning:
-            # The target itself must be back too: a short return outruns the smoothing.
-            returning = min(smoothed, target_length) < RETURN_UNTIL * math.hypot(*state.prediction)
+            returning = smoothed < RETURN_UNTIL * math.hypot(*state.prediction)
         else:
             bound = RETURN_BELOW * math.hypot(*state.prediction)
             returning = smoothed < bound
@@ -78,7 +79,7 @@ def prediction_offset(
                 # Take the rise's pace up to the instant the smoothed length crosses, so the frame rate barely moves it.
                 rise_s = min(_PACE_SMOOTHING_S * math.log((length - target_length) / (bound - target_length)), seconds)
                 state.prediction, state.prediction_rate = _followed(state, (tx, ty), rise_s, _RISE_OMEGA)
-        omega = RETURN_TIME_CONSTANTS * 1000.0 / return_ms if returning else _RISE_OMEGA
+        omega = RETURN_TIME_CONSTANTS / max(return_ms / 1000.0, _RETURN_MIN_S) if returning else _RISE_OMEGA
         state.prediction, state.prediction_rate = _followed(state, (tx, ty), seconds - rise_s, omega)
         state.prediction_returning, state.prediction_target_length = returning, smoothed
         return state.prediction

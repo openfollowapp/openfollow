@@ -138,7 +138,7 @@ so the picture is never kept twice.
   their `.toml`), `docs/architecture/web.md` (wizard Save and finish),
   help drawer `openfollow/web/help/wizard-review.md` (one sentence: Save and
   finish also keeps the picture and its settings in the Media Gallery)
-- [ ] `make ci-remote` green, `/code-review` until no major finding, PR from the template
+- [x] `make ci-remote` green, `/code-review` until no major finding, PR from the template
 
 ## Out of scope
 

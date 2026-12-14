@@ -6917,8 +6917,8 @@ _FIFTH = [
 
 
 def _res(*px: float | None) -> dict:
-    """A solve's per-pin errors, keyed P1, P2, ... as the hint tests' marks are."""
-    return {i + 1: {"px": e} for i, e in enumerate(px)}
+    """A solve's per-pin errors, keyed P1, P2, ... as the hint tests' marks are, each pin seen on the picture."""
+    return {i + 1: {"px": e, "at": None if e is None else [100 * (i + 1), 100]} for i, e in enumerate(px)}
 
 
 @pytest.mark.parametrize(

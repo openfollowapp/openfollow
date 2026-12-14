@@ -140,7 +140,7 @@ through it then work, and the station's screen shows it in place of the
 server as the client FQDN, and saving a changed name reconnects every
 interface so the server sees it at once. The station never looks the name up.
 If the name was mistyped
-or the venue's DNS never pointed it here, Settings → Network on the station's
+or the venue's DNS never pointed it here, Settings → Network on a Linux station's
 own screen offers **Remove FQDN**, or delete the `station_fqdn` line from
 `/var/lib/openfollow/config.toml`. Where OpenFollow manages the network settings
 the button reads **Remove FQDN (interrupts network traffic)**, because clearing

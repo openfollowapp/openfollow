@@ -846,9 +846,24 @@ def test_a_camera_looking_up_is_named(pitch, fires) -> None:
     assert ("up" in _kinds(reasons)) is fires
 
 
-@pytest.mark.parametrize(("px", "fires"), [(5.0, False), (5.01, True)])
-def test_a_pin_more_than_5_px_off_is_named(px, fires) -> None:
-    reasons = plausibility(_camera(), _AT_ORIGIN, {1: px}, None, per_axis=True)
+@pytest.mark.parametrize(
+    ("pinned", "px", "fires"),
+    [
+        (4, 4.0, False),
+        (4, 4.01, True),
+        (4, 4.5, True),
+        # A pin behind the camera has no error: the solve used four, three were measured.
+        (3, 4.01, True),
+        (5, 4.5, False),
+        (5, 5.0, False),
+        (5, 5.01, True),
+        (6, 5.0, False),
+        (6, 5.01, True),
+    ],
+)
+def test_a_pin_is_named_above_4_px_with_four_pins_and_above_5_px_with_five(pinned, px, fires) -> None:
+    errors = {1: px} | dict.fromkeys(range(2, pinned + 1), 0.5)
+    reasons = plausibility(_camera(), _AT_ORIGIN, errors, None, per_axis=True)
     assert reasons == ([{"kind": "pixel", "id": 1, "px": px}] if fires else [])
 
 

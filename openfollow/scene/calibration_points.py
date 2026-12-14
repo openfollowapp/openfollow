@@ -35,6 +35,7 @@ HEIGHT_SIGMA = 0.01  # m: an entered camera height, measured to the lens
 # Steeper than this, flat marks cannot tell the camera's height from its field of view.
 STEEP_PITCH = -82.5
 FLAG_PX = 5.0  # a pin further than this from where the camera sees its mark is named
+FLAG_PX_FOUR = 4.0  # the same for four pins or fewer: one number to spare lets a small mistake fit
 FLAG_DISTANCE_M = 3.0 * DISTANCE_SIGMA
 SEED_FOVS = (40.0, 90.0)  # tried beside the saved FOV from a camera position
 # Looking at 0/0/0 steeper than this, a camera position 2 m off turns the bearing 20° or more from 10 m up, and
@@ -563,7 +564,8 @@ def plausibility(
 ) -> list[dict[str, Any]]:
     """What looks implausible about a solve, as data for the page to word in its units.
 
-    ``errors`` is each pinned mark's distance from where the camera sees it, on the snapshot as shown.
+    ``errors`` is each pinned mark's distance from where the camera sees it, on the snapshot as shown; with four
+    or fewer, a pin is named above FLAG_PX_FOUR rather than FLAG_PX.
     ``per_axis`` is Advanced's check of the camera position: any axis off by more than max(2.5 m, 10 % of the
     camera's distance to the marks); Simple checks the whole gap against max(1 m, 10 %).
     ``floor_off`` is :attr:`MarkSolve.floor_off`.
@@ -594,8 +596,9 @@ def plausibility(
         out.append({"kind": "up"})
     if floor_off:
         out.append({"kind": "reach"})
+    flag_px = FLAG_PX_FOUR if len(errors) <= 4 else FLAG_PX
     for fit in fits:
-        if errors.get(fit.id, 0.0) > FLAG_PX:
+        if errors.get(fit.id, 0.0) > flag_px:
             out.append({"kind": "pixel", "id": fit.id, "px": errors[fit.id]})
         if fit.distance_error is not None and fit.distance_error > FLAG_DISTANCE_M:
             out.append({"kind": "distance", "id": fit.id, "m": fit.distance_error})

@@ -18,6 +18,12 @@ A click on a pin opens its menu. The arrow keys move the pin by one pixel, **Ent
 
 The Setup Wizard needs the camera position, two known points and four pinned points. Of the grid, Advanced changes only its height: **Floor height** on Review.
 
+### Four points or five
+
+With four pinned points, a point disagrees once it is more than 4 px off; from five, more than 5 px.
+
+A triangulated point counts as a pinned point. Four points leave the calculation one number to spare: a large mistake still shows, but a small one, such as a point measured 20 to 50 cm off or a point on a riser entered at floor level, can fit them within a few pixels. A fifth point leaves three numbers to spare, so a mistake in one point shows in its error.
+
 ## Camera height
 
 From almost straight above, camera height and field of view cannot be told apart. If the camera looks down steeper than −82.5°, a blue box asks for the exact height of the camera's lens, as Z from the point of origin. A missing height is not a warning.

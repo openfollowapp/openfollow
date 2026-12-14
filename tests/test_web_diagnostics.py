@@ -1508,8 +1508,8 @@ def test_hex4_normalises_vid_pid() -> None:
     assert diag._hex4("") == ""
 
 
-def test_hex4_passes_apple_vendor_id_through() -> None:
-    assert diag._hex4("apple_vendor_id") == "apple_vendor_id"
+def test_hex4_reads_apple_vendor_id_as_apples_number() -> None:
+    assert diag._hex4("apple_vendor_id") == "05ac"
 
 
 def test_walk_macos_collects_nested_devices() -> None:
@@ -7359,8 +7359,18 @@ def test_collect_usb_devices_macos_reads_a_real_macos_15_listing(monkeypatch: py
         ("8087", "0b40", "USB3.0 Hub", "Intel Corporation.", "10 Gb/s", True),
         ("2109", "0817", "USB3.1 Hub", "VIA Labs, Inc.", "5 Gb/s", True),
         ("0bda", "8156", "USB 10/100/1G/2.5G LAN", "Realtek", "5 Gb/s", False),
-        ("apple_vendor_id", "0322", "Magic Keyboard with Touch ID and Numeric Keypad", "Apple Inc.", "12 Mb/s", False),
+        ("05ac", "0322", "Magic Keyboard with Touch ID and Numeric Keypad", "Apple Inc.", "12 Mb/s", False),
     ]
+
+
+def test_an_apple_device_keeps_its_row_in_line_with_the_usb_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(diag.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(diag, "_run", lambda *_a, **_k: (0, _MACOS_15_USB_JSON))
+    rows = diag.collect_usb(diag.DiagnosticsProviders())
+    speed_at = next(r for r in rows if "VID:PID" in r).index("Speed")
+    apple = next(r for r in rows if "Magic Keyboard" in r)
+    assert "05ac:0322" in apple
+    assert apple[speed_at:].startswith("12 Mb/s")
 
 
 def test_collect_usb_lists_host_data_type_devices_in_the_table(monkeypatch: pytest.MonkeyPatch) -> None:

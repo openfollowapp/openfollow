@@ -2732,15 +2732,16 @@ _MACOS_SPEED_LABEL = {
 }
 
 
+# Apple's USB vendor ID; ``system_profiler`` names it ``apple_vendor_id`` instead of giving the number.
+_APPLE_VENDOR_ID = "05ac"
+
+
 def _hex4(v: str) -> str:
-    """Normalise a vendor / product id to lowercase hex without
-    ``0x`` prefix. Apple reports its own vendor IDs as
-    ``apple_vendor_id`` (ASCII), which we pass through verbatim
-    so the operator can tell at a glance the device is Apple."""
+    """Normalise a vendor / product id to lowercase hex without ``0x`` prefix."""
     if not v:
         return ""
-    if v.startswith("apple_"):
-        return v
+    if v == "apple_vendor_id":
+        return _APPLE_VENDOR_ID
     s = v.lower().split()[0]
     # ``lstrip("0x")`` would strip *every* leading 0 and x – we only
     # want the prefix. ``removeprefix`` (Python 3.9+) does that.

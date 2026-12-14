@@ -607,6 +607,9 @@ def test_no_suggestion_runs_along_the_bars_of_a_boxed_picture(box, bar: float, b
         (LETTERBOX, 80.0),
         # Two black drapes 40 px apart in width: too uneven for bars.
         ((300, 0, 1580, 1080), 0.0),
+        # Bars 12 px apart in width, either way boxed: past what a converter's misplacement explains.
+        ((234, 0, 1674, 1080), 0.0),
+        ((0, 134, 1920, 934), 0.0),
         # Matching black masking, lit unevenly across its width: dark and even top to bottom, yet no bar.
         (PILLARBOX, np.interp(np.arange(W), [0, 240, 1680, W], [28.0, 4.0, 4.0, 28.0])[None, :]),
         # Such masking on one side beside a bar on the other: each side is judged.
@@ -620,6 +623,8 @@ def test_no_suggestion_runs_along_the_bars_of_a_boxed_picture(box, bar: float, b
         "grey-sides",
         "grey-top-and-bottom",
         "two-drapes-close",
+        "pillarbox-off-centre-past-tolerance",
+        "letterbox-off-centre-past-tolerance",
         "masking-lit-across",
         "masking-left-only",
         "masking-right-only",

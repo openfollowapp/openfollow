@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import errno
 import importlib.metadata
+import json
 import logging
 import os
 import platform
@@ -7371,6 +7372,36 @@ def test_an_apple_device_keeps_its_row_in_line_with_the_usb_table(monkeypatch: p
     apple = next(r for r in rows if "Magic Keyboard" in r)
     assert "05ac:0322" in apple
     assert apple[speed_at:].startswith("12 Mb/s")
+
+
+@pytest.mark.parametrize(
+    ("word", "shown"),
+    [
+        ("super_speed_plus_by_2", "20 Gb/s"),
+        ("super_speed_limited", "5 Gb/s"),
+        ("40 Gb/s", "40 Gb/s"),
+        ("Up to 480 Mb/s", "480 Mb/s"),
+        ("Limited to 5 Gb/s", "5 Gb/s"),
+        ("Up to 123456 Mb/s", "?"),
+        ("x" * 10, "x" * 10),
+        ("x" * 11, "?"),
+        ("warp_speed_of_tomorrow", "?"),
+        ("", "?"),
+    ],
+)
+def test_every_speed_word_keeps_its_row_in_line_with_the_usb_table(
+    monkeypatch: pytest.MonkeyPatch, word: str, shown: str
+) -> None:
+    listing = {
+        "SPUSBDataType": [{"_name": "Dock", "vendor_id": "0x2109", "product_id": "0x0817", "device_speed": word}]
+    }
+    monkeypatch.setattr(diag.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(diag, "_run", lambda *_a, **_k: (0, json.dumps(listing)))
+    rows = diag.collect_usb(diag.DiagnosticsProviders())
+    heading = next(r for r in rows if "VID:PID" in r)
+    dock = next(r for r in rows if "2109:0817" in r)
+    assert dock[heading.index("Speed") :].startswith(shown)
+    assert dock[heading.index("Name") :].startswith("Dock")
 
 
 def test_collect_usb_lists_host_data_type_devices_in_the_table(monkeypatch: pytest.MonkeyPatch) -> None:

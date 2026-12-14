@@ -2722,14 +2722,29 @@ class UsbDevice:
     cameras: tuple[str, ...] = ()
 
 
-# macOS speed enum → human; covers what ``system_profiler`` emits.
+# macOS speed enum → human; every word ``system_profiler`` knows. super_speed_limited is Apple's "Limited to 5 Gb/s".
 _MACOS_SPEED_LABEL = {
     "low_speed": "1.5 Mb/s",
     "full_speed": "12 Mb/s",
     "high_speed": "480 Mb/s",
     "super_speed": "5 Gb/s",
+    "super_speed_limited": "5 Gb/s",
     "super_speed_plus": "10 Gb/s",
+    "super_speed_plus_by_2": "20 Gb/s",
 }
+# The USB table's Speed column; a speed wider than it would push the rest of its row out of line.
+_USB_SPEED_WIDTH = 10
+_RATE_RE = re.compile(r"\d+(?:\.\d+)? [MG]b/s$")
+
+
+def _macos_speed(raw: str) -> str:
+    """*raw* as the Speed column shows it: a known word's rate, else the rate a text ends in ("Up to 480 Mb/s"),
+    else the text itself; ``?`` when that would not fit the column."""
+    if raw in _MACOS_SPEED_LABEL:
+        return _MACOS_SPEED_LABEL[raw]
+    rate = _RATE_RE.search(raw)
+    shown = raw if rate is None else rate.group()
+    return shown if 0 < len(shown) <= _USB_SPEED_WIDTH else "?"
 
 
 # Apple's USB vendor ID; ``system_profiler`` names it ``apple_vendor_id`` instead of giving the number.
@@ -2766,7 +2781,7 @@ def _walk_macos(node: dict[str, Any], out: list[UsbDevice]) -> None:
             UsbDevice(
                 vid=vid,
                 pid=pid,
-                speed=_MACOS_SPEED_LABEL.get(speed_raw, speed_raw or "?"),
+                speed=_macos_speed(speed_raw),
                 name=name,
                 manufacturer=_first_key(node, "manufacturer", "USBDeviceKeyVendorName"),
                 serial=_first_key(node, "serial_num", "USBDeviceKeySerialNumber"),
@@ -3017,8 +3032,11 @@ def render_usb_table(
     # Header rendered as a tuple of column titles + separators so
     # the line-length lint stays happy without sacrificing the
     # visual grid the operator sees.
-    _h = f"  {'Bus':<5}  {'VID:PID':<9}  {'Speed':<10}  {'Name':<34}  {'Manufacturer':<18}  {'Serial':<17}  OpenFollow"
-    _sep = f"  {'-' * 5}  {'-' * 9}  {'-' * 10}  {'-' * 34}  {'-' * 18}  {'-' * 17}  {'-' * 24}"
+    _h = (
+        f"  {'Bus':<5}  {'VID:PID':<9}  {'Speed':<{_USB_SPEED_WIDTH}}  "
+        f"{'Name':<34}  {'Manufacturer':<18}  {'Serial':<17}  OpenFollow"
+    )
+    _sep = f"  {'-' * 5}  {'-' * 9}  {'-' * _USB_SPEED_WIDTH}  {'-' * 34}  {'-' * 18}  {'-' * 17}  {'-' * 24}"
     rows: list[str] = [_h, _sep]
     counts = {"hub": 0, "midi": 0, "gamepad": 0, "camera": 0, "mouse3d": 0, "storage": 0, "other": 0, "unclaimed": 0}
     mice_by_usb_id: dict[str, list[dict[str, Any]]] = {}
@@ -3093,7 +3111,7 @@ def render_usb_table(
                     counts["other"] += 1
         vidpid = f"{d.vid or '----'}:{d.pid or '----'}"
         rows.append(
-            f"  {d.bus_label:<5}  {vidpid:<9}  {d.speed:<10}  "
+            f"  {d.bus_label:<5}  {vidpid:<9}  {d.speed:<{_USB_SPEED_WIDTH}}  "
             f"{d.name[:34]:<34}  {d.manufacturer[:18]:<18}  "
             f"{(d.serial or '-')[:17]:<17}  {vis}"
         )

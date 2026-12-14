@@ -1387,6 +1387,7 @@ _MARK_FUNCTIONS = (
     "marksIncomplete",
     "incompleteLines",
     "fourPointSolve",
+    "seenOnPicture",
 )
 _MARK_VARS = ("exactLen", "CORNERS", "PIN_PROBLEM", "DISTANCE_SIGMA")
 # What the hints read of a partly filled camera.
@@ -6992,32 +6993,54 @@ def test_the_advanced_hint_names_the_camera_height_when_no_camera_fits_at_it(sol
     assert out == shown
 
 
+_SPARE = ["Pin P5 on the picture to verify the result.", _FIFTH[1]]
+
+
 @pytest.mark.parametrize(
-    ("marks", "solve", "shown"),
+    ("marks", "pins", "solve", "shown"),
     [
-        (4, {"pinned": 4, "res": _res(1, 1, 1, 1)}, _FIFTH),
-        (5, {"pinned": 5, "res": _res(1, 1, 1, 1, 1)}, _CHECK),
-        (6, {"pinned": 6, "res": _res(1, 1, 1, 1, 1, 1)}, _CHECK),
-        # A fifth known point is entered: the hint names it rather than asking for another.
-        (
-            5,
-            {"pinned": 4, "res": _res(1, 1, 1, 1)},
-            ["Pin P5 on the picture to verify the result.", _FIFTH[1]],
-        ),
+        (4, 4, {"pinned": 4, "res": _res(1, 1, 1, 1)}, _FIFTH),
+        (5, 5, {"pinned": 5, "res": _res(1, 1, 1, 1, 1)}, _CHECK),
+        (6, 6, {"pinned": 6, "res": _res(1, 1, 1, 1, 1, 1)}, _CHECK),
+        # A fifth known point the camera sees: the hint names it rather than asking for another.
+        (5, 4, {"pinned": 4, "res": {**_res(1, 1, 1, 1), 5: {"px": None, "at": [640, 360]}}}, _SPARE),
+        (5, 4, {"pinned": 4, "res": {**_res(1, 1, 1, 1), 5: {"px": None, "at": [1280, 720]}}}, _SPARE),
+        # One off the picture or behind the camera cannot be pinned.
+        (5, 4, {"pinned": 4, "res": {**_res(1, 1, 1, 1), 5: {"px": None, "at": [-1, 360]}}}, _FIFTH),
+        (5, 4, {"pinned": 4, "res": {**_res(1, 1, 1, 1), 5: {"px": None, "at": [640, -1]}}}, _FIFTH),
+        (5, 4, {"pinned": 4, "res": {**_res(1, 1, 1, 1), 5: {"px": None, "at": [1281, 360]}}}, _FIFTH),
+        (5, 4, {"pinned": 4, "res": {**_res(1, 1, 1, 1), 5: {"px": None, "at": [640, 721]}}}, _FIFTH),
+        (5, 4, {"pinned": 4, "res": {**_res(1, 1, 1, 1), 5: {"px": None, "at": None}}}, _FIFTH),
         # Five sent, one refused by the station: the camera is fitted to four, as the chips count.
-        (4, {"pinned": 5, "res": _res(1, 1, 1, 1, None)}, _FIFTH),
+        (5, 5, {"pinned": 5, "res": _res(1, 1, 1, 1, None)}, _FIFTH),
         # Five pinned, one behind the camera: that pin is the problem, not the count.
-        (5, {"pinned": 5, "res": _res(1, 1, 1, 1, None), "behind": 1}, _CHECK),
+        (5, 5, {"pinned": 5, "res": _res(1, 1, 1, 1, None), "behind": 1}, _CHECK),
+        # The fifth just pinned, the answer still for four: the hint does not ask for it.
+        (5, 5, {"pinned": 4, "res": _res(1, 1, 1, 1)}, _CHECK),
     ],
-    ids=["four", "five", "six", "fifth entered unpinned", "one of five refused", "one of five behind the camera"],
+    ids=[
+        "four",
+        "five",
+        "six",
+        "fifth on the picture",
+        "fifth at the picture's far corner",
+        "fifth left of the picture",
+        "fifth above it",
+        "fifth right of it",
+        "fifth below it",
+        "fifth behind the camera",
+        "one of five refused",
+        "one of five behind the camera",
+        "answer still for four",
+    ],
 )
 def test_the_advanced_hint_asks_for_a_fifth_point_while_the_camera_is_solved_from_four(
-    marks: int, solve: dict, shown: list
+    marks: int, pins: int, solve: dict, shown: list
 ) -> None:
     out = run_wizard_js(
         "(function() { currentMarks = function() { return [1, 2, 3, 4, 5, 6].slice(0, "
         f"{marks}).map(function(i) {{ return {{ id: i, kind: 'known', name: 'P' + i,"
-        " pin: i <= S.solve.pinned ? [i, i] : null }; }); };"
+        f" pin: i <= {pins} ? [i, i] : null }}; }}); }};"
         " renderReq(); return shown; })()",
         functions=(*_MARK_FUNCTIONS, *_CAM_HINT_FUNCTIONS, "esc", "renderReq"),
         variables=(*_MARK_VARS, "camNamed"),
@@ -7025,7 +7048,7 @@ def test_the_advanced_hint_asks_for_a_fifth_point_while_the_camera_is_solved_fro
         + _DOM
         + "var S = { mode: 'advanced', cam: { x: 0, y: 10, z: 8 }, camPartial: false, points: [], rect: {},"
         f" solve: {json.dumps({'marks': [], 'cam': {'fov': 60}, **solve})} }};"
-        " var SAVED = { max_marks: 12 }, shown = null;"
+        " var SAVED = { max_marks: 12 }, shown = null, imageWidth = 1280, imageHeight = 720;"
         " function showHint(area, h, sub) { shown = [h, sub]; } function lockSimpleSteps() {}",
     )
     assert out == shown

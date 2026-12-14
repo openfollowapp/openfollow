@@ -1467,6 +1467,10 @@
     return n <= 4;
   }
   function flagPx(s) { return fourPointSolve(s) ? FLAG_PX_FOUR : FLAG_PX; }
+  function seenOnPicture(s, id) {
+    var at = s.res[id] && s.res[id].at;
+    return !!at && at[0] >= 0 && at[1] >= 0 && at[0] <= imageWidth && at[1] <= imageHeight;
+  }
   function pinFlagged(s, id) { var r = s && s.res && s.res[id]; return !!(r && r.px > flagPx(s)) || pinBehind(s, id); }
   // Save and finish writes every point, so a point with a problem keeps it off; Simple's rectangle problem leaves no solve to save.
   function marksIncomplete(s) { return !!(s && s.marks && s.marks.some(function(m) { return m.problem; })); }
@@ -3312,8 +3316,9 @@
       sub = 'Click where it is on the picture and choose New known point or New triangulated point.';
     }
     else if (toPin) { h = 'Pin ' + toPin.name + ' on the picture.'; sub = 'Click where it is on the picture, then choose it from the menu. ' + pinned + ' of at least 4 pinned.'; }
-    else if (solved && !S.solve.behind && fourPointSolve(S.solve)) {
-      var spare = points.filter(function(m) { return !m.pin; })[0];
+    // Only an answer for these pins: a stale one would ask for the point just pinned.
+    else if (solved && pinned === S.solve.pinned && !S.solve.behind && fourPointSolve(S.solve)) {
+      var spare = points.filter(function(m) { return !m.pin && seenOnPicture(S.solve, m.id); })[0];
       h = spare ? 'Pin ' + spare.name + ' on the picture to verify the result.' : 'Add a fifth known point to verify the result.';
       sub = 'A fifth point shows a small mistake that four points can hide. You can also check the grid on the picture and the Distances to check, then press Next.';
     }

@@ -1334,6 +1334,105 @@ def test_the_health_of_the_config_file_names_no_contents(temp_config_path, prima
     assert config_file_health(str(temp_config_path)) == health
 
 
+def test_the_health_check_logs_nothing_about_what_the_files_hold(temp_config_path, caplog) -> None:
+    from openfollow.configuration import config_file_health
+
+    corrected = b'controlled_marker_ids = [0]\nviewer_marker_ids = "x"\nstation_fqdn = "not a name"\n'
+    temp_config_path.write_bytes(corrected)
+    _bak_of(temp_config_path).write_bytes(corrected)
+
+    with caplog.at_level(logging.DEBUG):
+        assert config_file_health(str(temp_config_path)) == "reads whole; backup reads whole"
+    assert caplog.records == []
+
+
+def test_another_thread_still_logs_while_the_health_check_runs(temp_config_path, caplog) -> None:
+    import threading
+
+    from openfollow import configuration
+
+    temp_config_path.write_bytes(b"controlled_marker_ids = [0]\n")
+    seen = threading.Event()
+    done = threading.Event()
+
+    def _other() -> None:
+        seen.wait(5)
+        logging.getLogger("openfollow.elsewhere").warning("still heard")
+        done.set()
+
+    worker = threading.Thread(target=_other)
+    worker.start()
+    real = configuration.config_file_problem
+
+    def _holding(path: str):
+        seen.set()
+        assert done.wait(5), "the other thread never logged while the check ran"
+        return real(path)
+
+    with caplog.at_level(logging.DEBUG), pytest.MonkeyPatch.context() as mp:
+        mp.setattr(configuration, "config_file_problem", _holding)
+        configuration.config_file_health(str(temp_config_path))
+    worker.join(5)
+    assert seen.is_set()
+    assert [r.getMessage() for r in caplog.records] == ["still heard"]
+
+
+@pytest.mark.parametrize(
+    ("content", "said"),
+    [
+        (b"[marker]\ninvert_control_direction = true\n", "renamed to control_frame"),
+        (b'[controller]\nbtn_settings_confirm = "B"\n', "btn_settings_confirm"),
+        (b'[controller]\nbtn_reset = "Y"\n', "btn_reset"),
+        (b"controlled_marker_ids = [1]\nviewer_marker_ids = []\n", "are now viewed too"),
+        (b'station_fqdn = "not a name"\n', "Ignoring station_fqdn"),
+        (b"[camera]\nlens_k1 = -1.5\n", "cannot follow the picture"),
+        (b"[camera]\ncalibration_height = 99999.0\n", "calibration_height"),
+    ],
+)
+def test_a_load_after_the_health_check_still_warns_once(temp_config_path, caplog, monkeypatch, content, said) -> None:
+    from openfollow import configuration, station_fqdn
+
+    for guard in ("_LOGGED_BINDINGS", "_LOGGED_UNVIEWED", "_DEPRECATED_WARNED"):
+        monkeypatch.setattr(configuration, guard, set())
+    monkeypatch.setattr(configuration, "_reported_drops", {})
+    monkeypatch.setattr(station_fqdn, "_reported", set())
+    temp_config_path.write_bytes(content)
+    _bak_of(temp_config_path).write_bytes(content)
+
+    with caplog.at_level(logging.DEBUG):
+        configuration.config_file_health(str(temp_config_path))
+        assert caplog.records == []
+        load_config(str(temp_config_path))
+        load_config(str(temp_config_path))
+    assert len([r for r in caplog.records if said in r.getMessage()]) == 1
+
+
+def test_the_empty_file_words_read_the_backup_quietly(temp_config_path, caplog, monkeypatch) -> None:
+    from openfollow import configuration
+    from openfollow.configuration import config_problem_kind
+
+    monkeypatch.setattr(configuration, "_DEPRECATED_WARNED", set())
+    _bak_of(temp_config_path).write_bytes(b"[marker]\ninvert_control_direction = true\n")
+    with caplog.at_level(logging.DEBUG):
+        assert config_problem_kind(ConfigFileEmptyError("empty", str(temp_config_path))) == "empty-restorable"
+    assert caplog.records == []
+
+
+def test_a_quiet_read_ends_with_its_block_even_when_it_raises(caplog) -> None:
+    from openfollow import quiet_reads
+
+    heard = logging.getLogger("openfollow.elsewhere")
+    with caplog.at_level(logging.DEBUG):
+        with pytest.raises(RuntimeError), quiet_reads.quietly():
+            with quiet_reads.quietly():
+                heard.warning("inner")
+            heard.warning("outer")
+            raise RuntimeError
+        heard.warning("after")
+    assert not quiet_reads.active()
+    assert [r.getMessage() for r in caplog.records] == ["after"]
+
+
 def test_a_save_read_of_a_missing_file_takes_the_fallback_it_is_given(temp_config_path) -> None:
     _good_config_with_backup(temp_config_path)
     temp_config_path.unlink()

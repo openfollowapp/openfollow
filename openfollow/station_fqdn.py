@@ -12,6 +12,8 @@ from __future__ import annotations
 import logging
 import re
 
+from openfollow import quiet_reads
+
 logger = logging.getLogger(__name__)
 
 FQDN_MAX_LEN = 253
@@ -60,7 +62,7 @@ def normalize_fqdn(raw: object) -> str:
     problem = fqdn_problem(raw) if isinstance(raw, str) else "not text"
     if problem is None:
         return canonical_host(str(raw))
-    if raw not in (None, "") and repr(raw) not in _reported:
+    if raw not in (None, "") and not quiet_reads.active() and repr(raw) not in _reported:
         _reported.add(repr(raw))
         logger.warning("Ignoring station_fqdn %r: %s", raw, problem)
     return ""

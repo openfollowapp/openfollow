@@ -110,7 +110,8 @@ class MarkSolve:
     error: str = ""
     floor_off: bool = False  # :func:`_floor_holds` fails against the level marks' camera, neither one steep
     steep: bool = False  # pitch below STEEP_PITCH, where flat marks cannot tell the height from the FOV
-    # What may be off: ("pin", id), a known mark's typed ("point", id) and a triangulated mark's ("distance", id).
+    # What may be off: ("pin", id), a known mark's typed ("point", id), a triangulated mark's ("distance", id)
+    # and the entered camera height ("height", 0).
     disagree: tuple[tuple[str, int], ...] = ()
 
 
@@ -401,15 +402,11 @@ def chi2_survival(value: float, df: int) -> float:
 def _disagreement(
     problem: _Problem, x: npt.NDArray[np.float64], r: npt.NDArray[np.float64], accuracy: float
 ) -> tuple[tuple[str, int], ...]:
-    """What may be off when the fit at ``x``, with residuals ``r``, disagrees beyond what pins and measurements may
-    err by: a pin ``("pin", id)``, a known mark's typed position ``("point", id)`` or a triangulated mark's
-    distances ``("distance", id)``. Empty when nothing disagrees.
-
-    Pins err by PIXEL_SIGMA, distances by DISTANCE_SIGMA, and a known mark's floor position by ``accuracy`` (m),
-    which moves its pin and every distance from it together. The test is on the residuals weighted so, less what
-    the fit's own parameters could still take up. Each of those that alone could explain the disagreement is
-    named; when none could, more than one is off and the one that explains most is.
-    An entered height is held by the fit, so its disagreement shows in the pins."""
+    """What may be off when the fit at ``x``, with residuals ``r``, disagrees beyond what pins (PIXEL_SIGMA),
+    distances (DISTANCE_SIGMA), an entered height (HEIGHT_SIGMA) and a known mark's floor position (``accuracy``,
+    m; it moves its pin and every distance from it together) may err by, less what the fit could take up. Empty
+    when nothing disagrees; else each suspect that alone could explain it, or when none could, the one that
+    explains most."""
     column = {mark_id: 2 * j for j, mark_id in enumerate(problem.known)}
     spread = np.zeros((r.size, 2 * len(column)))
     pinned = [(row, mark.id) for row, mark in enumerate(problem.pinned) if mark.id in column]
@@ -450,6 +447,8 @@ def _disagreement(
     blocks = [("pin", mark.id, whiten[:, 2 * i : 2 * i + 2]) for i, mark in enumerate(problem.pinned)]
     blocks += [("point", k, whiten @ spread[:, at : at + 2]) for k, at in column.items() if k in parents]
     blocks += [("distance", m.id, whiten[:, base + 2 * i : base + 2 * i + 2]) for i, m in enumerate(problem.live)]
+    if problem.height is not None:
+        blocks.append(("height", 0, whiten[:, -1:]))
     explained = []
     for kind, mark_id, cols in blocks:
         own = free(cols)
@@ -664,8 +663,9 @@ def plausibility(
 
     ``errors`` is each pinned mark's distance from where the camera sees it, on the snapshot as shown.
     ``disagree`` is :attr:`MarkSolve.disagree`. One mark it names is a ``distance`` reason when its distances are
-    named, ``point`` when only its typed position is, else ``pixel``; several are one ``either`` reason, as any of
-    them may be the one off. Every pin past FAR_PX that is not named is a ``pixel`` reason as well.
+    named, ``point`` when only its typed position is, else ``pixel``; the camera height alone is ``height``; more
+    than one suspect is one ``either`` reason, as any of them may be the one off. Every pin past FAR_PX that is
+    not named is a ``pixel`` reason as well.
     ``per_axis`` is Advanced's check of the camera position: any axis off by more than max(2.5 m, 10 % of the
     camera's distance to the marks); Simple checks the whole gap against max(1 m, 10 %).
     ``floor_off`` is :attr:`MarkSolve.floor_off`.
@@ -698,19 +698,24 @@ def plausibility(
         out.append({"kind": "reach"})
     kinds: dict[int, set[str]] = {}
     for kind, mark_id in disagree:
-        kinds.setdefault(mark_id, set()).add(kind)
+        if kind != "height":
+            kinds.setdefault(mark_id, set()).add(kind)
+    height = any(kind == "height" for kind, _ in disagree)
     named = [fit.id for fit in fits if fit.id in kinds]
     # A mark's distances against the picture say as much about its pin, so they are worded as the distances.
     distances = [i for i in named if "distance" in kinds[i]]
     positions = [i for i in named if kinds[i] == {"point"}]
-    if len(named) > 1:
-        out.append({"kind": "either", "ids": named, "distances": distances, "positions": positions})
+    alone = named if len(named) == 1 and not height else []
+    if len(named) + height > 1:
+        out.append({"kind": "either", "ids": named, "distances": distances, "positions": positions, "height": height})
+    elif height:
+        out.append({"kind": "height"})
     for fit in fits:
-        if named == [fit.id] and fit.id in distances and fit.distance_error is not None:
+        if alone == [fit.id] and fit.id in distances and fit.distance_error is not None:
             out.append({"kind": "distance", "id": fit.id, "m": fit.distance_error})
-        elif named == [fit.id] and fit.id in positions:
+        elif alone == [fit.id] and fit.id in positions:
             out.append({"kind": "point", "id": fit.id})
-        elif fit.id in errors and (named == [fit.id] or (fit.id not in kinds and errors[fit.id] > FAR_PX)):
+        elif fit.id in errors and (alone == [fit.id] or (fit.id not in kinds and errors[fit.id] > FAR_PX)):
             out.append({"kind": "pixel", "id": fit.id, "px": errors[fit.id]})
     return out
 

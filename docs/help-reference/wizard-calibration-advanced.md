@@ -18,7 +18,7 @@ To calculate the camera, the Setup Wizard needs the camera position, two known p
 
 ## Points that disagree
 
-The Setup Wizard checks every pin, every typed X/Y and every measured distance against the rest in one test. It allows about 1 px per pin, 4 cm per distance and 3 cm per typed point (`calibration_point_accuracy_mm` in `[camera]` of `config.toml`, 5 to 100 mm; there is no field for it on the page). On a podium grid fixed to a few millimetres, a smaller value finds smaller mistakes. When the points disagree, each point that could alone explain the disagreement is named, worded by what is off: its pin, its typed X/Y or its distances. If no single point could, the one that explains most is named.
+The Setup Wizard checks every pin, every typed X/Y and every measured distance against the rest in one test. It allows about 1 px per pin, 4 cm per distance, 1 cm for an entered camera height and 3 cm per typed point (`calibration_point_accuracy_mm` in `[camera]` of `config.toml`, 5 to 100 mm; there is no field for it on the page). On a podium grid fixed to a few millimetres, a smaller value finds smaller mistakes. When the points disagree, each point that could alone explain the disagreement is named, worded by what is off: its pin, its typed X/Y or its distances; the camera height is named as the camera height. If no single point could, the one that explains most is named.
 
 A triangulated point counts as a pinned point. Four points leave the calculation one number to spare: any one of them could explain a mistake, so all four are named, and a small mistake, such as a point measured 20 to 50 cm off or a point on a riser entered at floor level, can fit them within a few pixels. A fifth point leaves three numbers to spare, so a mistake in one point is named alone more often, and with eight points usually.
 
@@ -40,7 +40,7 @@ Calculated from the positions you typed and the calculated positions, for every 
 
 ## Something might be wrong
 
-You can still save the result, unless a point is more than 20 px off or behind the camera: then **Save and finish** stays off until it is corrected. The warning lists what looks wrong or could not be checked: a camera far from the entered position, an unusual field of view, a camera below the floor or pointing upwards, a camera that puts the far floor more than twice as far or as near as the floor points alone do, a pin that disagrees with the others, a known point whose typed X/Y disagrees with the distances measured from it, or a triangulated point whose distances disagree with the picture.
+You can still save the result, unless a point is more than 20 px off or behind the camera: then **Save and finish** stays off until it is corrected. The warning lists what looks wrong or could not be checked: a camera far from the entered position, an unusual field of view, a camera below the floor or pointing upwards, a camera that puts the far floor more than twice as far or as near as the floor points alone do, a pin that disagrees with the others, a known point whose typed X/Y disagrees with the distances measured from it, a triangulated point whose distances disagree with the picture, or an entered camera height that disagrees with the pins.
 
 ## Full screen
 

@@ -1235,7 +1235,9 @@ def test_every_reason_the_station_sends_is_worded() -> None:
     for disagree, seen in (((("distance", 3),), errors), (either, errors)):
         reasons += plausibility(CameraConfig(), fits, seen, None, True, disagree=disagree)
     reasons += plausibility(CameraConfig(), fits, {2: 0.4, 4: 0.9}, None, True, disagree=(("point", 1),))
-    kinds = {"offset", "fov", "below", "up", "pixel", "distance", "either", "point"}
+    for disagree in ((("height", 0),), (("pin", 2), ("height", 0)), (("pin", 2), ("pin", 4))):
+        reasons += plausibility(CameraConfig(), fits, {2: 0.4, 4: 0.9}, None, True, disagree=disagree)
+    kinds = {"offset", "fov", "below", "up", "pixel", "distance", "either", "point", "height"}
     assert {r["kind"] for r in reasons} == kinds
     out = run_wizard_js(
         "wordReasons(reasons, marks)",
@@ -1252,8 +1254,11 @@ def test_every_reason_the_station_sends_is_worded() -> None:
         "The calculated camera points upwards.",
         "DSL disagrees with the other points by 7.5 px.",
         "P3's distances disagree with the picture by 30 cm.",
-        "One of these disagrees with the rest: DSL's X/Y, P3's distances and P4.",
+        "One of these disagrees with the rest: DSL's X/Y, P3's distances and P4's pin.",
         "DSL's X/Y disagrees with the distances measured from it.",
+        "The camera height disagrees with the pins.",
+        "One of these disagrees with the rest: DSR's pin and the camera height.",
+        "One of these disagrees with the rest: DSR and P4.",
     ]
 
 

@@ -273,7 +273,7 @@ class TestAdvanced:
             solved.camera, solved.marks, {}, (0.0, 13.0, 12.0), per_axis=True, disagree=solved.disagree
         )
         # P5's pin or tape, or DSL typed where the tape was not measured from: one of them.
-        either = [{"kind": "either", "ids": [1, 5], "distances": [5], "positions": [1]}]
+        either = [{"kind": "either", "ids": [1, 5], "distances": [5], "positions": [1], "height": False}]
         assert [r for r in reasons if r["kind"] == "either"] == either
 
     def test_a_mistyped_known_coordinate_moves_the_camera_off_its_position(self) -> None:
@@ -877,7 +877,7 @@ def test_marks_the_test_names_together_are_one_reason_in_the_points_order() -> N
     disagree = (("distance", 6), ("point", 5), ("pin", 2), ("pin", 6), ("point", 4), ("pin", 4))
     reasons = plausibility(_camera(), fits, errors, None, per_axis=True, disagree=disagree)
     # 5 only by its typed position, 6 by its distances (its pin with them), 4 by pin and position alike.
-    assert reasons == [{"kind": "either", "ids": [2, 4, 5, 6], "distances": [6], "positions": [5]}]
+    assert reasons == [{"kind": "either", "ids": [2, 4, 5, 6], "distances": [6], "positions": [5], "height": False}]
 
 
 @pytest.mark.parametrize(("px", "named"), [(cp.FAR_PX, False), (cp.FAR_PX + 0.01, True)])
@@ -897,7 +897,7 @@ def test_a_pin_past_the_save_limit_among_several_named_is_not_named_again() -> N
     """A sentence of its own would say it is the one off, beside the reason saying any of them may be."""
     errors = {1: 30.0, 2: 22.0, 3: 1.0, 4: 1.0, 5: 19.0}
     reasons = plausibility(_camera(), _FIVE_FITS, errors, None, per_axis=True, disagree=(("pin", 1), ("pin", 3)))
-    either = {"kind": "either", "ids": [1, 3], "distances": [], "positions": []}
+    either = {"kind": "either", "ids": [1, 3], "distances": [], "positions": [], "height": False}
     assert reasons == [either, {"kind": "pixel", "id": 2, "px": 22.0}]
 
 
@@ -1038,6 +1038,31 @@ def test_when_a_pin_and_its_distances_explain_alike_both_are_named_and_worded_as
     assert solved.disagree == (("pin", 5), ("distance", 5))
     reasons = plausibility(solved.camera, solved.marks, {}, None, True, disagree=solved.disagree)
     assert [(r["kind"], r["id"]) for r in reasons] == [("distance", 5)]
+
+
+@pytest.mark.parametrize("height", [11.0, 14.0])
+def test_a_wrong_camera_height_is_named_as_the_height(height: float) -> None:
+    solved = solve_marks(_eight(None), W, H, (0.0, 13.0, 12.0), height=height, point_accuracy_mm=5)
+    assert solved.disagree == (("height", 0),)
+    assert plausibility(solved.camera, solved.marks, {}, None, True, disagree=solved.disagree) == [{"kind": "height"}]
+
+
+def test_a_wrong_camera_height_on_a_shallower_camera_is_not_blamed_on_the_pin_furthest_off() -> None:
+    camera = np.array([0.0, 4.0, 10.0, -60.0, 180.0, 0.0, 70.0])
+    places = [(-4.0, 1.0), (4.0, 1.0), (4.0, 5.0), (-4.0, 5.0), (0.0, 3.0), (2.0, 2.0), (-2.0, 4.0)]
+    seen = project_points(camera, np.array([(x, y, 0.0) for x, y in places]), W, H)
+    marks = [
+        Mark(i, "known", 0.0, place, pin=(float(u), float(v)))
+        for i, (place, (u, v)) in enumerate(zip(places, seen, strict=True), 1)
+    ]
+    assert solve_marks(marks, W, H, (0.0, 4.0, 10.0), height=12.0).disagree == (("height", 0),)
+
+
+def test_a_height_named_beside_a_pin_is_one_reason_with_it() -> None:
+    solved = solve_marks(_eight(None), W, H, (0.0, 13.0, 12.0), height=14.0)
+    assert solved.disagree == (("pin", 1), ("height", 0))
+    reasons = plausibility(solved.camera, solved.marks, {}, None, True, disagree=solved.disagree)
+    assert reasons == [{"kind": "either", "ids": [1], "distances": [], "positions": [], "height": True}]
 
 
 @pytest.mark.parametrize("height", [12.0, 12.5])

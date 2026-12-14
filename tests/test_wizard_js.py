@@ -1240,13 +1240,17 @@ def test_every_reason_the_station_sends_is_worded() -> None:
         (("pin", 2), ("height", 0)),
         (("pin", 2), ("pin", 4)),
         (("point", 1), ("pin", 2), ("point", 2), ("pin", 4)),
+        (("pin", 2), ("point", 2)),
     ):
         reasons += plausibility(CameraConfig(), fits, {2: 0.4, 4: 0.9}, None, True, disagree=disagree)
-    kinds = {"offset", "fov", "below", "up", "pixel", "distance", "either", "point", "height"}
+    reasons += plausibility(CameraConfig(), fits, {1: 0.4, 2: 24.0, 4: 31.0}, None, True, disagree=(("height", 0),))
+    reasons += plausibility(CameraConfig(), fits, {1: 0.4, 2: 24.0}, None, True, disagree=(("pin", 1),))[1:]
+    kinds = {"offset", "fov", "below", "up", "pixel", "distance", "either", "point", "height", "far"}
     assert {r["kind"] for r in reasons} == kinds
     out = run_wizard_js(
         "wordReasons(reasons, marks)",
         functions=_REASON_FUNCTIONS,
+        variables=("APPLY_MAX_PX",),
         prelude=_reason_page(),
         reasons=reasons,
         marks=[{"id": 1, "name": "DSL"}, {"id": 2, "name": "DSR"}, {"id": 3, "name": "P3"}, {"id": 4, "name": "P4"}],
@@ -1265,6 +1269,10 @@ def test_every_reason_the_station_sends_is_worded() -> None:
         "One of these disagrees with the rest: DSR and the camera height.",
         "One of these disagrees with the rest: DSR and P4.",
         "One of these disagrees with the rest: DSL's X/Y, DSR's pin or X/Y and P4's pin.",
+        "DSR's pin or X/Y disagrees with the rest.",
+        "The camera height disagrees with the points.",
+        "DSR and P4 are more than 20 px off.",
+        "DSR is more than 20 px off.",
     ]
 
 
@@ -1707,6 +1715,22 @@ def test_every_mark_the_station_names_is_flagged(disagree: tuple, flagged: list[
         data=answer,
     )
     assert sorted(out) == flagged
+
+
+def test_a_pin_past_the_save_limit_beside_a_named_height_is_flagged() -> None:
+    fits = [MarkFit(1, (0.0, 0.0, 0.0)), MarkFit(9, (2.0, -1.0, 0.0))]
+    reasons = plausibility(CameraConfig(), fits, {1: 24.0, 9: 0.6}, None, True, disagree=(("height", 0),))
+    marks = [{"id": i, "name": f"P{i}", "kind": "known", "pin": [i, i], "problem": ""} for i in (1, 9)]
+    out = run_wizard_js(
+        "(function() { var s = solveFromAnswer(marks, 200, data);"
+        " return marks.filter(function(m) { return pinFlagged(s, m.id); }).map(function(m) { return m.id; }); })()",
+        functions=(*_REASON_FUNCTIONS, "solveFromAnswer", *_CHIP_FUNCTIONS),
+        prelude=_reason_page() + length_page("metric", {}),
+        marks=marks,
+        data={"camera": {"fov": 60}, "largest_error": 24.0, "reasons": reasons, "marks": []},
+        variables=("APPLY_MAX_PX",),
+    )
+    assert out == [1]
 
 
 @pytest.mark.parametrize(("disagree", "chip"), [((("point", 9),), "stat-chip warn"), ((), "stat-chip")])

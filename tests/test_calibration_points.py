@@ -862,8 +862,15 @@ _FIVE_FITS = tuple(MarkFit(i, (float(i), 0.0, 0.0)) for i in (1, 2, 3, 4, 5))
 
 def test_a_pin_the_test_names_alone_is_named_though_not_the_furthest_off() -> None:
     errors = {1: 0.4, 2: 3.1, 3: 6.0, 4: 5.9, 5: 1.0}
-    reasons = plausibility(_camera(), _FIVE_FITS, errors, None, per_axis=True, disagree=(("pin", 2), ("point", 2)))
+    reasons = plausibility(_camera(), _FIVE_FITS, errors, None, per_axis=True, disagree=(("pin", 2),))
     assert reasons == [{"kind": "pixel", "id": 2, "px": 3.1}]
+
+
+def test_a_mark_named_by_its_pin_and_its_typed_position_alone_is_named_by_both() -> None:
+    """Either may be the one off, so naming its pin alone would send the operator to a pin that may be right."""
+    errors = {1: 0.4, 2: 3.1, 3: 6.0, 4: 5.9, 5: 1.0}
+    reasons = plausibility(_camera(), _FIVE_FITS, errors, None, per_axis=True, disagree=(("pin", 2), ("point", 2)))
+    assert reasons == [{"kind": "either", "ids": [2], "distances": [], "positions": [2], "pins": [2], "height": False}]
 
 
 def test_marks_the_test_names_together_are_one_reason_in_the_points_order() -> None:
@@ -889,10 +896,17 @@ def test_a_pin_past_the_save_limit_is_named_whatever_the_verdict(px: float, name
     assert reasons == ([{"kind": "pixel", "id": 1, "px": px}] if named else [])
 
 
-def test_every_pin_past_the_save_limit_is_named_beside_the_verdict() -> None:
+def test_pins_past_the_save_limit_beside_a_named_pin_are_stated_together() -> None:
+    """The named mistake may have dragged them there, so they are stated, not blamed one by one."""
     errors = {1: 30.0, 2: 22.0, 3: 1.0, 4: 1.0, 5: 19.0}
     reasons = plausibility(_camera(), _FIVE_FITS, errors, None, per_axis=True, disagree=(("pin", 3),))
-    assert [(r["kind"], r["id"]) for r in reasons] == [("pixel", 1), ("pixel", 2), ("pixel", 3)]
+    assert reasons == [{"kind": "pixel", "id": 3, "px": 1.0}, {"kind": "far", "ids": [1, 2]}]
+
+
+def test_with_nothing_named_every_pin_past_the_save_limit_is_its_own_reason() -> None:
+    errors = {1: 30.0, 2: 22.0, 3: 1.0, 4: 1.0, 5: 19.0}
+    reasons = plausibility(_camera(), _FIVE_FITS, errors, None, per_axis=True)
+    assert reasons == [{"kind": "pixel", "id": 1, "px": 30.0}, {"kind": "pixel", "id": 2, "px": 22.0}]
 
 
 def test_a_pin_past_the_save_limit_among_several_named_is_not_named_again() -> None:
@@ -900,7 +914,7 @@ def test_a_pin_past_the_save_limit_among_several_named_is_not_named_again() -> N
     errors = {1: 30.0, 2: 22.0, 3: 1.0, 4: 1.0, 5: 19.0}
     reasons = plausibility(_camera(), _FIVE_FITS, errors, None, per_axis=True, disagree=(("pin", 1), ("pin", 3)))
     either = {"kind": "either", "ids": [1, 3], "distances": [], "positions": [], "pins": [1, 3], "height": False}
-    assert reasons == [either, {"kind": "pixel", "id": 2, "px": 22.0}]
+    assert reasons == [either, {"kind": "far", "ids": [2]}]
 
 
 @pytest.mark.parametrize("errors", [{}, {1: 3.9}])
@@ -1062,7 +1076,7 @@ def test_a_wrong_camera_height_on_a_shallower_camera_is_not_blamed_on_the_pin_fu
     errors = {fit.id: math.dist(fit.seen, mark.pin) for fit, mark in zip(solved.marks, marks, strict=True)}
     assert max(errors.values()) > cp.FAR_PX
     reasons = plausibility(solved.camera, solved.marks, errors, None, True, disagree=solved.disagree)
-    assert reasons == [{"kind": "height"}]
+    assert reasons == [{"kind": "height"}, {"kind": "far", "ids": [i for i, px in errors.items() if px > cp.FAR_PX]}]
 
 
 def test_a_height_named_beside_a_pin_is_one_reason_with_it() -> None:

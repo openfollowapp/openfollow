@@ -1409,7 +1409,7 @@
     var behind = marks.filter(function(m) { return m.pin && !m.problem && res[m.id] && res[m.id].px == null; }).map(function(m) { return { kind: 'behind', id: m.id }; });
     var behindIds = {}, flagged = {};
     behind.forEach(function(b) { behindIds[b.id] = true; });
-    (data.reasons || []).forEach(function(r) { (r.kind === 'either' ? r.ids : r.kind === 'pixel' || r.kind === 'point' || r.kind === 'distance' ? [r.id] : []).forEach(function(id) { flagged[id] = true; }); });
+    (data.reasons || []).forEach(function(r) { (r.kind === 'either' || r.kind === 'far' ? r.ids : r.kind === 'pixel' || r.kind === 'point' || r.kind === 'distance' ? [r.id] : []).forEach(function(id) { flagged[id] = true; }); });
     return { marks: marks, cam: data.camera, steep: data.steep === true, floor: data.floor || null, positions: positions, res: res, worst: data.largest_error, pinned: sent, behind: behind.length, behindIds: behindIds, flagged: flagged,
       reasons: wordReasons((data.reasons || []).concat(behind), marks) };
   }
@@ -1450,11 +1450,13 @@
       else if (r.kind === 'either') {
         // A bare name beside a possessive reads as sharing it, so pins are named as pins once a possessive is listed.
         var pin = r.distances.length || r.positions.length ? '\'s pin' : '';
-        out.push('One of these disagrees with the rest: ' + andList(r.ids.map(function(id) {
+        var listed = r.ids.map(function(id) {
           var typed = r.positions.indexOf(id) >= 0;
           return names[id] + (r.distances.indexOf(id) >= 0 ? '\'s distances' : typed && r.pins.indexOf(id) >= 0 ? '\'s pin or X/Y' : typed ? '\'s X/Y' : pin);
-        }).concat(r.height ? ['the camera height'] : [])) + '.');
+        }).concat(r.height ? ['the camera height'] : []);
+        out.push(listed.length > 1 ? 'One of these disagrees with the rest: ' + andList(listed) + '.' : listed[0] + ' disagrees with the rest.');
       }
+      else if (r.kind === 'far') out.push(andList(r.ids.map(function(id) { return names[id]; })) + (r.ids.length > 1 ? ' are' : ' is') + ' more than ' + APPLY_MAX_PX + ' px off.');
       else if (r.kind === 'height') out.push('The camera height disagrees with the points.');
       else if (r.kind === 'point') out.push(names[r.id] + '\'s X/Y disagrees with the distances measured from it.');
       else if (r.kind === 'behind') out.push(names[r.id] + ' lies behind the calculated camera.');

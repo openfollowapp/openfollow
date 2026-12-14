@@ -39,7 +39,7 @@ HEIGHT_SIGMA = 0.01  # m: an entered camera height, measured to the lens
 STEEP_PITCH = -82.5
 # A calibration whose pins and points err only as much as they may is named as disagreeing this often.
 DISAGREE_ALPHA = 0.01
-FAR_PX = 20.0  # a pin further off keeps Save and finish off, so it is always named
+FAR_PX = 20.0  # a pin further off keeps Save and finish off, so it is always flagged
 SEED_FOVS = (40.0, 90.0)  # tried beside the saved FOV from a camera position
 # Looking at 0/0/0 steeper than this, a camera position 2 m off turns the bearing 20° or more from 10 m up, and
 # straight down there is none: the seed at the saved FOV is tried a quarter turn apart as well.
@@ -665,7 +665,7 @@ def plausibility(
     ``disagree`` is :attr:`MarkSolve.disagree`. One mark it names is a ``distance`` reason when its distances are
     named, ``point`` when only its typed position is, else ``pixel``; the camera height alone is ``height``; more
     than one suspect is one ``either`` reason, as any of them may be the one off. Every pin past FAR_PX that is
-    not named is a ``pixel`` reason as well, unless the height is named.
+    not named is a ``pixel`` reason as well, or with anything named one ``far`` reason for them all.
     ``per_axis`` is Advanced's check of the camera position: any axis off by more than max(2.5 m, 10 % of the
     camera's distance to the marks); Simple checks the whole gap against max(1 m, 10 %).
     ``floor_off`` is :attr:`MarkSolve.floor_off`.
@@ -706,8 +706,9 @@ def plausibility(
     distances = [i for i in named if "distance" in kinds[i]]
     positions = [i for i in named if "point" in kinds[i] and i not in distances]
     pins = [i for i in named if "pin" in kinds[i] and i not in distances]
-    alone = named if len(named) == 1 and not height else []
-    if len(named) + height > 1:
+    both = [i for i in positions if i in pins]
+    alone = named if len(named) == 1 and not height and not both else []
+    if len(named) + height > 1 or both:
         out.append(
             {
                 "kind": "either",
@@ -720,16 +721,17 @@ def plausibility(
         )
     elif height:
         out.append({"kind": "height"})
+    far = [fit.id for fit in fits if fit.id not in kinds and errors.get(fit.id, 0.0) > FAR_PX]
     for fit in fits:
         if alone == [fit.id] and fit.id in distances and fit.distance_error is not None:
             out.append({"kind": "distance", "id": fit.id, "m": fit.distance_error})
         elif alone == [fit.id] and kinds[fit.id] == {"point"}:
             out.append({"kind": "point", "id": fit.id})
-        # A wrong height moves every pin, so a pin it pushed past FAR_PX is no suspect of its own.
-        elif fit.id in errors and (
-            alone == [fit.id] or (fit.id not in kinds and not height and errors[fit.id] > FAR_PX)
-        ):
+        elif fit.id in errors and (alone == [fit.id] or (fit.id in far and not (named or height))):
             out.append({"kind": "pixel", "id": fit.id, "px": errors[fit.id]})
+    # A named mistake drags other pins along, so those past FAR_PX are stated, not blamed.
+    if far and (named or height):
+        out.append({"kind": "far", "ids": far})
     return out
 
 

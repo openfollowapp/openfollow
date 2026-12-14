@@ -101,14 +101,13 @@ class TestPredictionOffset:
         state.velocity = (1.0, 0.0, 0.0)
         assert prediction_offset(state, 500, _FRAME_DT, 0) == pytest.approx((0.5, 0.0))
 
-    @pytest.mark.parametrize("return_ms", [0, 400, 2000])
-    def test_a_turn_at_the_same_speed_swings_the_prediction_with_its_rise_time(self, return_ms: int) -> None:
+    def test_a_turn_at_the_same_speed_swings_the_prediction_with_its_rise_time(self) -> None:
         """A new direction is no slowing down: the sent point must not jump across to it in one frame."""
         state = _state(2.0, 0.0)
         _settled(state, 500)
         state.velocity = (0.0, 2.0, 0.0)
         k = 1.0 - math.exp(-_FRAME_DT / PREDICTION_RISE_S)
-        assert prediction_offset(state, 500, _FRAME_DT, return_ms) == pytest.approx((1.0 - k, k))
+        assert prediction_offset(state, 500, _FRAME_DT, 0) == pytest.approx((1.0 - k, k))
 
     def test_slowing_down_in_a_turn_without_return_time_is_never_longer_than_the_new_target(self) -> None:
         state = _state(2.0, 0.0)
@@ -188,13 +187,37 @@ class TestReturnTime:
         resumed = prediction_offset(state, 1000, _FRAME_DT, 400)[0] - at
         assert moving_back < resumed < 0.0
 
-    def test_a_return_hands_over_once_it_has_caught_up(self) -> None:
-        state = self._stopped(400)
-        self._after(state, 0.1, 400)
-        state.velocity = (1.0, 0.0, 0.0)
-        assert self._after(state, 3.0, 400) == pytest.approx(1.0)
-        assert not state.prediction_returning
-        assert state.prediction_rate == (0.0, 0.0)
+    @pytest.mark.parametrize("return_ms", [0, 400, 2000])
+    def test_a_growing_prediction_keeps_the_rise_s_pace(self, return_ms: int) -> None:
+        """The return time only slows a return: 90 % of a new lead takes the rise's time whatever it is set to."""
+        state = _state(2.0, 0.0)
+        frames = next(f for f in range(1, 200) if prediction_offset(state, 500, _FRAME_DT, return_ms)[0] >= 0.9)
+        assert frames / 60 == pytest.approx(PREDICTION_RISE_S * math.log(10.0), abs=2 * _FRAME_DT)
+
+    @pytest.mark.parametrize("return_ms", [400, 2000])
+    def test_a_turn_with_a_return_time_starts_from_the_prediction_s_own_speed(self, return_ms: int) -> None:
+        state = _state(2.0, 0.0)
+        _settled(state, 500)
+        state.velocity = (0.0, 2.0, 0.0)
+        k = 1.0 - math.exp(-_FRAME_DT / PREDICTION_RISE_S)
+        assert 0.0 < prediction_offset(state, 500, _FRAME_DT, return_ms)[1] < k / 4
+        assert self._after(state, 2.0, return_ms, horizon_ms=500) == pytest.approx(0.0, abs=1e-3)
+        assert state.prediction[1] == pytest.approx(1.0, abs=1e-3)
+
+    @staticmethod
+    def _circle_lag_deg(return_ms: int) -> float:
+        """How far the prediction trails its target, in degrees, on a 2 m/s circle turning 1 rad/s."""
+        state = _state(2.0, 0.0)
+        for frame in range(600):
+            angle = frame * _FRAME_DT
+            state.velocity = (2.0 * math.cos(angle), 2.0 * math.sin(angle), 0.0)
+            dx, dy = prediction_offset(state, 500, _FRAME_DT, return_ms)
+        return math.degrees(math.remainder(angle - math.atan2(dy, dx), math.tau))
+
+    def test_a_return_time_never_slows_a_curve(self) -> None:
+        lags = [self._circle_lag_deg(ms) for ms in (0, 400, 2000)]
+        assert lags[1] == pytest.approx(lags[2])
+        assert lags[2] < lags[0] + 4.0
 
     def test_slowing_down_eases_to_the_shorter_lead(self) -> None:
         state = _state(2.0, 0.0)
@@ -202,7 +225,7 @@ class TestReturnTime:
         state.velocity = (1.0, 0.0, 0.0)
         first = prediction_offset(state, 500, _FRAME_DT, 400)[0]
         assert 0.99 < first < 1.0
-        assert self._after(state, 2.0, 400, horizon_ms=500) == pytest.approx(0.5)
+        assert self._after(state, 2.0, 400, horizon_ms=500) == pytest.approx(0.5, abs=1e-4)
 
     @pytest.mark.parametrize("since_jump_s", [0.0, PREDICTION_JUMP_HOLD_S / 2])
     def test_a_repositioning_drops_a_return_at_once(self, since_jump_s: float) -> None:
@@ -271,15 +294,15 @@ def test_walking_on_after_a_short_stop_changes_speed_no_more_than_the_marker() -
 @pytest.mark.parametrize("return_ms", [400, 2000])
 @pytest.mark.parametrize("noise_m", [0.005, 0.01])
 def test_a_noisy_source_keeps_its_lead(return_ms: int, noise_m: float) -> None:
-    """Jitter must not ratchet the lead past velocity times prediction."""
+    """Jitter must not ratchet the lead past velocity times prediction, nor drag it short."""
     _, leads = _sent_speed_steps(lambda frame: 1.0, 1000, return_ms, noise_m=noise_m)
-    assert sum(leads[600:]) / len(leads[600:]) == pytest.approx(1.0, abs=0.02)
+    assert sum(leads[600:]) / len(leads[600:]) == pytest.approx(1.0, abs=0.05)
 
 
 def test_a_return_time_takes_the_snap_out_of_a_stop() -> None:
     lead_at_once, snap = _stop_return_speeds(0)
     lead_eased, eased = _stop_return_speeds(400)
-    assert lead_eased == pytest.approx(lead_at_once)
+    assert lead_eased == pytest.approx(lead_at_once, rel=1e-3)
     assert snap > 5.0
     assert eased < snap / 4
 

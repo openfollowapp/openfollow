@@ -325,7 +325,7 @@ def _station_fqdn(app: OpenFollowApp) -> str:
     return fqdn_in_use(_configured_fqdn(app))
 
 
-def _fqdn_removable(app: OpenFollowApp, fqdn: str) -> bool:
+def _fqdn_removable(fqdn: str) -> bool:
     """A configured name can be removed here; one macOS gives the station cannot."""
     return bool(fqdn) and not station_fqdn.macos_owns_fqdn()
 
@@ -609,7 +609,7 @@ def _iface_list_rows(app: OpenFollowApp, ifaces: list[tuple[str, str]]) -> list[
     rows.extend(_reachability_notices(app, ifaces))
 
     restricted = _web_ui_is_restricted(app)
-    if restricted or fqdn:
+    if restricted or _fqdn_removable(fqdn):
         # The heading comes with the action, not before it: a section whose
         # only content was a Back button announced a remedy that was not there.
         rows.append({"kind": "header", "label": "If you still can't reach it"})
@@ -619,7 +619,7 @@ def _iface_list_rows(app: OpenFollowApp, ifaces: list[tuple[str, str]]) -> list[
     # manage - which is exactly where a lockout would strand the operator otherwise.
     if restricted:
         rows.append({"kind": "action", "key": "web_unpin", "label": "Serve web UI on all interfaces", "value": ""})
-    if _fqdn_removable(app, fqdn):
+    if _fqdn_removable(fqdn):
         # Where this build manages the network, removing it reconnects every interface.
         adapter = _network_adapter(app)
         label = "Remove FQDN (interrupts network traffic)" if adapter and adapter.is_writable() else "Remove FQDN"
@@ -801,7 +801,7 @@ def _simple_rows(
     # ``web_bind`` survives Simple, so the lockout escape does too.
     if _web_ui_is_restricted(app):
         rows.append({"kind": "action", "key": "web_unpin", "label": "Serve web UI on all interfaces", "value": ""})
-    if _fqdn_removable(app, fqdn):
+    if _fqdn_removable(fqdn):
         label = "Remove FQDN (interrupts network traffic)" if writable else "Remove FQDN"
         rows.append({"kind": "action", "key": "fqdn_remove", "label": label, "value": ""})
     return rows

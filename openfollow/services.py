@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 
-from openfollow import platform_support
+from openfollow import platform_support, station_fqdn
 from openfollow.configuration import (
     ControllerButtonTrigger,
     HotkeyTrigger,
@@ -2917,6 +2917,8 @@ class AppRuntimeServices:
 
     def station_fqdn_problems(self, fqdn: str | None = None) -> tuple[str, ...]:
         """What the last DHCP change for ``fqdn`` (default: the loaded name) could not do; empty when it did it all."""
+        if station_fqdn.macos_owns_fqdn():
+            return ()
         name = self._app._config.station_fqdn if fqdn is None else fqdn
         adapter = getattr(self, "_network_adapter", None)
         if name and (adapter is None or not adapter.is_writable()):

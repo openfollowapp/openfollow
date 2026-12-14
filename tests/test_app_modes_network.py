@@ -2010,6 +2010,7 @@ class TestTheStationFqdn:
         host = next(r for r in rows if r.get("key") == "web_host")
         assert (host["label"], host["value"]) == ("http://studio-mac.venue.example", "")
         assert "fqdn_remove" not in [r.get("key") for r in rows]
+        assert "If you still can't reach it" not in [r.get("label") for r in rows]
 
     def test_remove_fqdn_is_offered_only_while_one_is_set(self, monkeypatch) -> None:
         assert "fqdn_remove" not in self._keys(self._app(monkeypatch, fqdn=""))

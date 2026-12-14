@@ -18,7 +18,7 @@ import tempfile
 import threading
 import time
 import tomllib
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime
 from pathlib import Path
@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 import tomli_w
 
+from openfollow import quiet_reads
 from openfollow.binding_conflicts import BindingMove, settle_duplicates
 from openfollow.button_names import BUTTON_NAME_STYLES
 from openfollow.keyboard_layout import LAYOUT_RE as XKB_LAYOUT_RE
@@ -148,7 +149,7 @@ _LOGGED_BINDINGS: set[tuple[str, str, Any]] = set()
 
 
 def _warn_binding_once(section: str, field: str, value: Any, message: str, *args: Any) -> None:
-    if (section, field, value) in _LOGGED_BINDINGS:
+    if quiet_reads.active() or (section, field, value) in _LOGGED_BINDINGS:
         return
     _LOGGED_BINDINGS.add((section, field, value))
     logger.warning("[%s] %s", section, message % args)
@@ -617,13 +618,13 @@ _reported_drops: dict[str, str] = {}
 
 
 def _report_drops(name: str, said: str) -> None:
-    if _reported_drops.get(name) != said:
+    if not quiet_reads.active() and _reported_drops.get(name) != said:
         _reported_drops[name] = said
         logger.warning("%s: %s; dropped", name, said)
 
 
 def _report_once(name: str, said: str) -> None:
-    if _reported_drops.get(name) != said:
+    if not quiet_reads.active() and _reported_drops.get(name) != said:
         _reported_drops[name] = said
         logger.warning("%s: %s", name, said)
 
@@ -3642,7 +3643,7 @@ def _config_from_data(path: str, data: dict[str, Any]) -> AppConfig:
     for _field_name in ("controlled_marker_ids", "viewer_marker_ids"):
         data[_field_name] = marker_id_list(data[_field_name], path=path, field_name=_field_name)
     _unviewed = [mid for mid in data["controlled_marker_ids"] if mid not in data["viewer_marker_ids"]]
-    if _unviewed and (path, tuple(_unviewed)) not in _LOGGED_UNVIEWED:
+    if _unviewed and not quiet_reads.active() and (path, tuple(_unviewed)) not in _LOGGED_UNVIEWED:
         _LOGGED_UNVIEWED.add((path, tuple(_unviewed)))
         logger.info("%s: controlled markers %s are now viewed too; a controlled marker always is", path, _unviewed)
     data["viewer_marker_ids"] = viewed_with_controlled(data["controlled_marker_ids"], data["viewer_marker_ids"])
@@ -3753,7 +3754,7 @@ def _warn_renamed_marker_key(old: str, new: str) -> None:
     default. ``load_config`` runs on every hot-reload, so the shared set keeps
     one warning per key rather than one per reload.
     """
-    if old in _DEPRECATED_WARNED:
+    if quiet_reads.active() or old in _DEPRECATED_WARNED:
         return
     _DEPRECATED_WARNED.add(old)
     logger.warning(
@@ -3782,7 +3783,7 @@ def _warn_deprecated_controller_bindings(controller: ControllerConfig) -> None:
         "src_btn_cancel",
     )
     for field_name in confirm_cancel_fields:
-        if field_name in _DEPRECATED_WARNED:
+        if quiet_reads.active() or field_name in _DEPRECATED_WARNED:
             continue
         current = getattr(controller, field_name)
         if current != getattr(defaults, field_name):
@@ -3894,7 +3895,9 @@ def config_problem_kind(error: ConfigFileUnreadableError) -> str:
     """``empty-restorable`` (a restart restores the backup), ``empty`` (a restart starts afresh) or ``unreadable``."""
     if not isinstance(error, ConfigFileEmptyError):
         return "unreadable"
-    return "empty" if _readable_backup(error.path) is None else "empty-restorable"
+    with quiet_reads.quietly():
+        backup = _readable_backup(error.path)
+    return "empty" if backup is None else "empty-restorable"
 
 
 _PROBLEM_WORDS = {
@@ -3909,37 +3912,9 @@ def config_problem_words(error: ConfigFileUnreadableError) -> tuple[str, str]:
     return _PROBLEM_WORDS[config_problem_kind(error)]
 
 
-_quiet_reads = threading.local()
-
-
-class _QuietOnThisThread(logging.Filter):
-    """Drops what this thread logs while it only checks whether a file reads; other threads log as ever."""
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        return not getattr(_quiet_reads, "active", False)
-
-
-_QUIET_ON_THIS_THREAD = _QuietOnThisThread()
-
-
-@contextlib.contextmanager
-def _quiet_on_this_thread() -> Iterator[None]:
-    # On the root handlers, so a module the load reaches through is quieted too.
-    for handler in logging.getLogger().handlers:
-        handler.addFilter(_QUIET_ON_THIS_THREAD)
-    _quiet_reads.active = True
-    try:
-        yield
-    finally:
-        _quiet_reads.active = False
-
-
 def config_file_health(path: str) -> str:
-    """How the config file at *path* and its backup read, naming nothing they hold.
-
-    Logs nothing: the loader's warnings about a file's contents would read as faults of the running station.
-    """
-    with _quiet_on_this_thread():
+    """How the config file at *path* and its backup read, naming nothing they hold. Logs nothing."""
+    with quiet_reads.quietly():
         problem = config_file_problem(path)
         if problem is not None:
             state = config_problem_words(problem)[0]

@@ -291,6 +291,21 @@ def _local_spec_at(path: str) -> Any | None:
     return None
 
 
+def _load_hid_binding() -> None:
+    """Load hidapi on the calling thread, never a worker.
+
+    On macOS hidapi schedules its device manager on the run loop of the thread
+    that loads it, and its exit handler closes the manager there: a worker's
+    run loop is gone by then, and the process crashes as it exits.
+    """
+    try:
+        from pyspacemouse._hid import get_hid  # lazy: imports the hidapi binding
+
+        get_hid()
+    except Exception:  # noqa: BLE001 - the supervisor's enumeration reports why
+        return
+
+
 def _hid_entries() -> list[dict[str, Any]]:
     """hidapi's device list, through the binding pyspacemouse opens with, so the paths match."""
     from pyspacemouse._hid import get_hid  # lazy: imports the hidapi binding
@@ -965,6 +980,8 @@ class Mouse3DManager:
             with self._lock:
                 self._available = False
             return
+        if self._backend is None:
+            _load_hid_binding()
         stop = threading.Event()
         self._stop = stop
         with self._lock:

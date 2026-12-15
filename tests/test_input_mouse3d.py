@@ -34,6 +34,7 @@ from openfollow.input.mouse3d import (
     _PySpaceMouseBackend,
     check_mouse3d_dependencies,
 )
+from openfollow.input.mouse3d_status import BackendState
 from openfollow.operator_messages import OperatorMessageStore
 from openfollow.psn.marker import Marker
 
@@ -3307,6 +3308,56 @@ def test_the_real_backend_scans_on_every_platform(monkeypatch, platform_name) ->
         assert _wait_until(lambda: mgr.connected_ids() == [0])
     finally:
         mgr.stop(wait=True)
+
+
+def _record_binding_loads(monkeypatch, *, fail=None) -> list[str]:  # noqa: ANN001
+    loads: list[str] = []
+
+    def _get_hid():  # noqa: ANN202
+        loads.append(threading.current_thread().name)
+        if fail is not None:
+            raise fail
+        return SimpleNamespace(enumerate=list)
+
+    fake = types.ModuleType("pyspacemouse._hid")
+    fake.get_hid = _get_hid
+    monkeypatch.setitem(sys.modules, "pyspacemouse._hid", fake)
+    return loads
+
+
+def test_the_real_backend_loads_hidapi_on_the_thread_that_starts_it(monkeypatch) -> None:  # noqa: ANN001
+    """macOS ties hidapi to the run loop of the thread that loads it; a worker's is gone when the process exits."""
+    _fast_manager(monkeypatch)
+    monkeypatch.setattr(mouse3d_module, "check_mouse3d_dependencies", lambda: [])
+    loads = _record_binding_loads(monkeypatch)
+    mgr = Mouse3DManager(_cfg(enabled=True))
+    mgr.start()
+    try:
+        assert loads[:1] == [threading.current_thread().name]
+    finally:
+        mgr.stop(wait=True)
+
+
+def test_a_binding_that_will_not_load_is_reported_by_the_scan(monkeypatch) -> None:  # noqa: ANN001
+    _fast_manager(monkeypatch)
+    monkeypatch.setattr(mouse3d_module, "check_mouse3d_dependencies", lambda: [])
+    _record_binding_loads(monkeypatch, fail=ImportError("pyspacemouse requires the `hidapi` package"))
+    mgr = Mouse3DManager(_cfg(enabled=True))
+    mgr.start()
+    try:
+        assert _wait_until(lambda: mgr.status().backend is BackendState.COULD_NOT_START)
+        assert "hidapi" in (mgr.status().backend_error or "")
+    finally:
+        mgr.stop(wait=True)
+
+
+def test_an_injected_backend_never_loads_hidapi(monkeypatch) -> None:  # noqa: ANN001
+    _fast_manager(monkeypatch)
+    loads = _record_binding_loads(monkeypatch)
+    mgr = Mouse3DManager(_cfg(enabled=True), backend=_FakeBackend([], {}))
+    mgr.start()
+    mgr.stop(wait=True)
+    assert loads == []
 
 
 # --------------------------------------------------------------------------- #

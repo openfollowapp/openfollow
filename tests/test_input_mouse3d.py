@@ -476,7 +476,7 @@ def test_run_marks_unavailable_when_import_fails(monkeypatch) -> None:
     h = Mouse3DHandler(Mouse3DConfig(enabled=True))
 
     def _boom():
-        raise OSError("libhidapi not found")
+        raise ImportError("pyspacemouse requires the `hidapi` package")
 
     monkeypatch.setattr(h, "_resolve_factory", _boom)
     h._run(h._stop)  # synchronous; returns immediately on the import failure
@@ -1272,8 +1272,8 @@ def test_pump_returns_on_read_oserror() -> None:
     assert h._snapshot is None
 
 
-class _HIDException(Exception):  # noqa: N818 - mirrors easyhid's own name
-    """Stands in for ``easyhid.HIDException``: not an ``OSError``."""
+class _LibraryError(Exception):
+    """A failure the HID library raises that is not an ``OSError``."""
 
 
 def test_pump_returns_on_a_read_error_that_is_not_an_oserror() -> None:
@@ -1281,15 +1281,15 @@ def test_pump_returns_on_a_read_error_that_is_not_an_oserror() -> None:
 
     class _Dev:
         def read(self):  # noqa: ANN202
-            raise _HIDException("Failed to read from HID device: -1")
+            raise _LibraryError("Failed to read from HID device: -1")
 
     assert h._pump(_Dev(), h._stop) is False  # returns instead of raising
     assert h._snapshot is None
 
 
 def test_unplug_that_raises_a_non_oserror_still_reconnects() -> None:
-    # easyhid reports an unplugged puck as HIDException; the read thread must
-    # survive it and pick the puck up again when it comes back.
+    # The read thread must survive any read failure and pick the puck up again
+    # when it comes back.
     class _OneReadThenUnplug:
         def __init__(self) -> None:
             self.n = 0
@@ -1298,7 +1298,7 @@ def test_unplug_that_raises_a_non_oserror_still_reconnects() -> None:
             self.n += 1
             if self.n == 1:
                 return _state(x=0.5)
-            raise _HIDException("Failed to read from HID device: -1")
+            raise _LibraryError("Failed to read from HID device: -1")
 
         def close(self) -> None:
             pass
@@ -1445,7 +1445,7 @@ def test_detect_read_oserror_returns_none() -> None:
 def test_detect_read_error_that_is_not_an_oserror_returns_none() -> None:
     class _Dev:
         def read(self):  # noqa: ANN202
-            raise _HIDException("Failed to read from HID device: -1")
+            raise _LibraryError("Failed to read from HID device: -1")
 
         def close(self) -> None:
             pass
@@ -1458,7 +1458,7 @@ def test_detect_resolve_raises_returns_none(monkeypatch) -> None:  # noqa: ANN00
     h = Mouse3DHandler(Mouse3DConfig(enabled=True))
 
     def _boom():  # noqa: ANN202
-        raise OSError("no libhidapi")
+        raise ImportError("no hidapi")
 
     monkeypatch.setattr(h, "_resolve_factory", _boom)
     assert h.detect_pressed_button(timeout=0.05) is None
@@ -1527,7 +1527,7 @@ def test_manager_enumerates_and_reads_two_pucks(monkeypatch) -> None:  # noqa: A
 
 def test_manager_dedups_by_path(monkeypatch) -> None:  # noqa: ANN001
     _fast_manager(monkeypatch)
-    # easyhid reports the same puck once per HID collection: three entries, one node.
+    # hidapi reports the same puck once per HID collection: three entries, one path.
     infos = [Mouse3DDeviceInfo(path="/dev/hidraw2", product_name="SpaceNavigator")] * 3
     backend = _FakeBackend(infos, {"/dev/hidraw2": lambda: FakeDevice([_state(x=0.5)])})
     mgr = Mouse3DManager(_cfg(enabled=True), backend=backend)
@@ -1879,40 +1879,50 @@ def test_resolve_backend_uses_injected_or_defaults_to_pyspacemouse() -> None:
 
 
 def _fake_hid_device(vid, pid, path, name="Nav", serial="S", usage=(0x01, 0x08)):  # noqa: ANN001, ANN202
-    """One hidapi entry: a top-level collection, declaring a Multi-axis Controller by default."""
-    return SimpleNamespace(
-        vendor_id=vid,
-        product_id=pid,
-        path=path,
-        product_string=name,
-        serial_number=serial,
-        usage_page=usage[0],
-        usage=usage[1],
-    )
+    """One ``hid.enumerate()`` entry: a top-level collection, declaring a Multi-axis Controller by default."""
+    return {
+        "vendor_id": vid,
+        "product_id": pid,
+        "path": path,
+        "product_string": name,
+        "serial_number": serial,
+        "usage_page": usage[0],
+        "usage": usage[1],
+    }
+
+
+def _install_fake_hid(monkeypatch, devices=None, *, fail=None):  # noqa: ANN001, ANN202
+    """The binding pyspacemouse opens with, listing ``devices`` afresh on every call, or raising ``fail``."""
+
+    def _enumerate():  # noqa: ANN202
+        if fail is not None:
+            raise fail
+        return list(devices or [])
+
+    fake = types.ModuleType("pyspacemouse._hid")
+    fake.get_hid = lambda: SimpleNamespace(enumerate=_enumerate)
+    monkeypatch.setitem(sys.modules, "pyspacemouse._hid", fake)
 
 
 def test_pyspacemouse_backend_enumerate_filters_dedups_and_sorts(monkeypatch) -> None:  # noqa: ANN001
-    class _Enum:
-        def find(self):  # noqa: ANN202
-            return [
-                _fake_hid_device(0x256F, 0xC635, b"/dev/hidraw3", name="Explorer"),
-                _fake_hid_device(0x256F, 0xC635, b"/dev/hidraw3"),  # dup path -> collapsed
-                _fake_hid_device(0x046D, 0xC626, "/dev/hidraw2", name="Nav"),  # legacy supported
-                _fake_hid_device(0x1234, 0x0001, "/dev/hidraw9"),  # unsupported vendor -> dropped
-                _fake_hid_device(0x256F, 0xC635, None),  # no path -> skipped
-            ]
-
-    fake_easyhid = types.ModuleType("easyhid")
-    fake_easyhid.Enumeration = _Enum
-    monkeypatch.setitem(sys.modules, "easyhid", fake_easyhid)
+    _install_fake_hid(
+        monkeypatch,
+        [
+            _fake_hid_device(0x256F, 0xC635, b"/dev/hidraw3", name="Explorer"),
+            _fake_hid_device(0x256F, 0xC635, b"/dev/hidraw3"),  # dup path -> collapsed
+            _fake_hid_device(0x046D, 0xC626, b"/dev/hidraw2", name="Nav"),  # legacy supported
+            _fake_hid_device(0x1234, 0x0001, b"/dev/hidraw9"),  # unsupported vendor -> dropped
+            _fake_hid_device(0x256F, 0xC635, None),  # no path -> skipped
+        ],
+    )
     infos = _PySpaceMouseBackend().enumerate()
     assert [i.path for i in infos] == ["/dev/hidraw2", "/dev/hidraw3"]  # sorted + deduped + filtered
     assert infos[0].product_name == "Nav"
 
 
-def test_pyspacemouse_backend_enumerate_raises_when_easyhid_is_missing(monkeypatch) -> None:  # noqa: ANN001
+def test_pyspacemouse_backend_enumerate_raises_when_the_binding_is_missing(monkeypatch) -> None:  # noqa: ANN001
     # "Cannot look" must never read as "nothing plugged in".
-    monkeypatch.setitem(sys.modules, "easyhid", None)  # `from easyhid import ...` -> ImportError
+    monkeypatch.setitem(sys.modules, "pyspacemouse._hid", None)  # `from ... import` -> ImportError
     with pytest.raises(ImportError):
         _PySpaceMouseBackend().enumerate()
 
@@ -1920,21 +1930,37 @@ def test_pyspacemouse_backend_enumerate_raises_when_easyhid_is_missing(monkeypat
 @pytest.mark.parametrize(
     "exc",
     [
-        OSError("libhidapi missing"),
-        # What easyhid raises with no libhidapi: it binds the interpreter itself.
-        AttributeError("function/symbol 'hid_enumerate' not found in library '<None>'"),
+        OSError("hid_enumerate failed"),
+        # What pyspacemouse raises when another package's ``hid`` module shadows hidapi's.
+        ImportError("The `hid` module at /x/hid.py is not from cython-hidapi."),
     ],
 )
 def test_pyspacemouse_backend_enumerate_raises_when_listing_fails(monkeypatch, exc) -> None:  # noqa: ANN001
-    class _Enum:
-        def find(self):  # noqa: ANN202
-            raise exc
-
-    fake_easyhid = types.ModuleType("easyhid")
-    fake_easyhid.Enumeration = _Enum
-    monkeypatch.setitem(sys.modules, "easyhid", fake_easyhid)
+    _install_fake_hid(monkeypatch, fail=exc)
     with pytest.raises(type(exc)):
         _PySpaceMouseBackend().enumerate()
+
+
+def test_enumerate_lists_hidapi_through_the_binding_pyspacemouse_opens_with() -> None:
+    # A path from another binding would never match what open_by_path looks up.
+    pytest.importorskip("pyspacemouse")
+    from pyspacemouse._hid import get_hid
+
+    assert callable(get_hid)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [b"/dev/hidraw2", b"DevSrvsID:4295012345"],
+    ids=["linux-hidraw", "macos-service-id"],
+)
+def test_a_puck_is_opened_at_the_path_hidapi_listed(monkeypatch, path) -> None:  # noqa: ANN001
+    opened = []
+    monkeypatch.setitem(sys.modules, "pyspacemouse", _fake_pyspacemouse({}, opened))
+    backend = _enumerate_with(monkeypatch, [_fake_hid_device(0x046D, 0xC626, path)])
+    (info,) = backend.enumerate()
+    assert backend.open(info.path) == f"DEVICE {path.decode()}"
+    assert opened == [(path.decode(), {})]
 
 
 def test_pyspacemouse_backend_open_delegates_to_open_by_path(monkeypatch) -> None:  # noqa: ANN001
@@ -2047,7 +2073,7 @@ def test_manager_detect_devices_survive_read_oserror_then_time_out() -> None:
 def test_manager_detect_devices_survive_a_read_error_that_is_not_an_oserror() -> None:
     class _UnpluggedDevice:
         def read(self):  # noqa: ANN202
-            raise _HIDException("Failed to read from HID device: -1")
+            raise _LibraryError("Failed to read from HID device: -1")
 
         def close(self) -> None:
             pass
@@ -2059,7 +2085,7 @@ def test_manager_detect_devices_survive_a_read_error_that_is_not_an_oserror() ->
 
 def test_manager_detect_skips_a_puck_whose_open_fails_with_a_non_oserror() -> None:
     def _gone():  # noqa: ANN202
-        raise _HIDException("Failed to open device")
+        raise _LibraryError("Failed to open device")
 
     backend = _FakeBackend(
         [Mouse3DDeviceInfo(path="/dev/hidraw2"), Mouse3DDeviceInfo(path="/dev/hidraw3")],
@@ -2185,12 +2211,11 @@ def test_device_profiles_none_when_package_missing(monkeypatch) -> None:  # noqa
 
 
 def test_device_profiles_none_when_import_raises_oserror(monkeypatch) -> None:  # noqa: ANN001
-    # easyhid dlopens libhidapi at import, so a missing library raises OSError
-    # rather than ImportError.
+    # A native library the loader cannot map raises OSError, not ImportError.
     fake = types.ModuleType("pyspacemouse")
 
     def _getattr(name):  # noqa: ANN001, ANN202
-        raise OSError("libhidapi missing")
+        raise OSError("cannot map the HID library")
 
     fake.__getattr__ = _getattr
     monkeypatch.setitem(sys.modules, "pyspacemouse", fake)
@@ -2325,20 +2350,8 @@ def test_a_local_model_without_its_sibling_has_no_profile(monkeypatch) -> None: 
 # --------------------------------------------------------------------------- #
 
 
-def _install_fake_easyhid(monkeypatch, devices):  # noqa: ANN001, ANN202
-    """An ``easyhid`` listing ``devices``; the list is read again on every enumeration."""
-
-    class _Enum:
-        def find(self):  # noqa: ANN202
-            return list(devices)
-
-    fake_easyhid = types.ModuleType("easyhid")
-    fake_easyhid.Enumeration = _Enum
-    monkeypatch.setitem(sys.modules, "easyhid", fake_easyhid)
-
-
 def _enumerate_with(monkeypatch, devices):  # noqa: ANN001, ANN202
-    _install_fake_easyhid(monkeypatch, devices)
+    _install_fake_hid(monkeypatch, devices)
     return _PySpaceMouseBackend()
 
 
@@ -2607,13 +2620,7 @@ class _LedDevice(FakeDevice):
 
 
 def test_enumerate_records_the_ids_and_socket_of_each_puck(monkeypatch) -> None:  # noqa: ANN001
-    class _Enum:
-        def find(self):  # noqa: ANN202
-            return [_fake_hid_device(0x256F, 0xC635, "/dev/hidraw2", name="Nav")]
-
-    fake_easyhid = types.ModuleType("easyhid")
-    fake_easyhid.Enumeration = _Enum
-    monkeypatch.setitem(sys.modules, "easyhid", fake_easyhid)
+    _install_fake_hid(monkeypatch, [_fake_hid_device(0x256F, 0xC635, b"/dev/hidraw2", name="Nav")])
     monkeypatch.setattr(mouse3d_module, "resolve_key", lambda path: {"/dev/hidraw2": "usb:h:1"}.get(path))
     (info,) = _PySpaceMouseBackend().enumerate()
     assert (info.vendor_id, info.product_id, info.port_key) == (0x256F, 0xC635, "usb:h:1")
@@ -3091,7 +3098,7 @@ def test_a_puck_being_opened_reports_no_fault() -> None:
 
 
 class _FailingBackend(_FakeBackend):
-    """Enumeration raises while ``fail`` is set, as easyhid does without libhidapi."""
+    """Enumeration raises while ``fail`` is set, as a HID binding that won't load does."""
 
     def __init__(self, infos, openers) -> None:  # noqa: ANN001
         super().__init__(infos, openers)
@@ -3100,7 +3107,7 @@ class _FailingBackend(_FakeBackend):
 
     def enumerate(self):  # noqa: ANN201
         if self.fail.is_set():
-            raise AttributeError("function/symbol 'hid_enumerate' not found in library '<None>'")
+            raise ImportError("pyspacemouse requires the `hidapi` package")
         return super().enumerate()
 
 
@@ -3113,7 +3120,7 @@ def test_a_backend_that_cannot_enumerate_is_reported_then_recovers(monkeypatch, 
         try:
             assert _wait_until(lambda: mgr.status().backend.value == "could_not_start")
             status = mgr.status()
-            assert "hid_enumerate" in status.backend_error
+            assert "hidapi" in status.backend_error
             assert status.devices == ()
             time.sleep(0.05)  # several more failing passes
             backend.fail.clear()
@@ -3286,7 +3293,7 @@ def _install_open_by_path(monkeypatch, open_by_path):  # noqa: ANN001, ANN202
     fake = types.ModuleType("pyspacemouse")
     fake.open_by_path = open_by_path
     monkeypatch.setitem(sys.modules, "pyspacemouse", fake)
-    _install_fake_easyhid(monkeypatch, [])
+    _install_fake_hid(monkeypatch, [])
 
 
 def test_open_names_a_node_this_process_may_not_use(monkeypatch, tmp_path) -> None:  # noqa: ANN001

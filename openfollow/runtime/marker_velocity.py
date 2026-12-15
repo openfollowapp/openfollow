@@ -78,6 +78,11 @@ class MarkerVelocityState:
     since_jump_s: float = math.inf
     # The X/Y prediction last sent (``marker_prediction``), which follows its target from frame to frame.
     prediction: tuple[float, float] = (0.0, 0.0)
+    # How fast that prediction moves while it follows its target with a return time; zero without one.
+    prediction_rate: tuple[float, float] = (0.0, 0.0)
+    # The target's length smoothed, which the follower's pace is chosen on, and whether it is returning.
+    prediction_target_length: float = 0.0
+    prediction_returning: bool = False
 
 
 _Sample = tuple[tuple[float, ...], float]

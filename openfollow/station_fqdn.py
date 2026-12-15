@@ -15,6 +15,7 @@ import re
 import socket
 import sys
 
+from openfollow import quiet_reads
 from openfollow.mdns_host import mdns_label
 
 logger = logging.getLogger(__name__)
@@ -65,7 +66,7 @@ def normalize_fqdn(raw: object) -> str:
     problem = fqdn_problem(raw) if isinstance(raw, str) else "not text"
     if problem is None:
         return canonical_host(str(raw))
-    if raw not in (None, "") and repr(raw) not in _reported:
+    if raw not in (None, "") and not quiet_reads.active() and repr(raw) not in _reported:
         _reported.add(repr(raw))
         logger.warning("Ignoring station_fqdn %r: %s", raw, problem)
     return ""

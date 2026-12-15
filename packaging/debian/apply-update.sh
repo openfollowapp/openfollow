@@ -52,8 +52,9 @@ cleanup_spec() {
     esac
 }
 
+# $1: the detail; $2: the message, "Update failed." when absent.
 fail() {
-    write_state failed "Update failed." "$1"
+    write_state failed "${2:-Update failed.}" "$1"
     cleanup_spec  # don't leak staging on failure
     exit 1
 }
@@ -73,22 +74,48 @@ fail_install() {
     exit 1
 }
 
+# The first lines that carry an apt / dpkg error, else the last few non-empty
+# ones, so a failure without an E:/dpkg: marker still says something.
+apt_detail() {
+    _d=$(printf '%s' "$1" | grep -E '^(E:|dpkg:)' | head -3 | tr '\n' ' ')
+    [ -n "$_d" ] || _d=$(printf '%s' "$1" | grep -v '^[[:space:]]*$' | tail -3 | tr '\n' ' ')
+    printf '%s' "$_d"
+}
+
+# Packages other than openfollow that apt could not fetch or does not know,
+# from a failed run's output: "Failed to fetch .../<name>_<version>_<arch>.deb"
+# (a "+" in the name comes URL-encoded) and "Depends: <name> [(<version>)] but
+# it is not installable"; of two alternatives both missing, the first. A
+# conflict or a held package needs no internet and is not named.
+missing_packages() {
+    printf '%s\n' "$1" | sed -n \
+        -e 's|.*Failed to fetch [^ ]*/\([^/_ ]*\)_[^/ ]*\.deb.*|\1|p' \
+        -e 's|.*Depends: \([^ ]*\)\( ([^)]*)\)\{0,1\} but it is not installable.*|\1|p' \
+        | sed 's/%2b/+/g' | grep -vx openfollow | sort -u | tr '\n' ' ' | sed 's/ *$//; s/ /, /g'
+}
+
 export DEBIAN_FRONTEND=noninteractive
+# apt's messages untranslated, so missing_packages can read them.
+export LC_ALL=C
 
 [ -f "$SPEC" ] || fail "Staged update not found."
 write_state running "Installing update…"
 # --allow-downgrades so an operator can roll back offline; --reinstall because
 # apt otherwise skips the version already installed and still exits 0. A
-# conffile the operator changed is kept (confold) rather than stopping the
+# Recommends is never installed: an offline station could not download it.
+APT_INSTALL="apt-get install -y --reinstall --allow-downgrades --no-install-recommends"
+# Fetch first: a package the station lacks fails here, before prerm stops
+# anything. Any other failure is left to the install to report.
+if ! out=$($APT_INSTALL --download-only "$SPEC" 2>&1); then
+    needs=$(missing_packages "$out")
+    [ -z "$needs" ] || fail "$(apt_detail "$out")" \
+        "This update needs $needs: connect the station to the internet and update again."
+fi
+# A conffile the operator changed is kept (confold) rather than stopping the
 # install at a prompt nothing here can answer; an unchanged one is updated.
-if ! out=$(apt-get install -y --reinstall --allow-downgrades \
+if ! out=$($APT_INSTALL \
         -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$SPEC" 2>&1); then
-    # Prefer the apt/dpkg error lines; fall back to the last few non-empty
-    # lines when the failure emits no E:/dpkg: marker (disk space, dependency
-    # summaries, …) so the operator still gets an actionable reason.
-    detail=$(printf '%s' "$out" | grep -E '^(E:|dpkg:)' | head -3 | tr '\n' ' ')
-    [ -n "$detail" ] || detail=$(printf '%s' "$out" | grep -v '^[[:space:]]*$' | tail -3 | tr '\n' ' ')
-    fail_install "$detail"
+    fail_install "$(apt_detail "$out")"
 fi
 
 # Success: prerm stopped the unit and postinst started the new version, so

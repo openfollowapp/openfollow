@@ -548,7 +548,7 @@ class TestWizardHelpCopy:
 
     def test_the_advanced_caution_list_names_the_distances(self) -> None:
         caution = self._help("wizard-calibration-advanced").split("## Something might be wrong")[1]
-        assert "a triangulated point whose distances disagree with the picture" in caution
+        assert "a pin, a typed X/Y, a measured distance or the camera height that disagrees with the rest" in caution
 
     def test_review_says_apply_waits_for_incomplete_points(self) -> None:
         assert "stays off while a point is not complete" in self._help("wizard-review")
@@ -771,7 +771,7 @@ _ADVANCED_STATE = {
 }  # fmt: skip
 
 _APPLY_PAGE = """
-var calls = [], shown = [], removed = [], actions = [];
+var calls = [], shown = [], removed = [], actions = [], uploads = [];
 var STORAGE_KEY = 'openfollow:wizard', imageWidth = 1920, imageHeight = 1080;
 var window = { location: { href: '/wizard' }, OpenFollow: { saveError: {
   show: function(box, err, title) { shown.push([err.error, title]); actions.push(err.action); },
@@ -780,6 +780,16 @@ var window = { location: { href: '/wizard' }, OpenFollow: { saveError: {
 var document = { querySelector: function() { return {}; } };
 var sessionStorage = { removeItem: function(key) { removed.push(key); } };
 function fetch(url, opts) {
+  if (url === 'blob:snapshot') {
+    return Promise.resolve({ blob: function() { return Promise.resolve('snapshot-bytes'); } });
+  }
+  if (url.indexOf('/api/wizard/gallery-snapshot?') === 0) {
+    // How many settings writes had gone out when the picture was sent.
+    uploads.push([url, opts.headers['Content-Type'], opts.body, calls.length]);
+    if (keepAnswer === 'down') return Promise.reject(new TypeError('Failed to fetch'));
+    if (keepAnswer === 'hang') return new Promise(function() {});
+    return Promise.resolve({ ok: keepAnswer === 200, status: keepAnswer });
+  }
   calls.push([url, JSON.parse(opts.body)]);
   var a = answers[url];
   if (a === 'down') return Promise.reject(new TypeError('Failed to fetch'));
@@ -805,8 +815,17 @@ def _apply(
     pending: bool = False,
     problem: str = "pair",
     floor: float | None = 0.0,
+    snapshot: str | None = "blob:snapshot",
+    keep=200,
+    wait_ms: int = 0,
+    again: str | None = None,
 ) -> dict:
     """Press Apply & Finish on a page in ``state``, the station answering each write with its status.
+
+    ``snapshot`` is the picture the page shows (``None`` before one arrived) and ``keep`` the station's
+    answer to keeping it in the Media Gallery (``"hang"`` never answers); the page waits ``wait_ms`` for it.
+    Each picture sent is under ``uploads`` when one was sent. ``again`` presses a second time,
+    ``"at once"`` or ``"after"`` the first press settled.
 
     ``floor`` is Advanced's Floor height as Review reads it, on a station whose grid is at 0.
 
@@ -814,15 +833,21 @@ def _apply(
     action is under ``actions`` when one was shown.
     """
     out = run_wizard_js(
-        "(async function() { window.applyAndFinish(); await new Promise(function(r) { setImmediate(r); });"
-        " return { calls: calls, shown: shown, removed: removed, href: window.location.href, actions: actions }; })()",
+        "(async function() { var settle = async function() { await new Promise(function(r) { setImmediate(r); });"
+        " await new Promise(function(r) { setTimeout(r, 2 * KEEP_SNAPSHOT_WAIT_MS); }); };"
+        " window.applyAndFinish(); if (again === 'at once') window.applyAndFinish();"
+        " await settle(); if (again === 'after') { window.applyAndFinish(); await settle(); }"
+        " return { calls: calls, shown: shown, removed: removed, href: window.location.href, actions: actions,"
+        " uploads: uploads }; })()",
         prelude=_APPLY_PAGE
+        + f"var KEEP_SNAPSHOT_WAIT_MS = {wait_ms};\n"
+        + wizard_function("keepWizardSnapshot")
         + wizard_function("wizLensSaveError")
         + wizard_function("applyBlocked")
         + wizard_function("marksIncomplete")
         + wizard_function("floorMoved")
         + wizard_window_function("applyAndFinish"),
-        variables=("APPLY_MAX_PX",),
+        variables=("APPLY_MAX_PX", "finishInFlight"),
         S={"lensCentre": [0.02, -0.01], **state},
         RECT=_RECT,
         answers={"/api/config/grid": grid, "/api/config/camera": camera},
@@ -831,9 +856,13 @@ def _apply(
         problem=problem,
         floorValue=floor,
         SAVED={"grid": {"z_offset": 0.0}},
+        snapshotUrl=snapshot,
+        keepAnswer=keep,
+        again=again,
     )
-    if not out["actions"]:
-        del out["actions"]
+    for key in ("actions", "uploads"):
+        if not out[key]:
+            del out[key]
     return out
 
 
@@ -988,6 +1017,70 @@ class TestWizardApply:
         out = _apply({**state, "solve": {**state["solve"], "marks": marks}})
         # Review's Points and Pinned count every mark: Apply writes all of them or none.
         assert out == {"calls": [], "shown": [], "removed": [], "href": "/wizard"}
+
+    @pytest.mark.parametrize(
+        ("state", "floor", "writes"),
+        [(_SIMPLE_STATE, 0.0, 2), (_ADVANCED_STATE, 1.2, 2), (_ADVANCED_STATE, 0.0, 1)],
+        ids=["simple", "advanced with its floor", "advanced at its floor"],
+    )
+    def test_the_picture_goes_to_the_gallery_after_every_write_and_before_leaving(
+        self, state: dict, floor: float, writes: int
+    ) -> None:
+        out = _apply(state, floor=floor)
+        # The station keeps it with the camera only while that is still the one this press saved.
+        url = "/api/wizard/gallery-snapshot?calibration_time=2026-10-25T11%3A04%3A05%2B01%3A00"
+        assert out["uploads"] == [[url, "image/jpeg", "snapshot-bytes", writes]]
+        assert (len(out["calls"]), out["href"]) == (writes, SETTINGS_URL)
+
+    @pytest.mark.parametrize("keep", [500, "down"], ids=["refused", "unreachable"])
+    def test_a_picture_the_gallery_does_not_keep_still_leaves_and_says_nothing(self, keep) -> None:
+        out = _apply(_SIMPLE_STATE, keep=keep)
+        assert len(out["uploads"]) == 1
+        assert (out["shown"], out["removed"], out["href"]) == ([], ["openfollow:wizard"], SETTINGS_URL)
+
+    def test_a_gallery_that_does_not_answer_holds_the_operator_back_only_for_the_wait(self) -> None:
+        out = _apply(_SIMPLE_STATE, keep="hang", wait_ms=20)
+        assert len(out["uploads"]) == 1 and out["href"] == SETTINGS_URL
+
+    def test_the_wait_for_the_gallery_is_a_few_seconds_at_most(self) -> None:
+        assert run_wizard_js("KEEP_SNAPSHOT_WAIT_MS", variables=("KEEP_SNAPSHOT_WAIT_MS",)) == 5000
+
+    def test_without_a_picture_the_wizard_saves_and_leaves(self) -> None:
+        out = _apply(_SIMPLE_STATE, snapshot=None)
+        assert "uploads" not in out and out["href"] == SETTINGS_URL
+
+    @pytest.mark.parametrize(("answers"), [{"grid": 400}, {"camera": 400}, {"camera": "down"}])
+    def test_a_save_that_fails_sends_no_picture(self, answers: dict) -> None:
+        out = _apply(_SIMPLE_STATE, **answers)
+        assert "uploads" not in out and out["href"] == "/wizard"
+
+    def test_a_refused_floor_height_sends_no_picture(self) -> None:
+        out = _apply(_ADVANCED_STATE, floor=1.2, grid=500)
+        assert "uploads" not in out and out["href"] == "/wizard"
+
+    def test_a_second_press_while_saving_saves_and_keeps_the_picture_once(self) -> None:
+        out = _apply(_SIMPLE_STATE, again="at once")
+        assert [url for url, _ in out["calls"]] == ["/api/config/grid", "/api/config/camera"]
+        assert len(out["uploads"]) == 1 and out["href"] == SETTINGS_URL
+
+    @pytest.mark.parametrize("camera", [500, "down"], ids=["refused", "unreachable"])
+    def test_after_a_failed_save_the_operator_can_press_again(self, camera) -> None:
+        out = _apply(_SIMPLE_STATE, camera=camera, again="after")
+        assert [url for url, _ in out["calls"]] == ["/api/config/grid", "/api/config/camera"] * 2
+        assert "uploads" not in out and out["href"] == "/wizard"
+
+    @pytest.mark.parametrize(("persisted", "free"), [(True, True), (False, False)])
+    def test_a_page_brought_back_from_the_browser_s_cache_takes_a_press_again(
+        self, persisted: bool, free: bool
+    ) -> None:
+        out = run_wizard_js(
+            "(function() { listeners.pageshow({ persisted: persisted }); return !finishInFlight; })()",
+            prelude="var listeners = {}, finishInFlight = true;"
+            " var window = { addEventListener: function(name, fn) { listeners[name] = fn; } };\n"
+            + wizard_block("window.addEventListener('pageshow'"),
+            persisted=persisted,
+        )
+        assert out is free
 
     def test_without_a_solve_nothing_is_sent(self) -> None:
         out = _apply({"mode": "simple", "solve": {"marks": [], "need": ["4 more pinned points"]}})

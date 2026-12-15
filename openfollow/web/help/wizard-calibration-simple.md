@@ -24,7 +24,9 @@ From almost straight above, camera height and field of view cannot be told apart
 
 ## Something might be wrong
 
-You can still save, unless a point is more than 20 px off or behind the camera: then **Save and finish** stays off. It lists: a camera far from the entered position, an unusual field of view, a camera below the floor or pointing upwards, or a point that disagrees with the others.
+You can still save, unless a point is more than 20 px off or behind the camera: then **Save and finish** stays off. It lists: a camera far from the entered position, an unusual field of view, a camera below the floor or pointing upwards, or a corner or the camera height that disagrees with the rest.
+
+Corners disagree when their pins are off by more than 1 px per pin and corners measured to about 3 cm allow. Four corners leave one number to spare: any one of them could explain a mistake, so all four are named, and a small mistake can show as only a few pixels.
 
 It also appears when the lens was not measured: nothing was measured, loaded or typed in under **User input** in this run, and the saved **Barrel / fisheye** and **Corner correction** are both 0. The corners then look correct, but the calculated camera is wrong. A camera without visible barrel distortion needs no lens measurement.
 

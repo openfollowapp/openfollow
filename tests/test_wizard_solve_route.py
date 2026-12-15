@@ -12,7 +12,7 @@ import re
 import urllib.error
 import urllib.request
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +21,7 @@ import pytest
 
 import openfollow
 import openfollow.web.discovery as discovery_module
+from openfollow.configuration import POINT_ACCURACY_MM, load_config, save_config
 from openfollow.scene import calibration_points as cp
 from openfollow.scene.solver import apply_overlay_distortion, project_points
 from openfollow.web import lens_calibrations
@@ -176,7 +177,7 @@ def test_errors_are_measured_on_the_curved_snapshot_as_shown(base: str) -> None:
     pins = {m["id"]: m["pin"] for m in marks}
     for answer in data["marks"]:
         assert answer["error"] == pytest.approx(math.dist(answer["seen"], pins[answer["id"]]))
-    assert {m["id"]: m for m in data["marks"]}[5]["error"] > cp.FLAG_PX
+    assert {m["id"]: m for m in data["marks"]}[5]["error"] > 20.0
     assert data["largest_error"] == max(m["error"] for m in data["marks"])
 
 
@@ -319,13 +320,84 @@ def test_a_known_mark_without_a_pin_has_no_error_and_is_not_counted(base: str) -
     assert data["count"] == 4
 
 
+def _pixel_ids(data: dict[str, Any]) -> set[int]:
+    named = [r for r in data["reasons"] if r["kind"] in ("pixel", "either")]
+    return {i for r in named for i in r.get("ids", [r.get("id")])}
+
+
+def test_with_four_pins_a_pin_far_off_names_all_four(base: str) -> None:
+    """Four pins share a 24 px slip out between them, and any one of them could take it."""
+    marks = _simple_marks()
+    marks[0]["pin"] = [marks[0]["pin"][0] + 24.0, marks[0]["pin"][1]]
+    status, data = _solve(base, _body("advanced", marks, hint=HINT))
+    assert (status, data["count"]) == (200, 4)
+    assert data["largest_error"] < 24.0
+    either = {
+        "kind": "either",
+        "ids": [1, 2, 3, 4],
+        "distances": [],
+        "positions": [],
+        "pins": [1, 2, 3, 4],
+        "height": False,
+    }
+    assert data["reasons"] == [either]
+
+
+def test_a_pin_off_by_what_its_point_may_err_by_is_not_named(base: str) -> None:
+    marks = [*_simple_marks(), _known(5, (0.0, 3.0, 0.0))]
+    marks[4]["pin"] = [marks[4]["pin"][0] + 3.0, marks[4]["pin"][1]]
+    status, data = _solve(base, _body("advanced", marks, hint=HINT))
+    assert (status, data["count"]) == (200, 5)
+    assert data["largest_error"] > 1.0
+    assert _pixel_ids(data) == set()
+
+
 def test_a_pin_that_disagrees_is_named_in_the_reasons(base: str) -> None:
     marks = [*_simple_marks(), _known(7, (0.0, 3.0, 0.0)), _known(8, (3.0, 3.0, 1.0))]
     marks[5]["pin"] = [marks[5]["pin"][0] + 40.0, marks[5]["pin"][1]]
     status, data = _solve(base, _body("advanced", marks, hint=HINT))
     assert status == 200
-    assert data["largest_error"] > cp.FLAG_PX
-    assert 8 in {r["id"] for r in data["reasons"] if r["kind"] == "pixel"}
+    assert _pixel_ids(data) == {8}
+
+
+@pytest.fixture
+def accuracy(station: tuple[ConfigWebServer, str]) -> Iterator[Callable[[float], None]]:
+    """Sets the station's ``calibration_point_accuracy_mm`` in its config file; the default comes back after."""
+    path = station[0].config_path
+
+    def put(mm: float) -> None:
+        cfg = load_config(path)
+        cfg.camera.calibration_point_accuracy_mm = mm
+        save_config(cfg, path)
+
+    yield put
+    put(POINT_ACCURACY_MM)
+
+
+def test_a_triangulated_point_whose_distances_disagree_is_named_with_the_marks_measured_from(
+    base: str, accuracy
+) -> None:
+    accuracy(5.0)
+    marks = [*_simple_marks(), _triangulated(5, (1.0, 3.0, 0.0), (1, CORNERS[0]), (2, CORNERS[1]))]
+    marks[4]["distance_a"] += 0.1
+    marks[4]["distance_b"] += 0.1
+    status, data = _solve(base, _body("advanced", marks, hint=HINT))
+    assert status == 200
+    # Its tape, its pin, or DSL typed where it was not measured from: any one of them.
+    assert data["reasons"] == [
+        {"kind": "either", "ids": [1, 5], "distances": [5], "positions": [1], "pins": [], "height": False}
+    ]
+
+
+@pytest.mark.parametrize(("mm", "named"), [(5.0, True), (100.0, False)])
+def test_the_stations_point_accuracy_decides_whether_a_mistyped_point_is_named(base: str, accuracy, mm, named) -> None:
+    accuracy(mm)
+    marks = [*_simple_marks(), _known(5, (0.0, 3.0, 0.0))]
+    marks[4]["x"] = 0.1  # typed 10 cm off where it was pinned
+    status, data = _solve(base, _body("advanced", marks, hint=HINT))
+    assert status == 200
+    # Five points leave too few numbers to spare to tell a centre point 10 cm off from a corner.
+    assert _pixel_ids(data) == ({1, 2, 3, 4, 5} if named else set())
 
 
 def test_a_camera_position_far_from_the_solve_is_named_in_the_reasons(base: str) -> None:

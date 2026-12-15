@@ -1,0 +1,45 @@
+# Every Depends and Recommends relation a station running a released
+# OpenFollow already has, so an update that needs only these installs without
+# an internet connection. Recommends counts: an updater older than this check
+# installs them. The check in make ci fails on any relation in control.in that
+# is not listed here, placeholders expanded as the release build does. A
+# relation is never removed, even when control.in drops it: stations still
+# have the package.
+#
+# As shipped in v0.5.0:
+python3 (>= 3.13)
+python3 (<< 3.14)
+python3-gi
+python3-gi-cairo
+gir1.2-gstreamer-1.0
+gir1.2-gst-plugins-base-1.0
+gir1.2-gtk-3.0
+gir1.2-rsvg-2.0
+libgstreamer1.0-0
+gstreamer1.0-plugins-base
+gstreamer1.0-plugins-good
+gstreamer1.0-plugins-bad
+gstreamer1.0-libav
+gstreamer1.0-libcamera
+gstreamer1.0-gtk3
+gstreamer1.0-tools
+libglfw3
+libasound2t64
+cage
+seatd
+kanshi
+librsvg2-bin
+adwaita-icon-theme
+adduser
+libhidapi-hidraw0
+avahi-daemon
+xkb-data
+libxkbcommon0
+libegl1
+libgles2
+gir1.2-webkit2-4.1
+
+# Added since, each with the reason it was accepted. Unless every station
+# already has it, the release notes tell operators to update with an internet
+# connection.
+sudo  # the in-app updater installs through sudo, so a station it can update has it

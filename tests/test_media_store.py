@@ -607,9 +607,10 @@ def test_stage_asset_path_prefers_jpg_then_svg_then_none(tmp_path: Path, monkeyp
 # -- id collision -------------------------------------------------------------
 
 
-def test_new_user_id_retries_on_collision(storage: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("taken", ["aaaaaaaaaaaaaaaa.jpg", "aaaaaaaaaaaaaaaa.webm", "aaaaaaaaaaaaaaaa.toml"])
+def test_new_user_id_retries_on_collision(storage: Path, monkeypatch: pytest.MonkeyPatch, taken: str) -> None:
     storage.mkdir(parents=True, exist_ok=True)
-    (storage / "aaaaaaaaaaaaaaaa.jpg").write_bytes(b"x")
+    (storage / taken).write_bytes(b"x")
     ids = iter(["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"])
     monkeypatch.setattr(ms.secrets, "token_hex", lambda n: next(ids))
     assert ms._new_user_id(storage) == "bbbbbbbbbbbbbbbb"
@@ -663,3 +664,404 @@ def test_a_thumbnail_that_cannot_be_written_keeps_the_saved_frame(
 )
 def test_sniff_format(data: bytes, expected: str | None) -> None:
     assert ms._sniff_format(data) == expected
+
+
+# -- Setup Wizard entries -----------------------------------------------------
+
+_SETTINGS = "[camera]\nfov = 61.0\n\n[grid]\nwidth = 12.0\n"
+
+
+def _wizard_entry(storage: Path, tmp_path: Path, mtime: int, settings: str = _SETTINGS) -> str:
+    item = ms.save_wizard_snapshot(_staged(tmp_path, f"snap-{mtime}.jpg", _JPEG), settings)
+    os.utime(storage / f"{item.media_id}.jpg", (mtime, mtime))
+    return item.media_id
+
+
+def _upload(storage: Path, tmp_path: Path, mtime: int) -> str:
+    item = ms.save_uploaded_image(_staged(tmp_path, f"up-{mtime}.png", _PNG))
+    os.utime(storage / f"{item.media_id}.jpg", (mtime, mtime))
+    return item.media_id
+
+
+def test_a_wizard_snapshot_is_re_encoded_with_its_settings_beside_it(
+    storage: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ms, "_render_jpeg", _fake_render)
+    item = ms.save_wizard_snapshot(_staged(tmp_path, "snap.jpg", _JPEG + b"trailing"), _SETTINGS)
+    assert (item.kind, item.read_only) == ("image", False)
+    assert (storage / f"{item.media_id}.jpg").read_bytes() == f"jpeg-{ms.IMAGE_MAX_DIM}".encode()
+    assert (storage / f"{item.media_id}.toml").read_text(encoding="utf-8") == _SETTINGS
+    assert (storage / f"{item.media_id}.thumb.jpg").exists()
+
+
+def test_a_wizard_entry_is_listed_once_and_its_settings_are_not_downloadable(
+    storage: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ms, "_render_jpeg", _fake_render)
+    item = ms.save_wizard_snapshot(_staged(tmp_path, "snap.jpg", _JPEG), _SETTINGS)
+    assert [i.media_id for i in ms.list_media() if not i.read_only] == [item.media_id]
+    assert ms.download_path(item.media_id) == storage / f"{item.media_id}.jpg"
+
+
+@pytest.mark.parametrize("data", [_PNG, _WEBP, _GIF, b"not-an-image"], ids=["png", "webp", "gif", "text"])
+def test_a_wizard_snapshot_that_is_not_a_jpeg_is_refused_before_any_write(
+    storage: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, data: bytes
+) -> None:
+    monkeypatch.setattr(ms, "_render_jpeg", _fake_render)
+    with pytest.raises(ms.MediaStoreError, match="not a JPEG"):
+        ms.save_wizard_snapshot(_staged(tmp_path, "snap.bin", data), _SETTINGS)
+    assert not storage.exists() or list(storage.iterdir()) == []
+
+
+def test_an_oversized_wizard_snapshot_is_refused_before_any_write(
+    storage: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ms, "_render_jpeg", _fake_render)
+    monkeypatch.setattr(ms, "MAX_IMAGE_UPLOAD_BYTES", 8)
+    with pytest.raises(ms.MediaStoreError, match="too large"):
+        ms.save_wizard_snapshot(_staged(tmp_path, "snap.jpg", _JPEG), _SETTINGS)
+    assert not storage.exists() or list(storage.iterdir()) == []
+
+
+def test_a_failed_picture_write_leaves_no_settings_behind(
+    storage: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ms, "_render_jpeg", _fake_render)
+    real_write = ms._write_atomic
+
+    def refuse_the_picture(dest: Path, data: bytes) -> None:
+        if dest.suffix == ".jpg":
+            raise OSError("disk full")
+        real_write(dest, data)
+
+    monkeypatch.setattr(ms, "_write_atomic", refuse_the_picture)
+    with pytest.raises(ms.MediaStoreError) as refused:
+        ms.save_wizard_snapshot(_staged(tmp_path, "snap.jpg", _JPEG), _SETTINGS)
+    assert str(refused.value.__cause__) == "disk full"
+    assert list(storage.glob("*.toml")) == []
+
+
+def test_delete_removes_a_wizard_entry_s_settings(
+    storage: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ms, "_render_jpeg", _fake_render)
+    item = ms.save_wizard_snapshot(_staged(tmp_path, "snap.jpg", _JPEG), _SETTINGS)
+    ms.delete(item.media_id)
+    assert list(storage.iterdir()) == []
+
+
+@pytest.mark.parametrize("limit", ["MAX_ITEMS", "MAX_TOTAL_BYTES"])
+def test_a_full_gallery_replaces_its_oldest_wizard_entry_and_keeps_uploads(
+    storage: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: str
+) -> None:
+    monkeypatch.setattr(ms, "_render_jpeg", _fake_render)
+    oldest_upload = _upload(storage, tmp_path, 1000)
+    oldest_wizard = _wizard_entry(storage, tmp_path, 2000)
+    newer_wizard = _wizard_entry(storage, tmp_path, 3000)
+    payload = len(f"jpeg-{ms.IMAGE_MAX_DIM}".encode())
+    monkeypatch.setattr(ms, limit, 3 if limit == "MAX_ITEMS" else 3 * payload)
+
+    newest = ms.save_wizard_snapshot(_staged(tmp_path, "snap.jpg", _JPEG), _SETTINGS)
+
+    kept = {i.media_id for i in ms.list_media() if not i.read_only}
+    assert kept == {oldest_upload, newer_wizard, newest.media_id}
+    assert not (storage / f"{oldest_wizard}.toml").exists()
+    assert not (storage / f"{oldest_wizard}.thumb.jpg").exists()
+
+
+def test_a_gallery_full_of_uploads_refuses_a_wizard_snapshot_and_deletes_nothing(
+    storage: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ms, "_render_jpeg", _fake_render)
+    uploads = {_upload(storage, tmp_path, 1000), _upload(storage, tmp_path, 2000)}
+    monkeypatch.setattr(ms, "MAX_ITEMS", 2)
+    with pytest.raises(ms.MediaStoreError, match="full"):
+        ms.save_wizard_snapshot(_staged(tmp_path, "snap.jpg", _JPEG), _SETTINGS)
+    assert {i.media_id for i in ms.list_media() if not i.read_only} == uploads
+    assert list(storage.glob("*.toml")) == []
+
+
+def test_a_full_gallery_never_replaces_a_bundled_default(
+    storage: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ms, "_render_jpeg", _fake_render)
+    # A bundled picture shaped like a wizard entry: a picture with a ``.toml`` beside it.
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    for name in ("stage_default", "concert_default", "festival_default"):
+        (assets / f"{name}.jpg").write_bytes(_JPEG)
+        (assets / f"{name}.toml").write_text(_SETTINGS, encoding="utf-8")
+    monkeypatch.setattr(ms, "STAGE_ASSET_JPG", assets / "stage_default.jpg")
+    monkeypatch.setattr(ms, "CONCERT_ASSET_JPG", assets / "concert_default.jpg")
+    monkeypatch.setattr(ms, "FESTIVAL_ASSET_JPG", assets / "festival_default.jpg")
+    upload = _upload(storage, tmp_path, 1000)
+    monkeypatch.setattr(ms, "MAX_ITEMS", 1)
+
+    with pytest.raises(ms.MediaStoreError, match="full"):
+        ms.save_wizard_snapshot(_staged(tmp_path, "snap.jpg", _JPEG), _SETTINGS)
+
+    assert sorted(p.name for p in assets.iterdir()) == sorted(
+        f"{n}.{ext}" for n in ("stage_default", "concert_default", "festival_default") for ext in ("jpg", "toml")
+    )
+    assert all(ms.resolve(media_id) is not None for media_id in ms.DEFAULT_IDS)
+    assert [i.media_id for i in ms.list_media() if not i.read_only] == [upload]
+
+
+def test_is_jpeg(tmp_path: Path) -> None:
+    assert ms.is_jpeg(_staged(tmp_path, "a.jpg", _JPEG))
+    assert not ms.is_jpeg(_staged(tmp_path, "a.png", _PNG))
+
+
+def test_a_snapshot_that_would_not_fit_even_without_the_wizard_entries_deletes_none(
+    storage: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payload = len(f"jpeg-{ms.IMAGE_MAX_DIM}".encode())
+    monkeypatch.setattr(ms, "_render_jpeg", _fake_render)
+    wizard = {_wizard_entry(storage, tmp_path, 1000), _wizard_entry(storage, tmp_path, 2000)}
+    # Uploads hold all but one byte of what a new picture needs once both wizard entries are gone.
+    (storage / "ffffffffffffffff.jpg").write_bytes(b"x" * payload)
+    os.utime(storage / "ffffffffffffffff.jpg", (3000, 3000))
+    monkeypatch.setattr(ms, "MAX_TOTAL_BYTES", 2 * payload - 1)
+
+    with pytest.raises(ms.MediaStoreError, match="storage limit"):
+        ms.save_wizard_snapshot(_staged(tmp_path, "snap.jpg", _JPEG), _SETTINGS)
+
+    assert wizard <= {i.media_id for i in ms.list_media() if not i.read_only}
+    assert {p.stem for p in storage.glob("*.toml")} == wizard
+
+
+def test_a_full_gallery_keeps_the_selected_wizard_entry(
+    storage: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ms, "_render_jpeg", _fake_render)
+    selected = _wizard_entry(storage, tmp_path, 1000)
+    next_oldest = _wizard_entry(storage, tmp_path, 2000)
+    monkeypatch.setattr(ms, "MAX_ITEMS", 2)
+
+    newest = ms.save_wizard_snapshot(_staged(tmp_path, "snap.jpg", _JPEG), _SETTINGS, keep=lambda: selected)
+
+    assert {i.media_id for i in ms.list_media() if not i.read_only} == {selected, newest.media_id}
+    assert not (storage / f"{next_oldest}.toml").exists()
+
+
+def test_a_full_gallery_whose_only_wizard_entry_is_selected_refuses_and_keeps_it(
+    storage: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ms, "_render_jpeg", _fake_render)
+    selected = _wizard_entry(storage, tmp_path, 1000)
+    monkeypatch.setattr(ms, "MAX_ITEMS", 1)
+    with pytest.raises(ms.MediaStoreError, match="full"):
+        ms.save_wizard_snapshot(_staged(tmp_path, "snap.jpg", _JPEG), _SETTINGS, keep=lambda: selected)
+    assert [i.media_id for i in ms.list_media() if not i.read_only] == [selected]
+
+
+def test_a_wizard_entry_deleted_by_a_gallery_request_meanwhile_still_makes_room(
+    storage: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ms, "_render_jpeg", _fake_render)
+    oldest = _wizard_entry(storage, tmp_path, 1000)
+    monkeypatch.setattr(ms, "MAX_ITEMS", 1)
+    real_delete = ms.delete
+
+    def raced(media_id: str) -> None:
+        real_delete(media_id)  # the gallery's own delete lands first
+        real_delete(media_id)
+
+    monkeypatch.setattr(ms, "delete", raced)
+    newest = ms.save_wizard_snapshot(_staged(tmp_path, "snap.jpg", _JPEG), _SETTINGS)
+    assert [i.media_id for i in ms.list_media() if not i.read_only] == [newest.media_id]
+    assert not (storage / f"{oldest}.toml").exists()
+
+
+def test_a_selection_made_while_the_snapshot_is_encoded_is_kept(
+    storage: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ms, "_render_jpeg", _fake_render)
+    oldest = _wizard_entry(storage, tmp_path, 1000)
+    next_oldest = _wizard_entry(storage, tmp_path, 2000)
+    monkeypatch.setattr(ms, "MAX_ITEMS", 2)
+    selection = {"id": ""}
+
+    def select_while_encoding(source: Path, *, max_dim: int) -> bytes:
+        selection["id"] = oldest  # the gallery's Select lands during the slow part of the save
+        return _fake_render(source, max_dim=max_dim)
+
+    monkeypatch.setattr(ms, "_render_jpeg", select_while_encoding)
+    newest = ms.save_wizard_snapshot(_staged(tmp_path, "snap.jpg", _JPEG), _SETTINGS, keep=lambda: selection["id"])
+    assert {i.media_id for i in ms.list_media() if not i.read_only} == {oldest, newest.media_id}
+    assert not (storage / f"{next_oldest}.jpg").exists()
+
+
+def test_a_snapshot_that_cannot_be_written_replaces_nothing(
+    storage: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ms, "_render_jpeg", _fake_render)
+    oldest = _wizard_entry(storage, tmp_path, 1000)
+    monkeypatch.setattr(ms, "MAX_ITEMS", 1)
+    real_write = ms._write_atomic
+
+    def disk_full(dest: Path, data: bytes) -> None:
+        if dest.suffix == ".toml":
+            raise OSError("disk full")
+        real_write(dest, data)
+
+    monkeypatch.setattr(ms, "_write_atomic", disk_full)
+    with pytest.raises(ms.MediaStoreError) as refused:
+        ms.save_wizard_snapshot(_staged(tmp_path, "snap.jpg", _JPEG), _SETTINGS)
+    assert str(refused.value.__cause__) == "disk full"
+    assert [i.media_id for i in ms.list_media() if not i.read_only] == [oldest]
+    assert (storage / f"{oldest}.toml").read_text(encoding="utf-8") == _SETTINGS
+
+
+def test_an_old_entry_that_cannot_be_deleted_refuses_the_new_one_and_keeps_the_gallery_in_its_caps(
+    storage: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ms, "_render_jpeg", _fake_render)
+    oldest = _wizard_entry(storage, tmp_path, 1000)
+    monkeypatch.setattr(ms, "MAX_ITEMS", 1)
+    real_delete = ms.delete
+
+    def stuck(media_id: str) -> None:
+        if media_id == oldest:
+            raise PermissionError("read-only file")
+        real_delete(media_id)
+
+    monkeypatch.setattr(ms, "delete", stuck)
+    with pytest.raises(ms.MediaStoreError, match="full"):
+        ms.save_wizard_snapshot(_staged(tmp_path, "snap.jpg", _JPEG), _SETTINGS)
+    assert [i.media_id for i in ms.list_media() if not i.read_only] == [oldest]
+    assert {p.stem for p in storage.glob("*.toml")} == {oldest}
+
+
+def test_an_entry_selected_while_the_new_one_is_written_is_kept_and_the_new_one_refused(
+    storage: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ms, "_render_jpeg", _fake_render)
+    oldest = _wizard_entry(storage, tmp_path, 1000)
+    monkeypatch.setattr(ms, "MAX_ITEMS", 1)
+    answers = iter(["", oldest])  # unselected when the room is planned, selected once the entry is written
+    with pytest.raises(ms.MediaStoreError, match="full"):
+        ms.save_wizard_snapshot(_staged(tmp_path, "snap.jpg", _JPEG), _SETTINGS, keep=lambda: next(answers))
+    assert [i.media_id for i in ms.list_media() if not i.read_only] == [oldest]
+    assert sorted(p.name for p in storage.iterdir()) == sorted(f"{oldest}{x}" for x in (".jpg", ".thumb.jpg", ".toml"))
+
+
+def test_a_selection_that_cannot_be_read_once_the_entry_is_written_replaces_nothing(
+    storage: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ms, "_render_jpeg", _fake_render)
+    oldest = _wizard_entry(storage, tmp_path, 1000)
+    monkeypatch.setattr(ms, "MAX_ITEMS", 1)
+    reads = iter([""])
+
+    def selection() -> str:
+        return next(reads)  # the second read, after the write, fails
+
+    with pytest.raises(ms.MediaStoreError, match="full"):
+        ms.save_wizard_snapshot(_staged(tmp_path, "snap.jpg", _JPEG), _SETTINGS, keep=selection)
+    assert [i.media_id for i in ms.list_media() if not i.read_only] == [oldest]
+    assert {p.stem for p in storage.glob("*.toml")} == {oldest}
+
+
+def test_a_thumbnail_that_cannot_be_written_still_keeps_the_entry(
+    storage: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ms, "_render_jpeg", _fake_render)
+    oldest = _wizard_entry(storage, tmp_path, 1000)
+    monkeypatch.setattr(ms, "MAX_ITEMS", 1)
+    real_write = ms._write_atomic
+
+    def no_thumbnail(dest: Path, data: bytes) -> None:
+        if dest.name.endswith(".thumb.jpg"):
+            raise OSError("disk full")
+        real_write(dest, data)
+
+    monkeypatch.setattr(ms, "_write_atomic", no_thumbnail)
+    newest = ms.save_wizard_snapshot(_staged(tmp_path, "snap.jpg", _JPEG), _SETTINGS)
+    assert [i.media_id for i in ms.list_media() if not i.read_only] == [newest.media_id]
+    assert not (storage / f"{oldest}.toml").exists()
+
+
+def test_the_selection_is_read_again_and_the_replaced_entries_deleted_under_the_guard(
+    storage: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ms, "_render_jpeg", _fake_render)
+    oldest = _wizard_entry(storage, tmp_path, 1000)
+    monkeypatch.setattr(ms, "MAX_ITEMS", 1)
+    guard = threading.Lock()
+    held: list[bool] = []
+    real_delete = ms.delete
+
+    def watched_delete(media_id: str) -> None:
+        held.append(guard.locked())
+        real_delete(media_id)
+
+    monkeypatch.setattr(ms, "delete", watched_delete)
+    ms.save_wizard_snapshot(
+        _staged(tmp_path, "snap.jpg", _JPEG),
+        _SETTINGS,
+        keep=lambda: held.append(guard.locked()) or "",
+        keep_guard=guard,
+    )
+    # Planning reads the selection without the guard; the second read and the delete run under it.
+    assert held == [False, True, True]
+    assert not (storage / f"{oldest}.jpg").exists()
+
+
+def test_settings_left_without_their_picture_are_removed_by_the_next_wizard_save(
+    storage: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ms, "_render_jpeg", _fake_render)
+    kept = _wizard_entry(storage, tmp_path, 1000)
+    (storage / "aaaaaaaaaaaaaaaa.toml").write_text(_SETTINGS, encoding="utf-8")  # power lost before its picture
+    (storage / "notes.toml").write_text("operator's own", encoding="utf-8")
+    newest = ms.save_wizard_snapshot(_staged(tmp_path, "snap.jpg", _JPEG), _SETTINGS)
+    assert sorted(p.name for p in storage.glob("*.toml")) == sorted(
+        [f"{kept}.toml", f"{newest.media_id}.toml", "notes.toml"]
+    )
+
+
+def test_a_refused_entry_that_cannot_be_deleted_still_raises_the_refusal(
+    storage: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ms, "_render_jpeg", _fake_render)
+    _wizard_entry(storage, tmp_path, 1000)
+    monkeypatch.setattr(ms, "MAX_ITEMS", 1)
+
+    def stuck(media_id: str) -> None:
+        raise PermissionError("read-only file")
+
+    monkeypatch.setattr(ms, "delete", stuck)
+    with pytest.raises(ms.MediaStoreError, match="full"):
+        ms.save_wizard_snapshot(_staged(tmp_path, "snap.jpg", _JPEG), _SETTINGS)
+
+
+def test_a_selection_that_cannot_be_read_never_refuses_a_snapshot_that_fits(
+    storage: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ms, "_render_jpeg", _fake_render)
+
+    def unreadable() -> str:
+        raise OSError("config being rewritten")
+
+    item = ms.save_wizard_snapshot(_staged(tmp_path, "snap.jpg", _JPEG), _SETTINGS, keep=unreadable)
+    assert [i.media_id for i in ms.list_media() if not i.read_only] == [item.media_id]
+
+
+def test_a_refused_entry_a_gallery_request_deleted_meanwhile_still_raises_the_refusal(
+    storage: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ms, "_render_jpeg", _fake_render)
+    oldest = _wizard_entry(storage, tmp_path, 1000)
+    monkeypatch.setattr(ms, "MAX_ITEMS", 1)
+    real_delete = ms.delete
+
+    def raced(media_id: str) -> None:
+        real_delete(media_id)  # the gallery's own delete of the new tile lands first
+        real_delete(media_id)
+
+    monkeypatch.setattr(ms, "delete", raced)
+    answers = iter(["", oldest])
+    with pytest.raises(ms.MediaStoreError, match="full"):
+        ms.save_wizard_snapshot(_staged(tmp_path, "snap.jpg", _JPEG), _SETTINGS, keep=lambda: next(answers))
+    assert [i.media_id for i in ms.list_media() if not i.read_only] == [oldest]

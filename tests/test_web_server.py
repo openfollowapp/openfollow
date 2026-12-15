@@ -5189,6 +5189,7 @@ _RESTORED_BY_A_FILE_ONLY = (
     "ui.developer_mode",
     "paths.show_paths",
     "marker.predicted_position_visible",
+    "marker.prediction_return_ms",
     "network.backend",
     "update_include_prereleases",
     "auto_update_check",
@@ -8251,6 +8252,42 @@ def test_marker_visuals_renders_the_predicted_position_group(live_server, shown:
     assert "Show as a ghost marker" in body
 
 
+@pytest.mark.parametrize(("raw", "want"), [("900", 900), ("0", 0), ("-20", 0), ("99999", 2000)])
+def test_movement_save_sets_the_prediction_return_time(live_server, raw: str, want: int) -> None:
+    server, base = live_server
+
+    status, _ = _post_form(base, "/section/movement", {"prediction_return_ms": raw})
+
+    assert status == 200
+    assert load_config(server.config_path).marker.prediction_return_ms == want
+
+
+def test_movement_save_keeps_the_prediction_return_time_on_a_bad_value(live_server) -> None:
+    server, base = live_server
+    cfg = load_config(server.config_path)
+    cfg.marker.prediction_return_ms = 650
+    save_config(cfg, server.config_path)
+
+    _post_form(base, "/section/movement", {"prediction_return_ms": "soon"})
+
+    assert load_config(server.config_path).marker.prediction_return_ms == 650
+
+
+def test_marker_movement_renders_the_prediction_return_time(live_server) -> None:
+    server, base = live_server
+    cfg = load_config(server.config_path)
+    cfg.marker.prediction_return_ms = 1250
+    save_config(cfg, server.config_path)
+
+    status, body = _get(base, "/section/movement")
+
+    assert status == 200
+    field = re.search(r'data-feature="output_prediction">.*?(<input[^>]*name="prediction_return_ms"[^>]*>)', body, re.S)
+    assert field is not None
+    assert 'value="1250"' in field.group(1)
+    assert 'name="prediction_return_ms"' not in _get(base, "/section/marker")[1]
+
+
 def test_marker_save_preserves_the_control_frame(live_server) -> None:
     """The control frame lives on MarkerConfig but is rendered by the *movement*
     section, so saving a visual toggle must not reset the operator's controls."""
@@ -10466,6 +10503,241 @@ def test_gallery_upload_empty(gallery_server) -> None:
     assert status == 200
     assert "Empty upload" in body
     assert _user_files(media_dir) == []
+
+
+_WIZ_SNAPSHOT = "/api/wizard/gallery-snapshot"
+# The camera's calibration time as the wizard saved it (``wizard_gallery``).
+_WIZ_SAVED_AT = "2026-10-25T11:04:05+01:00"
+
+
+def _post_snapshot(
+    base: str, data: bytes, content_type: str | None = "image/jpeg", saved_at: str | None = _WIZ_SAVED_AT
+) -> tuple[int, dict]:
+    headers = {} if content_type is None else {"Content-Type": content_type}
+    query = "" if saved_at is None else "?" + urllib.parse.urlencode({"calibration_time": saved_at})
+    req = urllib.request.Request(f"{base}{_WIZ_SNAPSHOT}{query}", data=data, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return r.status, json.loads(r.read().decode())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read().decode() or "{}")
+
+
+@pytest.fixture()
+def wizard_gallery(gallery_server):
+    """A gallery station showing a camera, its camera and grid as a finished wizard saved them."""
+    server, base, media_dir = gallery_server
+    cfg = load_config(server.config_path)
+    cfg.video_source_type = "srt"
+    cfg.camera = CameraConfig(
+        pos_x=0.4, pos_y=-9.0, pos_z=6.5, pitch=-21.0, yaw=1.5, roll=0.2, fov=61.0, lens_k1=-0.21, lens_k2=0.03,
+        calibration_mode="simple", calibration_time=_WIZ_SAVED_AT, calibration_source="SRT: stage",
+    )  # fmt: skip
+    cfg.grid.width, cfg.grid.depth, cfg.grid.y_offset = 12.0, 7.0, 3.5
+    save_config(cfg, server.config_path)
+    return server, base, media_dir
+
+
+def _wizard_entries(media_dir) -> list[str]:
+    return sorted(p.stem for p in media_dir.glob("*.toml")) if media_dir.is_dir() else []
+
+
+def test_a_finished_wizard_s_snapshot_is_kept_with_the_camera_and_grid_it_saved(wizard_gallery) -> None:
+    server, base, media_dir = wizard_gallery
+    status, body = _post_snapshot(base, _JPEG + b"snapshot")
+    assert (status, body["saved"]) == (200, True)
+    assert _wizard_entries(media_dir) == [body["media_id"]] == [n.removesuffix(".jpg") for n in _user_files(media_dir)]
+    # The settings load as ``config.toml`` sections and give back what the station saved.
+    kept = tomllib.loads((media_dir / f"{body['media_id']}.toml").read_text(encoding="utf-8"))
+    assert set(kept) == {"camera", "grid"}
+    saved = load_config(server.config_path)
+    restored = AppConfig()
+    assert apply_section_data(restored, "camera", kept["camera"]) and apply_section_data(restored, "grid", kept["grid"])
+    assert (restored.camera, restored.grid) == (saved.camera, saved.grid)
+
+
+def test_a_wizard_snapshot_on_the_media_gallery_source_is_not_kept(wizard_gallery) -> None:
+    server, base, media_dir = wizard_gallery
+    cfg = load_config(server.config_path)
+    cfg.video_source_type = "testpattern"
+    save_config(cfg, server.config_path)
+    assert _post_snapshot(base, _JPEG + b"snapshot") == (200, {"saved": False, "reason": "gallery_source"})
+    assert _user_files(media_dir) == []
+
+
+@pytest.mark.parametrize(
+    ("data", "content_type"),
+    [
+        (b"", "image/jpeg"),
+        (_JPEG, "application/octet-stream"),
+        (_JPEG, None),
+        (_PNG, "image/jpeg"),
+        (b"not a picture", "image/jpeg"),
+    ],
+    ids=["empty", "wrong content type", "no content type", "png", "text"],
+)
+def test_a_malformed_wizard_snapshot_is_answered_400(wizard_gallery, data: bytes, content_type: str | None) -> None:
+    server, base, media_dir = wizard_gallery
+    before = Path(server.config_path).read_bytes()
+    status, body = _post_snapshot(base, data, content_type)
+    assert status == 400 and body["error"]
+    assert _user_files(media_dir) == [] and Path(server.config_path).read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "saved_at", [None, "", "yesterday", "2026-10-25T11:04:05"], ids=["none", "empty", "text", "no offset"]
+)
+def test_a_wizard_snapshot_without_its_calibration_time_is_answered_400(wizard_gallery, saved_at) -> None:
+    _, base, media_dir = wizard_gallery
+    status, body = _post_snapshot(base, _JPEG + b"snapshot", saved_at=saved_at)
+    assert status == 400 and "calibration_time" in body["error"]
+    assert _user_files(media_dir) == []
+
+
+def test_a_wizard_snapshot_whose_camera_was_saved_again_is_not_kept(wizard_gallery) -> None:
+    _, base, media_dir = wizard_gallery
+    # Another browser or a peer saved a camera between this wizard's save and its picture.
+    status, body = _post_snapshot(base, _JPEG + b"snapshot", saved_at="2026-10-25T11:04:04+01:00")
+    assert (status, body) == (200, {"saved": False, "reason": "superseded"})
+    assert _user_files(media_dir) == []
+
+
+def test_a_save_s_time_is_compared_to_the_second_as_the_camera_keeps_it(wizard_gallery) -> None:
+    _, base, _ = wizard_gallery
+    status, body = _post_snapshot(base, _JPEG + b"snapshot", saved_at=" 2026-10-25T11:04:05.4+01:00")
+    assert (status, body["saved"]) == (200, True)
+
+
+def test_an_unreadable_config_answers_the_wizard_without_a_500(wizard_gallery) -> None:
+    server, base, media_dir = wizard_gallery
+    Path(server.config_path).write_bytes(b"")
+    status, body = _post_snapshot(base, _JPEG + b"snapshot")
+    assert (status, body["saved"]) == (200, False)
+    assert _user_files(media_dir) == []
+
+
+@pytest.mark.parametrize("length", ["abc", "-5", ""], ids=["text", "negative", "empty"])
+def test_a_wizard_snapshot_with_a_malformed_length_is_answered_400(wizard_gallery, length: str) -> None:
+    _, base, media_dir = wizard_gallery
+    host, port = urllib.parse.urlsplit(base).netloc.split(":")
+    target = f"{_WIZ_SNAPSHOT}?calibration_time={urllib.parse.quote(_WIZ_SAVED_AT)}"
+    with socket.create_connection((host, int(port)), timeout=5) as sock:
+        sock.sendall(
+            f"POST {target} HTTP/1.1\r\nHost: {host}\r\nContent-Type: image/jpeg\r\n"
+            f"Content-Length: {length}\r\nConnection: close\r\n\r\n".encode()
+        )
+        sock.shutdown(socket.SHUT_WR)
+        answer = b""
+        while chunk := sock.recv(4096):
+            answer += chunk
+    assert answer.startswith(b"HTTP/1.0 400") or answer.startswith(b"HTTP/1.1 400"), answer[:80]
+    assert _user_files(media_dir) == []
+
+
+def test_an_oversized_wizard_snapshot_is_answered_400(wizard_gallery, monkeypatch) -> None:
+    from openfollow.video import media_store
+
+    _, base, media_dir = wizard_gallery
+    monkeypatch.setattr(media_store, "MAX_IMAGE_UPLOAD_BYTES", 8)
+    status, body = _post_snapshot(base, _JPEG + b"snapshot")
+    assert status == 400 and "MB" in body["error"]
+    assert _user_files(media_dir) == []
+
+
+def test_a_wizard_snapshot_that_stops_arriving_is_answered_408_and_leaves_nothing_staged(
+    wizard_gallery, monkeypatch
+) -> None:
+    import glob
+
+    import openfollow.web.routes as routes_module
+    from openfollow.web import server as server_module
+
+    token = f"stall{os.getpid()}{time.monotonic_ns()}"
+    monkeypatch.setattr(routes_module, "secrets", _FixedToken(token))
+    monkeypatch.setattr(server_module, "_REQUEST_BODY_READ_TIMEOUT_S", 0.3)
+    _, base, media_dir = wizard_gallery
+    host, port = urllib.parse.urlsplit(base).netloc.rsplit(":", 1)
+    target = f"{_WIZ_SNAPSHOT}?calibration_time={urllib.parse.quote(_WIZ_SAVED_AT)}"
+    with socket.create_connection((host, int(port)), timeout=5) as sock:
+        sock.sendall(
+            f"POST {target} HTTP/1.1\r\nHost: x\r\nContent-Type: image/jpeg\r\nContent-Length: 1000\r\n\r\n".encode()
+            + _JPEG
+        )
+        answer = b""
+        while chunk := sock.recv(65536):
+            answer += chunk
+    assert answer.startswith(b"HTTP/1.0 408 ")
+    assert glob.glob(f"/tmp/*{token}*") == []  # nosec B108 - where the route stages the snapshot
+    assert _user_files(media_dir) == []
+
+
+def test_a_full_gallery_answers_the_wizard_with_its_reason_and_keeps_the_config(wizard_gallery, monkeypatch) -> None:
+    from openfollow.video import media_store
+
+    server, base, media_dir = wizard_gallery
+    _post_bytes(base, f"{_GP}/upload", _PNG)
+    monkeypatch.setattr(media_store, "MAX_ITEMS", 1)
+    before = Path(server.config_path).read_bytes()
+    status, body = _post_snapshot(base, _JPEG + b"snapshot")
+    assert (status, body["saved"]) == (200, False) and "full" in body["error"]
+    assert len(_user_files(media_dir)) == 1 and _wizard_entries(media_dir) == []
+    assert Path(server.config_path).read_bytes() == before
+
+
+def test_a_full_gallery_replaces_its_oldest_wizard_entry_through_the_route(wizard_gallery, monkeypatch) -> None:
+    from openfollow.video import media_store
+
+    _, base, media_dir = wizard_gallery
+    first = _post_snapshot(base, _JPEG + b"first")[1]["media_id"]
+    monkeypatch.setattr(media_store, "MAX_ITEMS", 1)
+    status, body = _post_snapshot(base, _JPEG + b"second")
+    assert (status, body["saved"]) == (200, True)
+    assert _wizard_entries(media_dir) == [body["media_id"]] and body["media_id"] != first
+
+
+def test_a_full_gallery_keeps_the_wizard_entry_the_gallery_has_selected(wizard_gallery, monkeypatch) -> None:
+    from openfollow.video import media_store
+
+    server, base, media_dir = wizard_gallery
+    selected = _post_snapshot(base, _JPEG + b"first")[1]["media_id"]
+    cfg = load_config(server.config_path)
+    cfg.testpattern_selected_media = selected
+    save_config(cfg, server.config_path)
+    monkeypatch.setattr(media_store, "MAX_ITEMS", 1)
+    status, body = _post_snapshot(base, _JPEG + b"second")
+    assert (status, body["saved"]) == (200, False) and "full" in body["error"]
+    assert _wizard_entries(media_dir) == [selected]
+
+
+def test_a_snapshot_cut_short_by_the_page_leaving_is_not_kept(wizard_gallery) -> None:
+    _, base, media_dir = wizard_gallery
+    host, port = urllib.parse.urlsplit(base).netloc.split(":")
+    target = f"{_WIZ_SNAPSHOT}?calibration_time={urllib.parse.quote(_WIZ_SAVED_AT)}"
+    with socket.create_connection((host, int(port)), timeout=5) as sock:
+        sock.sendall(
+            f"POST {target} HTTP/1.1\r\nHost: {host}\r\nContent-Type: image/jpeg\r\n"
+            "Content-Length: 1000\r\nConnection: close\r\n\r\n".encode()
+            + _JPEG
+        )
+        sock.shutdown(socket.SHUT_WR)
+        answer = b""
+        while chunk := sock.recv(4096):
+            answer += chunk
+    assert b'"saved": false' in answer
+    assert _user_files(media_dir) == []
+
+
+def test_an_unexpected_failure_answers_the_wizard_without_a_500(wizard_gallery, monkeypatch) -> None:
+    from openfollow.video import media_store
+
+    _, base, _ = wizard_gallery
+
+    def boom(staged, settings, **_):
+        raise RuntimeError("disk exploded")
+
+    monkeypatch.setattr(media_store, "save_wizard_snapshot", boom)
+    status, body = _post_snapshot(base, _JPEG + b"snapshot")
+    assert (status, body) == (200, {"saved": False, "error": "The snapshot could not be stored."})
 
 
 def test_gallery_upload_unexpected_error(gallery_server, monkeypatch) -> None:

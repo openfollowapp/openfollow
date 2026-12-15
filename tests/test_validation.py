@@ -1380,3 +1380,20 @@ def test_validate_keyboard_layout_takes_any_well_formed_name_without_a_catalog(
 @pytest.mark.parametrize(("field", "raw"), [("keyboard_layout", "DE"), ("keyboard_variant", "a b")])
 def test_validate_keyboard_layout_still_checks_the_name_without_a_catalog(no_xkb_catalog, field: str, raw: str) -> None:
     assert validate("keyboard", field, raw) is not None
+
+
+@pytest.mark.parametrize("raw", ["0", "400", "2000", ""])
+def test_validate_accepts_a_prediction_return_time_in_range(raw: str) -> None:
+    assert validation.validate("movement", "prediction_return_ms", raw) is None
+
+
+@pytest.mark.parametrize("raw", ["-1", "2001"])
+def test_validate_rejects_a_prediction_return_time_out_of_range(raw: str) -> None:
+    assert validation.validate("movement", "prediction_return_ms", raw) == (
+        "Return time must be a whole number of ms between 0 and 2000."
+    )
+
+
+@pytest.mark.parametrize("raw", ["abc", "400.5", "soon"])
+def test_validate_rejects_a_prediction_return_time_that_is_no_whole_number(raw: str) -> None:
+    assert validation.validate("movement", "prediction_return_ms", raw) is not None

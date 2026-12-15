@@ -22,7 +22,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
-from openfollow import station_fqdn
+from openfollow import optional_packages, station_fqdn
 from openfollow.configuration import is_simple_mode
 from openfollow.net_adapters import Adapter, describe, display_name
 from openfollow.net_utils import auto_station_iface, serves_every_interface
@@ -139,6 +139,8 @@ class _NetworkSnapshot:
     station: str | None = None
     # Interfaces that are not present but have saved settings.
     saved: tuple[SavedInterface, ...] = ()
+    # Read only because NetworkManager is not installed.
+    nm_missing: bool = False
 
 
 def _simple(app: OpenFollowApp) -> bool:
@@ -149,6 +151,12 @@ def _simple(app: OpenFollowApp) -> bool:
 def _read_pi_network(app: OpenFollowApp) -> _NetworkSnapshot:
     """Blocking adapter read. Pure read of app state – safe off the main thread."""
     adapter = _network_adapter(app)
+    snap = _read_adapter(app, adapter)
+    writable = adapter is not None and adapter.is_writable()
+    return replace(snap, nm_missing=optional_packages.network_manager_missing(writable=writable))
+
+
+def _read_adapter(app: OpenFollowApp, adapter: NetworkAdapter | None) -> _NetworkSnapshot:
     if adapter is None:
         # Nothing to edit, but Simple still names the interface carrying the traffic.
         station = _station_iface(app) if _simple(app) else None
@@ -199,6 +207,7 @@ def _apply_pi_network_snapshot(app: OpenFollowApp, snap: _NetworkSnapshot) -> No
     app._pi_network_addr_ts = 0.0
     app._pi_network_reading = False
     app._pi_network_saved = snap.saved
+    app._pi_network_nm_missing = snap.nm_missing
     if not snap.has_adapter:
         app._pi_network_state_cache = None
         app._pi_network_pending_config = None
@@ -252,6 +261,7 @@ def _refresh_pi_network_bounded(app: OpenFollowApp) -> None:
     app._pi_network_pending_config = None
     app._pi_network_state_cache = None
     app._pi_network_read_station = None
+    app._pi_network_nm_missing = False
     app._pi_network_reading = True
     _set_banner(app, "Querying network status…", "info")
 
@@ -790,20 +800,26 @@ def _simple_rows(
                 {"kind": "action", "key": "renew", "label": "Working..." if busy else "Renew DHCP lease", "value": ""}
             )
     elif not writable:
-        rows.append(
-            {
-                "kind": "notice",
-                "level": "info",
-                "label": _read_only_notice(),
-                "value": "",
-            }
-        )
+        rows.extend(_read_only_rows(app))
     # ``web_bind`` survives Simple, so the lockout escape does too.
     if _web_ui_is_restricted(app):
         rows.append({"kind": "action", "key": "web_unpin", "label": "Serve web UI on all interfaces", "value": ""})
     if _fqdn_removable(fqdn):
         label = "Remove FQDN (interrupts network traffic)" if writable else "Remove FQDN"
         rows.append({"kind": "action", "key": "fqdn_remove", "label": label, "value": ""})
+    return rows
+
+
+def _read_only_rows(app: OpenFollowApp) -> list[dict[str, object]]:
+    """Why addresses can't be set here, and the next step when a missing package is the reason."""
+    rows: list[dict[str, object]] = [{"kind": "notice", "level": "info", "label": _read_only_notice(), "value": ""}]
+    if getattr(app, "_pi_network_nm_missing", False):
+        # Here, not at the top: the link module draws with cairo, which the screen's logic never needs.
+        from openfollow.runtime.overlay_links import INSTALL_PACKAGES  # noqa: PLC0415
+
+        link = INSTALL_PACKAGES.url.split("//", 1)[1]
+        label = f"NetworkManager is not installed. Install it over SSH: {link}"
+        rows.append({"kind": "notice", "level": "caution", "label": label, "value": ""})
     return rows
 
 
@@ -1029,14 +1045,7 @@ def _iface_detail_rows(
     rows.extend(_adapter_rows(adapters.get(name, Adapter(name)), _labels(app)))
     rows.append({"kind": "header", "label": "Change this interface"})
     if not writable:
-        rows.append(
-            {
-                "kind": "notice",
-                "level": "info",
-                "label": _read_only_notice(),
-                "value": "",
-            }
-        )
+        rows.extend(_read_only_rows(app))
     elif static_edit:
         rows.append({"kind": "text", "key": "address", "label": "IP Address", "value": _addr_of(pending, "address")})
         rows.append({"kind": "text", "key": "prefix", "label": "Subnet", "value": _prefix_text(pending)})

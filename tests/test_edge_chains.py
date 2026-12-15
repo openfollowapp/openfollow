@@ -506,6 +506,167 @@ def test_the_edge_map_marks_the_strip_only() -> None:
 
 
 # --------------------------------------------------------------------------- #
+# Letterbox and pillarbox bars
+# --------------------------------------------------------------------------- #
+
+FLOOR = 120.0
+PILLARBOX = (240, 0, 1680, 1080)
+LETTERBOX = (0, 140, 1920, 940)
+
+
+def boxed(box, *, bar=0.0, bar_noise: float = 0.0, seed: int = 0) -> np.ndarray:
+    """A lit picture inside ``box`` (x0, y0, x1, y1) with a dark strip across it and one down it, ``bar`` around it."""
+    x0, y0, x1, y1 = box
+    rng = np.random.default_rng(seed)
+    yy, xx = np.mgrid[0:H, 0:W]
+    across = (np.abs(yy - (y0 + y1) / 2.0) <= 7.0) & (xx > x0 + 0.1 * (x1 - x0)) & (xx < x1 - 0.1 * (x1 - x0))
+    down = (np.abs(xx - (x0 + (x1 - x0) / 3.0)) <= 7.0) & (yy > y0 + 0.1 * (y1 - y0)) & (yy < y1 - 0.1 * (y1 - y0))
+    picture = np.clip(np.where(across | down, DARK, FLOOR) + rng.normal(0.0, 4.0, (H, W)), 0, 255)
+    bars = np.clip(bar + rng.normal(0.0, bar_noise, (H, W)), 0, 255)
+    inside = (xx >= x0) & (xx < x1) & (yy >= y0) & (yy < y1)
+    return np.where(inside, picture, bars)
+
+
+def ringing_bars(box) -> np.ndarray:
+    """Black pillarbox bars whose last 12 px before the picture ring, as an upscaling filter leaves them."""
+    x0, _, x1, _ = box
+    ring = np.array([4.0, 9.0, 22.0, 17.0, 14.0, 16.0, 4.0, 9.0, 22.0, 17.0, 14.0, 16.0])
+    bar = np.zeros(W)
+    bar[x0 - ring.size : x0] = ring
+    bar[x1 : x1 + ring.size] = ring[::-1]
+    return bar[None, :]
+
+
+def runs_along(candidate, *, x: float | None = None, y: float | None = None) -> bool:
+    """Whether every point of the suggestion lies within a few pixels of the column ``x`` or the row ``y``."""
+    pts = np.asarray(candidate.points)
+    off = pts[:, 0] - x if x is not None else pts[:, 1] - y
+    return bool(np.all(np.abs(off) <= 2.0 * SCALE + 2.0))
+
+
+def box_edges(box) -> list[dict[str, float]]:
+    """The picture's own edges inside the frame, where a bar meets it."""
+    x0, y0, x1, y1 = box
+    sides = [({"x": x0}, x0 > 0), ({"x": x1}, x1 < W), ({"y": y0}, y0 > 0), ({"y": y1}, y1 < H)]
+    return [side for side, inside in sides if inside]
+
+
+def offers_the_strips(found, box) -> bool:
+    x0, y0, x1, y1 = box
+    return any(runs_along(c, y=(y0 + y1) / 2.0 - 7.0) or runs_along(c, y=(y0 + y1) / 2.0 + 7.0) for c in found) and any(
+        runs_along(c, x=x0 + (x1 - x0) / 3.0 - 7.0) or runs_along(c, x=x0 + (x1 - x0) / 3.0 + 7.0) for c in found
+    )
+
+
+@pytest.mark.parametrize(
+    ("box", "bar", "bar_noise"),
+    [
+        (PILLARBOX, 0.0, 0.0),
+        (LETTERBOX, 0.0, 0.0),
+        ((240, 140, 1680, 940), 0.0, 0.0),
+        # A network feed's own bars: near black, noisy, a few pixels off centre.
+        ((244, 0, 1680, 1080), 12.0, 4.0),
+        ((0, 139, 1920, 939), 12.0, 4.0),
+        # A converter that places the picture 8 px off centre.
+        ((236, 0, 1676, 1080), 0.0, 0.0),
+        # A fill with a little banding across it is still one level.
+        (PILLARBOX, 12.0 + 1.5 * np.sin(np.arange(W) / 3.0)[None, :], 0.0),
+        # As off centre top to bottom as the pillarbox above is side to side.
+        ((0, 136, 1920, 936), 0.0, 0.0),
+        # An upscaled picture's scaler rings into the bars beside it.
+        (PILLARBOX, ringing_bars(PILLARBOX), 0.0),
+    ],
+    ids=[
+        "pillarbox",
+        "letterbox",
+        "windowbox",
+        "noisy-pillarbox",
+        "noisy-letterbox",
+        "off-centre-pillarbox",
+        "banded-pillarbox",
+        "off-centre-letterbox",
+        "ringing-pillarbox",
+    ],
+)
+def test_no_suggestion_runs_along_the_bars_of_a_boxed_picture(box, bar: float, bar_noise: float) -> None:
+    found = find(boxed(box, bar=bar, bar_noise=bar_noise))
+    assert offers_the_strips(found, box)
+    assert not [c for c in found for edge in box_edges(box) if runs_along(c, **edge)]
+
+
+@pytest.mark.parametrize(
+    ("box", "bar"),
+    [
+        # A black drape down one side, or two of different widths.
+        ((300, 0, 1920, 1080), 0.0),
+        ((300, 0, 1420, 1080), 0.0),
+        # Dark sides that are uneven from top to bottom: the dark of the scene, not a bar.
+        (PILLARBOX, np.linspace(0.0, 40.0, H)[:, None]),
+        # Even sides that are not dark.
+        (PILLARBOX, 80.0),
+        (LETTERBOX, 80.0),
+        # Two black drapes 40 px apart in width: too uneven for bars.
+        ((300, 0, 1580, 1080), 0.0),
+        # Bars 12 px apart in width, either way boxed: past what a converter's misplacement explains.
+        ((234, 0, 1674, 1080), 0.0),
+        ((0, 134, 1920, 934), 0.0),
+        # Matching black masking, lit unevenly across its width: dark and even top to bottom, yet no bar.
+        (PILLARBOX, np.interp(np.arange(W), [0, 240, 1680, W], [28.0, 4.0, 4.0, 28.0])[None, :]),
+        # Such masking on one side beside a bar on the other: each side is judged.
+        (PILLARBOX, np.interp(np.arange(W), [0, 240, 1680, W], [28.0, 4.0, 0.0, 0.0])[None, :]),
+        (PILLARBOX, np.interp(np.arange(W), [0, 240, 1680, W], [0.0, 0.0, 4.0, 28.0])[None, :]),
+    ],
+    ids=[
+        "one-drape",
+        "two-drapes",
+        "uneven-dark",
+        "grey-sides",
+        "grey-top-and-bottom",
+        "two-drapes-close",
+        "pillarbox-off-centre-past-tolerance",
+        "letterbox-off-centre-past-tolerance",
+        "masking-lit-across",
+        "masking-left-only",
+        "masking-right-only",
+    ],
+)
+def test_a_dark_or_even_edge_of_the_picture_itself_is_offered(box, bar) -> None:
+    found = find(boxed(box, bar=bar))
+    assert offers_the_strips(found, box)
+    for edge in box_edges(box):
+        assert any(runs_along(c, **edge) for c in found), edge
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "luma"), [(4, 4, 220.0), (4, 0, 0.0)], ids=["bright-strips", "one-thin-dark-strip"]
+)
+def test_an_edge_beside_the_frame_border_is_offered_without_bars(left: int, right: int, luma: float) -> None:
+    img = np.full((H, W), FLOOR)
+    img[:, :left] = luma
+    img[:, W - right :] = luma
+    assert any(runs_along(c, x=left) for c in find(img))
+
+
+def test_a_bar_is_found_where_its_edge_blurs_into_a_dark_picture_edge() -> None:
+    """An odd bar width shares a scaled column with the picture; a dark picture edge keeps that column dark."""
+    box = (237, 0, 1683, 1080)
+    img = boxed(box)
+    img[:, 237:500] = img[:, 1420:1683] = 60.0
+    found = find(img)
+    assert offers_the_strips(found, box)
+    assert not [c for c in found for edge in box_edges(box) if runs_along(c, **edge)]
+
+
+def test_a_thin_line_along_the_edge_of_a_boxed_picture_is_no_suggestion() -> None:
+    """A picture framed by a thin light line: the line is a ridge beside the bar, still no picture edge."""
+    img = boxed(PILLARBOX)
+    img[:, [240, 241, 1678, 1679]] = 230.0
+    found = find(img)
+    assert offers_the_strips(found, PILLARBOX)
+    assert not [c for c in found for edge in box_edges(PILLARBOX) if runs_along(c, **edge)]
+
+
+# --------------------------------------------------------------------------- #
 # Input rules
 # --------------------------------------------------------------------------- #
 

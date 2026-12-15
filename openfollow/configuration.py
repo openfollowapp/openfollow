@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 import tomli_w
 
+from openfollow import quiet_reads
 from openfollow.binding_conflicts import BindingMove, settle_duplicates
 from openfollow.button_names import BUTTON_NAME_STYLES
 from openfollow.keyboard_layout import LAYOUT_RE as XKB_LAYOUT_RE
@@ -148,7 +149,7 @@ _LOGGED_BINDINGS: set[tuple[str, str, Any]] = set()
 
 
 def _warn_binding_once(section: str, field: str, value: Any, message: str, *args: Any) -> None:
-    if (section, field, value) in _LOGGED_BINDINGS:
+    if quiet_reads.active() or (section, field, value) in _LOGGED_BINDINGS:
         return
     _LOGGED_BINDINGS.add((section, field, value))
     logger.warning("[%s] %s", section, message % args)
@@ -435,6 +436,9 @@ MAX_MARK_ID = 999
 MAX_MARK_NAME = 60
 MARK_REACH_M = 10_000.0  # a typed coordinate further out is a typing slip
 MAX_MARK_DISTANCE_M = 200.0
+# How closely the known points were measured, in mm: the Setup Wizard's pin check allows for it.
+POINT_ACCURACY_MM = 30.0
+POINT_ACCURACY_RANGE_MM = (5.0, 100.0)
 
 
 def _coerce_measured(value: Any) -> float:
@@ -546,6 +550,7 @@ class CameraConfig:
     calibration_lens_rating: str = ""  # one of CALIBRATION_LENS_RATINGS, "" when none was saved
     calibration_time: str = ""  # ISO 8601 with offset, by the clock of the browser that saved it; "" when none
     calibration_source: str = ""  # the video source the station showed when the calibration was saved
+    calibration_point_accuracy_mm: float = POINT_ACCURACY_MM
 
     def __post_init__(self) -> None:
         # These feed ``project_points`` via a numpy float array. Clamp fov out
@@ -578,6 +583,14 @@ class CameraConfig:
         self.calibration_lens_rating = _coerce_choice(self.calibration_lens_rating, CALIBRATION_LENS_RATINGS, "")
         self.calibration_time = _coerce_calibration_time(self.calibration_time)
         self.calibration_source = _coerce_calibration_source(self.calibration_source)
+        # A TOML true is no measurement: as the number 1 it would clamp to the strictest accuracy.
+        accuracy = self.calibration_point_accuracy_mm
+        lo, hi = POINT_ACCURACY_RANGE_MM
+        self.calibration_point_accuracy_mm = (
+            POINT_ACCURACY_MM
+            if isinstance(accuracy, bool)
+            else _coerce_float(accuracy, POINT_ACCURACY_MM, lo=lo, hi=hi)
+        )
 
 
 def _coerce_calibration_time(value: Any) -> str:
@@ -617,13 +630,13 @@ _reported_drops: dict[str, str] = {}
 
 
 def _report_drops(name: str, said: str) -> None:
-    if _reported_drops.get(name) != said:
+    if not quiet_reads.active() and _reported_drops.get(name) != said:
         _reported_drops[name] = said
         logger.warning("%s: %s; dropped", name, said)
 
 
 def _report_once(name: str, said: str) -> None:
-    if _reported_drops.get(name) != said:
+    if not quiet_reads.active() and _reported_drops.get(name) != said:
         _reported_drops[name] = said
         logger.warning("%s: %s", name, said)
 
@@ -830,6 +843,8 @@ class MarkerConfig:
     z_display_from_stage: bool = True
     # Draws a ghost where the outputs send each controlled marker while output prediction is on.
     predicted_position_visible: bool = False
+    # How long output prediction takes to come back onto a marker that slowed down; 0 is at once.
+    prediction_return_ms: int = 400
 
     def __post_init__(self) -> None:
         # Speeds feed the motion integrator (bad types would crash the input
@@ -861,6 +876,7 @@ class MarkerConfig:
         self.ground_circle_filled = _coerce_bool(self.ground_circle_filled, False)
         self.z_display_from_stage = _coerce_bool(self.z_display_from_stage, True)
         self.predicted_position_visible = _coerce_bool(self.predicted_position_visible, False)
+        self.prediction_return_ms = coerce_prediction_return_ms(self.prediction_return_ms)
         self.ball_size = _coerce_float(self.ball_size, 0.15, lo=0.0)
         self.transparency = _coerce_float(self.transparency, 0.3, lo=0.0, hi=1.0)
         self.crosshair_size = _coerce_float(self.crosshair_size, 0.3, lo=0.0)
@@ -2941,6 +2957,12 @@ def migrate_zone_keys(zone_data: Mapping[str, Any], *, partial: bool = False) ->
 
 
 PREDICTION_HORIZON_MAX_MS = 1000
+PREDICTION_RETURN_MAX_MS = 2000
+
+
+def coerce_prediction_return_ms(raw: object, default: int = MarkerConfig.prediction_return_ms) -> int:
+    """A prediction return time in whole ms, clamped to ``0..PREDICTION_RETURN_MAX_MS``; *default* when no number."""
+    return _coerce_int(raw, default, lo=0, hi=PREDICTION_RETURN_MAX_MS)
 
 
 def coerce_marker_prediction_ms(raw: object) -> dict[int, int]:
@@ -3663,7 +3685,7 @@ def _config_from_data(path: str, data: dict[str, Any]) -> AppConfig:
     for _field_name in ("controlled_marker_ids", "viewer_marker_ids"):
         data[_field_name] = marker_id_list(data[_field_name], path=path, field_name=_field_name)
     _unviewed = [mid for mid in data["controlled_marker_ids"] if mid not in data["viewer_marker_ids"]]
-    if _unviewed and (path, tuple(_unviewed)) not in _LOGGED_UNVIEWED:
+    if _unviewed and not quiet_reads.active() and (path, tuple(_unviewed)) not in _LOGGED_UNVIEWED:
         _LOGGED_UNVIEWED.add((path, tuple(_unviewed)))
         logger.info("%s: controlled markers %s are now viewed too; a controlled marker always is", path, _unviewed)
     data["viewer_marker_ids"] = viewed_with_controlled(data["controlled_marker_ids"], data["viewer_marker_ids"])
@@ -3774,7 +3796,7 @@ def _warn_renamed_marker_key(old: str, new: str) -> None:
     default. ``load_config`` runs on every hot-reload, so the shared set keeps
     one warning per key rather than one per reload.
     """
-    if old in _DEPRECATED_WARNED:
+    if quiet_reads.active() or old in _DEPRECATED_WARNED:
         return
     _DEPRECATED_WARNED.add(old)
     logger.warning(
@@ -3803,7 +3825,7 @@ def _warn_deprecated_controller_bindings(controller: ControllerConfig) -> None:
         "src_btn_cancel",
     )
     for field_name in confirm_cancel_fields:
-        if field_name in _DEPRECATED_WARNED:
+        if quiet_reads.active() or field_name in _DEPRECATED_WARNED:
             continue
         current = getattr(controller, field_name)
         if current != getattr(defaults, field_name):
@@ -3915,7 +3937,9 @@ def config_problem_kind(error: ConfigFileUnreadableError) -> str:
     """``empty-restorable`` (a restart restores the backup), ``empty`` (a restart starts afresh) or ``unreadable``."""
     if not isinstance(error, ConfigFileEmptyError):
         return "unreadable"
-    return "empty" if _readable_backup(error.path) is None else "empty-restorable"
+    with quiet_reads.quietly():
+        backup = _readable_backup(error.path)
+    return "empty" if backup is None else "empty-restorable"
 
 
 _PROBLEM_WORDS = {
@@ -3931,13 +3955,14 @@ def config_problem_words(error: ConfigFileUnreadableError) -> tuple[str, str]:
 
 
 def config_file_health(path: str) -> str:
-    """How the config file at *path* and its backup read, naming nothing they hold."""
-    problem = config_file_problem(path)
-    if problem is not None:
-        state = config_problem_words(problem)[0]
-    else:
-        state = "reads whole" if os.path.exists(path) else "missing"
-    backup = "backup reads whole" if _readable_backup(path) is not None else "no readable backup"
+    """How the config file at *path* and its backup read, naming nothing they hold. Logs nothing."""
+    with quiet_reads.quietly():
+        problem = config_file_problem(path)
+        if problem is not None:
+            state = config_problem_words(problem)[0]
+        else:
+            state = "reads whole" if os.path.exists(path) else "missing"
+        backup = "backup reads whole" if _readable_backup(path) is not None else "no readable backup"
     return f"{state}; {backup}"
 
 
@@ -4106,6 +4131,30 @@ def save_prediction_changes(config: AppConfig, path: str, changes: Mapping[int, 
             target.marker_prediction_ms = predictions
             save_config(target, path)
         _prediction_files[path] = (_file_signature(path), predictions)
+        return written
+
+
+# Per file: its stat signature when last read or written here, and the return time it then held.
+_prediction_return_files: dict[str, tuple[tuple[int, int, int] | None, int]] = {}
+
+
+def save_prediction_return(config: AppConfig, path: str, return_ms: int) -> bool:
+    """Write *return_ms* as the prediction return time of the file at *path*, as :func:`save_prediction_changes` does.
+
+    The rest of the file is its own, and a file unchanged since it last held this return time is not read
+    again. Returns whether the file was written.
+    """
+    with config_write_lock:
+        signature = _file_signature(path)
+        if signature is not None and _prediction_return_files.get(path) == (signature, return_ms):
+            return False
+        on_disk = read_config_whole(path)
+        target = copy.deepcopy(config) if on_disk is None else on_disk
+        written = on_disk is None or on_disk.marker.prediction_return_ms != return_ms
+        if written:
+            target.marker.prediction_return_ms = return_ms
+            save_config(target, path)
+        _prediction_return_files[path] = (_file_signature(path), return_ms)
         return written
 
 

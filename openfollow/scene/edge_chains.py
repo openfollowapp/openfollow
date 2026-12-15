@@ -11,9 +11,10 @@ direction, split where a chain turns a corner, and kept where a chain is long,
 bows no more than a straight line can through a lens, and reaches a clear edge
 somewhere. A chain that runs
 along a stronger one (the two edges of a strip of tape, the top and the bottom
-of a stage front) is dropped. The best few are returned as polylines in
-snapshot pixels; whether such an edge is straight in reality is for the
-operator to say.
+of a stage front) is dropped. The black bars around a picture of another
+shape are no picture, so their edge with it is no edge. The best few are
+returned as polylines in snapshot pixels; whether such an edge is straight in
+reality is for the operator to say.
 """
 
 from __future__ import annotations
@@ -93,6 +94,15 @@ _STEP_SHARE = 0.5
 # Puts a thin line's ridge strength beside a step edge's gradient: a line and an edge of
 # the same contrast then score alike.
 _RIDGE_TO_EDGE = 0.6
+# A black bar: columns from the frame edge near black and even end to end (mean, spread), one level across
+# (flat, judged clear of the ringing an upscaler leaves by its edge), as wide within that share of the frame's
+# width as those at the other end. Left out with the margin the blur and the gradient spread its edge over.
+_BAR_LEVEL = 32.0
+_BAR_SPREAD = 6.0
+_BAR_FLAT = 4.0
+_BAR_SYMMETRY_SHARE = 0.005
+_BAR_MARGIN = len(_BLUR) // 2 + 1
+_BAR_RING = 2 * _BAR_MARGIN
 _SECTORS = ((1, 0), (1, 1), (0, 1), (-1, 1))
 _NEIGHBOURS = tuple((dx, dy) for dy in (-1, 0, 1) for dx in (-1, 0, 1) if dx or dy)
 
@@ -160,6 +170,38 @@ def _suppress_across(
     kept = (strength >= _WEAK_EDGE) & (strength >= before) & (strength > after)
     kept[0, :] = kept[-1, :] = kept[:, 0] = kept[:, -1] = False
     return kept
+
+
+def _bars(luma: npt.NDArray[np.float64], tolerance: int) -> tuple[int, int]:
+    """Columns (rows, given the transpose) to leave out at either end for black bars, with their margin; none
+    without bars.
+
+    A one-sided or uneven dark, or two of different widths, is the picture's own (a drape, the dark of the scene).
+    """
+    level = luma.mean(axis=0)
+    dark = (level <= _BAR_LEVEL) & (luma.std(axis=0) <= _BAR_SPREAD)
+    # The first column that is no bar; 0 where the first already is not, and where all are.
+    before, after = int(np.argmin(dark)), int(np.argmin(dark[::-1]))
+    if min(before, after) == 0 or abs(before - after) > tolerance:
+        return 0, 0
+    # A fill is one level; masking drifts across its width.
+    for run in (level[: max(before - _BAR_RING, 1)], level[::-1][: max(after - _BAR_RING, 1)]):
+        if np.ptp(run) > _BAR_FLAT:
+            return 0, 0
+    return before + _BAR_MARGIN, after + _BAR_MARGIN
+
+
+def _picture_area(luma: npt.NDArray[np.float64]) -> npt.NDArray[np.bool_]:
+    """The scaled pixels that show the picture: all but black bars down its sides or along its top and bottom."""
+    h, w = luma.shape
+    area = np.ones((h, w), dtype=bool)
+    # A converter misplaces a picture by pixels, whichever way it is boxed.
+    tolerance = round(_BAR_SYMMETRY_SHARE * w)
+    left, right = _bars(luma, tolerance)
+    top, bottom = _bars(luma.T, tolerance)
+    area[:, :left] = area[:, w - right :] = False
+    area[:top, :] = area[h - bottom :, :] = False
+    return area
 
 
 Channel = tuple[npt.NDArray[np.bool_], npt.NDArray[np.float64], npt.NDArray[np.float64], npt.NDArray[np.float64]]
@@ -519,6 +561,9 @@ def find_edge_candidates(
     h, w = luma.shape
     edges, mag, etx, ety = _thin_edges(luma)
     ridges, ridge, rtx, rty = _thin_ridges(luma, mag)
+    area = _picture_area(luma)
+    edges &= area
+    ridges &= area
     strength = np.maximum(np.where(edges, mag, 0.0), np.where(ridges, ridge, 0.0))
     edge_map = np.minimum(strength * 4.0, 255.0).astype(np.uint8)
     min_length = _MIN_LENGTH_FRACTION * w

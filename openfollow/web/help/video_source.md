@@ -55,6 +55,8 @@ Stored pictures and clips, for working without a camera.
 
 Click a tile to make it the source. **Stage**, **Concert**, **Festival** and **Grey** cannot be deleted. **Upload** takes JPEG/PNG/WebP images and **VP8 WebM** clips (Full HD, ≤30 fps, ≤60 s); other codecs are refused. Every other source shows **Capture frame**, which saves the current frame into the gallery.
 
+The Setup Wizard's **Save and finish** also adds the picture it calibrated on, with the camera and grid saved beside it. When the gallery is full, the oldest of these makes room; uploads, captures, the bundled pictures and the selected tile are never removed.
+
 **Stage** shows a 10 × 6 m grid; **Concert** (from the upstage back truss) and **Festival** (from the front truss) a taped 12 × 6 m grid. In all three the Reference Point is the middle of the grid's downstage edge.
 
 ## Connection recovery

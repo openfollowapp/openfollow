@@ -19,10 +19,28 @@ from typing import Any
 
 import pytest
 
+from openfollow import __version__
 from openfollow.runtime import webkit_browser
 from openfollow.video.failure import VideoFailure
+from openfollow.web.embedded_browser import APPLICATION_NAME
 
 pytestmark = pytest.mark.unit
+
+
+class _Settings:
+    def __init__(self) -> None:
+        self.application: tuple[str, str] | None = None
+
+    def set_user_agent_with_application_details(self, name: str, version: str) -> None:
+        self.application = (name, version)
+
+
+class _WebViewWithSettings:
+    def __init__(self) -> None:
+        self.settings = _Settings()
+
+    def get_settings(self) -> _Settings:
+        return self.settings
 
 
 def _reload_with_gi(fake_gi: Any, fake_repo: Any) -> tuple[bool, str]:
@@ -238,7 +256,7 @@ class TestOverlayConstruction:
         connected: list[tuple[str, object]] = []
         closed: list[bool] = []
 
-        class _FakeWebView:
+        class _FakeWebView(_WebViewWithSettings):
             def load_uri(self, uri: str) -> None:
                 loaded.append(uri)
 
@@ -255,6 +273,8 @@ class TestOverlayConstruction:
             on_close=lambda: closed.append(True),
         )
         assert loaded == ["http://127.0.0.1:9000/"]
+        # The name the web server recognises this browser by.
+        assert overlay.widget.get_settings().application == (APPLICATION_NAME, __version__)
         assert len(connected) == 1
         assert connected[0][0] == "key-press-event"
 
@@ -270,7 +290,7 @@ class TestOverlayConstruction:
         connected: list = []
         closed: list[bool] = []
 
-        class _FakeWebView:
+        class _FakeWebView(_WebViewWithSettings):
             def load_uri(self, uri: str) -> None: ...
 
             def connect(self, signal: str, handler) -> None:  # noqa: ANN001
@@ -297,7 +317,7 @@ class TestOverlayConstruction:
     ) -> None:
         connected: list = []
 
-        class _FakeWebView:
+        class _FakeWebView(_WebViewWithSettings):
             def load_uri(self, uri: str) -> None: ...
 
             def connect(self, signal: str, handler) -> None:  # noqa: ANN001
@@ -327,7 +347,7 @@ class TestOverlayConstruction:
     ) -> None:
         events: list[tuple[str, object]] = []
 
-        class _FakeWebView:
+        class _FakeWebView(_WebViewWithSettings):
             def load_uri(self, uri: str) -> None: ...
 
             def connect(self, signal: str, handler) -> int:  # noqa: ANN001
@@ -356,7 +376,7 @@ class TestOverlayConstruction:
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        class _FakeWebView:
+        class _FakeWebView(_WebViewWithSettings):
             def load_uri(self, uri: str) -> None: ...
 
             def connect(self, signal: str, handler) -> int:  # noqa: ANN001
@@ -382,7 +402,7 @@ class TestOverlayConstruction:
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        class _FakeWebView:
+        class _FakeWebView(_WebViewWithSettings):
             def load_uri(self, uri: str) -> None: ...
 
             def connect(self, signal: str, handler) -> int:  # noqa: ANN001

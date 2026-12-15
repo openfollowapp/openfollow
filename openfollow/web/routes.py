@@ -182,6 +182,7 @@ from openfollow.web.bindings import CONTROLLER_SECTIONS, check_binding, osc_row_
 from openfollow.web.button_icons import button_html
 from openfollow.web.config_cache import ParsedConfigCache
 from openfollow.web.discovery import clean_peer_name
+from openfollow.web.embedded_browser import is_embedded_browser
 from openfollow.web.keyboard_layout_view import build_keyboard_layout_view, station_catalog, variant_options
 from openfollow.web.latency_view import latency_dialog_view, latency_row_view, latency_unavailable
 from openfollow.web.live_alerts import diagnostics_alerts
@@ -463,13 +464,8 @@ def _client_address() -> str:
 
 
 def _is_on_device_request() -> bool:
-    """True when the request originated from the embedded WebView.
-
-    The on-device WebKit overlay loads ``http://127.0.0.1:<port>/``, so a
-    loopback connection distinguishes it from LAN clients (which hit the
-    external IP). Covers IPv4/IPv6 loopback and the ``localhost`` literal.
-    """
-    return _client_address() in ("127.0.0.1", "::1", "localhost")
+    """True when the request came from the Operator Screen's embedded browser."""
+    return is_embedded_browser(_client_address(), str(request.environ.get("HTTP_USER_AGENT") or ""))
 
 
 # CSRF / DNS-rebind defence. State-changing methods only –

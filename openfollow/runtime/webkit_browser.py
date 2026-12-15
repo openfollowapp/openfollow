@@ -10,6 +10,9 @@ import os
 from collections.abc import Callable
 from typing import Any
 
+from openfollow import __version__
+from openfollow.web.embedded_browser import APPLICATION_NAME
+
 # Disable WebKit compositing for RPi 5; must be set before WebKit2 import.
 os.environ.setdefault("WEBKIT_DISABLE_COMPOSITING_MODE", "1")
 os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
@@ -62,6 +65,8 @@ class WebKitBrowserOverlay:
             )
         self._on_close = on_close
         self._webview: Any = _WebKit2.WebView()
+        # The web UI shows its controller hints only to a browser that names itself so.
+        self._webview.get_settings().set_user_agent_with_application_details(APPLICATION_NAME, __version__)
         # Esc inside the WebView calls back into ``on_close`` so the
         # operator can dismiss the overlay with the same key the rest
         # of the modal-mode surfaces use.

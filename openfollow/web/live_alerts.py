@@ -16,12 +16,15 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from openfollow.input.mouse3d_status import QUIT_DRIVER, status_notices
 from openfollow.platform_support import STEP as PLATFORM_STEP
 from openfollow.platform_support import PlatformSupport
 
 __all__ = ["DiagnosticsAlerts", "PowerAlert", "diagnostics_alerts"]
 
 DETECTION_MISSING_STEP = "Install them from the Person Detection section, then restart."
+# The panel is swapped every second, which drops focus, so it points at the section's button instead.
+QUIT_DRIVER_STEP = "Quit the driver in the 3D Mouse Input section."
 
 
 def _read_out(text: str, action: str) -> str:
@@ -64,6 +67,8 @@ class DiagnosticsAlerts:
     video_limits: tuple[str, str] | None = None
     # The unsupported platform's title and its step.
     platform: tuple[str, str] | None = None
+    # One (sentence, step) per 3D Mouse fault, as the 3D Mouse Input section shows it.
+    mouse3d: tuple[tuple[str, str], ...] = ()
 
     def spoken(self) -> list[str]:
         """Every box's text in page order, as the announcer reads it."""
@@ -74,6 +79,7 @@ class DiagnosticsAlerts:
             out.append("{}. {}".format(*self.platform))
         out.extend(_read_out(*row) for row in self.network)
         out.extend(self.controllers)
+        out.extend(_read_out(*row) for row in self.mouse3d)
         out.extend(" ".join(part for part in (alert.text, alert.step) if part) for alert in self.power)
         if self.detection is not None:
             out.append(f"{self.detection} {DETECTION_MISSING_STEP}")
@@ -130,6 +136,10 @@ def diagnostics_alerts(stats: Mapping[str, Any]) -> DiagnosticsAlerts:
         power=_power_alerts(power),
         video_limits=limits_alert,
         platform=_platform_alert(platform),
+        mouse3d=tuple(
+            (n.text, QUIT_DRIVER_STEP if n.action == QUIT_DRIVER else n.step)
+            for n in status_notices(stats.get("mouse3d") or {})
+        ),
     )
 
 

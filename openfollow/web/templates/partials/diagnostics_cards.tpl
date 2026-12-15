@@ -131,6 +131,14 @@
 % end
         </div>
 % end
+% for text, step in alerts.mouse3d:
+        <div class="notice error">
+            <div>{{text}}</div>
+% if step:
+            <div class="notice-sub">{{step}}</div>
+% end
+        </div>
+% end
 % for alert in alerts.power:
         <div class="notice {{'error' if alert.level == 'error' else 'warning'}}">
             <div>{{alert.text}}</div>

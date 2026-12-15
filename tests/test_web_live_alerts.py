@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from bottle import html_escape, template
 
+from openfollow.input.mouse3d_status import DeviceState, Mouse3DDeviceStatus, Mouse3DStatus
 from openfollow.send_health import LOCAL_NETWORK_ACTION, LOCAL_NETWORK_TEXT
 from openfollow.video.source_limits import OverLimit, SourceReading, limits_snapshot
 from openfollow.web import server as _server_module  # noqa: F401 - registers tpl path
@@ -272,6 +273,58 @@ def test_the_announcer_speaks_the_power_alerts_after_the_controllers() -> None:
     ]
     html = render_alerts(stats)
     assert "<p>CPU throttling reported since the station last started.</p>" in html
+
+
+def _mouse3d(state: DeviceState) -> dict[str, Any]:
+    device = Mouse3DDeviceStatus(
+        path="DevSrvsID:1",
+        product_name="SpaceNavigator",
+        vendor_id=0x046D,
+        product_id=0xC626,
+        port_key=None,
+        state=state,
+    )
+    return Mouse3DStatus(enabled=True, scanned=True, devices=(device,)).to_dict()
+
+
+def test_a_3d_mouse_fault_is_a_box_spoken_after_the_controllers() -> None:
+    stats = _power(under_voltage=True)
+    stats["controllers"] = {"items": [_MISSING_PAD]}
+    stats["mouse3d"] = _mouse3d(DeviceState.NOT_PERMITTED)
+    assert diagnostics_alerts(stats).spoken() == [
+        "C2 missing · marker 5 · Xbox Wireless Controller (USB 2, port 2)",
+        "SpaceNavigator (046d:c626) was found, but OpenFollow is not allowed to open it. "
+        "Reinstall OpenFollow, then replug the 3D Mouse.",
+        "Power supply under voltage now. Use a 5 V 5 A supply or unplug bus-powered USB devices.",
+    ]
+    html = render_boxes(stats)
+    assert (
+        "<div>SpaceNavigator (046d:c626) was found, but OpenFollow is not allowed to open it.</div>\n"
+        '            <div class="notice-sub">Reinstall OpenFollow, then replug the 3D Mouse.</div>'
+    ) in html
+
+
+def test_a_puck_held_by_the_driver_points_at_the_sections_button() -> None:
+    stats = _stats(mouse3d=_mouse3d(DeviceState.HELD_BY_DRIVER))
+    assert diagnostics_alerts(stats).mouse3d == (
+        (
+            "SpaceNavigator (046d:c626) is held by 3Dconnexion's driver.",
+            "Quit the driver in the 3D Mouse Input section.",
+        ),
+    )
+    html = render_boxes(stats)
+    assert "<button" not in html
+    assert "role=" not in html
+
+
+@pytest.mark.parametrize("state", [DeviceState.OPEN, DeviceState.OPENING])
+def test_a_working_3d_mouse_raises_no_box(state: DeviceState) -> None:
+    assert diagnostics_alerts(_stats(mouse3d=_mouse3d(state))).mouse3d == ()
+
+
+def test_the_key_changes_when_a_3d_mouse_fault_clears() -> None:
+    held = diagnostics_alerts(_stats(mouse3d=_mouse3d(DeviceState.HELD_BY_DRIVER))).key()
+    assert diagnostics_alerts(_stats(mouse3d=_mouse3d(DeviceState.OPEN))).key() != held
 
 
 def test_the_key_changes_when_a_power_alert_ends() -> None:

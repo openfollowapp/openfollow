@@ -3326,9 +3326,6 @@ def collect_mouse3d(p: DiagnosticsProviders) -> list[str]:
     block = (stats or {}).get("mouse3d")
     if not block:
         return ["  [no 3D Mouse status published]"]
-    if not block.get("supported", True):
-        enabled = "yes" if block.get("enabled") else "no"
-        return [f"  enabled: {enabled}", "  [not scanned: 3D Mouse is not supported on this platform by this version]"]
     if not block.get("enabled"):
         return ["  enabled: no", "  [not scanned: 3D Mouse is disabled]"]
     backend = block.get("backend", "ok")

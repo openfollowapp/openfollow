@@ -11,6 +11,8 @@ It shares one numbering with gamepads, ordered by USB socket; its marker carries
 
 A box at the top appears only when something keeps a 3D Mouse from working, and says what to do.
 
+On a Mac, 3Dconnexion's driver keeps every 3D Mouse to itself while its helper runs. **Quit 3Dconnexion's driver** quits the helper until the next login, and the unit is picked up a few seconds later. To keep it from coming back, turn off its login item in **System Settings › General › Login Items**, or uninstall the driver.
+
 ## Axis mapping
 
 Each of the six motions has its own row:

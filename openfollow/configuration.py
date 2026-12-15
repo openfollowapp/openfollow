@@ -845,6 +845,8 @@ class MarkerConfig:
     predicted_position_visible: bool = False
     # How long output prediction takes to come back onto a marker that slowed down; 0 is at once.
     prediction_return_ms: int = 400
+    # How long the sent point takes to come within a tenth of a move; 0 sends the position as it is.
+    output_smoothing_ms: int = 0
 
     def __post_init__(self) -> None:
         # Speeds feed the motion integrator (bad types would crash the input
@@ -877,6 +879,7 @@ class MarkerConfig:
         self.z_display_from_stage = _coerce_bool(self.z_display_from_stage, True)
         self.predicted_position_visible = _coerce_bool(self.predicted_position_visible, False)
         self.prediction_return_ms = coerce_prediction_return_ms(self.prediction_return_ms)
+        self.output_smoothing_ms = coerce_output_smoothing_ms(self.output_smoothing_ms)
         self.ball_size = _coerce_float(self.ball_size, 0.15, lo=0.0)
         self.transparency = _coerce_float(self.transparency, 0.3, lo=0.0, hi=1.0)
         self.crosshair_size = _coerce_float(self.crosshair_size, 0.3, lo=0.0)
@@ -2948,6 +2951,14 @@ def coerce_prediction_return_ms(raw: object, default: int = MarkerConfig.predict
     return _coerce_int(raw, default, lo=0, hi=PREDICTION_RETURN_MAX_MS)
 
 
+OUTPUT_SMOOTHING_MAX_MS = 1000
+
+
+def coerce_output_smoothing_ms(raw: object, default: int = MarkerConfig.output_smoothing_ms) -> int:
+    """An output smoothing time in whole ms, clamped to ``0..OUTPUT_SMOOTHING_MAX_MS``; *default* when no number."""
+    return _coerce_int(raw, default, lo=0, hi=OUTPUT_SMOOTHING_MAX_MS)
+
+
 def coerce_marker_prediction_ms(raw: object) -> dict[int, int]:
     """``{marker_id: horizon_ms}`` from TOML, JSON or a form: ids >= 1, horizons clamped to
     ``0..PREDICTION_HORIZON_MAX_MS``; a bad pair or a zero horizon is dropped."""
@@ -4134,6 +4145,29 @@ def save_prediction_return(config: AppConfig, path: str, return_ms: int) -> bool
             target.marker.prediction_return_ms = return_ms
             save_config(target, path)
         _prediction_return_files[path] = (_file_signature(path), return_ms)
+        return written
+
+
+# Per file: its stat signature when last read or written here, and the smoothing time it then held.
+_output_smoothing_files: dict[str, tuple[tuple[int, int, int] | None, int]] = {}
+
+
+def save_output_smoothing(config: AppConfig, path: str, smoothing_ms: int) -> bool:
+    """Write *smoothing_ms* as the output smoothing time of the file at *path*, as :func:`save_prediction_return` does.
+
+    Returns whether the file was written.
+    """
+    with config_write_lock:
+        signature = _file_signature(path)
+        if signature is not None and _output_smoothing_files.get(path) == (signature, smoothing_ms):
+            return False
+        on_disk = read_config_whole(path)
+        target = copy.deepcopy(config) if on_disk is None else on_disk
+        written = on_disk is None or on_disk.marker.output_smoothing_ms != smoothing_ms
+        if written:
+            target.marker.output_smoothing_ms = smoothing_ms
+            save_config(target, path)
+        _output_smoothing_files[path] = (_file_signature(path), smoothing_ms)
         return written
 
 

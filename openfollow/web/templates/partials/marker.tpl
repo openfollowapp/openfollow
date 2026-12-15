@@ -255,11 +255,11 @@
         </div>
     </div>
 
-    <div class="group" data-feature="output_prediction">
-        <h3 class="group-title">Prediction</h3>
+    <div class="group">
+        <h3 class="group-title">Sent Position</h3>
         <div class="fields-grid">
             <div class="field checkbox-field">
-                <label for="marker-predicted-position-visible">Predicted position</label>
+                <label for="marker-predicted-position-visible">Sent position</label>
                 <div class="checkbox-wrap checkbox-field inline">
                     <input type="checkbox" id="marker-predicted-position-visible" name="predicted_position_visible" {{'checked' if config.marker.predicted_position_visible else ''}}>
                     <label for="marker-predicted-position-visible">Show as a ghost marker</label>

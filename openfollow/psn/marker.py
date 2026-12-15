@@ -76,7 +76,9 @@ class Marker:
     ``lift`` is a Z a zone adds to everything sent (``sent_pos``), kept apart
     from ``pos`` so the operator's own Z is never changed by it. ``prediction`` is the
     X/Y shift output prediction adds to everything sent, kept apart the same way.
-    Setting either is not a data write: it neither stamps nor marks the marker valid.
+    ``smoothed`` is the point output smoothing sends instead of all three, ``None``
+    while it is off. Setting any of them is not a data write: it neither stamps nor
+    marks the marker valid.
     """
 
     __slots__ = (
@@ -91,6 +93,7 @@ class Marker:
         "_timestamp",
         "_lift",
         "_prediction",
+        "_smoothed",
         "_remote",
         "_clock",
         "_lock",
@@ -122,6 +125,7 @@ class Marker:
         self._timestamp: int = 0
         self._lift: float = 0.0
         self._prediction: tuple[float, float] = (0.0, 0.0)
+        self._smoothed: Vec3 | None = None
         self._remote: bool = bool(remote)
         self._clock = clock
         self._lock = threading.Lock()
@@ -137,11 +141,6 @@ class Marker:
             return self._lift
 
     @property
-    def prediction(self) -> tuple[float, float]:
-        with self._lock:
-            return self._prediction
-
-    @property
     def lifted_pos(self) -> Vec3:
         """``pos`` with ``lift`` added to Z and no ``prediction``: where the marker really is, as sent."""
         with self._lock:
@@ -150,11 +149,13 @@ class Marker:
 
     @property
     def sent_pos(self) -> Vec3:
-        """What every output sends: ``pos`` with ``prediction`` on X/Y and ``lift`` on Z, read under one lock."""
+        """What every output sends: ``smoothed``, else ``pos`` with ``prediction`` on X/Y and ``lift`` on Z."""
         with self._lock:
             return self._sent_pos_locked()
 
     def _sent_pos_locked(self) -> Vec3:
+        if self._smoothed is not None:
+            return self._smoothed
         x, y, z = self._pos
         dx, dy = self._prediction
         return (x + dx, y + dy, z + self._lift)
@@ -221,6 +222,11 @@ class Marker:
         """Set the X/Y shift added to what is sent; no stamp, like :meth:`set_lift`."""
         with self._lock:
             self._prediction = (float(dx), float(dy))
+
+    def set_smoothed(self, point: Vec3 | None) -> None:
+        """Set the point sent in place of the position, or ``None`` to send the position; no stamp either."""
+        with self._lock:
+            self._smoothed = None if point is None else (float(point[0]), float(point[1]), float(point[2]))
 
     def set_name(self, name: str) -> None:
         """Update the marker name (used by live catalog rename)."""

@@ -25,6 +25,7 @@ from openfollow.configuration import (
     MOUSE3D_BUTTON_FIELDS,
     NETWORK_MODES,
     OFFERED_FEATURES,
+    OUTPUT_SMOOTHING_MAX_MS,
     PREDICTION_RETURN_MAX_MS,
     RESERVED_MOVEMENT_KEYS,
     VALID_BUTTON_NAMES,
@@ -482,6 +483,12 @@ FIELD_RULES: dict[str, dict[str, FieldRule]] = {
             lo=0,
             hi=PREDICTION_RETURN_MAX_MS,
             human_error=f"Return time must be a whole number of ms between 0 and {PREDICTION_RETURN_MAX_MS}.",
+        ),
+        "output_smoothing_ms": FieldRule(
+            _as_int,
+            lo=0,
+            hi=OUTPUT_SMOOTHING_MAX_MS,
+            human_error=f"Smoothing must be a whole number of ms between 0 and {OUTPUT_SMOOTHING_MAX_MS}.",
         ),
     },
     "marker": {

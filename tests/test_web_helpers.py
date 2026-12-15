@@ -174,6 +174,12 @@ def test_a_push_never_carries_the_prediction_return_time(section: str) -> None:
     assert scrubbed == {"ball_size": 0.2}
 
 
+@pytest.mark.parametrize("section", ["marker", "movement"])
+def test_a_push_carries_the_output_smoothing(section: str) -> None:
+    scrubbed = strip_device_local_fields(section, {"output_smoothing_ms": 300, "ball_size": 0.2})
+    assert scrubbed == {"output_smoothing_ms": 300, "ball_size": 0.2}
+
+
 def test_interface_assignment_is_device_local_in_full() -> None:
     """Every row names a NIC on this box. A pin copied to a peer would repin
     that peer's PSN and OTP to an interface it may not even have."""

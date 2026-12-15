@@ -72,6 +72,7 @@ from openfollow.configuration import (
     NETWORK_MODE_SIMPLE,
     NETWORK_MODES,
     OFFERED_FEATURES,
+    OUTPUT_SMOOTHING_MAX_MS,
     PLANE_PIN_FIELDS,
     PREDICTION_HORIZON_MAX_MS,
     PREDICTION_RETURN_MAX_MS,
@@ -2338,6 +2339,7 @@ _SECTION_FIELD_PARSERS: dict[str, dict[str, _FieldParser]] = {
         "control_frame": _as_str,
         "control_heading": _as_heading,
         "prediction_return_ms": _as_int,
+        "output_smoothing_ms": _as_int,
     },
     "marker": {
         "marker_style": _as_str,
@@ -5137,6 +5139,25 @@ def _register_marker_catalog_routes(
         with _config_write_lock:
             cfg = _config_for_save(server)
             cfg.marker.prediction_return_ms = return_ms
+            save_config(cfg, server.config_path)
+        return json.dumps({"success": True})
+
+    @app.put("/api/markers/output-smoothing")
+    def api_put_output_smoothing() -> Any:
+        """Set the station's output smoothing."""
+        response.content_type = "application/json"
+        data = _load_json_body()
+        smoothing_ms = data.get("smoothing_ms") if isinstance(data, dict) else None
+        if (
+            isinstance(smoothing_ms, bool)
+            or not isinstance(smoothing_ms, int)
+            or not 0 <= smoothing_ms <= OUTPUT_SMOOTHING_MAX_MS
+        ):
+            response.status = 400
+            return json.dumps({"error": f"Smoothing must be a whole number from 0 to {OUTPUT_SMOOTHING_MAX_MS} ms."})
+        with _config_write_lock:
+            cfg = _config_for_save(server)
+            cfg.marker.output_smoothing_ms = smoothing_ms
             save_config(cfg, server.config_path)
         return json.dumps({"success": True})
 

@@ -1,6 +1,6 @@
 # Marker Movement
 
-Speed limits, the home position for a reset, the direction relative controllers steer in, and how output prediction returns. Speeds apply to every input method.
+Speed limits, the home position for a reset, the direction relative controllers steer in, how output prediction returns, and output smoothing. Speeds apply to every input method.
 
 ## Speed
 
@@ -37,6 +37,24 @@ Each controller keeps the direction it started with until its stick returns to c
 
 Shown while **Output prediction** is on under Features.
 
-**Return time (ms)** – how long the sent point takes to come back onto a marker that stops or clearly slows down, `0` to `2000`. Default `400`. After a stop the sent point halts where it is and eases back, starting slowly, so lights do not snap back from their overshoot; a return time well under the marker's prediction still pulls them back quickly. Longer is calmer, but the lights stay past the stop for longer before they come back; how far they run past it does not change. Below `200` it comes back as at `200`; `0` takes the prediction back at once. Applies to every marker. Kept by export and import, never pushed. OSC sets it too: `/prediction/return <ms>`.
+**Return time (ms)** – how long the sent point takes to come back onto a marker that stops or clearly slows down, `0` to `2000`. Default `400`. OSC sets it too: `/prediction/return <ms>`.
+
+### How the return eases
+
+After a stop, and what the value changes.
+
+After a stop the sent point halts where it is and eases back, starting slowly, so lights do not snap back from their overshoot; a return time well under the marker's prediction still pulls them back quickly. Longer is calmer, but the lights stay past the stop for longer before they come back; how far they run past it does not change. Below `200` it comes back as at `200`; `0` takes the prediction back at once. Applies to every marker. Kept by export and import, never pushed.
+
+## Smoothing
+
+**Output smoothing (ms)** – how long the position every output sends takes to come within a tenth of a move, `0` to `1000`. Default `0` sends the position as it is. OSC sets it too: `/output/smoothing <ms>`.
+
+### How the sent point moves
+
+Lag, resets, and what keeps the real position.
+
+The sent point starts and stops without a jump in speed and never runs past a marker that stops. At a steady speed it trails by about half the setting's worth of travel (about 25 cm at 1 m/s and 500 ms); a prediction of about half the smoothing makes that up. A reset or snap is sent at once, unless it moves a marker at rest by less than 2.5 m. Z is smoothed too. Zones and this station's Operator Screen use the real position. Applies to every marker, and travels with export, import and push.
+
+## Saving
 
 **Save** – write the values to this station's configuration.

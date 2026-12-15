@@ -17,6 +17,7 @@ from openfollow.configuration import (
     SlotMarkerConfig,
     SlotPinConfig,
     _apply_with_fallback,
+    coerce_output_smoothing_ms,
     coerce_prediction_return_ms,
     feature_gated,
     feature_on,
@@ -24,6 +25,7 @@ from openfollow.configuration import (
     parked_within,
     predictions_applied,
     save_config_fields,
+    save_output_smoothing,
     save_park_changes,
     save_prediction_changes,
     save_prediction_return,
@@ -626,6 +628,7 @@ class InputManager:
             self._apply_osc_parks(self.osc_handler.flush_parks())
             self._apply_osc_predictions(self.osc_handler.flush_predictions())
             self._apply_osc_prediction_return(self.osc_handler.flush_prediction_return())
+            self._apply_osc_output_smoothing(self.osc_handler.flush_output_smoothing())
         except Exception:
             self._osc_apply_err_log.log()
 
@@ -696,6 +699,17 @@ class InputManager:
             save_prediction_return(config, self.app._config_path, config.marker.prediction_return_ms)
         except Exception:
             logger.exception("Failed to save the prediction return time.")
+
+    def _apply_osc_output_smoothing(self, smoothing_ms: float | None) -> None:
+        """Set the output smoothing from OSC, live and in the file."""
+        if smoothing_ms is None:
+            return
+        config = self.app._config
+        config.marker.output_smoothing_ms = coerce_output_smoothing_ms(smoothing_ms, config.marker.output_smoothing_ms)
+        try:
+            save_output_smoothing(config, self.app._config_path, config.marker.output_smoothing_ms)
+        except Exception:
+            logger.exception("Failed to save the output smoothing.")
 
     def _apply_osc_position(self, marker_id: int, axes: dict[str, float], paths: PathEngine | None) -> None:
         if marker_id not in self.app._controlled_ids or holds(self.app, marker_id):

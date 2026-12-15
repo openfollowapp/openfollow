@@ -76,6 +76,8 @@ class MarkerVelocityState:
     # Seconds since an X/Y step faster than ``REPOSITION_SPEED_MPS``;
     # a restart, or the step after it, counts only while moving.
     since_jump_s: float = math.inf
+    # The same, from rest too: output smoothing has no velocity to throw, but would ease a reset in.
+    since_reposition_s: float = math.inf
     # The X/Y prediction last sent (``marker_prediction``), which follows its target from frame to frame.
     prediction: tuple[float, float] = (0.0, 0.0)
     # How fast that prediction moves while it follows its target with a return time; zero without one.
@@ -83,6 +85,9 @@ class MarkerVelocityState:
     # The target's length smoothed, which the follower's pace is chosen on, and whether it is returning.
     prediction_target_length: float = 0.0
     prediction_returning: bool = False
+    # The output-smoothed sent point (``marker_smoothing``) and its velocity; ``None`` while smoothing is off.
+    sent: Vec3 | None = None
+    sent_rate: Vec3 = _ZERO
 
 
 _Sample = tuple[tuple[float, ...], float]
@@ -160,11 +165,18 @@ def estimate_marker_velocity(state: MarkerVelocityState, pos: Vec3, dt: float) -
     """
     seconds = max(dt, _MIN_SAMPLE_DT)
     state.since_jump_s += seconds
+    state.since_reposition_s += seconds
+    prev, gap = state.xy.prev, state.xy.since_sample_s + seconds
     xy, step_speed, restarted = _sample(state.xy, pos[:2], seconds)
     z, _, _ = _sample(state.z, pos[2:], seconds)
     # From rest a restart leaves no velocity to throw the point, so only a moving marker's jump holds it.
     if step_speed > REPOSITION_SPEED_MPS and (not restarted or any(state.velocity[:2])):
-        state.since_jump_s = 0.0
+        state.since_jump_s = state.since_reposition_s = 0.0
+    elif (
+        restarted and prev is not None and math.dist(pos[:2], prev) > REPOSITION_SPEED_MPS * min(gap, _MAX_SAMPLE_GAP_S)
+    ):
+        # A restart's pause counts for at most the gap ceiling, as it does towards the writer's pace.
+        state.since_reposition_s = 0.0
     vx, vy = _smoothed(state.velocity[:2], xy, dt)
     (vz,) = _smoothed(state.velocity[2:], z, dt)
     # Each group is clamped apart, so the two together are clamped again.

@@ -1,0 +1,202 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 OpenFollow Project
+# Copyright (C) 2026 Paul Hermann and Michel Honold
+"""Output smoothing: the follower, and every output sending the smoothed point."""
+
+from __future__ import annotations
+
+import math
+
+import pytest
+from conftest import PsnStepClock as _StepClock
+
+from openfollow.otp.server import encode_otp_transform_packet
+from openfollow.psn.marker import Marker, is_marker_stale
+from openfollow.runtime.marker_smoothing import smoothed_sent_point
+from openfollow.runtime.marker_velocity import MarkerVelocityState, estimate_marker_velocity
+
+pytestmark = pytest.mark.unit
+
+_NOW_US = 4_000_000_000
+_FRAME_DT = 1 / 60
+
+
+def _seeded(at: tuple[float, float, float] = (0.0, 0.0, 0.0)) -> MarkerVelocityState:
+    state = MarkerVelocityState()
+    smoothed_sent_point(state, at, 500, _FRAME_DT)
+    return state
+
+
+class TestSmoothedSentPoint:
+    @pytest.mark.parametrize("smoothing_ms", [0, -10])
+    def test_no_smoothing_sends_the_target_and_forgets_the_point(self, smoothing_ms: int) -> None:
+        state = _seeded()
+        state.sent_rate = (1.0, 0.0, 0.0)
+        assert smoothed_sent_point(state, (3.0, 0.0, 0.0), smoothing_ms, _FRAME_DT) is None
+        assert (state.sent, state.sent_rate) == (None, (0.0, 0.0, 0.0))
+
+    def test_the_first_frame_starts_on_the_target(self) -> None:
+        state = MarkerVelocityState()
+        assert smoothed_sent_point(state, (1.0, 2.0, 3.0), 500, _FRAME_DT) == ((1.0, 2.0, 3.0), (0.0, 0.0, 0.0))
+
+    def test_a_reposition_lands_on_the_target(self) -> None:
+        state = _seeded()
+        state.since_reposition_s = 0.0
+        assert smoothed_sent_point(state, (5.0, 0.0, 1.0), 500, _FRAME_DT) == ((5.0, 0.0, 1.0), (0.0, 0.0, 0.0))
+
+    def test_a_reposition_leaves_no_speed_to_throw_it_on(self) -> None:
+        state = _seeded()
+        for _ in range(30):
+            smoothed_sent_point(state, (1.0, 0.0, 0.0), 500, _FRAME_DT)
+        state.since_reposition_s = 0.0
+        smoothed_sent_point(state, (-5.0, 0.0, 0.0), 500, _FRAME_DT)
+        state.since_reposition_s = _FRAME_DT
+        assert smoothed_sent_point(state, (-5.0, 0.0, 0.0), 500, _FRAME_DT) == ((-5.0, 0.0, 0.0), (0.0, 0.0, 0.0))
+
+    def test_a_move_starts_at_no_speed(self) -> None:
+        state = _seeded()
+        (x, _, _), (vx, _, _) = smoothed_sent_point(state, (1.0, 0.0, 0.0), 500, _FRAME_DT)  # type: ignore[misc]
+        assert 0.0 < x < 0.01
+        assert 0.0 < vx < 1.0
+
+    @pytest.mark.parametrize("smoothing_ms", [100, 500, 1000])
+    def test_a_move_comes_within_a_tenth_in_the_setting(self, smoothing_ms: int) -> None:
+        state = _seeded()
+        seconds = 0.0
+        while (state.sent or (0.0,))[0] < 0.9:
+            smoothed_sent_point(state, (1.0, 0.0, 0.0), smoothing_ms, 0.001)
+            seconds += 0.001
+        assert seconds == pytest.approx(smoothing_ms / 1000, rel=0.01)
+
+    def test_it_never_runs_past_a_target_that_stays(self) -> None:
+        state = _seeded()
+        xs = [smoothed_sent_point(state, (1.0, -2.0, 0.5), 300, _FRAME_DT)[0] for _ in range(240)]  # type: ignore[index]
+        assert [x for x, _, _ in xs] == sorted(x for x, _, _ in xs)
+        assert max(x for x, _, _ in xs) <= 1.0
+        assert min(y for _, y, _ in xs) >= -2.0
+        assert xs[-1] == pytest.approx((1.0, -2.0, 0.5), abs=1e-6)
+
+    @pytest.mark.parametrize("frames", [1, 3, 12])
+    def test_one_long_frame_moves_it_as_far_as_the_same_time_in_short_ones(self, frames: int) -> None:
+        stepped, stalled = _seeded(), _seeded()
+        for _ in range(frames):
+            smoothed_sent_point(stepped, (1.0, 0.0, 0.0), 500, _FRAME_DT)
+        smoothed_sent_point(stalled, (1.0, 0.0, 0.0), 500, frames * _FRAME_DT)
+        assert stalled.sent == pytest.approx(stepped.sent, rel=1e-9)
+        assert stalled.sent_rate == pytest.approx(stepped.sent_rate, rel=1e-9)
+
+    def test_no_time_moves_nothing(self) -> None:
+        state = _seeded()
+        smoothed_sent_point(state, (1.0, 0.0, 0.0), 500, _FRAME_DT)
+        before = (state.sent, state.sent_rate)
+        assert smoothed_sent_point(state, (1.0, 0.0, 0.0), 500, 0.0) == before
+        assert smoothed_sent_point(state, (1.0, 0.0, 0.0), 500, -1.0) == before
+
+
+class TestReposition:
+    @staticmethod
+    def _rest(state: MarkerVelocityState, at: tuple[float, float, float], frames: int = 30) -> None:
+        for _ in range(frames):
+            estimate_marker_velocity(state, at, _FRAME_DT)
+
+    def test_a_large_step_from_rest_is_a_reposition(self) -> None:
+        state = MarkerVelocityState()
+        self._rest(state, (0.0, 0.0, 0.0))
+        estimate_marker_velocity(state, (3.0, 0.0, 0.0), _FRAME_DT)
+        assert state.since_reposition_s == 0.0
+        assert state.since_jump_s == math.inf
+
+    def test_a_step_from_rest_a_walk_could_take_is_not(self) -> None:
+        state = MarkerVelocityState()
+        self._rest(state, (0.0, 0.0, 0.0))
+        estimate_marker_velocity(state, (0.2, 0.0, 0.0), _FRAME_DT)
+        assert state.since_reposition_s == math.inf
+
+    def test_a_large_step_while_moving_is_both(self) -> None:
+        state = MarkerVelocityState()
+        x = 0.0
+        for _ in range(60):
+            x += 1.0 * _FRAME_DT
+            estimate_marker_velocity(state, (x, 0.0, 0.0), _FRAME_DT)
+        estimate_marker_velocity(state, (x + 3.0, 0.0, 0.0), _FRAME_DT)
+        assert state.since_reposition_s == state.since_jump_s == 0.0
+
+    def test_it_counts_up_after(self) -> None:
+        state = MarkerVelocityState()
+        self._rest(state, (0.0, 0.0, 0.0))
+        estimate_marker_velocity(state, (3.0, 0.0, 0.0), _FRAME_DT)
+        self._rest(state, (3.0, 0.0, 0.0), frames=6)
+        assert state.since_reposition_s == pytest.approx(6 * _FRAME_DT)
+
+    def test_a_sample_split_across_two_frames_is_not(self) -> None:
+        """An OSC sender's ``/x`` and ``/y`` landing a frame apart, once its pace is known."""
+        state = MarkerVelocityState()
+        x = y = 0.0
+        for frame in range(120):
+            if frame % 6 == 0:
+                x += 0.2
+            elif frame % 6 == 1:
+                y += 0.2
+            estimate_marker_velocity(state, (x, y, 0.0), _FRAME_DT)
+            if frame >= 30:
+                assert state.since_reposition_s > 0.0
+
+    @pytest.mark.parametrize(("hz", "speed"), [(60, 3.0), (10, 2.0)])
+    def test_a_walk_from_rest_never_is(self, hz: int, speed: float) -> None:
+        state = MarkerVelocityState()
+        self._rest(state, (0.0, 0.0, 0.0))
+        x = 0.0
+        for frame in range(120):
+            if frame % (60 // hz) == 0:
+                x += speed / hz
+            estimate_marker_velocity(state, (x, 0.0, 0.0), _FRAME_DT)
+            assert state.since_reposition_s > 0.0
+
+
+class TestMarkerSmoothedPoint:
+    def test_the_smoothed_point_is_sent_in_place_of_the_position(self) -> None:
+        marker = Marker(1, "T1")
+        marker.set_pos(1.0, 2.0, 1.5)
+        marker.set_lift(0.25)
+        marker.set_prediction(0.5, -0.5)
+        marker.set_smoothed((0.75, 1.0, 1.25))
+        assert marker.pos == (1.0, 2.0, 1.5)
+        assert marker.sent_pos == (0.75, 1.0, 1.25)
+        marker.set_smoothed(None)
+        assert marker.sent_pos == (1.5, 1.5, 1.75)
+
+    def test_psn_sends_the_smoothed_point(self) -> None:
+        marker = Marker(1, "T1")
+        marker.set_pos(1.0, 2.0, 1.5)
+        marker.set_smoothed((0.75, 1.0, 1.25))
+        tracker = marker.to_psn_marker()
+        assert (tracker.pos.x, tracker.pos.y, tracker.pos.z) == (0.75, 1.0, 1.25)
+
+    def test_otp_sends_the_smoothed_point(self) -> None:
+        def otp(marker: Marker) -> bytes:
+            return encode_otp_transform_packet(
+                cid=b"\x11" * 16,
+                component_name="X",
+                folio=1,
+                system_number=1,
+                timestamp_us=_NOW_US,
+                markers=[marker],
+                priority=100,
+            )
+
+        smoothed = Marker(1, "T1", clock=_StepClock(_NOW_US))
+        smoothed.set_pos(1.0, 2.0, 0.5)
+        smoothed.set_smoothed((0.5, 1.5, 0.25))
+        placed = Marker(1, "T1", clock=_StepClock(_NOW_US))
+        placed.set_pos(0.5, 1.5, 0.25)
+        assert otp(smoothed) == otp(placed)
+
+    def test_setting_it_is_not_a_data_write(self) -> None:
+        clock = _StepClock(_NOW_US - 5_000_000)
+        marker = Marker(1, "T1", clock=clock)
+        marker.set_pos(1.0, 2.0, 0.0)
+        stamp = marker.timestamp
+        clock.now = _NOW_US
+        marker.set_smoothed((0.3, 0.3, 0.0))
+        assert marker.timestamp == stamp
+        assert is_marker_stale(marker)

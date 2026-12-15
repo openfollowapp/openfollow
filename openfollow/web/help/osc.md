@@ -26,4 +26,6 @@ With the server on and this list empty, any device on the LAN can move markers.
 
 `/prediction/return <ms>` sets how long the prediction takes to come back after a stop (Marker Movement, Return time), `0` to `2000`; a value outside is moved to the nearer end.
 
+`/output/smoothing <ms>` sets the output smoothing (Marker Movement, Output smoothing), `0` to `1000`; a value outside is moved to the nearer end.
+
 **Save** – applies the settings; the receiver restarts if the port or enabled state changed.

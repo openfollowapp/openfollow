@@ -1397,3 +1397,20 @@ def test_validate_rejects_a_prediction_return_time_out_of_range(raw: str) -> Non
 @pytest.mark.parametrize("raw", ["abc", "400.5", "soon"])
 def test_validate_rejects_a_prediction_return_time_that_is_no_whole_number(raw: str) -> None:
     assert validation.validate("movement", "prediction_return_ms", raw) is not None
+
+
+@pytest.mark.parametrize("raw", ["0", "250", "1000", ""])
+def test_validate_accepts_an_output_smoothing_in_range(raw: str) -> None:
+    assert validation.validate("movement", "output_smoothing_ms", raw) is None
+
+
+@pytest.mark.parametrize("raw", ["-1", "1001"])
+def test_validate_rejects_an_output_smoothing_out_of_range(raw: str) -> None:
+    assert validation.validate("movement", "output_smoothing_ms", raw) == (
+        "Smoothing must be a whole number of ms between 0 and 1000."
+    )
+
+
+@pytest.mark.parametrize("raw", ["abc", "250.5", "soon"])
+def test_validate_rejects_an_output_smoothing_that_is_no_whole_number(raw: str) -> None:
+    assert validation.validate("movement", "output_smoothing_ms", raw) is not None

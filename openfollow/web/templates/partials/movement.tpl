@@ -121,6 +121,20 @@
         </div>
     </div>
 
+    <div class="group">
+        <h3 class="group-title">Smoothing</h3>
+        <div class="fields-grid">
+            <div class="field">
+                <label for="movement-output-smoothing-ms">Output smoothing (ms)</label>
+                <input id="movement-output-smoothing-ms" type="number" name="output_smoothing_ms" value="{{config.marker.output_smoothing_ms}}" min="0" max="1000" step="1"
+                       hx-get="/api/validate/movement/output_smoothing_ms" hx-trigger="blur changed delay:200ms"
+                       hx-target="#movement-output-smoothing-ms-error" hx-swap="innerHTML" hx-include="closest form"
+                       aria-describedby="movement-output-smoothing-ms-error" aria-invalid="false">
+                <span id="movement-output-smoothing-ms-error" class="field-error"></span>
+            </div>
+        </div>
+    </div>
+
     <div class="actions">
         <button type="submit" class="save-btn">Save</button>
     </div>

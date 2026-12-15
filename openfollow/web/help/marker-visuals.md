@@ -52,11 +52,9 @@ A circle on the stage plane at the marker's ground position.
 - **Circle Size** – radius in metres. Default `0.3`.
 - **Circle fill** – a solid disc or an outline ring.
 
-## Prediction
+## Sent Position
 
-Shown while **Output prediction** is on under Features.
-
-**Predicted position** – a dim crosshair and ground ring (a dim cone in the cone style) where the outputs send each controlled marker while its prediction leads it by 1 cm or more. In AI Assisted the dim AI-corrected output moves there instead. Kept by export and import, never pushed.
+**Sent position** – a dim crosshair and ground ring (a dim cone in the cone style) where the outputs send each controlled marker while output prediction or smoothing puts it 1 cm or more from the marker. In AI Assisted the dim AI-corrected output moves there instead. Kept by export and import, never pushed.
 
 ## Z Display
 

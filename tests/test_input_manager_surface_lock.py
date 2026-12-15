@@ -83,6 +83,9 @@ class _Osc:
     def flush_prediction_return(self) -> float | None:
         return None
 
+    def flush_output_smoothing(self) -> float | None:
+        return None
+
     def flush_surface(self) -> bool | None:
         surface, self.surface = self.surface, None
         return surface

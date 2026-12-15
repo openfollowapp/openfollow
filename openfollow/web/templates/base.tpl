@@ -2421,7 +2421,7 @@
  /* The next step under what the station observed. */
  .notice .notice-sub, .gallery-error .notice-sub { margin-top: 3px; font-weight: 400; color: var(--muted); }
  /* Surface Lock: an info box led by the lock, with its Unlock at the right. */
- .notice.surface-lock-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+ .notice.surface-lock-banner, .notice.notice-with-action { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
  .notice.surface-lock-banner::before { background-image: var(--lock-sign); }
  .peer-lock { color: var(--info-text); flex: none; margin-left: 6px; vertical-align: -2px; }
  #general-surface-lock-section { margin-top: 14px; }

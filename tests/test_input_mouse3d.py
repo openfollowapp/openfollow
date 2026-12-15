@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import itertools
 import logging
+import os
 import sys
 import threading
 import time
@@ -3058,6 +3059,63 @@ def test_a_refused_open_names_3dconnexions_driver_while_its_helper_runs(
     monkeypatch.setattr(sys, "platform", platform_name)
     _processes(monkeypatch, *names)
     assert _open_state(monkeypatch, opener_result) == state
+
+
+class _Helper:
+    """A process as ``psutil.process_iter(["name", "uids"])`` yields it."""
+
+    def __init__(self, name: str, uid: int | None, fail: BaseException | None = None) -> None:
+        self.info = {"name": name, "uids": None if uid is None else SimpleNamespace(real=uid)}
+        self.fail = fail
+        self.terminated = False
+
+    def terminate(self) -> None:
+        if self.fail is not None:
+            raise self.fail
+        self.terminated = True
+
+
+def _host(monkeypatch, *procs: _Helper) -> None:  # noqa: ANN001
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(mouse3d_module.psutil, "process_iter", lambda attrs: iter(procs))
+
+
+def test_quitting_the_driver_ends_only_this_users_helper(monkeypatch) -> None:  # noqa: ANN001
+    own = _Helper("3DconnexionHelper", os.getuid())
+    other_user = _Helper("3DconnexionHelper", os.getuid() + 1)
+    unreadable = _Helper("3DconnexionHelper", None)
+    finder = _Helper("Finder", os.getuid())
+    _host(monkeypatch, own, other_user, unreadable, finder)
+    assert mouse3d_module.quit_driver_helper() is True
+    assert [p.terminated for p in (own, other_user, unreadable, finder)] == [True, False, False, False]
+
+
+def test_a_helper_that_already_quit_is_no_refusal(monkeypatch) -> None:  # noqa: ANN001
+    _host(monkeypatch, _Helper("3DconnexionHelper", os.getuid(), mouse3d_module.psutil.NoSuchProcess(1)))
+    assert mouse3d_module.quit_driver_helper() is True
+
+
+def test_a_helper_that_refuses_to_quit_is_reported(monkeypatch) -> None:  # noqa: ANN001
+    _host(monkeypatch, _Helper("3DconnexionHelper", os.getuid(), mouse3d_module.psutil.AccessDenied(1)))
+    assert mouse3d_module.quit_driver_helper() is False
+
+
+def test_an_unreadable_process_list_quits_nothing(monkeypatch) -> None:  # noqa: ANN001
+    monkeypatch.setattr(sys, "platform", "darwin")
+
+    def _refused(attrs):  # noqa: ANN001, ANN202
+        raise mouse3d_module.psutil.AccessDenied()
+
+    monkeypatch.setattr(mouse3d_module.psutil, "process_iter", _refused)
+    assert mouse3d_module.quit_driver_helper() is False
+
+
+def test_off_a_mac_there_is_no_driver_to_quit(monkeypatch) -> None:  # noqa: ANN001
+    helper = _Helper("3DconnexionHelper", os.getuid())
+    _host(monkeypatch, helper)
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert mouse3d_module.quit_driver_helper() is True
+    assert helper.terminated is False
 
 
 def test_an_unreadable_process_list_is_no_driver(monkeypatch) -> None:  # noqa: ANN001

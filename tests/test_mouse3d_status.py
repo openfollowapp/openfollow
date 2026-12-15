@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from openfollow.input.mouse3d_status import (
+    QUIT_DRIVER,
     BackendState,
     DeviceState,
     Mouse3DDeviceStatus,
@@ -106,7 +107,7 @@ def test_a_backend_that_cannot_look_is_one_error_whatever_is_attached(backend: s
         (
             DeviceState.HELD_BY_DRIVER,
             "SpaceNavigator (046d:c626) is held by 3Dconnexion's driver.",
-            "Quit 3DconnexionHelper.",
+            "Quit the driver until the next login.",
         ),
         (
             DeviceState.OPEN_FAILED,
@@ -117,7 +118,15 @@ def test_a_backend_that_cannot_look_is_one_error_whatever_is_attached(backend: s
 )
 def test_each_device_fault_names_the_unit_and_one_step(state: DeviceState, text: str, step: str) -> None:
     block = _block(devices=[_device(state).to_dict()])
-    assert status_notices(block) == [Notice("error", text, step)]
+    [notice] = status_notices(block)
+    assert (notice.level, notice.text, notice.step) == ("error", text, step)
+
+
+@pytest.mark.parametrize("state", list(DeviceState))
+def test_only_a_puck_held_by_the_driver_offers_to_quit_it(state: DeviceState) -> None:
+    notices = status_notices(_block(devices=[_device(state).to_dict()]))
+    expected = [QUIT_DRIVER] if state is DeviceState.HELD_BY_DRIVER else [""] * len(notices)
+    assert [n.action for n in notices] == expected
 
 
 @pytest.mark.parametrize("state", [DeviceState.OPEN, DeviceState.OPENING])

@@ -154,3 +154,19 @@ def test_the_poll_swaps_only_itself_inside_the_sections_form() -> None:
     parser.feed(html)
     assert parser.found
     assert parser.target == "this"
+
+
+_QUIT = 'hx-post="/section/mouse3d/quit-driver"'
+
+
+def test_a_puck_held_by_the_driver_offers_to_quit_it() -> None:
+    html = _render(_block(devices=[_device(DeviceState.HELD_BY_DRIVER)]))
+    button = re.search(r"<button[^>]*" + re.escape(_QUIT) + r"[^>]*>([^<]*)</button>", html)
+    assert button is not None
+    assert button.group(1) == "Quit 3Dconnexion's driver"
+    assert 'type="submit"' not in button.group(0)
+
+
+@pytest.mark.parametrize("state", [DeviceState.NO_PROFILE, DeviceState.NOT_PERMITTED, DeviceState.OPEN_FAILED])
+def test_no_other_fault_offers_to_quit_the_driver(state: DeviceState) -> None:
+    assert _QUIT not in _render(_block(devices=[_device(state)]))

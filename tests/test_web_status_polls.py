@@ -9,6 +9,7 @@ announced, once per change rather than once per poll.
 
 from __future__ import annotations
 
+import json
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -17,6 +18,7 @@ from html.parser import HTMLParser
 import pytest
 
 import openfollow.web.discovery as discovery_module
+import openfollow.web.routes as routes_module
 from openfollow.input.mouse3d_status import DeviceState, Mouse3DDeviceStatus, Mouse3DStatus, status_key
 from openfollow.web.live_alerts import diagnostics_alerts
 from openfollow.web.server import ConfigWebServer
@@ -75,6 +77,25 @@ def _request(base: str, path: str, data: dict | None = None) -> tuple[int, str]:
             return r.status, r.read().decode()
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode()
+
+
+def test_quitting_the_driver_answers_nothing_for_the_poll_to_pick_up(status_server, monkeypatch) -> None:
+    base, _ = status_server
+    calls: list[int] = []
+    monkeypatch.setattr(routes_module, "quit_driver_helper", lambda: calls.append(1) or True)
+    assert _request(base, "/section/mouse3d/quit-driver", {}) == (204, "")
+    assert calls == [1]
+
+
+def test_a_driver_that_will_not_quit_says_so_with_a_next_step(status_server, monkeypatch) -> None:
+    base, _ = status_server
+    monkeypatch.setattr(routes_module, "quit_driver_helper", lambda: False)
+    status, body = _request(base, "/section/mouse3d/quit-driver", {})
+    assert status == 409
+    assert json.loads(body) == {
+        "error": "3Dconnexion's driver did not quit.",
+        "action": "Quit 3DconnexionHelper in Activity Monitor, then try again.",
+    }
 
 
 def test_the_3d_mouse_poll_answers_204_while_unchanged(status_server) -> None:

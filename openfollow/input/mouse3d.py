@@ -118,6 +118,38 @@ def _driver_holds_pucks() -> bool:
         return False
 
 
+def quit_driver_helper() -> bool:
+    """Ask this user's ``3DconnexionHelper`` to quit; False when one refused.
+
+    It starts again at the next login. Elsewhere there is none to quit.
+    """
+    if sys.platform != "darwin":
+        return True
+    refused = False
+    try:
+        helpers = [
+            proc
+            for proc in psutil.process_iter(["name", "uids"])
+            if proc.info.get("name") == _3DCONNEXION_HELPER
+            and proc.info.get("uids") is not None
+            and proc.info["uids"].real == os.getuid()
+        ]
+    except psutil.Error:
+        helpers, refused = [], True
+    for proc in helpers:
+        try:
+            proc.terminate()
+        except psutil.NoSuchProcess:
+            continue
+        except psutil.Error:
+            refused = True
+    if refused:
+        logger.warning("3DconnexionHelper refused to quit")
+    else:
+        logger.info("Asked 3DconnexionHelper to quit")
+    return not refused
+
+
 @functools.cache
 def _backend_version() -> str:
     """The installed pyspacemouse version, reported in the status."""

@@ -23,6 +23,7 @@ __all__ = [
     "Mouse3DDeviceStatus",
     "Mouse3DStatus",
     "Notice",
+    "QUIT_DRIVER",
     "none_connected",
     "status_key",
     "status_notices",
@@ -92,11 +93,16 @@ class Mouse3DStatus:
 
 @dataclass(frozen=True)
 class Notice:
-    """One status box: ``level`` is a STATUS_LANGUAGE level, ``step`` its second line."""
+    """One status box: ``level`` is a STATUS_LANGUAGE level, ``step`` its second line, ``action`` its button."""
 
     level: str
     text: str
     step: str = ""
+    action: str = ""
+
+
+# The button that quits 3Dconnexion's helper, so the puck can be opened.
+QUIT_DRIVER = "quit_driver"
 
 
 _REINSTALL = "Reinstall OpenFollow."
@@ -118,7 +124,7 @@ _DEVICE_NOTICES = {
     ),
     DeviceState.HELD_BY_DRIVER.value: (
         "{device} is held by 3Dconnexion's driver.",
-        "Quit 3DconnexionHelper.",
+        "Quit the driver until the next login.",
     ),
     DeviceState.OPEN_FAILED.value: (
         "{device} was found, but could not be opened.",
@@ -144,7 +150,9 @@ def status_notices(block: Mapping[str, Any]) -> list[Notice]:
             continue
         name = f"{device.get('product_name') or '3D Mouse'} ({device.get('usb_id', '')})"
         text, step = template
-        notices.append(Notice("error", text.format(device=name), step))
+        state = str(device.get("state"))
+        action = QUIT_DRIVER if state == DeviceState.HELD_BY_DRIVER.value else ""
+        notices.append(Notice("error", text.format(device=name), step, action))
     return notices
 
 

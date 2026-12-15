@@ -115,6 +115,7 @@ from openfollow.configuration import (
 )
 from openfollow.first_run import first_run_config
 from openfollow.input.midi import bound_identifiers
+from openfollow.input.mouse3d import quit_driver_helper
 from openfollow.input.mouse3d_status import status_key
 from openfollow.lens_model import pull_back_to_valid
 from openfollow.logging_setup import active_log_file
@@ -8152,6 +8153,17 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         if request.query.get("key") == status_key(block):
             return HTTPResponse(status=204)
         return template("partials/mouse3d_status", mouse3d_status=block)
+
+    @app.post("/section/mouse3d/quit-driver")
+    def quit_mouse3d_driver() -> Any:
+        """Quit 3Dconnexion's helper; the status poll drops the box once the puck opens."""
+        if quit_driver_helper():
+            return HTTPResponse(status=204)
+        body = {
+            "error": "3Dconnexion's driver did not quit.",
+            "action": "Quit 3DconnexionHelper in Activity Monitor, then try again.",
+        }
+        return HTTPResponse(json.dumps(body), status=409, headers={"Content-Type": "application/json"})
 
     @app.get("/section/mouse3d/detect")
     def detect_mouse3d_button() -> Any:

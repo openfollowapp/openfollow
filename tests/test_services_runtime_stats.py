@@ -25,7 +25,6 @@ from typing import Any
 
 import pytest
 
-import openfollow.input.mouse3d as mouse3d_module
 import openfollow.services as services_module
 from openfollow.configuration import AppConfig
 from openfollow.input.mouse3d_status import DeviceState, Mouse3DDeviceStatus, Mouse3DStatus
@@ -139,7 +138,7 @@ class _FakeDetector:
 
 class _FakeMouse3DManager:
     def __init__(self, status: Mouse3DStatus | None = None) -> None:
-        self._status = status or Mouse3DStatus(enabled=False, supported=True, scanned=True)
+        self._status = status or Mouse3DStatus(enabled=False, scanned=True)
 
     def status(self) -> Mouse3DStatus:
         return self._status
@@ -393,7 +392,6 @@ class TestPublishRuntimeStats:
         monkeypatch.setattr(det, "check_detection_dependencies", lambda cfg: [])
         status = Mouse3DStatus(
             enabled=True,
-            supported=True,
             scanned=True,
             devices=(
                 Mouse3DDeviceStatus(
@@ -452,17 +450,11 @@ class TestPublishRuntimeStats:
         import openfollow.video.detection as det
 
         monkeypatch.setattr(det, "check_detection_dependencies", lambda cfg: [])
-        monkeypatch.setattr(mouse3d_module, "_platform_supported", lambda: False)
         services._app._config.mouse3d.enabled = enabled
         self._prime(services)
         services.publish_runtime_stats(force=True)
         block = services.get_runtime_stats_snapshot()["mouse3d"]
-        assert (block["enabled"], block["supported"], block["scanned"], block["devices"]) == (
-            enabled,
-            False,
-            False,
-            [],
-        )
+        assert (block["enabled"], block["scanned"], block["devices"]) == (enabled, False, [])
 
     def test_the_network_block_carries_the_rows_and_every_senders_record(
         self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch

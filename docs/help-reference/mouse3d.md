@@ -18,7 +18,7 @@ A box at the top of this section appears only when something keeps a 3D Mouse fr
 - **Not supported by this version of OpenFollow** – the unit is a 3D Mouse, but this version has no profile for the model, so it can't read its axes and buttons. Nothing in the station's setup causes this.
 - **Not allowed to open it** – the unit was found, but the station's device permissions keep OpenFollow from reading it.
 - **Could not be opened** – the unit was found, but opening it failed for another reason.
-- **Not supported on macOS** – this version of OpenFollow can't read a 3D Mouse on a Mac, so it doesn't look for one. The settings here still save, and travel with a config export to other stations.
+- **Held by 3Dconnexion's driver** – on a Mac, while 3Dconnexion's own software (3DxWare) runs its helper, the helper keeps every 3D Mouse to itself and OpenFollow can't open one. Quitting `3DconnexionHelper` is enough; the driver can stay installed, and OpenFollow picks the unit up on its own a few seconds later.
 
 Each box names the unit by its product name and USB ID (`vendor:product`), the same ID the diagnostics bundle lists.
 

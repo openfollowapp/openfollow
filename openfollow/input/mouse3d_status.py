@@ -42,6 +42,8 @@ class DeviceState(Enum):
     OPENING = "opening"
     NO_PROFILE = "no_profile"
     NOT_PERMITTED = "not_permitted"
+    # macOS: 3Dconnexion's driver holds the puck, so the open was refused.
+    HELD_BY_DRIVER = "held_by_driver"
     OPEN_FAILED = "open_failed"
 
 
@@ -70,8 +72,6 @@ class Mouse3DDeviceStatus:
 @dataclass(frozen=True)
 class Mouse3DStatus:
     enabled: bool
-    # False where the backend cannot read a puck at all; nothing is scanned.
-    supported: bool
     # The first scan, and each puck it found, has had its first open attempt.
     scanned: bool
     backend: BackendState = BackendState.OK
@@ -82,7 +82,6 @@ class Mouse3DStatus:
     def to_dict(self) -> dict[str, Any]:
         return {
             "enabled": self.enabled,
-            "supported": self.supported,
             "scanned": self.scanned,
             "backend": self.backend.value,
             "backend_error": self.backend_error,
@@ -100,7 +99,6 @@ class Notice:
     step: str = ""
 
 
-_UNSUPPORTED_PLATFORM = "3D Mouse input is not supported on macOS by this version of OpenFollow."
 _REINSTALL = "Reinstall OpenFollow."
 _BACKEND_NOTICES = {
     BackendState.NOT_INSTALLED.value: Notice("error", "3D Mouse support is not installed.", _REINSTALL),
@@ -118,6 +116,10 @@ _DEVICE_NOTICES = {
         "{device} was found, but OpenFollow is not allowed to open it.",
         "Reinstall OpenFollow, then replug the 3D Mouse.",
     ),
+    DeviceState.HELD_BY_DRIVER.value: (
+        "{device} is held by 3Dconnexion's driver.",
+        "Quit 3DconnexionHelper.",
+    ),
     DeviceState.OPEN_FAILED.value: (
         "{device} was found, but could not be opened.",
         "Unplug it and plug it back in.",
@@ -128,11 +130,8 @@ _DEVICE_NOTICES = {
 def status_notices(block: Mapping[str, Any]) -> list[Notice]:
     """The boxes the 3D Mouse section shows for a published status block.
 
-    Only faults get a box, plus the platform statement, which shows whether the
-    feature is enabled or not. A working puck is listed under Controller Slots.
+    Only faults get a box. A working puck is listed under Controller Slots.
     """
-    if not block.get("supported", True):
-        return [Notice("info", _UNSUPPORTED_PLATFORM)]
     if not block.get("enabled"):
         return []
     backend = _BACKEND_NOTICES.get(str(block.get("backend", BackendState.OK.value)))
@@ -152,8 +151,7 @@ def status_notices(block: Mapping[str, Any]) -> list[Notice]:
 def none_connected(block: Mapping[str, Any]) -> bool:
     """Enabled and able to look, the first scan done, and nothing found."""
     return bool(
-        block.get("supported", True)
-        and block.get("enabled")
+        block.get("enabled")
         and block.get("backend") == BackendState.OK.value
         and block.get("scanned")
         and not block.get("devices")

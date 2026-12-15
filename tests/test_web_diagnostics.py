@@ -6439,7 +6439,6 @@ def test_collect_runtime_state_records_an_unreadable_failure_without_inventing_o
 def _m3d(**overrides: Any) -> diag.DiagnosticsProviders:
     block: dict[str, Any] = {
         "enabled": True,
-        "supported": True,
         "scanned": True,
         "backend": "ok",
         "backend_error": "",
@@ -6499,14 +6498,6 @@ def test_collect_mouse3d_lists_every_puck_with_its_raw_error() -> None:
         ),
         ({"enabled": False}, ["  enabled: no", "  [not scanned: 3D Mouse is disabled]"]),
         (
-            {"supported": False, "enabled": True},
-            ["  enabled: yes", "  [not scanned: 3D Mouse is not supported on this platform by this version]"],
-        ),
-        (
-            {"supported": False, "enabled": False},
-            ["  enabled: no", "  [not scanned: 3D Mouse is not supported on this platform by this version]"],
-        ),
-        (
             {"backend": "could_not_start", "backend_error": "pyspacemouse requires the `hidapi` package"},
             [
                 "  enabled: yes · backend: could_not_start (pyspacemouse 2.1.0)",
@@ -6527,8 +6518,6 @@ def test_collect_mouse3d_lists_every_puck_with_its_raw_error() -> None:
         "none",
         "first-scan-pending",
         "disabled",
-        "macos-enabled",
-        "macos-disabled",
         "could-not-start",
         "not-installed",
     ],

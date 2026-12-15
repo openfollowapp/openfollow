@@ -36,7 +36,7 @@ def _device(state: DeviceState, *, name: str = "SpaceNavigator", vid: int = 0x04
 
 
 def _block(**overrides: Any) -> dict[str, Any]:
-    status = Mouse3DStatus(enabled=True, supported=True, scanned=True)
+    status = Mouse3DStatus(enabled=True, scanned=True)
     block = status.to_dict()
     block.update(overrides)
     return block
@@ -45,7 +45,6 @@ def _block(**overrides: Any) -> dict[str, Any]:
 def test_the_block_is_published_with_its_wire_values() -> None:
     status = Mouse3DStatus(
         enabled=True,
-        supported=True,
         scanned=True,
         backend=BackendState.COULD_NOT_START,
         backend_error="boom",
@@ -54,7 +53,6 @@ def test_the_block_is_published_with_its_wire_values() -> None:
     )
     assert status.to_dict() == {
         "enabled": True,
-        "supported": True,
         "scanned": True,
         "backend": "could_not_start",
         "backend_error": "boom",
@@ -71,15 +69,6 @@ def test_the_block_is_published_with_its_wire_values() -> None:
             }
         ],
     }
-
-
-@pytest.mark.parametrize("enabled", [True, False])
-def test_an_unsupported_platform_says_so_whether_enabled_or_not(enabled: bool) -> None:
-    block = _block(enabled=enabled, supported=False, backend="could_not_start")
-    assert status_notices(block) == [
-        Notice("info", "3D Mouse input is not supported on macOS by this version of OpenFollow.")
-    ]
-    assert not none_connected(block)
 
 
 def test_switched_off_shows_nothing_even_with_a_fault() -> None:
@@ -113,6 +102,11 @@ def test_a_backend_that_cannot_look_is_one_error_whatever_is_attached(backend: s
             DeviceState.NOT_PERMITTED,
             "SpaceNavigator (046d:c626) was found, but OpenFollow is not allowed to open it.",
             "Reinstall OpenFollow, then replug the 3D Mouse.",
+        ),
+        (
+            DeviceState.HELD_BY_DRIVER,
+            "SpaceNavigator (046d:c626) is held by 3Dconnexion's driver.",
+            "Quit 3DconnexionHelper.",
         ),
         (
             DeviceState.OPEN_FAILED,
@@ -163,11 +157,10 @@ def test_none_connected_needs_every_condition() -> None:
     [
         {"scanned": False},
         {"enabled": False},
-        {"supported": False},
         {"backend": "could_not_start"},
         {"devices": [{"state": "opening"}]},
     ],
-    ids=["first-scan-pending", "disabled", "unsupported", "backend-fault", "a-puck-attached"],
+    ids=["first-scan-pending", "disabled", "backend-fault", "a-puck-attached"],
 )
 def test_none_connected_is_not_claimed_otherwise(overrides: dict[str, Any]) -> None:
     assert not none_connected(_block(**overrides))

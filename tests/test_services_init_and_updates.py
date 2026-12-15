@@ -4129,6 +4129,7 @@ class TestSwapVideo:
             "rtsp_user": "",
             "rtsp_password": "",
             "video_input_iface": "",
+            "rtsp_orientation": "normal",
         }
 
     def test_a_successful_swap_settles_a_rebuild_a_failed_reload_left_owed(
@@ -4203,7 +4204,12 @@ class TestSwapVideo:
         # First call: forward swap with new cfg.
         assert receiver.swap_calls[0] == (
             "srt",
-            {"srt_host": "srt://10.0.0.5:5000", "srt_passphrase": "", "video_input_iface": ""},
+            {
+                "srt_host": "srt://10.0.0.5:5000",
+                "srt_passphrase": "",
+                "video_input_iface": "",
+                "srt_orientation": "normal",
+            },
         )
         # Second call: rollback to prior plugin/config.
         assert receiver.swap_calls[1] == (

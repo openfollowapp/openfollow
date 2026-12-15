@@ -4628,3 +4628,113 @@ def test_an_imported_prediction_map_is_coerced(raw: object) -> None:
     expected = {1: 1000} if isinstance(raw, dict) else {}
     current = AppConfig(controlled_marker_ids=[1, 2])
     assert _apply_import_data(current, {"marker_prediction_ms": raw}).marker_prediction_ms == expected
+
+
+# --------------------------------------------------------------------------- #
+# Picture orientation
+# --------------------------------------------------------------------------- #
+
+_MASK = [[0.1, 0.2], [0.6, 0.2], [0.6, 0.9]]
+
+
+def _oriented_station(orientation: str = "normal") -> AppConfig:
+    from openfollow.configuration import DetectionMaskConfig
+
+    cfg = _calibrated()
+    cfg.video_source_type = "rtsp"
+    cfg.rtsp_orientation = orientation
+    cfg.camera.lens_k1, cfg.camera.lens_cx, cfg.camera.lens_cy = -0.1, 0.04, -0.02
+    cfg.detection.masks = [DetectionMaskConfig(name="Stage", vertices=[list(v) for v in _MASK])]
+    return cfg
+
+
+def _flat(vertices: list[list[float]]) -> list[float]:
+    return [c for vertex in vertices for c in vertex]
+
+
+def _calibration(camera) -> tuple:
+    return (camera.calibration_mode, len(camera.calibration_marks), camera.calibration_height, _record(camera))
+
+
+_CALIBRATED = ("advanced", 3, 9.8, _RECORD)
+_UNCALIBRATED = ("simple", 0, None, dict.fromkeys(_RECORD, ""))
+
+
+@pytest.mark.parametrize(
+    ("posted", "stored"),
+    [
+        ("rotate_180", "rotate_180"),
+        ("mirror_vertical", "mirror_vertical"),
+        ("sideways", "normal"),
+        ("", "normal"),
+        (None, "normal"),
+        (180, "normal"),
+        (True, "normal"),
+    ],
+)
+def test_a_saved_picture_orientation_is_one_of_the_four(posted: object, stored: str) -> None:
+    cfg = AppConfig(video_source_type="srt", srt_orientation="mirror_horizontal")
+    assert apply_section_data(cfg, "video_source", {"srt_orientation": posted})
+    assert cfg.srt_orientation == stored
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "lens", "mask"),
+    [
+        ("normal", "rotate_180", (-0.04, 0.02), [[0.9, 0.8], [0.4, 0.8], [0.4, 0.1]]),
+        ("normal", "mirror_horizontal", (-0.04, -0.02), [[0.9, 0.2], [0.4, 0.2], [0.4, 0.9]]),
+        ("normal", "mirror_vertical", (0.04, 0.02), [[0.1, 0.8], [0.6, 0.8], [0.6, 0.1]]),
+        ("mirror_horizontal", "rotate_180", (0.04, 0.02), [[0.1, 0.8], [0.6, 0.8], [0.6, 0.1]]),
+        ("rotate_180", "normal", (-0.04, 0.02), [[0.9, 0.8], [0.4, 0.8], [0.4, 0.1]]),
+    ],
+)
+def test_a_new_orientation_clears_the_calibration_and_turns_the_masks_and_lens_centre(
+    old: str, new: str, lens: tuple[float, float], mask: list[list[float]]
+) -> None:
+    cfg = _oriented_station(old)
+    assert apply_section_data(cfg, "video_source", {"rtsp_orientation": new})
+    assert cfg.rtsp_orientation == new
+    assert _calibration(cfg.camera) == _UNCALIBRATED
+    assert (cfg.camera.lens_cx, cfg.camera.lens_cy) == pytest.approx(lens)
+    assert cfg.camera.lens_k1 == pytest.approx(-0.1)
+    assert _flat(cfg.detection.masks[0].vertices) == pytest.approx(_flat(mask))
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"rtsp_orientation": "rotate_180", "rtsp_url": "rtsp://192.0.2.21/stream"},
+        {"rtsp_orientation": "bogus-but-normal-before"},
+        {"srt_orientation": "mirror_horizontal"},
+        {"stall_timeout": "4"},
+    ],
+)
+def test_a_save_that_keeps_the_active_inputs_orientation_keeps_the_calibration(data: dict) -> None:
+    before = "rotate_180" if data.get("rtsp_orientation") == "rotate_180" else "normal"
+    cfg = _oriented_station(before)
+    assert apply_section_data(cfg, "video_source", data)
+    assert _calibration(cfg.camera) == _CALIBRATED
+    assert (cfg.camera.lens_cx, cfg.camera.lens_cy) == pytest.approx((0.04, -0.02))
+    assert _flat(cfg.detection.masks[0].vertices) == pytest.approx(_flat(_MASK))
+
+
+def test_another_input_with_another_orientation_is_not_an_orientation_change() -> None:
+    """The picture is a different camera's; what was stored is for the source type, not turned."""
+    cfg = _oriented_station("normal")
+    cfg.srt_orientation = "rotate_180"
+    assert apply_section_data(cfg, "video_source", {"video_source_type": "srt"})
+    assert cfg.video_source_type == "srt"
+    assert _flat(cfg.detection.masks[0].vertices) == pytest.approx(_flat(_MASK))
+    assert (cfg.camera.lens_cx, cfg.camera.lens_cy) == pytest.approx((0.04, -0.02))
+
+
+def test_an_import_keeps_the_files_calibration_and_masks_under_a_new_orientation() -> None:
+    """The file's calibration was solved on its own corrected picture."""
+    from openfollow.web.routes import _apply_import_data
+
+    exported = _config_dict_redacted(_oriented_station("rotate_180"))
+    imported = _apply_import_data(_oriented_station("normal"), json.loads(json.dumps(exported)))
+    assert imported.rtsp_orientation == "rotate_180"
+    assert _calibration(imported.camera) == _CALIBRATED
+    assert (imported.camera.lens_cx, imported.camera.lens_cy) == pytest.approx((0.04, -0.02))
+    assert _flat(imported.detection.masks[0].vertices) == pytest.approx(_flat(_MASK))

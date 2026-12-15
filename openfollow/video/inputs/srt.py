@@ -20,6 +20,7 @@ from openfollow.video.inputs._base import (
     SourceEndpoint,
     VideoInputBase,
     configure_pre_decode_queue,
+    orientation_field,
     video_input_pin_field,
 )
 from openfollow.video.inputs._hevc_guard import guard_hevc_decoder
@@ -63,6 +64,7 @@ class SrtInput(VideoInputBase):
             # Web-only – see the note on the RTSP credential fields.
             ConfigField("srt_passphrase", str, "", "Passphrase", device_editable=False, strip=False),
             video_input_pin_field(),
+            orientation_field(cls.input_id),
         ]
 
     @classmethod

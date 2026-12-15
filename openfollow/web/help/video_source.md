@@ -59,6 +59,12 @@ The Setup Wizard's **Save and finish** also adds the picture it calibrated on, w
 
 **Stage** shows a 10 × 6 m grid; **Concert** (from the upstage back truss) and **Festival** (from the front truss) a taped 12 × 6 m grid. In all three the Reference Point is the middle of the grid's downstage edge.
 
+## Picture orientation
+
+Corrects the picture as it leaves the camera, before anything else sees it: **Rotate 180°** for a camera hung upside down, **Mirror horizontally** or **Mirror vertically** for one that sends a mirrored picture, such as many webcams. Each video input keeps its own; the Media Gallery has none.
+
+A change rebuilds the video input and clears the camera calibration, so run the Setup Wizard again. Detection masks and the lens centre turn with the picture.
+
 ## Connection recovery
 
 - **Stall Timeout (s)** – a feed that delivers no frame for this long is rebuilt. Default `3.0`; `0` disables it.

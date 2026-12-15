@@ -24,6 +24,7 @@ from openfollow.video.inputs._base import (
     VideoInputBase,
     WebRoute,
     coerce_positive_int,
+    orientation_field,
 )
 
 logger = logging.getLogger(__name__)
@@ -138,6 +139,7 @@ class AvfInput(VideoInputBase):
             ConfigField("avf_width", int, 1920, "Width"),
             ConfigField("avf_height", int, 1080, "Height"),
             ConfigField("avf_framerate", int, 30, "Framerate"),
+            orientation_field(cls.input_id),
         ]
 
     @classmethod

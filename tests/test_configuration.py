@@ -10795,3 +10795,35 @@ def test_a_rolled_back_marker_is_sent_by_otp_and_rttrpm_too() -> None:
     for mirror in (app._otp_server, app._rttrpm_server):
         assert mirror.get_marker(2) is app._server.get_marker(2)
         assert mirror.get_marker(3) is None
+
+
+# --------------------------------------------------------------------------- #
+# Picture orientation
+# --------------------------------------------------------------------------- #
+
+_ORIENTATION_FIELDS = ("ndi", "srt", "rtp", "rtsp", "picam", "v4l2", "avf")
+
+
+@pytest.mark.parametrize("input_id", _ORIENTATION_FIELDS)
+@pytest.mark.parametrize("value", ["normal", "rotate_180", "mirror_horizontal", "mirror_vertical"])
+def test_a_picture_orientation_loads_as_written(input_id: str, value: str) -> None:
+    cfg = AppConfig(**{f"{input_id}_orientation": value})
+    assert getattr(cfg, f"{input_id}_orientation") == value
+
+
+@pytest.mark.parametrize("input_id", _ORIENTATION_FIELDS)
+@pytest.mark.parametrize("raw", ["sideways", "Rotate 180°", "ROTATE_180", "", None, 180, True, ["rotate_180"]])
+def test_a_picture_orientation_off_the_list_loads_as_normal(input_id: str, raw: object) -> None:
+    cfg = AppConfig(**{f"{input_id}_orientation": raw})
+    assert getattr(cfg, f"{input_id}_orientation") == "normal"
+
+
+def test_picture_orientations_round_trip_through_toml(temp_config_path) -> None:
+    written = AppConfig(rtsp_orientation="rotate_180", avf_orientation="mirror_horizontal")
+    save_config(written, str(temp_config_path))
+    loaded = load_config(str(temp_config_path))
+    assert (loaded.rtsp_orientation, loaded.avf_orientation, loaded.srt_orientation) == (
+        "rotate_180",
+        "mirror_horizontal",
+        "normal",
+    )

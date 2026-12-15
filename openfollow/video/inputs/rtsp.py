@@ -21,6 +21,7 @@ from openfollow.video.inputs._base import (
     ReconnectPolicy,
     SourceEndpoint,
     VideoInputBase,
+    orientation_field,
     video_input_pin_field,
 )
 from openfollow.video.inputs._hevc_guard import guard_hevc_decoder
@@ -98,6 +99,7 @@ class RtspInput(VideoInputBase):
             ConfigField("rtsp_user", str, "", "Username", device_editable=False),
             ConfigField("rtsp_password", str, "", "Password", device_editable=False, strip=False),
             video_input_pin_field(),
+            orientation_field(cls.input_id),
         ]
 
     @classmethod

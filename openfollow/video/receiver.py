@@ -1145,8 +1145,9 @@ class GstNativeSinkReceiver:
     # -- Overlay tail (shared) ------------------------------------------------
 
     def _build_overlay_tail(self, pipeline: Any, convert: Any, sink: Any) -> None:
-        """Link the display tail (with optional detection/preview tees)."""
-        self._pipeline_assembler.build_overlay_tail(pipeline, convert, sink)
+        """Link the display tail (with optional detection/preview tees), the input's picture corrected first."""
+        flip = self._input.flip_method(self._input_config)
+        self._pipeline_assembler.build_overlay_tail(pipeline, convert, sink, flip=flip)
 
     # -- Placeholder pipeline -------------------------------------------------
 

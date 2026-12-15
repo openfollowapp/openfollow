@@ -141,6 +141,7 @@ class FakeElement:
         self.properties: dict[str, Any] = {}
         self._parent: Any = None
         self._static_pads: dict[str, FakePad] = {}
+        self.links: list[Any] = []
 
     def get_name(self) -> str:
         return self._name
@@ -156,6 +157,10 @@ class FakeElement:
 
     def get_static_pad(self, name: str) -> FakePad:
         return self._static_pads.setdefault(name, FakePad(name))
+
+    def link(self, other: Any) -> bool:
+        self.links.append(other)
+        return True
 
 
 class FakePad:
@@ -264,6 +269,10 @@ class FakeGst:
     def init(self, _args: Any) -> None:
         self.init_calls += 1
 
+    @staticmethod
+    def util_set_object_arg(element: Any, key: str, value: str) -> None:
+        element.set_property(key, value)
+
 
 class FakeGLib:
     """Records ``timeout_add`` / ``source_remove`` calls – no real timers."""
@@ -305,6 +314,11 @@ class FakeInput:
     input_id = "fake"
     display_name = "Fake"
     source_element_name: str | None = None
+
+    @classmethod
+    def flip_method(cls, config: dict[str, Any]) -> str | None:
+        return config.get("flip")
+
     frame_meter_element_name: str | None = None
 
     # Defaults – override per-test via subclass.
@@ -3727,11 +3741,11 @@ class TestBuildOverlayTailDelegation:
         fake_glib,
         fake_input_cls,
     ) -> None:
-        r = _make_receiver()
-        calls: list[tuple[Any, Any, Any]] = []
+        r = _make_receiver(input_config={"flip": "rotate-180"})
+        calls: list[tuple[Any, Any, Any, Any]] = []
 
-        def _record(pipeline, convert, sink):  # noqa: ANN001
-            calls.append((pipeline, convert, sink))
+        def _record(pipeline, convert, sink, flip=None):  # noqa: ANN001
+            calls.append((pipeline, convert, sink, flip))
 
         r._pipeline_assembler.build_overlay_tail = _record  # type: ignore[assignment]
 
@@ -3740,7 +3754,7 @@ class TestBuildOverlayTailDelegation:
         sentinel_sink = object()
         r._build_overlay_tail(sentinel_pipeline, sentinel_convert, sentinel_sink)
 
-        assert calls == [(sentinel_pipeline, sentinel_convert, sentinel_sink)]
+        assert calls == [(sentinel_pipeline, sentinel_convert, sentinel_sink, "rotate-180")]
 
 
 class TestPadEventCapsAndStructureNoneBranches:
@@ -7028,3 +7042,33 @@ class TestCapsDimensions:
     )
     def test_it_reads_both_sides_or_nothing(self, caps: str, expected: tuple[int, int] | None) -> None:
         assert receiver_mod._caps_dimensions(caps) == expected
+
+
+class TestThePictureIsCorrectedBehindTheRealInput:
+    """The real RTSP input's orientation reaches the pipeline it builds, and a saved change rebuilds it."""
+
+    @pytest.fixture
+    def receiver(self, fake_gst, fake_glib, monkeypatch: pytest.MonkeyPatch) -> receiver_mod.GstNativeSinkReceiver:
+        from gi.repository import Gst  # noqa: F401 - loads the attribute patched below
+
+        plugin_gst = shared_fake_gst.make_fake_gst()
+        plugin_gst.Pipeline = SimpleNamespace(new=_PlayablePipeline)
+        monkeypatch.setattr("gi.repository.Gst", plugin_gst)
+        monkeypatch.setattr(receiver_mod, "get_input_class", lambda input_id: RtspInput if input_id == "rtsp" else None)
+        return receiver_mod.GstNativeSinkReceiver(
+            source_type="rtsp",
+            input_config={"rtsp_url": "rtsp://192.0.2.20:554/stream1", "rtsp_orientation": "rotate_180"},
+            reconnect_delay=0.2,
+        )
+
+    def test_the_inputs_orientation_flips_the_picture(self, receiver) -> None:
+        receiver.play()
+        flip = receiver._pipeline.get_by_name("orientation_flip")
+        assert flip is not None
+        assert flip.properties["method"] == "rotate-180"
+
+    def test_a_saved_normal_orientation_takes_the_flip_out(self, receiver) -> None:
+        receiver.play()
+        receiver.swap_input("rtsp", {"rtsp_url": "rtsp://192.0.2.20:554/stream1", "rtsp_orientation": "normal"})
+        assert receiver._pipeline.get_by_name("rtspsrc") is not None
+        assert receiver._pipeline.get_by_name("orientation_flip") is None

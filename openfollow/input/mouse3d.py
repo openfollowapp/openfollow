@@ -7,9 +7,8 @@ A background daemon thread polls the device over HID and publishes the latest
 six-axis deflection plus button state under a lock; the per-frame ``update``
 runs on the GTK tick, consuming the latest snapshot so a blocking HID read
 never lands on the vsync callback. ``pyspacemouse`` is imported lazily inside
-the thread (``easyhid-ng`` ``dlopen``s ``libhidapi`` at import, so a missing
-library raises ``OSError``, not just ``ImportError``); when it can't load, the
-handler stays inert and the rest of the input subsystem is unaffected.
+the thread; when it can't load, the handler stays inert and the rest of the
+input subsystem is unaffected.
 
 Axis shaping (deadzone + response curve) mirrors the gamepad handler. Each of
 the six source axes resolves to a marker target (``none``/``x``/``y``/``z``/
@@ -105,11 +104,7 @@ _ENUMERATE_INTERVAL_S = 1.5
 
 
 def _platform_supported() -> bool:
-    """False on macOS, where the backend cannot read a puck at all.
-
-    hidapi device paths there are not filesystem paths, which ``open_by_path``
-    requires, and easyhid's library loader takes its Linux branch.
-    """
+    """False on macOS, where the backend has not been verified with a puck."""
     return sys.platform != "darwin"
 
 
@@ -138,8 +133,8 @@ def _device_profiles() -> dict[tuple[int, int], Any] | None:
     uncachable answer would otherwise be re-attempted on every enumeration pass.
     """
     try:
-        from pyspacemouse import get_device_specs  # lazy: imports the HID backend
-    except (ImportError, OSError) as exc:
+        from pyspacemouse import get_device_specs  # lazy
+    except ImportError as exc:
         logger.debug("3D Mouse device profiles unavailable: %s", exc)
         return None
     try:
@@ -162,7 +157,7 @@ def _device_profiles() -> dict[tuple[int, int], Any] | None:
 
 @dataclass(frozen=True)
 class Mouse3DDeviceInfo:
-    """Identity of one connected 3D Mouse, keyed by its stable hidraw path."""
+    """Identity of one connected 3D Mouse, keyed by its HID path."""
 
     path: str
     product_name: str = ""
@@ -184,11 +179,12 @@ class Mouse3DBackend(Protocol):
 
 
 class _PySpaceMouseBackend:
-    """Real backend over ``pyspacemouse`` (2.x) + ``easyhid``.
+    """Real backend over ``pyspacemouse`` and its ``hidapi`` binding.
 
-    ``easyhid`` reports one entry per HID top-level collection, so a single puck
-    appears several times at the same ``/dev/hidraw*`` node; each node is
-    classified across all its entries and opened once with ``open_by_path``.
+    hidapi reports one entry per HID top-level collection, so a single puck
+    appears several times at the same path; each path is classified across all
+    its entries and opened once with ``open_by_path``. The path is opaque: a
+    ``/dev/hidraw*`` node on Linux, ``DevSrvsID:<id>`` on macOS.
     """
 
     def __init__(self) -> None:
@@ -197,7 +193,7 @@ class _PySpaceMouseBackend:
         self._unprofiled_warned: set[tuple[int, int]] = set()
 
     def enumerate(self) -> list[Mouse3DDeviceInfo]:
-        """Every attached puck, profiled or not, one per hidraw node.
+        """Every attached puck, profiled or not, one per HID path.
 
         A node is a puck when one of its entries declares the Multi-axis
         Controller usage under a 3Dconnexion VID/PID. Without a readable profile
@@ -205,17 +201,13 @@ class _PySpaceMouseBackend:
         an open error rather than a silently missing puck.
 
         Raises when the HID library won't load or can't list devices, so that
-        is never mistaken for nothing being plugged in. Without libhidapi,
-        easyhid binds the interpreter itself and the first call raises
-        ``AttributeError``.
+        is never mistaken for nothing being plugged in.
         """
-        from easyhid import Enumeration  # lazy: dlopens libhidapi
-
-        nodes: dict[str, list[Any]] = {}
-        for dev in Enumeration().find():
-            path = _hid_path(dev)
+        nodes: dict[str, list[dict[str, Any]]] = {}
+        for entry in _hid_entries():
+            path = _hid_path(entry)
             if path:
-                nodes.setdefault(path, []).append(dev)
+                nodes.setdefault(path, []).append(entry)
         profiles = _device_profiles()
         infos: list[Mouse3DDeviceInfo] = []
         for path in sorted(nodes):
@@ -229,8 +221,8 @@ class _PySpaceMouseBackend:
             infos.append(
                 Mouse3DDeviceInfo(
                     path=path,
-                    product_name=str(getattr(dev, "product_string", "") or ""),
-                    serial=str(getattr(dev, "serial_number", "") or ""),
+                    product_name=str(dev.get("product_string") or ""),
+                    serial=str(dev.get("serial_number") or ""),
                     vendor_id=vid,
                     product_id=pid,
                     port_key=resolve_key(path),
@@ -239,7 +231,7 @@ class _PySpaceMouseBackend:
             )
         return infos
 
-    def _note_unprofiled(self, vendor_id: int, product_id: int, dev: Any) -> None:
+    def _note_unprofiled(self, vendor_id: int, product_id: int, dev: dict[str, Any]) -> None:
         """Name a puck with no device profile, once."""
         key = (vendor_id, product_id)
         if key in self._unprofiled_warned:
@@ -249,7 +241,7 @@ class _PySpaceMouseBackend:
             "3D Mouse %04x:%04x (%s) has no device profile, so it is skipped.",
             vendor_id,
             product_id,
-            str(getattr(dev, "product_string", "") or "unnamed"),
+            str(dev.get("product_string") or "unnamed"),
         )
 
     def open(self, path: str) -> Any:
@@ -283,31 +275,35 @@ def _local_spec_at(path: str) -> Any | None:
     profiles = _device_profiles()
     if profiles is None:
         return None
-    from easyhid import Enumeration  # lazy: dlopens libhidapi
-
-    for dev in Enumeration().find():
+    for dev in _hid_entries():
         if _hid_path(dev) == path:
             return profiles.get(_hid_ids(dev))
     return None
 
 
-def _hid_path(dev: Any) -> str | None:
-    path = getattr(dev, "path", None)
-    if isinstance(path, bytes):
-        return path.decode("utf-8", "replace")
-    return path
+def _hid_entries() -> list[dict[str, Any]]:
+    """hidapi's device list, through the binding pyspacemouse opens with, so the paths match."""
+    from pyspacemouse._hid import get_hid  # lazy: imports the hidapi binding
+
+    return list(get_hid().enumerate())
 
 
-def _hid_ids(dev: Any) -> tuple[int, int]:
-    return int(getattr(dev, "vendor_id", 0) or 0), int(getattr(dev, "product_id", 0) or 0)
+def _hid_path(dev: dict[str, Any]) -> str | None:
+    # Decoded as open_by_path decodes it, so the path it is handed matches exactly.
+    path = dev.get("path")
+    return os.fsdecode(path) if path else None
 
 
-def _hid_usage(dev: Any) -> tuple[int, int]:
-    return int(getattr(dev, "usage_page", 0) or 0), int(getattr(dev, "usage", 0) or 0)
+def _hid_ids(dev: dict[str, Any]) -> tuple[int, int]:
+    return int(dev.get("vendor_id") or 0), int(dev.get("product_id") or 0)
 
 
-def _puck_entry(entries: list[Any], profiles: dict[tuple[int, int], Any] | None) -> Any | None:
-    """The entry that makes one hidraw node a puck, or ``None`` when it is not one."""
+def _hid_usage(dev: dict[str, Any]) -> tuple[int, int]:
+    return int(dev.get("usage_page") or 0), int(dev.get("usage") or 0)
+
+
+def _puck_entry(entries: list[dict[str, Any]], profiles: dict[tuple[int, int], Any] | None) -> dict[str, Any] | None:
+    """The entry that makes one HID path a puck, or ``None`` when it is not one."""
     for dev in entries:
         if _hid_usage(dev) == _PUCK_USAGE and _in_3dconnexion_range(*_hid_ids(dev)):
             return dev
@@ -321,8 +317,8 @@ def _puck_entry(entries: list[Any], profiles: dict[tuple[int, int], Any] | None)
 def check_mouse3d_dependencies() -> list[str]:
     """Return pip-install names of missing 3D Mouse deps (``[]`` when present).
 
-    Probes via :func:`importlib.util.find_spec` so the check never triggers
-    ``easyhid``'s ``libhidapi`` ``dlopen`` (which a bare import would).
+    Probes via :func:`importlib.util.find_spec` so the check never loads the
+    HID binding.
     """
     if importlib.util.find_spec("pyspacemouse") is None:
         return ["pyspacemouse"]
@@ -487,7 +483,7 @@ class Mouse3DHandler:
 
     @property
     def available(self) -> bool:
-        """True when ``pyspacemouse`` + ``libhidapi`` loaded."""
+        """False once ``pyspacemouse`` failed to import; the HID binding is judged by enumeration."""
         with self._lock:
             return self._available
 
@@ -561,7 +557,7 @@ class Mouse3DHandler:
             while time.monotonic() < deadline:
                 try:
                     state = device.read()
-                except Exception:  # noqa: BLE001 - easyhid's HIDException is not an OSError
+                except Exception:  # noqa: BLE001 - a failed read must not raise out of the wait
                     return None
                 buttons = tuple(int(bool(b)) for b in (getattr(state, "buttons", None) or ()))
                 for idx, pressed in enumerate(buttons):
@@ -726,7 +722,7 @@ class Mouse3DHandler:
         try:
             factory = self._resolve_factory()
         except (ImportError, OSError) as exc:
-            logger.warning("3D Mouse support unavailable (pyspacemouse/libhidapi): %s", exc)
+            logger.warning("3D Mouse support unavailable (pyspacemouse): %s", exc)
             with self._lock:
                 self._available = False
                 self._import_error = str(exc)
@@ -783,7 +779,7 @@ class Mouse3DHandler:
     def _resolve_factory(self) -> Callable[[], Any]:
         if self._device_factory is not None:
             return self._device_factory
-        import pyspacemouse  # lazy: easyhid dlopens libhidapi here (may raise OSError)
+        import pyspacemouse  # lazy
 
         open_fn: Callable[[], Any] = pyspacemouse.open
         return open_fn
@@ -808,9 +804,9 @@ class Mouse3DHandler:
         try:
             device = factory()
         except (OSError, RuntimeError) as exc:
-            # hidraw permission denied (OSError) or "no connected/supported
-            # device" (pyspacemouse raises RuntimeError) – both retryable, so the
-            # reconnect loop keeps polling instead of dying.
+            # A refused open (pyspacemouse raises RuntimeError), a node this
+            # process may not use or a device that went away (OSError) – all
+            # retryable, so the reconnect loop keeps polling instead of dying.
             logger.debug("3D Mouse open failed: %s", exc)
             self._note_open_error(exc)
             return None
@@ -860,7 +856,6 @@ class Mouse3DHandler:
             try:
                 state = device.read()
             except Exception as exc:  # noqa: BLE001 - a failed read must never kill the read thread
-                # easyhid reports an unplugged puck as HIDException, not OSError.
                 logger.info("3D Mouse read failed (disconnect?): %r", exc)
                 return read_any
             read_any = True
@@ -917,7 +912,7 @@ class Mouse3DManager:
     """Owns one :class:`Mouse3DHandler` per connected 3D Mouse.
 
     A background supervisor thread re-enumerates connected pucks (hotplug) and
-    keys a handler per stable hidraw path. Devices are ordered by sorted path –
+    keys a handler per HID path. Devices are ordered by sorted path –
     the plug-order analog – so each connected puck's position is its local index;
     the InputManager turns that into a unified controller slot, mirroring
     gamepads. The axis/button mapping is shared across every puck (one
@@ -1025,8 +1020,8 @@ class Mouse3DManager:
     def _reconcile(self, backend: Mouse3DBackend, infos: list[Mouse3DDeviceInfo], stop: threading.Event) -> None:
         """Start handlers for new paths, stop handlers for departed ones.
 
-        Dedups by hidraw path (``easyhid`` reports one entry per HID collection,
-        so a single puck shows up several times at the same node) and orders by
+        Dedups by HID path (hidapi reports one entry per HID collection, so a
+        single puck shows up several times at the same path) and orders by
         path so each connected puck's position is its stable local index.
         """
         deduped: dict[str, Mouse3DDeviceInfo] = {}
@@ -1083,7 +1078,7 @@ class Mouse3DManager:
 
     @property
     def available(self) -> bool:
-        """True when ``pyspacemouse`` + ``libhidapi`` are usable."""
+        """False when ``pyspacemouse`` is not installed; the HID binding is judged by enumeration."""
         with self._lock:
             return self._available
 
@@ -1236,7 +1231,7 @@ class Mouse3DManager:
                 for device in devices:
                     try:
                         state = device.read()
-                    except Exception:  # noqa: BLE001 - easyhid's HIDException is not an OSError
+                    except Exception:  # noqa: BLE001 - one puck failing a read must not end the wait
                         continue
                     buttons = tuple(int(bool(b)) for b in (getattr(state, "buttons", None) or ()))
                     for idx, pressed in enumerate(buttons):

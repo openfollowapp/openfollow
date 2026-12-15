@@ -51,6 +51,11 @@ upstreams and can be downloaded without contacting us:
 - **Raspberry Pi firmware / bootloader** –
   [github.com/raspberrypi/firmware](https://github.com/raspberrypi/firmware) and
   [github.com/raspberrypi/rpi-eeprom](https://github.com/raspberrypi/rpi-eeprom).
+- **`hidapi` (3D Mouse support)** – its source distribution on
+  [PyPI](https://pypi.org/project/hidapi/), at the version the SBOM records. The
+  libraries its Linux wheel bundles (libudev, libusb, libblkid, libmount) are
+  AlmaLinux 8 builds, listed with their versions in the wheel's
+  `dist-info/sboms/auditwheel.cdx.json`.
 - **OpenFollow** – [openfollow.app](https://openfollow.app) (source link on the
   About page).
 

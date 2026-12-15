@@ -42,6 +42,7 @@ from openfollow.palette import AUTO_PICK_ORDER
 from openfollow.runtime.overlay_links import SUPPORT
 from openfollow.web import diagnostics, peer_auth
 from openfollow.web import whats_new as whats_new_module
+from openfollow.web.embedded_browser import APPLICATION_NAME
 from openfollow.web.routes import apply_section_data
 from openfollow.web.server import ConfigWebServer
 from tests._ports import live_on_free_port, start_on_free_port
@@ -5846,20 +5847,35 @@ def test_a_forwarded_for_header_does_not_escape_the_peer_lockout(frozen_throttle
     assert status2 == 429
 
 
+def _embedded_browser_page(base: str, path: str = "/", headers: dict[str, str] | None = None) -> str:
+    ua = {"User-Agent": f"Mozilla/5.0 AppleWebKit/605.1.15 {APPLICATION_NAME}/0.5.1"}
+    req = urllib.request.Request(f"{base}{path}", headers={**ua, **(headers or {})})
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        return resp.read().decode()
+
+
 def test_a_forwarded_for_header_does_not_decide_the_on_device_footer(live_server) -> None:
     """The embedded browser is recognised by its loopback connection, whatever a header says."""
     _, base = live_server
-    req = urllib.request.Request(f"{base}/", headers={"X-Forwarded-For": "198.51.100.7"})
+    body = _embedded_browser_page(base, headers={"X-Forwarded-For": "198.51.100.7"})
+    assert '<footer class="on-device-footer">' in body
+
+
+def test_another_browser_on_the_station_gets_no_on_device_footer(live_server) -> None:
+    """A Mac's own browser reaches the web UI over loopback too, and cannot close the embedded browser."""
+    _, base = live_server
+    safari = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.6 Safari/605.1.15"
+    req = urllib.request.Request(f"{base}/", headers={"User-Agent": safari})
     with urllib.request.urlopen(req, timeout=5) as resp:
         body = resp.read().decode()
-    assert '<footer class="on-device-footer">' in body
+    assert '<footer class="on-device-footer">' not in body
+    assert "closes the embedded browser" not in body
 
 
 def test_the_on_device_footer_names_the_controller_button_and_esc(live_server) -> None:
     """Both ways to close the embedded browser: the mapped cancel button on a controller, Esc on a keyboard."""
     _, base = live_server
-    with urllib.request.urlopen(f"{base}/", timeout=5) as resp:
-        body = resp.read().decode()
+    body = _embedded_browser_page(base)
     footer = body[body.index('<footer class="on-device-footer">') :]
     footer = footer[: footer.index("</footer>")]
     assert "<kbd>B</kbd> on a controller or <kbd>Esc</kbd> on a keyboard closes the embedded browser" in footer
@@ -5868,8 +5884,7 @@ def test_the_on_device_footer_names_the_controller_button_and_esc(live_server) -
 def test_the_on_device_footer_draws_the_cancel_buttons_symbol(live_server) -> None:
     server, base = live_server
     _post_form(base, "/section/gamepad", {"enabled": "true", "deadzone": "0.15", "button_name_style": "playstation"})
-    with urllib.request.urlopen(f"{base}/", timeout=5) as resp:
-        body = resp.read().decode()
+    body = _embedded_browser_page(base)
     footer = body[body.index('<footer class="on-device-footer">') :]
     footer = footer[: footer.index("</footer>")]
     kbd = footer[footer.index("<kbd>") : footer.index("</kbd>")]

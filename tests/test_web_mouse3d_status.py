@@ -31,7 +31,7 @@ def _device(state: DeviceState, name: str = "SpaceNavigator") -> dict[str, Any]:
 
 
 def _block(**overrides: Any) -> dict[str, Any]:
-    block = Mouse3DStatus(enabled=True, supported=True, scanned=True).to_dict()
+    block = Mouse3DStatus(enabled=True, scanned=True).to_dict()
     block.update(overrides)
     return block
 
@@ -69,14 +69,6 @@ def test_a_fault_is_an_error_box_that_announces_itself(block: dict[str, Any], te
     assert box.startswith('<div class="notice error" role="alert" aria-live="assertive" aria-atomic="true">')
     assert f"<div>{text}</div>" in box
     assert '<div class="notice-sub">' in box  # every fault carries its one step
-
-
-def test_macos_is_an_info_box_that_does_not_interrupt() -> None:
-    (box,) = _boxes(_render(_block(enabled=False, supported=False)))
-    assert box.startswith('<div class="notice" role="status" aria-live="polite" aria-atomic="true">')
-    assert "<div>3D Mouse input is not supported on macOS by this version of OpenFollow.</div>" in box
-    assert "notice-sub" not in box
-    assert 'role="alert"' not in box
 
 
 def test_nothing_connected_is_plain_text_not_a_fault() -> None:

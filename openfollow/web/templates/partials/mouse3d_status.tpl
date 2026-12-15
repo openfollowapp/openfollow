@@ -8,11 +8,7 @@
      hx-trigger="every 1s [pollShown(this)], poll-shown[pollShown(this)] from:body"
      hx-target="this" hx-swap="outerHTML">
 % for n in status_notices(mouse3d_status):
-% if n.level == 'error':
     <div class="notice error" role="alert" aria-live="assertive" aria-atomic="true">
-% else:
-    <div class="notice" role="status" aria-live="polite" aria-atomic="true">
-% end
         <div>{{n.text}}</div>
 % if n.step:
         <div class="notice-sub">{{n.step}}</div>

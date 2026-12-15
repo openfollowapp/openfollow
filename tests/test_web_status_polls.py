@@ -30,7 +30,6 @@ _NOT_SUPPORTED = "SpaceNavigator (046d:c626) is not supported by this version of
 def _mouse3d_block(state: DeviceState = DeviceState.NO_PROFILE) -> dict:
     return Mouse3DStatus(
         enabled=True,
-        supported=True,
         scanned=True,
         devices=(
             Mouse3DDeviceStatus(

@@ -180,14 +180,14 @@ mod = os.path.realpath(packaging.__file__)
 assert mod.startswith(prefix + os.sep), f"packaging not bundled in venv: {mod}"
 
 # The 3D Mouse stack is a base runtime dep and MUST ship in the venv so the
-# feature works on an offline Pi (libhidapi-hidraw0 is a target Depends). Probe
-# via find_spec rather than importing: importing pyspacemouse triggers easyhid's
-# libhidapi dlopen, which the build host need not have.
-spec = importlib.util.find_spec("pyspacemouse")
-origin = spec.origin if spec else None
-assert origin and os.path.realpath(origin).startswith(prefix + os.sep), (
-    f"pyspacemouse not bundled in venv: {origin}"
-)
+# feature works on an offline Pi: pyspacemouse and the hidraw binding of the
+# hidapi wheel, which carries the HID library itself.
+for name in ("pyspacemouse", "hidraw"):
+    spec = importlib.util.find_spec(name)
+    origin = spec.origin if spec else None
+    assert origin and os.path.realpath(origin).startswith(prefix + os.sep), (
+        f"{name} not bundled in venv: {origin}"
+    )
 
 # The GL Operator Screen's PyOpenGL ships in the venv too; find_spec, as importing it
 # picks a GL platform the build host need not have.

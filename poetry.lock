@@ -195,6 +195,7 @@ description = "Foreign Function Interface for Python calling C code."
 optional = false
 python-versions = ">=3.10"
 groups = ["main"]
+markers = "sys_platform == \"linux\""
 files = [
     {file = "cffi-2.1.1-cp310-cp310-macosx_10_15_x86_64.whl", hash = "sha256:baed1e86cc735622097354b9d1281406caf42ff42a886d29faa8e8d1630333be"},
     {file = "cffi-2.1.1-cp310-cp310-macosx_11_0_arm64.whl", hash = "sha256:ca82be1a1d406ecfe1d25dc16cb33488e5a16bf4438c9fb590484ea29d92478b"},
@@ -919,20 +920,6 @@ files = [
 ]
 
 [[package]]
-name = "easyhid"
-version = "0.0.10"
-description = "A simple interface to the HIDAPI library."
-optional = false
-python-versions = "*"
-groups = ["main"]
-files = [
-    {file = "easyhid-0.0.10.tar.gz", hash = "sha256:95a05dcc0288832760745b83445e4a7c7ba64587baff1380b63e984d9b66c609"},
-]
-
-[package.dependencies]
-cffi = "*"
-
-[[package]]
 name = "evdev"
 version = "2.0.0"
 description = "Bindings to the Linux input handling subsystem"
@@ -1126,6 +1113,105 @@ markers = "sys_platform != \"emscripten\" and extra == \"export\""
 files = [
     {file = "h11-0.16.0-py3-none-any.whl", hash = "sha256:63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86"},
     {file = "h11-0.16.0.tar.gz", hash = "sha256:4e35b956cf45792e4caa5885e69fba00bdbc6ffafbfa020300e549b208ee5ff1"},
+]
+
+[[package]]
+name = "hidapi"
+version = "0.16.0"
+description = "A Cython interface to the hidapi from https://github.com/libusb/hidapi"
+optional = false
+python-versions = ">=3.10"
+groups = ["main"]
+files = [
+    {file = "hidapi-0.16.0-cp310-cp310-macosx_10_9_x86_64.whl", hash = "sha256:e1cf5d122e8ae3f679f9814f547766eff38d928a41b3014014008f165fdc52c7"},
+    {file = "hidapi-0.16.0-cp310-cp310-macosx_11_0_arm64.whl", hash = "sha256:0b79a2b0eb71af7d5ced410e0077a12176f970ee31b3061e9f1abc8ba727fe92"},
+    {file = "hidapi-0.16.0-cp310-cp310-manylinux_2_28_aarch64.whl", hash = "sha256:05b4604dfea3d5c12b6f2efdf33fe778e2df60eca9f51b691a8a4863f83731dd"},
+    {file = "hidapi-0.16.0-cp310-cp310-manylinux_2_28_i686.whl", hash = "sha256:d9827bc1eb65c7b574f955e447abc61d3a99dba9eae59b459dd8d0034db6bfde"},
+    {file = "hidapi-0.16.0-cp310-cp310-manylinux_2_28_x86_64.whl", hash = "sha256:e8537e7b61ee975cbc3978d3dd1752a72209ff92daf3b80fed041062380513fc"},
+    {file = "hidapi-0.16.0-cp310-cp310-musllinux_1_2_aarch64.whl", hash = "sha256:c08e837dc6fa1f76ea7f75de9241a9fe62fc620a23b724c9550cd220bdf58660"},
+    {file = "hidapi-0.16.0-cp310-cp310-musllinux_1_2_i686.whl", hash = "sha256:2c3de5c10ae26561a8aa71081d0875d7af42002c597fa02922205901fb550018"},
+    {file = "hidapi-0.16.0-cp310-cp310-musllinux_1_2_x86_64.whl", hash = "sha256:ce394075f52be790426f479e9c55593d7a8e74f721aadccc5bdab893c25c59b9"},
+    {file = "hidapi-0.16.0-cp310-cp310-win32.whl", hash = "sha256:d7baecd843ca50d160e19ed8267a988272a720a59133b223533aa03255260ad4"},
+    {file = "hidapi-0.16.0-cp310-cp310-win_amd64.whl", hash = "sha256:52b9bf18c917eaa4d51d46399e4f101c4bdc96960714a7a05e206af9f230a30b"},
+    {file = "hidapi-0.16.0-cp310-cp310-win_arm64.whl", hash = "sha256:9e9acee0c6b4c6896590cf9adf0198eb742ca43a5ad792ec5d0d7f9d0f12adad"},
+    {file = "hidapi-0.16.0-cp311-cp311-macosx_10_9_x86_64.whl", hash = "sha256:44c5935ad10b3bee43fc3205112dd13691efba43a92dea883532889b7542da0d"},
+    {file = "hidapi-0.16.0-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:3cc4ea3efd62c6c0b1dd02b512ec5bbcb8403a10103eab6a84b792965d048ee2"},
+    {file = "hidapi-0.16.0-cp311-cp311-manylinux_2_28_aarch64.whl", hash = "sha256:6b39c24b54f36a347585030b457e57840126418bce4356ec6041af7f391f4b8b"},
+    {file = "hidapi-0.16.0-cp311-cp311-manylinux_2_28_i686.whl", hash = "sha256:f93a435919d2fe9dbdb63fe0f49f0aa4326287ce295e6a7ba508e76306609ef3"},
+    {file = "hidapi-0.16.0-cp311-cp311-manylinux_2_28_x86_64.whl", hash = "sha256:a5621f3d76e0a8d75b3335864506e2f94c2086699cc3bf91f578419c84b5332b"},
+    {file = "hidapi-0.16.0-cp311-cp311-musllinux_1_2_aarch64.whl", hash = "sha256:86847856f79a4ecf9b5276bf869a7d2711343ba5e84d884898d3405d10e33eec"},
+    {file = "hidapi-0.16.0-cp311-cp311-musllinux_1_2_i686.whl", hash = "sha256:436e172de80fbee8dd726ed4972e39a6bfc77523365d7e56a150fc2651a4e24e"},
+    {file = "hidapi-0.16.0-cp311-cp311-musllinux_1_2_x86_64.whl", hash = "sha256:bca1cff8f1b9c25d0b96840c5529661bf9a1a45d50862c0b3adc30ab4f870f6b"},
+    {file = "hidapi-0.16.0-cp311-cp311-win32.whl", hash = "sha256:85453a2a9af4745e181bc6af877d7d7a9aeed1b4f351192bdf2b9aa5e798e966"},
+    {file = "hidapi-0.16.0-cp311-cp311-win_amd64.whl", hash = "sha256:ea008326b90b2d2f4e0394945237773596a59b6b9fb14f8b4be76e13572d152b"},
+    {file = "hidapi-0.16.0-cp311-cp311-win_arm64.whl", hash = "sha256:cab09dd196fce213043cbe079448032c7e832014e60894318d631cbdfef54f0e"},
+    {file = "hidapi-0.16.0-cp312-cp312-macosx_10_13_x86_64.whl", hash = "sha256:d16f05d5ffa90752aece84852fb3ee66d6068fbf8d21339c9f2acbdc4d34751a"},
+    {file = "hidapi-0.16.0-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:1f6653437bc5197631b4f9b0bc2588ba4f518d394db3464ada66f280fd83e850"},
+    {file = "hidapi-0.16.0-cp312-cp312-manylinux_2_28_aarch64.whl", hash = "sha256:a1b02e0ed877dc71f2b56f72b3cf3a04ff83ecd401ecef3bfece74e0209f1623"},
+    {file = "hidapi-0.16.0-cp312-cp312-manylinux_2_28_i686.whl", hash = "sha256:a3e21807da4de019c299c49dc71b79a62f779e726bd901041771952231cf44b5"},
+    {file = "hidapi-0.16.0-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:3b6657690a4df1a1c67ab8a16acb180cf87428367f2f25b364f92b0a605f0d50"},
+    {file = "hidapi-0.16.0-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:9f3b7f55a432d65c7d3d67c7f1c51d9d6251a6a3006c7878e0918293291129dc"},
+    {file = "hidapi-0.16.0-cp312-cp312-musllinux_1_2_i686.whl", hash = "sha256:a820944e4294c229cbe3337b32dbf90783a05b26f84166791d7bc7761694f853"},
+    {file = "hidapi-0.16.0-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:4125b0cd5f9fcbb24b9b633a586e89111a592e65cffbbd154438de8c4eb56d0b"},
+    {file = "hidapi-0.16.0-cp312-cp312-win32.whl", hash = "sha256:67e8018486437154ca6df8cb157aa1841f4cbd3200a2fe8da4b704f08d6db034"},
+    {file = "hidapi-0.16.0-cp312-cp312-win_amd64.whl", hash = "sha256:ba92b2a2cb15707f8630430c71000a9d26261c48119cbe162b53234461722296"},
+    {file = "hidapi-0.16.0-cp312-cp312-win_arm64.whl", hash = "sha256:58c839f93d83dcd9e1109e253cc76d978723371a7f02cdb82117cc33582456b9"},
+    {file = "hidapi-0.16.0-cp313-cp313-macosx_10_13_x86_64.whl", hash = "sha256:af8d4744fc7d88c1b9493e29daadc93eb9a9609decddf20cb359ca61ad4ee8e4"},
+    {file = "hidapi-0.16.0-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:081aba22fcc99e8b144c0a341430c5b16ab09aa943739f15fc0d036975820de7"},
+    {file = "hidapi-0.16.0-cp313-cp313-manylinux_2_28_aarch64.whl", hash = "sha256:f4823a23170be1fae49d3a404129f38cbd24ea336fb4e924aa7ed60fceca7ce5"},
+    {file = "hidapi-0.16.0-cp313-cp313-manylinux_2_28_i686.whl", hash = "sha256:11c17e5935939327aacc046096ac6f425fd099d9c6e1bf87a71f69b60c8ade8c"},
+    {file = "hidapi-0.16.0-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:0948429a371418591a2842a3110707dc462f18d1e65a52f9fadf951ffce07a07"},
+    {file = "hidapi-0.16.0-cp313-cp313-musllinux_1_2_aarch64.whl", hash = "sha256:1f6232f0ee3c546b4e707f6607e6586e4c9978d3bb6af6b2f56769e2d46b46b8"},
+    {file = "hidapi-0.16.0-cp313-cp313-musllinux_1_2_i686.whl", hash = "sha256:59f26fc861c85e67a66f093ac579f36d4bea6c43ceb7facb0cec552c2785e1c9"},
+    {file = "hidapi-0.16.0-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:4fbc44add58df8e387556b692e06c145f6c450aa4a7d11fd532bc9d23152b377"},
+    {file = "hidapi-0.16.0-cp313-cp313-win32.whl", hash = "sha256:84ef6b882ea61bc18fddbc9f72145b13971b516eacc519ce2b0f23bccf5ea56c"},
+    {file = "hidapi-0.16.0-cp313-cp313-win_amd64.whl", hash = "sha256:085d347725edbadc265db833615ffcddb619f2d702b544e530af3b0df08c770c"},
+    {file = "hidapi-0.16.0-cp313-cp313-win_arm64.whl", hash = "sha256:3202d5e3c8daad878a38cc11fe5484b52481d330a96973a50fc9fe78b9f7dbf9"},
+    {file = "hidapi-0.16.0-cp314-cp314-macosx_10_15_x86_64.whl", hash = "sha256:f41caf96621d0eaaceead3fab827640890ed972d8da9f078f9d1e04612600d0d"},
+    {file = "hidapi-0.16.0-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:b2df6a0073b9d6e7fee6fded775bc8d0de9e9b3e60e5c8e221ccb75d4ebef5e3"},
+    {file = "hidapi-0.16.0-cp314-cp314-manylinux_2_28_aarch64.whl", hash = "sha256:18cf2c3c24400e4b5bf554b8a0e5101125957fe874797e9a4486ba7846de7a9f"},
+    {file = "hidapi-0.16.0-cp314-cp314-manylinux_2_28_i686.whl", hash = "sha256:c2ab8a1c2994d2ce02c327a2d86be8dd8ac4e335144174c2083096cc4658aef8"},
+    {file = "hidapi-0.16.0-cp314-cp314-manylinux_2_28_x86_64.whl", hash = "sha256:195a26fdd21906bcb795c59c09d4e0cb40d803200e0bf5640ccd5c4fc995f995"},
+    {file = "hidapi-0.16.0-cp314-cp314-musllinux_1_2_aarch64.whl", hash = "sha256:2d34a1e8d013290b5d6f6c5828bb9d5063a142c9fd3822682f23110f8056ee2d"},
+    {file = "hidapi-0.16.0-cp314-cp314-musllinux_1_2_i686.whl", hash = "sha256:0bcb930522cc9928e5f98f115a36837301e9cccf6706de3e4d2ec12605524e24"},
+    {file = "hidapi-0.16.0-cp314-cp314-musllinux_1_2_x86_64.whl", hash = "sha256:a9ba7156d8b7485a6baa06da96b72e775fba0b360fc69106f4b7403c9ff2458d"},
+    {file = "hidapi-0.16.0-cp314-cp314-win32.whl", hash = "sha256:89455f9b8e1b75ec1fe2d852c99b2033c050b043f381ad1ee1006d903308f060"},
+    {file = "hidapi-0.16.0-cp314-cp314-win_amd64.whl", hash = "sha256:8daa2c3d6536acaa31b996afa63f024776cf1834b174360fd3aadf521a47e9ab"},
+    {file = "hidapi-0.16.0-cp314-cp314-win_arm64.whl", hash = "sha256:8ead87906d1230e707e0f826f7b83cc0e344ab314f0417fee2ff788e38792ea6"},
+    {file = "hidapi-0.16.0-cp314-cp314t-macosx_10_15_x86_64.whl", hash = "sha256:41b11294a88f24793274e6d7e0d029b5ec08324176d933741d4740375cf35382"},
+    {file = "hidapi-0.16.0-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:827151bea8544487f4aaec6ee92dd3057e681a867ebe6211be62da4504ac822c"},
+    {file = "hidapi-0.16.0-cp314-cp314t-manylinux_2_28_aarch64.whl", hash = "sha256:83d8abcfeafd2dc53d8c697de84bbf31f0188d01fa718993fad5b84e250407bf"},
+    {file = "hidapi-0.16.0-cp314-cp314t-manylinux_2_28_i686.whl", hash = "sha256:98750766ec25205f73884a7b40f2070c0d5c014821ec2611b6973e791ec4df41"},
+    {file = "hidapi-0.16.0-cp314-cp314t-manylinux_2_28_x86_64.whl", hash = "sha256:338aaa6dbeea84e1880c539a3834ad916cbfb68f7c049af3a9a8656c0202caf0"},
+    {file = "hidapi-0.16.0-cp314-cp314t-musllinux_1_2_aarch64.whl", hash = "sha256:45c6230f04e4437050cf641bc5a29f49ad9171ae420cee4fb20eceb051a3fe72"},
+    {file = "hidapi-0.16.0-cp314-cp314t-musllinux_1_2_i686.whl", hash = "sha256:e97a56a4e129ea09c1992377beee00daac28658034ccbec352c3958c0136b5e2"},
+    {file = "hidapi-0.16.0-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:175677dc240e33e7d862b33dd8d17ce6651a80dd903dd3c570f974ccacce9e74"},
+    {file = "hidapi-0.16.0-cp314-cp314t-win32.whl", hash = "sha256:7a088e31fc491f78751f0118c04a38068ba67684b921df37891fd511bea42d8b"},
+    {file = "hidapi-0.16.0-cp314-cp314t-win_amd64.whl", hash = "sha256:a776ba4fdbeb8419eac9bc9eba737867fd967999472e43d827d2b2981e03832a"},
+    {file = "hidapi-0.16.0-cp314-cp314t-win_arm64.whl", hash = "sha256:809292354a1ae50b30b2968afda1dd75e8ba3ad6484298c5a5e775b1bc9efe59"},
+    {file = "hidapi-0.16.0-cp315-cp315-macosx_10_15_x86_64.whl", hash = "sha256:f94083d640ee445de0f30e02e144ee052537b920ae926510874137659cb75bb2"},
+    {file = "hidapi-0.16.0-cp315-cp315-macosx_11_0_arm64.whl", hash = "sha256:e5a08f2421add93cf6f109d4835983a2a776d56e3b2937ce96731686621ce43a"},
+    {file = "hidapi-0.16.0-cp315-cp315-manylinux_2_28_aarch64.whl", hash = "sha256:c7dff0bf9640a3cb356d1ee2042edcdf86336b4cf78bd049e2d5e759c2d249f8"},
+    {file = "hidapi-0.16.0-cp315-cp315-manylinux_2_28_i686.whl", hash = "sha256:40f3dad45ca77382a071e401f7b27914bd4faea2dc47dd947ce323abe277650d"},
+    {file = "hidapi-0.16.0-cp315-cp315-manylinux_2_28_x86_64.whl", hash = "sha256:c5b0cffe04425ce2970775926efce5aa4fa9e61f4615346513da3a09897f71d4"},
+    {file = "hidapi-0.16.0-cp315-cp315-musllinux_1_2_aarch64.whl", hash = "sha256:911042bd43e5378172afb4e2e879e397d568f26dc81d0cfdbf5b45db14092a07"},
+    {file = "hidapi-0.16.0-cp315-cp315-musllinux_1_2_i686.whl", hash = "sha256:16673f52c90c696a84444fd2ec5d941dae1b4fa92d064304aecbc0209aa30e2e"},
+    {file = "hidapi-0.16.0-cp315-cp315-musllinux_1_2_x86_64.whl", hash = "sha256:b53ea0ae0c4d7cf23d8aa4e952cb91f253c5bea9db1310460534c65ac2232a8e"},
+    {file = "hidapi-0.16.0-cp315-cp315-win32.whl", hash = "sha256:321952fdba11fc81807889483120454249023fdfa080949ae5eeb7ecf171f3ac"},
+    {file = "hidapi-0.16.0-cp315-cp315-win_amd64.whl", hash = "sha256:14c2b665e9269714bf58b630e3874817182a627f2079a08dd5fce1310dcc33b5"},
+    {file = "hidapi-0.16.0-cp315-cp315-win_arm64.whl", hash = "sha256:cd0170c685ca7015bb1057c1e172da027e6719ba0021aee35b5e05224a8b3c7e"},
+    {file = "hidapi-0.16.0-cp315-cp315t-macosx_10_15_x86_64.whl", hash = "sha256:950ac3f6872ebb8b00e56c864b008a8cb3fa74984248606887d260d8ec9c3bd3"},
+    {file = "hidapi-0.16.0-cp315-cp315t-macosx_11_0_arm64.whl", hash = "sha256:1330b7425f43b977f6642f3408a773b943b41fa6e0a25d041918932b09b70062"},
+    {file = "hidapi-0.16.0-cp315-cp315t-manylinux_2_28_aarch64.whl", hash = "sha256:2c8d5498bb78e6800c004c9672dd0a72a2c175f4439ea8baa9eb1a536579ee61"},
+    {file = "hidapi-0.16.0-cp315-cp315t-manylinux_2_28_i686.whl", hash = "sha256:4ede9e4b6368dcac3b75d635970e93701da9782012348b13e03249f00f8550d3"},
+    {file = "hidapi-0.16.0-cp315-cp315t-manylinux_2_28_x86_64.whl", hash = "sha256:f28b64ca0903f080a764ab90539c514a04e5a8429c3a0020265f0fd8761ea956"},
+    {file = "hidapi-0.16.0-cp315-cp315t-musllinux_1_2_aarch64.whl", hash = "sha256:64a2c79242241ddaf5095475c8e8e431a2888d673888c91d0bdbf5144741bf61"},
+    {file = "hidapi-0.16.0-cp315-cp315t-musllinux_1_2_i686.whl", hash = "sha256:099fdb7561a8f55852e6388922c8704404eee72c4c97639c554dfcddfab0e350"},
+    {file = "hidapi-0.16.0-cp315-cp315t-musllinux_1_2_x86_64.whl", hash = "sha256:b41ce46f905890868728131f1c38e5959fbe44fc2101d923661f86569111e2b3"},
+    {file = "hidapi-0.16.0-cp315-cp315t-win32.whl", hash = "sha256:78b110e81c97477bc41c2cd228ca516209f2cad8b422e98a6e71919dc50cbc90"},
+    {file = "hidapi-0.16.0-cp315-cp315t-win_amd64.whl", hash = "sha256:b43a7e26efaf59b0b6da55e756dc22ebfdecab888ce5b8d802f69e66ac7f59f7"},
+    {file = "hidapi-0.16.0-cp315-cp315t-win_arm64.whl", hash = "sha256:aa94bff912373c5d93c59641ad509888479773d7567eb58e7cc5c97e7caa9275"},
+    {file = "hidapi-0.16.0.tar.gz", hash = "sha256:b5c05863d2beacd47a859b2ea161852e5b7e08ef18430fe8f305ec5283132cdc"},
 ]
 
 [[package]]
@@ -3319,7 +3405,7 @@ description = "C parser in Python"
 optional = false
 python-versions = ">=3.11"
 groups = ["main"]
-markers = "implementation_name != \"PyPy\""
+markers = "sys_platform == \"linux\" and implementation_name != \"PyPy\""
 files = [
     {file = "pycparser-3.12-py3-none-any.whl", hash = "sha256:a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e"},
     {file = "pycparser-3.12.tar.gz", hash = "sha256:f03387877eab82ce01bbdfd0ba7252ee55a90b1c708d5129e2ce915475cf1db6"},
@@ -3510,18 +3596,18 @@ resolved_reference = "d4119bee0308cc5be3a3ff45e535bff38a07075a"
 
 [[package]]
 name = "pyspacemouse"
-version = "2.1.0"
+version = "2.2.0"
 description = "Multiplatform Python interface to the 3DConnexion Space Mouse - forked from pyspacenavigator"
 optional = false
 python-versions = ">=3.8"
 groups = ["main"]
 files = [
-    {file = "pyspacemouse-2.1.0-py3-none-any.whl", hash = "sha256:3229e78c631a08f639e261671bb3ed15e6653a8b805dfbf1c415bd4f26dc3286"},
-    {file = "pyspacemouse-2.1.0.tar.gz", hash = "sha256:de0a14878d2ff91eb2fc327b0ca9d159184ce17f2792149f40c0e8b73f9e219a"},
+    {file = "pyspacemouse-2.2.0-py3-none-any.whl", hash = "sha256:08b5db729ffd2922b8a14faa24a1e95a21c777c4903543c2dbbddbfdff00e18a"},
+    {file = "pyspacemouse-2.2.0.tar.gz", hash = "sha256:ec7edf62f9ceda6b2ea78c96a313c8f884653e3981b68386098746bfd30e6b4e"},
 ]
 
 [package.dependencies]
-easyhid = "*"
+hidapi = ">=0.14"
 
 [package.extras]
 dev = ["build", "pytest (>=7.0)", "pytest-cov (>=4.0)", "ruff (>=0.12.0)"]
@@ -4438,4 +4524,4 @@ export = ["ultralytics"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.13,<3.14"
-content-hash = "bf9f7a209a581cf3f1cb6f7ecea8851aa4624ebae5a46e330dcb6be1acfff542"
+content-hash = "b0fbdab9c5df301bfa1d454362b707b8cac08c6eea4d4264ccc5dbe10c84f8a7"

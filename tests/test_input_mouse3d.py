@@ -482,7 +482,7 @@ def test_run_marks_unavailable_when_import_fails(monkeypatch) -> None:
     h = Mouse3DHandler(Mouse3DConfig(enabled=True))
 
     def _boom():
-        raise ImportError("pyspacemouse requires the `hidapi` package")
+        raise ImportError("No module named 'pyspacemouse'")
 
     monkeypatch.setattr(h, "_resolve_factory", _boom)
     h._run(h._stop)  # synchronous; returns immediately on the import failure
@@ -1947,8 +1947,8 @@ def test_pyspacemouse_backend_enumerate_raises_when_listing_fails(monkeypatch, e
         _PySpaceMouseBackend().enumerate()
 
 
-def test_enumerate_lists_hidapi_through_the_binding_pyspacemouse_opens_with() -> None:
-    # A path from another binding would never match what open_by_path looks up.
+def test_pyspacemouse_still_exposes_the_binding_getter_enumeration_imports() -> None:
+    # Private upstream: a rename would leave every station unable to look for a puck.
     pytest.importorskip("pyspacemouse")
     from pyspacemouse._hid import get_hid
 
@@ -2213,18 +2213,6 @@ def test_device_profiles_reads_the_built_in_table(monkeypatch) -> None:  # noqa:
 
 def test_device_profiles_none_when_package_missing(monkeypatch) -> None:  # noqa: ANN001
     monkeypatch.setitem(sys.modules, "pyspacemouse", None)  # `from ... import` -> ImportError
-    assert _REAL_DEVICE_PROFILES() is None
-
-
-def test_device_profiles_none_when_import_raises_oserror(monkeypatch) -> None:  # noqa: ANN001
-    # A native library the loader cannot map raises OSError, not ImportError.
-    fake = types.ModuleType("pyspacemouse")
-
-    def _getattr(name):  # noqa: ANN001, ANN202
-        raise OSError("cannot map the HID library")
-
-    fake.__getattr__ = _getattr
-    monkeypatch.setitem(sys.modules, "pyspacemouse", fake)
     assert _REAL_DEVICE_PROFILES() is None
 
 

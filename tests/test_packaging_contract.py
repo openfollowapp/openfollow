@@ -55,7 +55,6 @@ def test_pyspacemouse_is_not_hidden_behind_an_optional_extra() -> None:
 
 def test_pyspacemouse_floor_brings_its_own_hid_library() -> None:
     (req,) = (Requirement(r) for r in _pyproject()["project"]["dependencies"] if r.startswith("pyspacemouse"))
-    # 2.1 loaded a system libhidapi, which no Depends provides; 2.2 reads through the hidapi wheels.
     assert not req.specifier.contains("2.1.0")
     assert req.specifier.contains("2.2.0")
 

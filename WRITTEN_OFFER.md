@@ -51,6 +51,11 @@ upstreams and can be downloaded without contacting us:
 - **Raspberry Pi firmware / bootloader** –
   [github.com/raspberrypi/firmware](https://github.com/raspberrypi/firmware) and
   [github.com/raspberrypi/rpi-eeprom](https://github.com/raspberrypi/rpi-eeprom).
+- **Python packages bundled in OpenFollow's venv** – each package's source
+  distribution on [PyPI](https://pypi.org/), at the version the SBOM records.
+  Libraries a Linux wheel bundles (for example libudev and libusb in `hidapi`)
+  are built from the sources of the distribution its manylinux build image is
+  based on.
 - **OpenFollow** – [openfollow.app](https://openfollow.app) (source link on the
   About page).
 

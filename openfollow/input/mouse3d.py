@@ -7,8 +7,8 @@ A background daemon thread polls the device over HID and publishes the latest
 six-axis deflection plus button state under a lock; the per-frame ``update``
 runs on the GTK tick, consuming the latest snapshot so a blocking HID read
 never lands on the vsync callback. ``pyspacemouse`` is imported lazily inside
-the thread; when it or its ``hidapi`` binding can't load, the handler stays
-inert and the rest of the input subsystem is unaffected.
+the thread; when it can't load, the handler stays inert and the rest of the
+input subsystem is unaffected.
 
 Axis shaping (deadzone + response curve) mirrors the gamepad handler. Each of
 the six source axes resolves to a marker target (``none``/``x``/``y``/``z``/
@@ -143,8 +143,8 @@ def _device_profiles() -> dict[tuple[int, int], Any] | None:
     uncachable answer would otherwise be re-attempted on every enumeration pass.
     """
     try:
-        from pyspacemouse import get_device_specs  # lazy: imports the HID backend
-    except (ImportError, OSError) as exc:
+        from pyspacemouse import get_device_specs  # lazy
+    except ImportError as exc:
         logger.debug("3D Mouse device profiles unavailable: %s", exc)
         return None
     try:
@@ -189,7 +189,7 @@ class Mouse3DBackend(Protocol):
 
 
 class _PySpaceMouseBackend:
-    """Real backend over ``pyspacemouse`` (2.2+) and its ``hidapi`` binding.
+    """Real backend over ``pyspacemouse`` and its ``hidapi`` binding.
 
     hidapi reports one entry per HID top-level collection, so a single puck
     appears several times at the same path; each path is classified across all
@@ -493,7 +493,7 @@ class Mouse3DHandler:
 
     @property
     def available(self) -> bool:
-        """True when ``pyspacemouse`` and its ``hidapi`` binding loaded."""
+        """False once ``pyspacemouse`` failed to import; the HID binding is judged by enumeration."""
         with self._lock:
             return self._available
 
@@ -732,7 +732,7 @@ class Mouse3DHandler:
         try:
             factory = self._resolve_factory()
         except (ImportError, OSError) as exc:
-            logger.warning("3D Mouse support unavailable (pyspacemouse/hidapi): %s", exc)
+            logger.warning("3D Mouse support unavailable (pyspacemouse): %s", exc)
             with self._lock:
                 self._available = False
                 self._import_error = str(exc)
@@ -1091,7 +1091,7 @@ class Mouse3DManager:
 
     @property
     def available(self) -> bool:
-        """True when ``pyspacemouse`` and its ``hidapi`` binding are usable."""
+        """False when ``pyspacemouse`` is not installed; the HID binding is judged by enumeration."""
         with self._lock:
             return self._available
 

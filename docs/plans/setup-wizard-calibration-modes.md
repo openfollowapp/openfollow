@@ -267,7 +267,9 @@ The Advanced hint, first match wins:
 | Fewer than two known points | the picture | Enter two known points that are far apart, such as the DSL and DSR corners. | Click where one of them is on the picture, choose New known point and type its X/Y/Z. N of 2 entered. |
 | Fewer than four points | the picture | Enter one more / two more known points or triangulated points. | Click where it is on the picture and choose New known point or New triangulated point. |
 | A point to pin (a triangulated point always, a known point until four are pinned) | the picture | Pin P3 on the picture. | Click where it is on the picture, then choose it from the menu. N of at least 4 pinned. |
-| Solved | the picture | Check the result. | Check the grid on the picture and the Distances to check. Then press Next. More known points or triangulated points give a better result. |
+| Solved from four pinned points | the picture | Add a fifth known point to verify the result. | A fifth point shows a small mistake that four points can hide. You can also check the grid on the picture and the Distances to check, then press Next. |
+| Solved from four pinned points, a fifth known point unpinned that the camera sees on the picture (else the row above) | the picture | Pin *name* on the picture to verify the result. | A fifth point shows a small mistake that four points can hide. You can also check the grid on the picture and the Distances to check, then press Next. |
+| Solved from five or more | the picture | Check the result. | Check the grid on the picture and the Distances to check. Then press Next. More known points or triangulated points give a better result. |
 | No solve | the picture | The camera cannot be calculated from these points. | Check the pins and the measurements. |
 | No solve at an entered camera height | the picture | The camera cannot be calculated at this camera height. | Check the camera height, the pins and the measurements. |
 
@@ -354,10 +356,12 @@ corners again." (Simple) / "… then pin the points again." (Advanced). It block
 | Field of view | Outside 20-120° | The calculated field of view, N°, is outside the usual range for cameras. |
 | Floor | Camera below the lowest point | The calculated camera is below the floor. |
 | Up | Pitch above 0 | The calculated camera points upwards. |
-| Point disagrees | A pin's error over 5 px | P2 disagrees with the other points by N px. |
-| Point far off | A pin's error over 20 px (`APPLY_MAX_PX`), or a pinned point the camera puts behind itself: **Save and finish** is disabled, as 0.4.3 refused such a solve; the closing line reads "Save and finish stays off while a point is more than 20 px off or behind the camera. Check the measurements, then pin the points again." | P2 disagrees with the other points by N px. / P2 lies behind the calculated camera. |
+| Point disagrees | The pins and distances disagree more than pin noise (1 px), tape (4 cm) and the known points' accuracy (`camera.calibration_point_accuracy_mm`, 30 mm) allow, by one chi-squared test at 1 %, and one pin or known point's typed position alone could explain it, or explains most when none could alone; or, with nothing named, a pin over 20 px. The chips flag that pin | P2 disagrees with the other points by N px. / P1's X/Y disagrees with the distances measured from it. (a known point measured from, named by its X/Y alone) |
+| Points disagree | The same test, and several pins, typed positions or distances could each explain it (four corners: always all four). The chips flag every one | One of these disagrees with the rest: P1's X/Y, P2's pin and P5's distances. A point named by both its pin and its X/Y reads "P3's pin or X/Y" |
+| Point far off | A pin's error over 20 px (`APPLY_MAX_PX`), or a pinned point the camera puts behind itself: **Save and finish** is disabled, as 0.4.3 refused such a solve; the closing line reads "Save and finish stays off while a point is more than 20 px off or behind the camera. Check the measurements, then pin the points again." | P2 disagrees with the other points by N px. / P2 lies behind the calculated camera. / Beside a named suspect: P2 and P4 are more than 20 px off. |
 | Floor reach | Four or more pinned known points at one height and another point: across the picture, within reach of the points, the fit puts the floor more than twice as far or as near (`FLOOR_REACH` 2) as those points' homography alone. Skipped when the fit or that homography camera is steeper than -82.5°, where the reference is noise and the camera height prompt takes over | The calculated camera puts the far floor more than twice as far, or as near, as the floor points alone do. |
-| Distances | A triangulated point's distance error over 3 σ (12 cm) | P4's distances disagree with the picture by N cm (in in Imperial). |
+| Distances | The same test, and a triangulated point's two distances, alone or with its own pin, could explain it | P4's distances disagree with the picture by N cm (in in Imperial). |
+| Camera height | The same test, and the entered camera height (1 cm) alone could explain it; beside other suspects it joins their list as "the camera height". | The camera height disagrees with the points. |
 
 ## Review
 

@@ -2,21 +2,27 @@
 
 ## The camera
 
-**Where is your camera?** comes first. An estimate within about 2 m per axis is enough. The result is never pulled towards this position.
+**Where is your camera?** comes first. An estimate within 2 m per axis is enough. The result is never pulled towards this position.
 
 ## Points
 
-Up to 12 points. **Known** points have an X/Y/Z that you type. Two known points far apart, such as the DSL and DSR corners, give about as good a result as four. Two close together give a result two to three times worse. A known point outside the picture still counts. **Triangulated points** are found from their distances to two other points, plus their height. Two distances allow two places, so a triangulated point must be pinned. **Add triangulated point** needs two known points.
+Up to 12 points. **Known** points have an X/Y/Z that you type. Two known points far apart, such as the DSL and DSR corners, give about as good a result as four. Two close together give a result 2 to 3 times worse. A known point outside the picture still counts. **Triangulated points** are found from their distances to two other points, plus their height. Two distances allow two places, so a triangulated point must be pinned. **Add triangulated point** needs two known points.
 
 ## Placing points
 
 A click on the picture opens **Which point is here?** with the points not pinned yet. Choose the point at that spot. **New known point** and **New triangulated point** turn the menu into fields for a new point. **Place point** adds it, pinned where you clicked.
 
-A click on a pin opens its menu. The arrow keys move the pin by one pixel, **Enter** closes the menu. **Remove pin** keeps the point so you can pin it again. **Delete point** removes it. **×** or **Esc** closes the menu without a change. Edit every point in the list under the picture; its **Add known point** button is for a point outside the picture.
+A click on a pin opens its menu. The arrow keys move the pin 1 px, **Enter** closes the menu. **Remove pin** keeps the point to pin again. **Delete point** removes it. **×** or **Esc** closes the menu without a change. Edit every point in the list under the picture; its **Add known point** button is for a point outside the picture.
 
 ## Calculation
 
 The Setup Wizard needs the camera position, two known points and four pinned points. Of the grid, Advanced changes only its height: **Floor height** on Review.
+
+### Four points or five
+
+Points disagree beyond 1 px per pin, 4 cm per distance, 3 cm per point and 1 cm of camera height. Each point that alone could explain it is named, else the one that explains most.
+
+A triangulated point counts as a pinned point. Four points leave the calculation one number to spare: a large mistake still shows, but a small one, such as a point measured 20 to 50 cm off or a point on a riser entered at floor level, can fit them within a few pixels. A fifth point leaves three numbers to spare, so one mistake is more often named alone.
 
 ## Camera height
 
@@ -36,7 +42,7 @@ The distances between every pair of points, from the positions you typed and the
 
 ## Something might be wrong
 
-You can still save, unless a point is more than 20 px off or behind the camera: then **Save and finish** stays off. It lists: a camera far from the entered position, an unusual field of view, a camera below the floor or pointing upwards, a camera that puts the far floor more than twice as far or as near as the floor points alone do, a point that disagrees with the others, or a triangulated point whose distances disagree with the picture.
+You can still save, unless a point is more than 20 px off or behind the camera: then **Save and finish** stays off. It lists: a camera far from the entered position, an unusual field of view, a camera below the floor or pointing upwards, a camera that puts the far floor more than twice as far or as near as the floor points alone do, or a pin, a typed X/Y, a measured distance or the camera height that disagrees with the rest.
 
 ## Switching to Simple
 

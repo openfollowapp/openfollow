@@ -6507,10 +6507,10 @@ def test_collect_mouse3d_lists_every_puck_with_its_raw_error() -> None:
             ["  enabled: no", "  [not scanned: 3D Mouse is not supported on this platform by this version]"],
         ),
         (
-            {"backend": "could_not_start", "backend_error": "symbol hid_enumerate not found"},
+            {"backend": "could_not_start", "backend_error": "pyspacemouse requires the `hidapi` package"},
             [
                 "  enabled: yes · backend: could_not_start (pyspacemouse 2.1.0)",
-                "      error:   symbol hid_enumerate not found",
+                "      error:   pyspacemouse requires the `hidapi` package",
                 "  [no devices listed: the backend could not look]",
             ],
         ),

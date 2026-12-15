@@ -74,6 +74,7 @@ from openfollow.configuration import (
     OFFERED_FEATURES,
     PLANE_PIN_FIELDS,
     PREDICTION_HORIZON_MAX_MS,
+    PREDICTION_RETURN_MAX_MS,
     VALID_BUTTON_NAMES,
     AppConfig,
     CalibrationMarkConfig,
@@ -1233,9 +1234,9 @@ _DEVICE_LOCAL_FIELDS_BY_SECTION: dict[str, frozenset[str]] = {
         for section, attr in _SECTION_CONFIG_ATTRS.items()
         if attr == "controller"
     },
-    # A setup aid for this station's own predictions, which a push leaves alone too.
+    # The ghost and the return time belong with this station's own predictions, which a push leaves alone too.
     **{
-        section: frozenset({"predicted_position_visible"})
+        section: frozenset({"predicted_position_visible", "prediction_return_ms"})
         for section, attr in _SECTION_CONFIG_ATTRS.items()
         if attr == "marker"
     },
@@ -2339,6 +2340,7 @@ _SECTION_FIELD_PARSERS: dict[str, dict[str, _FieldParser]] = {
         "calibration_lens_rating": _as_str,
         "calibration_time": _as_str,
         "calibration_source": _as_str,
+        "calibration_point_accuracy_mm": _as_number,
     },
     "grid": {
         "visible": _as_bool,
@@ -2367,6 +2369,7 @@ _SECTION_FIELD_PARSERS: dict[str, dict[str, _FieldParser]] = {
         "default_pos_z": _as_float,
         "control_frame": _as_str,
         "control_heading": _as_heading,
+        "prediction_return_ms": _as_int,
     },
     "marker": {
         "marker_style": _as_str,
@@ -3582,7 +3585,7 @@ _FILE_IMPORT_FIELDS: dict[str, tuple[str, ...]] = {
     "ui": ("developer_mode",),
     "paths": ("show_paths",),
     "network": ("backend",),
-    "marker": ("predicted_position_visible",),
+    "marker": ("predicted_position_visible", "prediction_return_ms"),
 }
 # Read once at startup: the reload never applies them, so an import takes effect at the next start.
 _STARTUP_ONLY_FIELDS = ("update_include_prereleases", "auto_update_check", "auto_time_sync", "time_sync_server")
@@ -3594,7 +3597,7 @@ def _apply_file_import_data(cfg: AppConfig, data: dict[str, Any]) -> None:
     That is this station's own setup: its marker selection and predictions, detection masks, the
     fields of every video input rather than only the running one's, its 3D Mouse,
     operator messages, MIDI patches, virtual faders, gamepad mapping, whether it
-    draws paths and the predicted position, and the settings read at startup
+    draws paths and the predicted position, its prediction return time, and the settings read at startup
     (network backend, update and time sync).
     """
     for name in ("controlled_marker_ids", "viewer_marker_ids", "parked_marker_ids"):
@@ -4396,6 +4399,20 @@ def _config_diff_from_defaults(cfg: AppConfig) -> list[str]:
     return _walk_config_diff(asdict(cfg), asdict(AppConfig()), "")
 
 
+_WIZARD_SNAPSHOT_SECTIONS = ("camera", "grid")
+
+
+def _wizard_snapshot_settings(cfg: AppConfig) -> str:
+    """The ``[camera]`` and ``[grid]`` a Setup Wizard gallery entry keeps, in ``config.toml`` form."""
+    import tomli_w
+
+    from openfollow.configuration import config_to_toml_dict
+
+    whole = config_to_toml_dict(cfg)
+    body = tomli_w.dumps({name: whole[name] for name in _WIZARD_SNAPSHOT_SECTIONS})
+    return f"# The camera and grid the Setup Wizard saved with the picture of the same name.\n\n{body}"
+
+
 def _config_to_toml(cfg: AppConfig) -> str:
     """Serialise ``cfg`` to TOML for the bundle's "effective config" section.
 
@@ -5144,6 +5161,25 @@ def _register_marker_catalog_routes(
             save_config(cfg, server.config_path)
         return json.dumps({"success": True})
 
+    @app.put("/api/markers/prediction-return")
+    def api_put_prediction_return() -> Any:
+        """Set the station's output prediction return time."""
+        response.content_type = "application/json"
+        data = _load_json_body()
+        return_ms = data.get("return_ms") if isinstance(data, dict) else None
+        if (
+            isinstance(return_ms, bool)
+            or not isinstance(return_ms, int)
+            or not 0 <= return_ms <= PREDICTION_RETURN_MAX_MS
+        ):
+            response.status = 400
+            return json.dumps({"error": f"Return time must be a whole number from 0 to {PREDICTION_RETURN_MAX_MS} ms."})
+        with _config_write_lock:
+            cfg = _config_for_save(server)
+            cfg.marker.prediction_return_ms = return_ms
+            save_config(cfg, server.config_path)
+        return json.dumps({"success": True})
+
     @app.post("/api/markers/selection")
     def api_post_marker_selection() -> Any:
         """Persist this station's per-marker control/view selection."""
@@ -5355,13 +5391,16 @@ def _register_gallery_routes(app: Bottle, server: ConfigWebServer) -> None:
     @app.post(_GALLERY_PREFIX + "/select")
     def gallery_select() -> Any:
         media_id = (request.forms.get("media_id") or "").strip()
-        if not media_store.is_valid_id(media_id) or media_store.resolve(media_id) is None:
+        # Checked under the lock a wizard save deletes the entries it replaces under.
+        with _config_write_lock:
+            known = media_store.is_valid_id(media_id) and media_store.resolve(media_id) is not None
+            if known:
+                cfg = _config_for_save(server)
+                cfg.testpattern_selected_media = media_id
+                save_config(cfg, server.config_path)
+        if not known:
             response.status = 400
             return _render_gallery_grid(server, error="Unknown media.")
-        with _config_write_lock:
-            cfg = _config_for_save(server)
-            cfg.testpattern_selected_media = media_id
-            save_config(cfg, server.config_path)
         return _render_gallery_grid(server)
 
     @app.post(_GALLERY_PREFIX + "/upload")
@@ -11230,6 +11269,65 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         response.set_header("Cache-Control", "no-store")
         return jpeg
 
+    @app.post("/api/wizard/gallery-snapshot")
+    def api_wizard_gallery_snapshot() -> Any:
+        """Keep the snapshot a finished wizard calibrated on in the Media Gallery, with the camera and grid saved."""
+        from openfollow.video import media_store
+
+        response.content_type = "application/json"
+        try:
+            total = int(request.environ.get("CONTENT_LENGTH") or 0)
+        except ValueError:
+            total = 0
+        if request.content_type.split(";")[0].strip().lower() != "image/jpeg":
+            response.status = 400
+            return json.dumps({"error": "The body must be an image/jpeg snapshot."})
+        if not 0 < total <= media_store.MAX_IMAGE_UPLOAD_BYTES:
+            response.status = 400
+            limit_mb = media_store.MAX_IMAGE_UPLOAD_BYTES // media_store.BYTES_PER_MB
+            return json.dumps({"error": f"The snapshot must hold 1 byte to {limit_mb} MB."})
+        # The camera's calibration time the wizard saved: settings saved since are not this picture's.
+        saved_at = CameraConfig(calibration_time=request.query.get("calibration_time") or "").calibration_time
+        if not saved_at:
+            response.status = 400
+            return json.dumps({"error": "calibration_time must be the time the camera was saved with."})
+        staged = f"/tmp/openfollow-wizard-{secrets.token_hex(8)}"  # nosec B108 - device-local staging
+        try:
+            with _config_write_lock:
+                cfg = _config_for_save(server)
+            if cfg.video_source_type == MEDIA_GALLERY:
+                logger.info("Setup Wizard snapshot not kept: the video source is the Media Gallery")
+                return json.dumps({"saved": False, "reason": "gallery_source"})
+            if cfg.camera.calibration_time != saved_at:
+                logger.info("Setup Wizard snapshot not kept: the camera was saved again since")
+                return json.dumps({"saved": False, "reason": "superseded"})
+            try:
+                _stream_to_file(request.environ["wsgi.input"], staged, total)
+            except RuntimeError as exc:  # the page left before the picture arrived
+                logger.warning("Setup Wizard snapshot not kept in the Media Gallery: %s", exc)
+                return json.dumps({"saved": False, "error": str(exc)})
+            if not media_store.is_jpeg(Path(staged)):
+                response.status = 400
+                return json.dumps({"error": "The snapshot is not a JPEG."})
+            settings = _wizard_snapshot_settings(cfg)
+            item = media_store.save_wizard_snapshot(
+                Path(staged),
+                settings,
+                keep=lambda: _config_for_save(server).testpattern_selected_media,
+                keep_guard=_config_write_lock,
+            )
+        except media_store.MediaStoreError as exc:
+            logger.warning("Setup Wizard snapshot not kept in the Media Gallery: %s", exc.message)
+            return json.dumps({"saved": False, "error": exc.message})
+        except HTTPResponse:  # the station's own answer, e.g. 408 for a body that stopped arriving
+            raise
+        except Exception:
+            logger.exception("Setup Wizard snapshot not kept in the Media Gallery")
+            return json.dumps({"saved": False, "error": "The snapshot could not be stored."})
+        finally:
+            _discard_staged(staged)
+        return json.dumps({"saved": True, "media_id": item.media_id})
+
     solve_turns = _WizardSolveTurns()
 
     @app.post("/api/wizard/solve")
@@ -11317,7 +11415,10 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             for m, _ in marks
         ]
         try:
-            solved = solve_marks(solve_input, img_w, img_h, hint, saved_fov, stale=stale, height=height)
+            accuracy = _request_scoped_config().camera.calibration_point_accuracy_mm
+            solved = solve_marks(
+                solve_input, img_w, img_h, hint, saved_fov, stale=stale, height=height, point_accuracy_mm=accuracy
+            )
         except SolveSuperseded:
             response.status = 409
             return _SUPERSEDED
@@ -11361,7 +11462,13 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
                 "steep": solved.steep,
                 "floor": None if floor is None else {"z": floor[0], "ids": list(floor[1])},
                 "reasons": plausibility(
-                    cam, solved.marks, errors, hint, mode == "advanced", floor_off=solved.floor_off
+                    cam,
+                    solved.marks,
+                    errors,
+                    hint,
+                    mode == "advanced",
+                    floor_off=solved.floor_off,
+                    disagree=solved.disagree,
                 ),
             }
         )

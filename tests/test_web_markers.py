@@ -1014,6 +1014,40 @@ class TestResolveMarkerCatalogPath:
         assert out == "/etc/openfollow/markers.toml"
 
 
+class TestPredictionReturnEndpoint:
+    """The station-wide output prediction return time."""
+
+    @pytest.mark.parametrize("return_ms", [0, 750, 2000])
+    def test_a_return_time_is_saved_and_read_back(self, live_server, return_ms: int) -> None:
+        _, base, cfg_path, _, _ = live_server
+        status, _ = _request(base, "/api/markers/prediction-return", method="PUT", body={"return_ms": return_ms})
+        assert status == 200
+        assert load_config(cfg_path).marker.prediction_return_ms == return_ms
+        _, body = _request(base, "/api/config/movement")
+        assert json.loads(body)["prediction_return_ms"] == return_ms
+
+    @pytest.mark.parametrize("return_ms", [-1, 2001, 99999])
+    def test_an_out_of_range_return_time_is_refused(self, live_server, return_ms: int) -> None:
+        _, base, cfg_path, _, _ = live_server
+        status, body = _request(base, "/api/markers/prediction-return", method="PUT", body={"return_ms": return_ms})
+        assert status == 400
+        assert "0 to 2000" in json.loads(body)["error"]
+        assert load_config(cfg_path).marker.prediction_return_ms == 400
+
+    @pytest.mark.parametrize("return_ms", [None, "abc", "300", True, 12.5, [300]])
+    def test_a_wrong_type_return_time_is_refused(self, live_server, return_ms: object) -> None:
+        _, base, cfg_path, _, _ = live_server
+        status, _ = _request(base, "/api/markers/prediction-return", method="PUT", body={"return_ms": return_ms})
+        assert status == 400
+        assert load_config(cfg_path).marker.prediction_return_ms == 400
+
+    @pytest.mark.parametrize("body", [[], "x", {}, {"return": 300}])
+    def test_a_malformed_body_is_refused(self, live_server, body: object) -> None:
+        _, base, _, _, _ = live_server
+        status, _ = _request(base, "/api/markers/prediction-return", method="PUT", body=body)  # type: ignore[arg-type]
+        assert status == 400
+
+
 class TestPredictionEndpoint:
     """The catalog table's Prediction (ms) column: one controlled marker's output prediction horizon."""
 

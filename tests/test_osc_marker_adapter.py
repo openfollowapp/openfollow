@@ -518,9 +518,40 @@ def test_start_subscribes_prediction_and_stop_drops_it() -> None:
     a, _ = _listening_adapter(svc)
     try:
         assert "/marker/*/prediction" in svc._subscriptions
+        assert "/prediction/return" in svc._subscriptions
     finally:
         a.stop()
     assert "/marker/*/prediction" not in svc._subscriptions
+    assert "/prediction/return" not in svc._subscriptions
+
+
+@pytest.mark.parametrize(("arg", "expected"), [(400, 400.0), (250.5, 250.5), ("300", 300.0), (0, 0.0)])
+def test_the_latest_prediction_return_time_is_queued(arg: Any, expected: float) -> None:
+    a = _adapter()
+    a._handle_prediction_return("/prediction/return", 10)
+    a._handle_prediction_return("/prediction/return", arg)
+    assert a.flush_prediction_return() == expected
+    assert a.flush_prediction_return() is None
+
+
+@pytest.mark.parametrize(
+    ("address", "args"),
+    [
+        ("/prediction/return/now", (100,)),
+        ("/prediction/return", ()),
+        ("/prediction/return", (100, 200)),
+        ("/prediction/return", ("abc",)),
+        ("/prediction/return", (None,)),
+        ("/prediction/return", (float("nan"),)),
+        ("/prediction/return", (float("inf"),)),
+        ("/prediction/return", (True,)),
+        ("/prediction/return", (False,)),
+    ],
+)
+def test_a_malformed_prediction_return_time_is_dropped(address: str, args: tuple[Any, ...]) -> None:
+    a = _adapter()
+    a._handle_prediction_return(address, *args)
+    assert a.flush_prediction_return() is None
 
 
 # ---------------------------------------------------------------------------

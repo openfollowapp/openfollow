@@ -427,6 +427,8 @@ class OpenFollowApp:
         self._pi_network_adapters: dict[str, Adapter] = {}
         # Interfaces that are not present but have saved settings, read with the methods.
         self._pi_network_saved: tuple[SavedInterface, ...] = ()
+        # Read only because NetworkManager is not installed, read with the methods.
+        self._pi_network_nm_missing = False
         # Which interface's own screen is open; "" is the interface list.
         # Separate from ``_pi_network_active_iface``, which says whose state is
         # loaded from the adapter and has to stay set for the static editor.

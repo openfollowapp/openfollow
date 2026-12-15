@@ -16,6 +16,12 @@ Over the picture, the loupe follows the pointer. A click on the picture opens **
 
 To calculate the camera, the Setup Wizard needs the camera position, two known points and four pinned points. More points give a better result. The blue hint shows the next thing to do. It is placed above the part of the page it is about: Camera Position or the picture. Of the grid, Advanced changes only its height: **Floor height** on Review.
 
+## Points that disagree
+
+The Setup Wizard checks every pin, every typed X/Y and every measured distance against the rest in one test. It allows about 1 px per pin, 4 cm per distance, 1 cm for an entered camera height and 3 cm per typed point (`calibration_point_accuracy_mm` in `[camera]` of `config.toml`, 5 to 100 mm; there is no field for it on the page). On a podium grid fixed to a few millimetres, a smaller value finds smaller mistakes. When the points disagree, each point that could alone explain the disagreement is named, worded by what is off: its pin, its typed X/Y or its distances; the camera height is named as the camera height. If no single point could, the one that explains most is named.
+
+A triangulated point counts as a pinned point. Four points leave the calculation one number to spare: any one of them could explain a mistake, so all four are named, and a small mistake, such as a point measured 20 to 50 cm off or a point on a riser entered at floor level, can fit them within a few pixels. A fifth point leaves three numbers to spare, so a mistake in one point is named alone more often, and with eight points usually.
+
 ## Camera height
 
 From almost straight above, the camera's height and its field of view cannot be told apart: a higher camera with a narrower lens sees flat points the same way as a lower camera with a wider lens. A calculated camera that looks down steeper than −82.5° can be metres too high or too low, without a larger error on any point. So then a blue box asks for the exact height of the camera's lens, measured as Z from the point of origin. The calculation then keeps the camera at this height, and a note shows the height. A missing height is not a warning, and **Save and finish** stays on without it. The height is saved with the calibration, so the Setup Wizard starts from it the next time.
@@ -34,7 +40,7 @@ Calculated from the positions you typed and the calculated positions, for every 
 
 ## Something might be wrong
 
-You can still save the result, unless a point is more than 20 px off or behind the camera: then **Save and finish** stays off until it is corrected. The warning lists what looks wrong or could not be checked: a camera far from the entered position, an unusual field of view, a camera below the floor or pointing upwards, a camera that puts the far floor more than twice as far or as near as the floor points alone do, a point that disagrees with the others, or a triangulated point whose distances disagree with the picture.
+You can still save the result, unless a point is more than 20 px off or behind the camera: then **Save and finish** stays off until it is corrected. The warning lists what looks wrong or could not be checked: a camera far from the entered position, an unusual field of view, a camera below the floor or pointing upwards, a camera that puts the far floor more than twice as far or as near as the floor points alone do, a pin that disagrees with the others, a known point whose typed X/Y disagrees with the distances measured from it, a triangulated point whose distances disagree with the picture, or an entered camera height that disagrees with the points.
 
 ## Full screen
 

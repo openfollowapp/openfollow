@@ -59,8 +59,6 @@ esac
 
 ARCH="$(dpkg --print-architecture)"
 PYVER="$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
-PYNEXT="$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor+1}")')"
-PYTHON_DEP="python3 (>= ${PYVER}), python3 (<< ${PYNEXT})"
 # time_t64 transition renamed libasound2 -> libasound2t64 (trixie / noble). Pin
 # to whichever the build host actually provides.
 if dpkg-query -W -f='${Status}' libasound2t64 2>/dev/null | grep -q "install ok installed"; then
@@ -68,6 +66,7 @@ if dpkg-query -W -f='${Status}' libasound2t64 2>/dev/null | grep -q "install ok 
 else
   ALSA_DEP="libasound2"
 fi
+sh "$DEBIAN_DIR/check-release-host.sh" "$PYVER" "$ALSA_DEP" || exit 1
 
 log "version: $raw_version -> $deb_version  arch: $ARCH  python: $PYVER"
 
@@ -180,14 +179,14 @@ mod = os.path.realpath(packaging.__file__)
 assert mod.startswith(prefix + os.sep), f"packaging not bundled in venv: {mod}"
 
 # The 3D Mouse stack is a base runtime dep and MUST ship in the venv so the
-# feature works on an offline Pi (libhidapi-hidraw0 is a target Depends). Probe
-# via find_spec rather than importing: importing pyspacemouse triggers easyhid's
-# libhidapi dlopen, which the build host need not have.
-spec = importlib.util.find_spec("pyspacemouse")
-origin = spec.origin if spec else None
-assert origin and os.path.realpath(origin).startswith(prefix + os.sep), (
-    f"pyspacemouse not bundled in venv: {origin}"
-)
+# feature works on an offline Pi. Load the binding the app enumerates through:
+# that proves pyspacemouse still has it and the wheel's bundled libraries load.
+from pyspacemouse._hid import get_hid
+hid = get_hid()
+assert hid.__name__ == "hidraw", f"3D Mouse binding is {hid.__name__}, not hidraw"
+for module in (sys.modules["pyspacemouse"], hid):
+    origin = os.path.realpath(module.__file__)
+    assert origin.startswith(prefix + os.sep), f"{module.__name__} not bundled in venv: {origin}"
 
 # The GL Operator Screen's PyOpenGL ships in the venv too; find_spec, as importing it
 # picks a GL platform the build host need not have.
@@ -350,11 +349,8 @@ install -m 0644 "$DEBIAN_DIR/usb-net-by-mac.link" \
 install -m 0644 "$DEBIAN_DIR/copyright"                          "$DOC_DIR/copyright"
 
 # --- control + maintainer scripts --------------------------------------------
-sed -e "s|@VERSION@|$deb_version|g" \
-    -e "s|@ARCH@|$ARCH|g" \
-    -e "s|@PYTHON_DEP@|$PYTHON_DEP|g" \
-    -e "s|@ALSA_DEP@|$ALSA_DEP|g" \
-    "$DEBIAN_DIR/control.in" > "$STAGE/DEBIAN/control"
+sh "$DEBIAN_DIR/render-control.sh" "$DEBIAN_DIR/control.in" "$deb_version" "$ARCH" "$PYVER" "$ALSA_DEP" \
+    > "$STAGE/DEBIAN/control"
 for s in postinst prerm postrm; do
   install -m 0755 "$DEBIAN_DIR/$s" "$STAGE/DEBIAN/$s"
 done

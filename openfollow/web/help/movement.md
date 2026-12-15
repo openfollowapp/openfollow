@@ -1,6 +1,6 @@
 # Marker Movement
 
-Speed limits, the home position for a reset, and the direction relative controllers steer in. Speeds apply to every input method.
+Speed limits, the home position for a reset, the direction relative controllers steer in, and how output prediction returns. Speeds apply to every input method.
 
 ## Speed
 
@@ -32,5 +32,11 @@ X and Y default to `0.0`, Z to `1.6`.
 - **Screen** – stick up moves the marker up the picture, at its current height. Where the picture gives no answer (marker off the picture, behind the camera, at the horizon, or higher than the camera), that move uses Camera heading.
 
 Each controller keeps the direction it started with until its stick returns to centre. The setting picks only the direction: speed and height are not affected. Mouse control and OSC position messages are not affected either.
+
+## Prediction
+
+Shown while **Output prediction** is on under Features.
+
+**Return time (ms)** – how long the sent point takes to come back onto a marker that stops or clearly slows down, `0` to `2000`. Default `400`. After a stop the sent point halts where it is and eases back, starting slowly, so lights do not snap back from their overshoot; a return time well under the marker's prediction still pulls them back quickly. Longer is calmer, but the lights stay past the stop for longer before they come back; how far they run past it does not change. Below `200` it comes back as at `200`; `0` takes the prediction back at once. Applies to every marker. Kept by export and import, never pushed. OSC sets it too: `/prediction/return <ms>`.
 
 **Save** – write the values to this station's configuration.

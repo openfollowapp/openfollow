@@ -107,6 +107,20 @@
         </div>
     </div>
 
+    <div class="group" data-feature="output_prediction">
+        <h3 class="group-title">Prediction</h3>
+        <div class="fields-grid">
+            <div class="field">
+                <label for="movement-prediction-return-ms">Return time (ms)</label>
+                <input id="movement-prediction-return-ms" type="number" name="prediction_return_ms" value="{{config.marker.prediction_return_ms}}" min="0" max="2000" step="1"
+                       hx-get="/api/validate/movement/prediction_return_ms" hx-trigger="blur changed delay:200ms"
+                       hx-target="#movement-prediction-return-ms-error" hx-swap="innerHTML" hx-include="closest form"
+                       aria-describedby="movement-prediction-return-ms-error" aria-invalid="false">
+                <span id="movement-prediction-return-ms-error" class="field-error"></span>
+            </div>
+        </div>
+    </div>
+
     <div class="actions">
         <button type="submit" class="save-btn">Save</button>
     </div>

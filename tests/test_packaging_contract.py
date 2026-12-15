@@ -6,10 +6,10 @@
 The feature must work on an offline show Pi installed from the ``.deb`` with no
 operator setup, so its dependency stack has to ship with the package: the
 Python side (``pyspacemouse``) bundled in the venv as a base runtime dependency,
-and the system HID library (``libhidapi``) pulled as an apt ``Depends``. These
-tests lock that in ``make ci`` so a regression (moving the dep to an optional
-extra, dropping the ``Depends``) is caught long before the tag-time ``.deb``
-build's own bundled-in-venv assertion.
+at a release whose ``hidapi`` wheels carry the HID library itself. These tests
+lock that in ``make ci`` so a regression (moving the dep to an optional extra,
+a floor that admits a release needing a system library) is caught long before
+the tag-time ``.deb`` build's own bundled-in-venv assertion.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from packaging.requirements import Requirement
 
 import openfollow
 
@@ -52,15 +53,10 @@ def test_pyspacemouse_is_not_hidden_behind_an_optional_extra() -> None:
         )
 
 
-def test_libhidapi_is_a_deb_runtime_dependency() -> None:
-    control = _REPO_ROOT / "packaging" / "debian" / "control.in"
-    if not control.is_file():
-        pytest.skip("no debian/control.in in this tree")
-    # easyhid dlopens libhidapi at runtime; it must be an apt Depends so it is
-    # present on an offline target with no manual install.
-    assert "libhidapi-hidraw0" in control.read_text(encoding="utf-8"), (
-        "libhidapi-hidraw0 must be a Depends in debian/control.in"
-    )
+def test_pyspacemouse_floor_brings_its_own_hid_library() -> None:
+    (req,) = (Requirement(r) for r in _pyproject()["project"]["dependencies"] if r.startswith("pyspacemouse"))
+    assert not req.specifier.contains("2.1.0")
+    assert req.specifier.contains("2.2.0")
 
 
 def test_pyopengl_is_a_base_runtime_dependency() -> None:

@@ -300,7 +300,7 @@ Use this only if you can’t (or don’t want to) use Ansible.
    > `packaging/udev/99-openfollow-3dmouse.rules` must be installed to `/lib/udev/rules.d/`
    > (then `sudo udevadm control --reload && sudo udevadm trigger`) so the `/dev/hidraw*`
    > node is group-accessible. The Ansible, `.deb` and image installs do this automatically;
-   > for a manual install, copy the rule yourself. On macOS for development, `brew install hidapi`.
+   > for a manual install, copy the rule yourself.
 
 3. NDI (NDI input only): `scripts/install-ndi.sh`, see [NDI input (Linux)](#ndi-input-linux).
 

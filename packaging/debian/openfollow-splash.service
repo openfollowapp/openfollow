@@ -7,15 +7,15 @@ Description=OpenFollow boot splash
 After=local-fs.target
 Before=openfollow.service
 # A KMS card exists (DRM minor numbering isn't stable, so glob rather than pin
-# card1 – splash.sh picks the vc4 card), and the rendered splash + launcher are
-# present.
+# card1 – splash.sh picks the card with a connected display), and the rendered
+# splash + launcher are present.
 ConditionPathExistsGlob=/dev/dri/card*
 ConditionPathExists=/usr/share/openfollow/splash.png
 ConditionPathExists=/usr/share/openfollow/splash.sh
 
 [Service]
-# Render the splash via KMS using the vc4 display driver. The launcher fans out
-# to one kmssink per connected HDMI so the splash mirrors across all screens
+# Render the splash via KMS, whatever the display driver. The launcher fans out
+# to one kmssink per connected display so the splash mirrors across all screens
 # (see /usr/share/openfollow/splash.sh).
 Type=simple
 ExecStart=/usr/share/openfollow/splash.sh

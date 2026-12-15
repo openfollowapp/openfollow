@@ -1193,7 +1193,7 @@
     ['sr', 'Stage Right', [-10, 4, 6]]
   ];
   var PIN_PROBLEM = 'Pin it on the picture. Its two distances allow two places, mirrored across the line between its two points.';
-  var DISTANCE_SIGMA = 0.04, MEET_TOL = 3 * Math.SQRT2 * DISTANCE_SIGMA, FLAG_PX = 5, MARK_REACH_M = 10000;
+  var DISTANCE_SIGMA = 0.04, MEET_TOL = 3 * Math.SQRT2 * DISTANCE_SIGMA, MARK_REACH_M = 10000;
   var S = {
     mode: 'simple', simpleLoc: '',
     rect: { w: '', d: '', origin: '', cx: '', cy: '', z: '' },
@@ -1407,9 +1407,10 @@
     });
     // A pin the camera puts behind itself has no error to measure, and is as wrong as one far off.
     var behind = marks.filter(function(m) { return m.pin && !m.problem && res[m.id] && res[m.id].px == null; }).map(function(m) { return { kind: 'behind', id: m.id }; });
-    var behindIds = {};
+    var behindIds = {}, flagged = {};
     behind.forEach(function(b) { behindIds[b.id] = true; });
-    return { marks: marks, cam: data.camera, steep: data.steep === true, floor: data.floor || null, positions: positions, res: res, worst: data.largest_error, pinned: sent, behind: behind.length, behindIds: behindIds,
+    (data.reasons || []).forEach(function(r) { (r.kind === 'either' || r.kind === 'far' ? r.ids : r.kind === 'pixel' || r.kind === 'point' || r.kind === 'distance' ? [r.id] : []).forEach(function(id) { flagged[id] = true; }); });
+    return { marks: marks, cam: data.camera, steep: data.steep === true, floor: data.floor || null, positions: positions, res: res, worst: data.largest_error, pinned: sent, behind: behind.length, behindIds: behindIds, flagged: flagged,
       reasons: wordReasons((data.reasons || []).concat(behind), marks) };
   }
   function afterSolve(then) {
@@ -1446,6 +1447,18 @@
       else if (r.kind === 'up') out.push('The calculated camera points upwards.');
       else if (r.kind === 'reach') out.push('The calculated camera puts the far floor more than twice as far, or as near, as the floor points alone do.');
       else if (r.kind === 'pixel') out.push(names[r.id] + ' disagrees with the other points by ' + r.px.toFixed(1) + ' px.');
+      else if (r.kind === 'either') {
+        // A bare name beside a possessive reads as sharing it, so pins are named as pins once a possessive is listed.
+        var pin = r.distances.length || r.positions.length ? '\'s pin' : '';
+        var listed = r.ids.map(function(id) {
+          var typed = r.positions.indexOf(id) >= 0;
+          return names[id] + (r.distances.indexOf(id) >= 0 ? '\'s distances' : typed && r.pins.indexOf(id) >= 0 ? '\'s pin or X/Y' : typed ? '\'s X/Y' : pin);
+        }).concat(r.height ? ['the camera height'] : []);
+        out.push(listed.length > 1 ? 'One of these disagrees with the rest: ' + andList(listed) + '.' : listed[0] + ' disagrees with the rest.');
+      }
+      else if (r.kind === 'far') out.push(andList(r.ids.map(function(id) { return names[id]; })) + (r.ids.length > 1 ? ' are' : ' is') + ' more than ' + APPLY_MAX_PX + ' px off.');
+      else if (r.kind === 'height') out.push('The camera height disagrees with the points.');
+      else if (r.kind === 'point') out.push(names[r.id] + '\'s X/Y disagrees with the distances measured from it.');
       else if (r.kind === 'behind') out.push(names[r.id] + ' lies behind the calculated camera.');
       else if (r.kind === 'distance') out.push(names[r.id] + '\'s distances disagree with the picture by ' + lenSmall(r.m) + '.');
     });
@@ -1460,7 +1473,24 @@
   var APPLY_MAX_PX = 20;
   function applyBlocked(s) { return !!(s && s.cam && (s.worst > APPLY_MAX_PX || s.behind > 0)); }
   function pinBehind(s, id) { return !!(s && s.cam && s.behindIds && s.behindIds[id]); }
-  function pinFlagged(s, id) { var r = s && s.res && s.res[id]; return !!(r && r.px > FLAG_PX) || pinBehind(s, id); }
+  // Four or fewer pins with an error: one number to spare, so a small mistake can fit them.
+  function fourPointSolve(s) {
+    var n = 0;
+    for (var id in s.res) if (s.res[id].px != null) n++;
+    return n <= 4;
+  }
+  // The pins a solve sends now, counted as solveFromAnswer counts them.
+  function pinsToSend() {
+    var marks = currentMarks();
+    orderMarks(marks);
+    return marks.filter(function(m) { return m.pin && !m.problem; }).length;
+  }
+  function seenOnPicture(s, id) {
+    var at = s.res[id] && s.res[id].at;
+    return !!at && at[0] >= 0 && at[1] >= 0 && at[0] <= imageWidth && at[1] <= imageHeight;
+  }
+  // A point the station names as possibly off.
+  function pinFlagged(s, id) { return !!(s && s.cam && s.flagged && s.flagged[id]) || pinBehind(s, id); }
   // Save and finish writes every point, so a point with a problem keeps it off; Simple's rectangle problem leaves no solve to save.
   function marksIncomplete(s) { return !!(s && s.marks && s.marks.some(function(m) { return m.problem; })); }
   function incompleteLines(s) {
@@ -3162,11 +3192,11 @@
 
   function chipFor(m, solve) {
     if (m.problem && m.problem !== 'rect' && !(m.kind === 'triangulated' && !m.pin)) return '<span class="stat-chip off">Not placed</span>';
-    if (!m.pin) return '<span class="stat-chip">Not pinned</span>';
+    if (!m.pin) return '<span class="stat-chip' + (pinFlagged(solve, m.id) ? ' warn' : '') + '">Not pinned</span>';
     if (pinBehind(solve, m.id)) return '<span class="stat-chip warn">Behind the camera</span>';
     var r = solve && solve.res && solve.res[m.id];
     if (!r || r.px == null) return '<span class="stat-chip">Pinned</span>';
-    var bad = r.px > FLAG_PX || (r.dist != null && r.dist > 3 * DISTANCE_SIGMA);
+    var bad = pinFlagged(solve, m.id);
     return '<span class="stat-chip ' + (bad ? 'warn' : 'ok') + '">' + r.px.toFixed(1) + ' px' + (r.dist != null ? ' · ' + lenSmall(r.dist) : '') + '</span>';
   }
   function renderCornerRows() {
@@ -3305,6 +3335,12 @@
       sub = 'Click where it is on the picture and choose New known point or New triangulated point.';
     }
     else if (toPin) { h = 'Pin ' + toPin.name + ' on the picture.'; sub = 'Click where it is on the picture, then choose it from the menu. ' + pinned + ' of at least 4 pinned.'; }
+    // Only an answer for this many pins: a stale one would ask for the point just pinned.
+    else if (solved && pinsToSend() === S.solve.pinned && !S.solve.behind && fourPointSolve(S.solve)) {
+      var spare = points.filter(function(m) { return !m.pin && seenOnPicture(S.solve, m.id); })[0];
+      h = spare ? 'Pin ' + spare.name + ' on the picture to verify the result.' : 'Add a fifth known point to verify the result.';
+      sub = 'A fifth point shows a small mistake that four points can hide. You can also check the grid on the picture and the Distances to check, then press Next.';
+    }
     else if (solved) { h = 'Check the result.'; sub = 'Check the grid on the picture and the Distances to check. Then press Next. More known points or triangulated points give a better result.'; }
     else if (S.solve && S.solve.withHeight) { h = 'The camera cannot be calculated at this camera height.'; sub = 'Check the camera height, the pins and the measurements.'; }
     else { h = 'The camera cannot be calculated from these points.'; sub = 'Check the pins and the measurements.'; }
@@ -4043,12 +4079,29 @@
     if (p.kind === 'centre') return { error: 'With this lens centre, the overlay cannot follow the picture out to its corners.', action: 'Set the lens centre closer to 0 in the Lens step before you finish.' };
     return { error: 'With these lens values, the overlay cannot follow the picture out to its corners.', action: 'Set one of the lens values closer to 0 in the Lens step before you finish.' };
   }
+  // The picture the points were pinned on goes to the Media Gallery with the camera saved at ``savedAt``;
+  // leaving waits for it a few seconds at most.
+  var KEEP_SNAPSHOT_WAIT_MS = 5000;
+  function keepWizardSnapshot(savedAt) {
+    if (!snapshotUrl) return Promise.resolve();
+    return new Promise(function(done) {
+      var timer = setTimeout(done, KEEP_SNAPSHOT_WAIT_MS);
+      fetch(snapshotUrl).then(function(r) { return r.blob(); }).then(function(blob) {
+        var url = '/api/wizard/gallery-snapshot?calibration_time=' + encodeURIComponent(savedAt);
+        return fetch(url, { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: blob });
+      }).catch(function() {}).then(function() { clearTimeout(timer); done(); });
+    });
+  }
   // Simple writes its rectangle as the grid before the camera: a grid write that moves the corners unpins the saved corners.
   // Advanced writes its floor height after the camera, so a refused camera leaves the station's grid as it was.
+  // A press while the last one is saving does nothing: it would save again and keep the picture twice.
+  var finishInFlight = false;
+  // A page the browser brings back from its back/forward cache takes a press again.
+  window.addEventListener('pageshow', function(e) { if (e.persisted) finishInFlight = false; });
   window.applyAndFinish = function() {
     var saveError = window.OpenFollow.saveError, reviewBox = document.querySelector('#wizard-step-review .section');
     var s = S.solve;
-    if (!s || !s.cam || solvePending || applyBlocked(s) || marksIncomplete(s)) return;
+    if (finishInFlight || !s || !s.cam || solvePending || applyBlocked(s) || marksIncomplete(s)) return;
     if (!wizLensValid()) {
       saveError.show(reviewBox, wizLensSaveError(wizLensProblem()), 'Not saved.');
       return;
@@ -4070,6 +4123,8 @@
       return;
     }
     var writeGrid = function(body) { return fetch('/api/config/grid', { method: 'POST', headers: headers, body: JSON.stringify(body) }); };
+    finishInFlight = true;
+    var left = false;
     var gridFirst = S.mode === 'simple' ? writeGrid({ width: g.w, depth: g.d, x_offset: g.cx, y_offset: g.cy, z_offset: g.z }) : Promise.resolve(null);
     gridFirst.then(async function(grid) {
       if (grid && !grid.ok) { saveError.show(reviewBox, await saveError.fromResponse(grid), 'The grid settings were not saved.'); return; }
@@ -4079,9 +4134,12 @@
         var floorWrite = await writeGrid({ z_offset: floor });
         if (!floorWrite.ok) { saveError.show(reviewBox, await saveError.fromResponse(floorWrite), 'The floor height was not saved.'); return; }
       }
+      await keepWizardSnapshot(camera.calibration_time);
       try { sessionStorage.removeItem(STORAGE_KEY); } catch (e) {}
+      left = true;
       window.location.href = {{!json.dumps(_settings_url)}};
-    }).catch(function() { saveError.show(reviewBox, saveError.UNREACHABLE, 'Not saved.'); });
+    }).catch(function() { saveError.show(reviewBox, saveError.UNREACHABLE, 'Not saved.'); })
+      .finally(function() { if (!left) finishInFlight = false; });
   };
   window.discardAndLeave = function() {
     openModal({

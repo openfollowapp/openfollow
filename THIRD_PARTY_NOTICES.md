@@ -103,6 +103,14 @@ AGPLv3-compatible.
 | [PyOpenGL](https://github.com/mcfletch/pyopengl) | ≥3.1.7 | BSD |
 | [evdev](https://github.com/gvalkov/python-evdev) | ≥1.6 (Linux only) | BSD-3-Clause |
 | [xkbcommon](https://github.com/sde1000/python-xkbcommon) | ≥1.0 (Linux only) | MIT |
+| [pyspacemouse](https://github.com/JakubAndrysek/PySpaceMouse) | ≥2.2.0 | MIT |
+| [hidapi](https://github.com/trezor/cython-hidapi) (cython-hidapi, via pyspacemouse) | ≥0.14 | GPL-3.0, BSD-style or the original cython-hidapi licence, at the user's choice; used under the BSD-style licence |
+
+> The prebuilt `hidapi` wheels compile in the hidapi C library and, on Linux,
+> bundle copies of libudev, libusb-1.0, libblkid and libmount (LGPL-2.1-or-later),
+> libselinux (public domain), libpcre2 (BSD-3-Clause) and libuuid
+> (BSD-3-Clause). These are AGPLv3-compatible and ship in the Debian package's
+> venv and the appliance image.
 
 `tomli` is only installed on Python < 3.11; on 3.11+ the standard-library
 `tomllib` is used instead.

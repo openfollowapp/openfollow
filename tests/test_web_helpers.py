@@ -167,6 +167,12 @@ def test_a_push_never_carries_the_predicted_position_ghost(section: str) -> None
     assert scrubbed == {"ball_size": 0.2}
 
 
+@pytest.mark.parametrize("section", ["marker", "movement"])
+def test_a_push_never_carries_the_prediction_return_time(section: str) -> None:
+    scrubbed = strip_device_local_fields(section, {"prediction_return_ms": 1200, "ball_size": 0.2})
+    assert scrubbed == {"ball_size": 0.2}
+
+
 def test_interface_assignment_is_device_local_in_full() -> None:
     """Every row names a NIC on this box. A pin copied to a peer would repin
     that peer's PSN and OTP to an interface it may not even have."""
@@ -4366,6 +4372,24 @@ def test_a_pose_or_fov_changed_without_marks_clears_the_calibration(name: str) -
     camera = cfg.camera
     assert (camera.calibration_mode, camera.calibration_marks, camera.calibration_height) == ("simple", [], None)
     assert _record(camera) == dict.fromkeys(_RECORD, "")
+
+
+@pytest.mark.parametrize(
+    ("posted", "expected"), [("10", 10.0), (2, 5.0), (500, 100.0), ("abc", 12.0), (None, 12.0), (True, 12.0)]
+)
+def test_the_point_accuracy_arrives_through_the_camera_section(posted, expected: float) -> None:
+    cfg = AppConfig()
+    cfg.camera.calibration_point_accuracy_mm = 12.0
+    assert apply_section_data(cfg, "camera", {"calibration_point_accuracy_mm": posted})
+    assert cfg.camera.calibration_point_accuracy_mm == expected
+
+
+def test_a_cleared_calibration_keeps_the_point_accuracy() -> None:
+    """It describes how the venue was measured, not one calibration."""
+    cfg = _calibrated()
+    cfg.camera.calibration_point_accuracy_mm = 10.0
+    assert apply_section_data(cfg, "camera", {"pos_x": cfg.camera.pos_x + 1.0})
+    assert (cfg.camera.calibration_marks, cfg.camera.calibration_point_accuracy_mm) == ([], 10.0)
 
 
 @pytest.mark.parametrize("name", ["lens_k1", "lens_k2", "lens_cx", "lens_cy"])

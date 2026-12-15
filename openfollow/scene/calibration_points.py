@@ -7,6 +7,9 @@ measured by their distances to two other marks plus their height.
 One fit adjusts the 7 camera values and every triangulated point's x, y against the pins, the distances and
 an entered camera height, each residual in its own expected error. Every pin counts the same, and no mark is
 left out: one that disagrees shows in its error and in :func:`plausibility`.
+
+Whether the pins disagree is one test over all of them (:func:`chi2_survival`): the residuals the fit leaves,
+each known pin's in what its pin and its measured position may err by, against what that error allows.
 """
 
 from __future__ import annotations
@@ -19,7 +22,7 @@ from typing import Any, Literal
 import numpy as np
 import numpy.typing as npt
 
-from openfollow.configuration import CameraConfig
+from openfollow.configuration import POINT_ACCURACY_MM, CameraConfig
 from openfollow.scene.solver import (
     apply_overlay_distortion,
     camera_params,
@@ -34,8 +37,9 @@ DISTANCE_SIGMA = 0.04  # m: a hand-held laser or tape on a mark
 HEIGHT_SIGMA = 0.01  # m: an entered camera height, measured to the lens
 # Steeper than this, flat marks cannot tell the camera's height from its field of view.
 STEEP_PITCH = -82.5
-FLAG_PX = 5.0  # a pin further than this from where the camera sees its mark is named
-FLAG_DISTANCE_M = 3.0 * DISTANCE_SIGMA
+# A calibration whose pins and points err only as much as they may is named as disagreeing this often.
+DISAGREE_ALPHA = 0.01
+FAR_PX = 20.0  # a pin further off keeps Save and finish off, so it is always flagged
 SEED_FOVS = (40.0, 90.0)  # tried beside the saved FOV from a camera position
 # Looking at 0/0/0 steeper than this, a camera position 2 m off turns the bearing 20° or more from 10 m up, and
 # straight down there is none: the seed at the saved FOV is tried a quarter turn apart as well.
@@ -106,6 +110,9 @@ class MarkSolve:
     error: str = ""
     floor_off: bool = False  # :func:`_floor_holds` fails against the level marks' camera, neither one steep
     steep: bool = False  # pitch below STEEP_PITCH, where flat marks cannot tell the height from the FOV
+    # What may be off: ("pin", id), a known mark's typed ("point", id), a triangulated mark's ("distance", id)
+    # and the entered camera height ("height", 0).
+    disagree: tuple[tuple[str, int], ...] = ()
 
 
 def trilaterate(
@@ -380,11 +387,85 @@ class _Problem:
         return r if bool(np.isfinite(r).all()) else None
 
 
+def chi2_survival(value: float, df: int) -> float:
+    """The chance that a chi-squared value with ``df`` degrees of freedom is at least ``value``."""
+    half = value / 2.0
+    if half <= 0.0:
+        return 1.0
+    total, start = (math.erfc(math.sqrt(half)), 0.5) if df % 2 else (0.0, 0.0)
+    for k in range(df // 2):
+        a = k + start
+        total += math.exp(a * math.log(half) - math.lgamma(a + 1.0) - half)
+    return min(total, 1.0)
+
+
+def _disagreement(
+    problem: _Problem, x: npt.NDArray[np.float64], r: npt.NDArray[np.float64], accuracy: float
+) -> tuple[tuple[str, int], ...]:
+    """What may be off when the fit at ``x``, with residuals ``r``, disagrees beyond what pins (PIXEL_SIGMA),
+    distances (DISTANCE_SIGMA), an entered height (HEIGHT_SIGMA) and a known mark's floor position (``accuracy``,
+    m; it moves its pin and every distance from it together) may err by, less what the fit could take up. Empty
+    when nothing disagrees; else each suspect that alone could explain it, or when none could, the one that
+    explains most."""
+    column = {mark_id: 2 * j for j, mark_id in enumerate(problem.known)}
+    spread = np.zeros((r.size, 2 * len(column)))
+    pinned = [(row, mark.id) for row, mark in enumerate(problem.pinned) if mark.id in column]
+    steps = ((1e-5, 0, 0), (-1e-5, 0, 0), (0, 1e-5, 0), (0, -1e-5, 0))
+    probes = [problem.known[mark_id] + step for _, mark_id in pinned for step in steps]
+    seen = project_points(x[:7], np.array(probes, dtype=np.float64).reshape(-1, 3), *problem.canvas)
+    for i, (row, mark_id) in enumerate(pinned):
+        d, at = seen[4 * i : 4 * i + 4], column[mark_id]
+        # A mark on the camera's horizon has no finite slope: its pin then counts by PIXEL_SIGMA alone.
+        spread[2 * row : 2 * row + 2, at : at + 2] = np.nan_to_num(
+            np.column_stack([d[0] - d[1], d[2] - d[3]]) / (2e-5 * PIXEL_SIGMA), posinf=0.0, neginf=0.0
+        )
+    placed, base = problem.places(x), 2 * len(problem.pinned)
+    for i, mark in enumerate(problem.live):
+        for k, parent in enumerate((mark.from_a, mark.from_b)):
+            diff = placed[mark.id] - placed[parent]
+            length = float(np.linalg.norm(diff))
+            if parent in column and length > 0.0:
+                spread[base + 2 * i + k, column[parent] : column[parent] + 2] = -diff[:2] / (length * DISTANCE_SIGMA)
+    whiten = np.linalg.inv(np.linalg.cholesky(np.eye(r.size) + accuracy**2 * spread @ spread.T))
+    jac = problem.jacobian(x, r.size)
+    if jac is None:
+        return ()
+    basis, values, _ = np.linalg.svd(whiten @ jac, full_matrices=False)
+    basis = basis[:, values > values[0] * 1e-9]
+
+    def free(cols: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+        """An orthonormal basis of ``cols`` less the fit's parameters."""
+        left, sizes, _ = np.linalg.svd(cols - basis @ (basis.T @ cols), full_matrices=False)
+        return left[:, sizes > 1e-9]
+
+    w = (np.eye(r.size) - basis @ basis.T) @ (whiten @ r)
+    total, df = float(w @ w), r.size - basis.shape[1]
+    if chi2_survival(total, df) >= DISAGREE_ALPHA:
+        return ()
+    # A known mark typed wrong moves its pin and every distance from it together; without distances it is its pin.
+    parents = {parent for mark in problem.live for parent in (mark.from_a, mark.from_b)}
+    blocks = [("pin", mark.id, whiten[:, 2 * i : 2 * i + 2]) for i, mark in enumerate(problem.pinned)]
+    blocks += [("point", k, whiten @ spread[:, at : at + 2]) for k, at in column.items() if k in parents]
+    blocks += [("distance", m.id, whiten[:, base + 2 * i : base + 2 * i + 2]) for i, m in enumerate(problem.live)]
+    if problem.height is not None:
+        blocks.append(("height", 0, whiten[:, -1:]))
+    explained = []
+    for kind, mark_id, cols in blocks:
+        own = free(cols)
+        taken, left = float(np.sum((own.T @ w) ** 2)), df - own.shape[1]
+        alone = left <= 0 or chi2_survival(total - taken, left) >= DISAGREE_ALPHA
+        explained.append((taken, alone, kind, mark_id))
+    named = tuple(dict.fromkeys((kind, mark_id) for _, alone, kind, mark_id in explained if alone))
+    # Blocks that span the same columns explain the same, but for rounding: the most is every one of them.
+    most = max(taken for taken, *_ in explained)
+    return named or tuple((kind, mark_id) for taken, _, kind, mark_id in explained if taken >= most * (1 - 1e-9))
+
+
 def _fit(
     problem: _Problem, x0: npt.NDArray[np.float64], stale: Callable[[], bool] | None, iterations: int
-) -> tuple[npt.NDArray[np.float64], float] | None:
-    """Levenberg-Marquardt from ``x0``. None when the start or its first derivatives are off the valid range;
-    once a step was taken, a later failed derivative ends the fit where it is.
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]] | None:
+    """Levenberg-Marquardt from ``x0``: the parameters and their residuals. None when the start or its first
+    derivatives are off the valid range; once a step was taken, a later failed derivative ends the fit where it is.
     ``stale`` is asked before every iteration and raises :class:`SolveSuperseded` once it answers True."""
     x = x0.copy()
     r = problem.residuals(x)
@@ -396,7 +477,7 @@ def _fit(
             raise SolveSuperseded
         jac = problem.jacobian(x, r.size)
         if jac is None:
-            return None if iteration == 0 else (x, float(r @ r))
+            return None if iteration == 0 else (x, r)
         normal = jac.T @ jac
         gradient = jac.T @ r
         cost = float(r @ r)
@@ -408,12 +489,12 @@ def _fit(
                 break
             damping *= 4.0
         else:
-            return x, cost
+            return x, r
         x, r = x + delta, trial
         damping = max(damping / 3.0, 1e-12)
         if float(np.max(np.abs(delta) / (1.0 + np.abs(x)))) < 1e-12:
             break
-    return x, float(r @ r)
+    return x, r
 
 
 def solve_marks(
@@ -424,9 +505,11 @@ def solve_marks(
     saved_fov: float = 60.0,
     stale: Callable[[], bool] | None = None,
     height: float | None = None,
+    point_accuracy_mm: float = POINT_ACCURACY_MM,
 ) -> MarkSolve:
     """The camera from the marks; ``hint`` is the camera position the operator estimated, or None; ``height``
     is the camera's exact height in m, or None: every seed starts at it, and the fit holds it.
+    ``point_accuracy_mm`` is how closely the known marks were measured, for :attr:`MarkSolve.disagree`.
 
     Every seed (the hint at the saved FOV, 40° and 90°, looking at 0/0/0, at the saved FOV also turned a
     quarter at a time when that look is steep; the homography of four pinned known marks at one height; without
@@ -484,11 +567,19 @@ def solve_marks(
         result = _fit(problem, np.concatenate([camera[:7], *[placed[m.id][:2] for m in live]]), stale, iterations)
         if result is None or not 10.0 < float(result[0][6]) < 170.0:
             return None
-        x, cost = result
+        x, r = result
         places = problem.places(x)
         floor = min(float(p[2]) for p in places.values())
         upright = bool(x[2] >= floor and _upright_angles(x[3], x[4], x[5])[0] <= 0.0)
-        return {"x": x, "cost": cost, "upright": upright, "places": places, "failed": failed}
+        return {
+            "x": x,
+            "cost": float(r @ r),
+            "r": r,
+            "upright": upright,
+            "places": places,
+            "failed": failed,
+            "problem": problem,
+        }
 
     def rank(c: dict[str, Any]) -> tuple[bool, int, float]:
         return c["upright"], -len(c["failed"]), -c["cost"]
@@ -549,7 +640,13 @@ def solve_marks(
                 distance_error,
             )
         )
-    return MarkSolve(camera, tuple(fits), floor_off=floor_off, steep=pitch < STEEP_PITCH)
+    return MarkSolve(
+        camera,
+        tuple(fits),
+        floor_off=floor_off,
+        steep=pitch < STEEP_PITCH,
+        disagree=_disagreement(best["problem"], x, best["r"], point_accuracy_mm / 1000.0),
+    )
 
 
 def plausibility(
@@ -560,10 +657,15 @@ def plausibility(
     per_axis: bool,
     *,
     floor_off: bool = False,
+    disagree: Sequence[tuple[str, int]] = (),
 ) -> list[dict[str, Any]]:
     """What looks implausible about a solve, as data for the page to word in its units.
 
     ``errors`` is each pinned mark's distance from where the camera sees it, on the snapshot as shown.
+    ``disagree`` is :attr:`MarkSolve.disagree`. One mark it names is a ``distance`` reason when its distances are
+    named, ``point`` when only its typed position is, else ``pixel``; the camera height alone is ``height``; more
+    than one suspect is one ``either`` reason, as any of them may be the one off. Every pin past FAR_PX that is
+    not named is a ``pixel`` reason as well, or with anything named one ``far`` reason for them all.
     ``per_axis`` is Advanced's check of the camera position: any axis off by more than max(2.5 m, 10 % of the
     camera's distance to the marks); Simple checks the whole gap against max(1 m, 10 %).
     ``floor_off`` is :attr:`MarkSolve.floor_off`.
@@ -594,11 +696,42 @@ def plausibility(
         out.append({"kind": "up"})
     if floor_off:
         out.append({"kind": "reach"})
+    kinds: dict[int, set[str]] = {}
+    for kind, mark_id in disagree:
+        if kind != "height":
+            kinds.setdefault(mark_id, set()).add(kind)
+    height = any(kind == "height" for kind, _ in disagree)
+    named = [fit.id for fit in fits if fit.id in kinds]
+    # A mark's distances against the picture say as much about its pin, so they are worded as the distances.
+    distances = [i for i in named if "distance" in kinds[i]]
+    positions = [i for i in named if "point" in kinds[i] and i not in distances]
+    pins = [i for i in named if "pin" in kinds[i] and i not in distances]
+    both = [i for i in positions if i in pins]
+    alone = named if len(named) == 1 and not height and not both else []
+    if len(named) + height > 1 or both:
+        out.append(
+            {
+                "kind": "either",
+                "ids": named,
+                "distances": distances,
+                "positions": positions,
+                "pins": pins,
+                "height": height,
+            }
+        )
+    elif height:
+        out.append({"kind": "height"})
+    far = [fit.id for fit in fits if fit.id not in kinds and errors.get(fit.id, 0.0) > FAR_PX]
     for fit in fits:
-        if errors.get(fit.id, 0.0) > FLAG_PX:
-            out.append({"kind": "pixel", "id": fit.id, "px": errors[fit.id]})
-        if fit.distance_error is not None and fit.distance_error > FLAG_DISTANCE_M:
+        if alone == [fit.id] and fit.id in distances and fit.distance_error is not None:
             out.append({"kind": "distance", "id": fit.id, "m": fit.distance_error})
+        elif alone == [fit.id] and kinds[fit.id] == {"point"}:
+            out.append({"kind": "point", "id": fit.id})
+        elif fit.id in errors and (alone == [fit.id] or (fit.id in far and not (named or height))):
+            out.append({"kind": "pixel", "id": fit.id, "px": errors[fit.id]})
+    # A named mistake drags other pins along, so those past FAR_PX are stated, not blamed.
+    if far and (named or height):
+        out.append({"kind": "far", "ids": far})
     return out
 
 

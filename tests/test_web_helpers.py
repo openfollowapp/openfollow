@@ -4753,6 +4753,20 @@ def test_an_import_stores_only_one_of_the_four_for_every_input() -> None:
     assert (imported.srt_orientation, imported.v4l2_orientation) == ("normal", "normal")
 
 
+def test_an_import_with_an_orientation_that_is_none_of_them_keeps_the_stations() -> None:
+    """Neither the section apply nor the every-input pass reads it as Normal under turned masks."""
+    from openfollow.web.routes import _apply_import_data
+
+    data = _config_dict_redacted(_oriented_station("rotate_180"))
+    data["rtsp_orientation"] = "ROTATE_180"
+    data["srt_orientation"] = None
+    station = _oriented_station("rotate_180")
+    station.srt_orientation = "mirror_vertical"
+    imported = _apply_import_data(station, json.loads(json.dumps(data)))
+    assert (imported.rtsp_orientation, imported.srt_orientation) == ("rotate_180", "mirror_vertical")
+    assert _flat(imported.detection.masks[0].vertices) == pytest.approx(_flat(_MASK))
+
+
 def test_an_input_whose_orientation_the_config_does_not_hold_reads_as_normal(monkeypatch) -> None:  # noqa: ANN001
     import openfollow.video.inputs as inputs
 

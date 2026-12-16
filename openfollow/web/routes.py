@@ -1811,6 +1811,14 @@ def _turn_with_the_picture(cfg: AppConfig, old: str, new: str) -> None:
         mask.vertices = [[1.0 - x if flip_h else x, 1.0 - y if flip_v else y] for x, y in mask.vertices]
 
 
+def _keep_held_orientations(cfg: AppConfig, data: Mapping[str, Any], held: Mapping[str, str]) -> None:
+    """A written orientation that is none of the four keeps the one held, rather than reading as Normal."""
+    for name, value in held.items():
+        posted = data.get(name)
+        if name in data and not (isinstance(posted, str) and posted.strip() in ORIENTATION_VALUES):
+            setattr(cfg, name, value)
+
+
 def _sensor_lens_centre(cfg: AppConfig, cx: float, cy: float) -> tuple[float, float]:
     """A lens centre between the picture in use and the uncorrected one; the same flip both ways."""
     flip_h, flip_v = flips_between(DEFAULT_ORIENTATION, _active_orientation(cfg))
@@ -1832,10 +1840,7 @@ def apply_section_data(cfg: AppConfig, section: str, data: Mapping[str, Any]) ->
     solved, lens = _solved_camera(cfg), effective_lens(cfg)
     orientations = {name: getattr(cfg, name) for name in ORIENTATION_FIELDS}
     applied = _apply_section(cfg, section, data)
-    for name, held in orientations.items():
-        posted = data.get(name)
-        if name in data and not (isinstance(posted, str) and posted.strip() in ORIENTATION_VALUES):
-            setattr(cfg, name, held)  # a value that is none of them changes nothing, rather than reading as Normal
+    _keep_held_orientations(cfg, data, orientations)
     field = _orientation_field(cfg)
     was = orientations.get(field, DEFAULT_ORIENTATION) if field else DEFAULT_ORIENTATION
     if was != _active_orientation(cfg):
@@ -3655,9 +3660,11 @@ def _apply_file_import_data(cfg: AppConfig, data: dict[str, Any]) -> None:
     from openfollow.video.inputs import get_registry
 
     video_fields = strip_device_local_fields("video_source", data)
+    orientations = {name: getattr(cfg, name) for name in ORIENTATION_FIELDS}
     for input_cls in get_registry().values():
         input_cls.apply_config_fields(cfg, video_fields)
     coerce_orientations(cfg)
+    _keep_held_orientations(cfg, video_fields, orientations)
 
     for section in ("mouse3d", "operator_messages"):
         if isinstance(data.get(section), dict):

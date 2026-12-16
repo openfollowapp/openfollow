@@ -2784,13 +2784,14 @@ class AppRuntimeServices:
 
         Defensive on ``server is None``: live-apply that arrives during
         a brief teardown window must not ``AttributeError`` on
-        ``None.rebind_mcast_ip``.
+        ``None.rebind_mcast_ip``. A stopped server only takes the new
+        group and stays stopped.
         """
         server = self._app._server
         if server is None:
             return
         if server.bound_source_ip() is None:
-            # Stopped for want of an address: resume there, never on the interface it last held.
+            # The network observer starts it on the right interface, with this group.
             server.set_mcast_ip(new_mcast_ip)
             return
         old_mcast_ip = server._mcast_ip

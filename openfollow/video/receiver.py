@@ -575,12 +575,13 @@ class GstNativeSinkReceiver:
         self.release_source(detail, failure=VideoFailure.INTERFACE_DOWN)
         self._state.mark_video_lost()
 
-    def mark_pin_down(self) -> None:
-        """The pinned interface lost its address: the picture on screen is no longer live.
+    def mark_pin_down(self, detail: str) -> None:
+        """The pinned interface lost its address: a live feed ends now, as a stall would.
 
-        The input runs on until ``release_for_pin``; a frame that still arrives ends the loss.
+        Torn down before it is marked lost, so a frame still in the pipeline cannot end the loss.
         """
-        self._state.mark_video_lost()
+        if self._state.connected:
+            self._schedule_reconnect(detail, failure=VideoFailure.INTERFACE_DOWN)
 
     def swap_input(
         self,

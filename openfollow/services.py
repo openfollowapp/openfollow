@@ -1464,7 +1464,7 @@ class AppRuntimeServices:
         def _video_outage() -> None:
             receiver = self._app._video_receiver
             if receiver is not None and not _video_is_local():
-                receiver.mark_pin_down()
+                receiver.mark_pin_down(f"{self._iface_display_name(_video_pin())} has no address")
 
         def _rttrpm_pinned() -> bool:
             # Unpinned, the OS routes it: no interface to follow, and the

@@ -9860,19 +9860,19 @@ def test_an_upload_that_stops_arriving_is_answered_408_and_leaves_nothing_staged
 @pytest.mark.parametrize(("orientation", "header"), [("mirror_horizontal", "mirror_horizontal"), (None, None)])
 def test_a_snapshot_names_the_orientation_it_was_taken_in(live_server, monkeypatch, orientation, header) -> None:
     server, base = live_server
-    monkeypatch.setattr(server, "_full_snapshot_provider", lambda: b"\xff\xd8jpeg")
-    monkeypatch.setattr(server, "_picture_orientation_provider", lambda: orientation)
+    monkeypatch.setattr(server, "_oriented_snapshot_provider", lambda: (b"\xff\xd8jpeg", orientation))
     with urllib.request.urlopen(f"{base}/api/video/snapshot/full", timeout=5) as r:
         assert r.headers.get("X-Picture-Orientation") == header
         assert r.read() == b"\xff\xd8jpeg"
 
 
-def test_a_station_without_an_orientation_reader_sends_none(live_server, monkeypatch) -> None:
+def test_a_station_without_an_oriented_snapshot_sends_no_orientation(live_server, monkeypatch) -> None:
     server, base = live_server
     monkeypatch.setattr(server, "_full_snapshot_provider", lambda: b"\xff\xd8jpeg")
-    monkeypatch.setattr(server, "_picture_orientation_provider", None)
+    monkeypatch.setattr(server, "_oriented_snapshot_provider", None)
     with urllib.request.urlopen(f"{base}/api/video/snapshot/full", timeout=5) as r:
         assert r.headers.get("X-Picture-Orientation") is None
+        assert r.read() == b"\xff\xd8jpeg"
 
 
 def test_a_large_answer_reaches_a_client_that_reads_late(live_server, monkeypatch) -> None:

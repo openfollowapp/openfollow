@@ -4154,6 +4154,31 @@ class TestSwapInput:
         assert snap._jpeg_bytes is None
         assert prev._jpeg_bytes is None
 
+    def test_the_snapshot_is_told_each_pipelines_orientation(
+        self,
+        fake_gst,
+        fake_glib,
+        fake_input_pair,
+        monkeypatch,
+    ) -> None:
+        from openfollow.video.preview import SnapshotProvider
+
+        monkeypatch.setattr(FakeInput, "orientation_field_name", classmethod(lambda cls: "fake_orientation"))
+        snap = SnapshotProvider()
+        r = receiver_mod.GstNativeSinkReceiver(
+            source_type="fake",
+            input_config={"fake_source": "cam-1", "fake_orientation": "rotate_180"},
+            reconnect_delay=0.2,
+            snapshot_provider=snap,
+        )
+        assert snap.get_oriented_snapshot() == (None, "rotate_180")
+        FakeInput.create_pipeline_result = FakePipeline()
+        monkeypatch.setattr(threading, "Thread", _SyncSwapThread)
+
+        r.swap_input("fake", {"fake_source": "cam-1", "fake_orientation": "mirror_vertical"})
+
+        assert snap.get_oriented_snapshot() == (None, "mirror_vertical")
+
     def test_swap_tolerates_old_pipeline_with_no_bus(
         self,
         fake_gst,

@@ -291,6 +291,15 @@ class TestConfigRoundTrip:
             )
 
 
+def test_the_config_holds_every_inputs_orientation_and_no_other() -> None:
+    """What a save compares, an import coerces and the Setup Wizard turns from is the inputs' own fields."""
+    from openfollow.configuration import ORIENTATION_FIELDS
+
+    declared = {cls.orientation_field_name() for cls in get_registry().values()} - {None}
+    assert set(ORIENTATION_FIELDS) == declared
+    assert len(ORIENTATION_FIELDS) == len(declared)
+
+
 @pytest.mark.parametrize("plugin", _plugin_params())
 class TestPictureOrientation:
     """Every camera input carries its own correction; the Media Gallery plays its own media as it is."""

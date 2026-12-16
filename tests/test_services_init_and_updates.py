@@ -1378,7 +1378,7 @@ class TestInitWebServer:
 
         assert services._app._web_server.kwargs["update_source_provider"]() == ("stage-crew/openfollow", True)
 
-    def test_wires_the_picture_orientation_the_receiver_runs_with(
+    def test_wires_the_snapshot_with_the_orientation_it_was_taken_in(
         self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from openfollow import web
@@ -1387,12 +1387,9 @@ class TestInitWebServer:
         services._preview_provider = SimpleNamespace(get_snapshot=lambda: None)
         services._snapshot_provider = SimpleNamespace(get_snapshot=lambda: None)
         services.init_web_server()
-        provider = services._app._web_server.kwargs["picture_orientation_provider"]
-
-        services._app._video_receiver = None
-        assert provider() is None
-        services._app._video_receiver = SimpleNamespace(picture_orientation="mirror_vertical")
-        assert provider() == "mirror_vertical"
+        services._snapshot_provider = SimpleNamespace(get_oriented_snapshot=lambda: (b"jpeg", "mirror_vertical"))
+        provider = services._app._web_server.kwargs["oriented_snapshot_provider"]
+        assert provider() == (b"jpeg", "mirror_vertical")
 
     def test_wires_the_network_bind_map_provider(
         self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch

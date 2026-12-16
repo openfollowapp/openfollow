@@ -72,6 +72,7 @@ from openfollow.configuration import (
     NETWORK_MODE_SIMPLE,
     NETWORK_MODES,
     OFFERED_FEATURES,
+    ORIENTATION_FIELDS,
     PLANE_PIN_FIELDS,
     PREDICTION_HORIZON_MAX_MS,
     PREDICTION_RETURN_MAX_MS,
@@ -1777,13 +1778,18 @@ def _solved_camera(cfg: AppConfig) -> tuple[float, ...]:
     return tuple(getattr(cfg.camera, name) for name in _SOLVED_CAMERA_FIELDS)
 
 
-def _active_orientation(cfg: AppConfig) -> tuple[str, str]:
-    """The video input in use and its picture orientation."""
+def _orientation_field(cfg: AppConfig) -> str | None:
+    """The config field holding the picture orientation of the video input in use, when it has one."""
     from openfollow.video.inputs import get_input_class
 
     input_cls = get_input_class(cfg.video_source_type)
-    name = input_cls.orientation_field_name() if input_cls is not None else None
-    return cfg.video_source_type, str(getattr(cfg, name, DEFAULT_ORIENTATION)) if name else DEFAULT_ORIENTATION
+    return input_cls.orientation_field_name() if input_cls is not None else None
+
+
+def _active_orientation(cfg: AppConfig) -> str:
+    """The picture orientation of the video input in use."""
+    name = _orientation_field(cfg)
+    return str(getattr(cfg, name, DEFAULT_ORIENTATION)) if name else DEFAULT_ORIENTATION
 
 
 def _turn_with_the_picture(cfg: AppConfig, old: str, new: str) -> None:
@@ -1802,7 +1808,7 @@ def _turn_with_the_picture(cfg: AppConfig, old: str, new: str) -> None:
 
 def _sensor_lens_centre(cfg: AppConfig, cx: float, cy: float) -> tuple[float, float]:
     """A lens centre between the picture in use and the uncorrected one; the same flip both ways."""
-    flip_h, flip_v = flips_between(DEFAULT_ORIENTATION, _active_orientation(cfg)[1])
+    flip_h, flip_v = flips_between(DEFAULT_ORIENTATION, _active_orientation(cfg))
     return (-cx if flip_h else cx), (-cy if flip_v else cy)
 
 
@@ -1814,14 +1820,17 @@ def apply_section_data(cfg: AppConfig, section: str, data: Mapping[str, Any]) ->
     applies the grid first. A camera write that changes the pose or FOV without bringing calibration
     marks clears the calibration, so the next Setup Wizard run cannot solve the old pose back. One that
     brings marks clears what describes a calibration and it does not bring; a lens changed without its
-    rating clears the rating. A new picture orientation for the input in use clears the calibration, and
-    the detection masks and lens centre turn with the picture.
+    rating clears the rating. A write that changes the stored picture orientation of the input in use
+    after it (switching to that input or not) clears the calibration, and the detection masks and lens
+    centre turn with the picture.
     """
-    solved, lens, orientation = _solved_camera(cfg), effective_lens(cfg), _active_orientation(cfg)
+    solved, lens = _solved_camera(cfg), effective_lens(cfg)
+    orientations = {name: getattr(cfg, name) for name in ORIENTATION_FIELDS}
     applied = _apply_section(cfg, section, data)
-    turned = _active_orientation(cfg)
-    if turned[0] == orientation[0] and turned[1] != orientation[1]:
-        _turn_with_the_picture(cfg, orientation[1], turned[1])
+    field = _orientation_field(cfg)
+    was = orientations.get(field, DEFAULT_ORIENTATION) if field else DEFAULT_ORIENTATION
+    if was != _active_orientation(cfg):
+        _turn_with_the_picture(cfg, was, _active_orientation(cfg))
         stale: Sequence[str] = _CALIBRATION_FIELDS
     elif isinstance(data.get("calibration_marks"), list):
         stale = [name for name in _CALIBRATION_RECORD if not isinstance(data.get(name), str)]
@@ -11251,9 +11260,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
     @app.get("/api/video/snapshot/full")
     def api_video_snapshot_full() -> Any:
         """Return a full-resolution JPEG snapshot for the wizard, with the orientation it was taken in."""
-        # Read first: a pipeline built for a new orientation clears the old one's frame.
-        orientation = server.picture_orientation()
-        jpeg = server.get_full_snapshot()
+        jpeg, orientation = server.get_oriented_snapshot()
         if jpeg is None:
             abort(503, "No snapshot available")
         if orientation:
@@ -11649,7 +11656,9 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             return json.dumps({"error": str(exc), "needs_size": True})
         except OpenCvLensError as exc:
             return _json_error(422, str(exc))
-        return json.dumps({**asdict(fit), "fisheye": cal.fisheye})
+        # The calibration describes the camera, so its centre is the uncorrected picture's.
+        cx, cy = _sensor_lens_centre(_request_config(server), fit.cx, fit.cy)
+        return json.dumps({**asdict(fit), "cx": cx, "cy": cy, "fisheye": cal.fisheye})
 
     # -- Marker catalog (shared id/name/color + per-station selection) ----
 

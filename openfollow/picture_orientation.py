@@ -15,7 +15,7 @@ PICTURE_ORIENTATIONS: tuple[tuple[str, str, str | None], ...] = (
 ORIENTATION_VALUES = tuple(value for value, _label, _method in PICTURE_ORIENTATIONS)
 DEFAULT_ORIENTATION = "normal"
 # Which picture axes each orientation turns over: (left-right, top-bottom).
-_FLIPS = {
+ORIENTATION_FLIPS: dict[str, tuple[bool, bool]] = {
     "normal": (False, False),
     "rotate_180": (True, True),
     "mirror_horizontal": (True, False),
@@ -30,5 +30,8 @@ def flip_method(orientation: str) -> str | None:
 
 def flips_between(old: str, new: str) -> tuple[bool, bool]:
     """Which axes the corrected picture turns over when ``old`` becomes ``new``."""
-    (old_h, old_v), (new_h, new_v) = _FLIPS.get(old, (False, False)), _FLIPS.get(new, (False, False))
+    (old_h, old_v), (new_h, new_v) = (
+        ORIENTATION_FLIPS.get(old, (False, False)),
+        ORIENTATION_FLIPS.get(new, (False, False)),
+    )
     return old_h != new_h, old_v != new_v

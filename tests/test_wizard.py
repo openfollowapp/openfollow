@@ -24,6 +24,7 @@ import pytest
 import openfollow.web.discovery as discovery_module
 from openfollow.configuration import CalibrationMarkConfig, CameraConfig, GridConfig, load_config
 from openfollow.lens_model import C_BOUND
+from openfollow.picture_orientation import ORIENTATION_FLIPS
 from openfollow.scene.solver import apply_overlay_distortion, project_points
 from openfollow.web.server import ConfigWebServer
 from tests._ports import live_on_free_port
@@ -1129,7 +1130,17 @@ def test_a_settings_file_the_station_exports_loads_its_lens(live_server_lens) ->
     assert status == 200
     out = run_wizard_js(
         "lensFromSettings(text)",
-        functions=("wizLensRoot", "wizLensLimitRadius", "wizLensIsValid", "lensFromSettings"),
+        functions=(
+            "wizLensRoot",
+            "wizLensLimitRadius",
+            "wizLensIsValid",
+            "wizFlipsBetween",
+            "wizTurnedCentre",
+            "wizHeldOrientation",
+            "lensFromSettings",
+        ),
+        prelude=f"var SAVED = {{ orientation_flips: {json.dumps(ORIENTATION_FLIPS)} }};"
+        " var heldField = '', heldOrientations = {};",
         LENS_C_BOUND=C_BOUND,
         text=text,
     )

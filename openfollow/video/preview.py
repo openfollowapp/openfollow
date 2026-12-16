@@ -11,6 +11,8 @@ import threading
 import time
 from typing import Any
 
+from openfollow.picture_orientation import DEFAULT_ORIENTATION
+
 logger = logging.getLogger(__name__)
 
 PREVIEW_WIDTH = 640  # maximum preview resolution
@@ -212,6 +214,10 @@ class SnapshotProvider:
         self._pull_lock = threading.Lock()
         self._state_lock = threading.Lock()
         self._jpeg_bytes: bytes | None = None
+        # Each clear starts a generation, with the picture orientation its pipeline is built with:
+        # a frame pulled in one is never handed out in the next.
+        self._generation = 0
+        self._orientation = DEFAULT_ORIENTATION
         # Branch valve gating the full-res videoconvert/jpegenc.
         # Opened only for request duration so encoder is idle between snapshots.
         self._valve: Any = None
@@ -232,24 +238,45 @@ class SnapshotProvider:
             if self._valve is valve:
                 self._valve = None
 
-    def clear_cache(self) -> None:
+    def clear_cache(self, orientation: str | None = None) -> None:
         """Drop the cached frame so a snapshot taken right after a source swap
         returns None (no feed) instead of the previous source's frame while the
-        new source is still connecting."""
+        new source is still connecting. *orientation* is the next pipeline's, when it has one of its own."""
         with self._state_lock:
             self._jpeg_bytes = None
+            self._generation += 1
+            if orientation is not None:
+                self._orientation = orientation
 
     def get_snapshot(self) -> bytes | None:
         """Pull a single full-res JPEG frame (serialised; cached between calls)."""
+        return self.get_oriented_snapshot()[0]
+
+    def get_oriented_snapshot(self) -> tuple[bytes | None, str]:
+        """A frame as :meth:`get_snapshot` gives it, and the picture orientation it was taken in."""
+        with self._state_lock:
+            generation, orientation = self._generation, self._orientation
+        sampled, jpeg = self._pull()
+        with self._state_lock:
+            if self._generation != generation:
+                return None, orientation
+            if not sampled:
+                return self._jpeg_bytes, orientation  # the last cached frame
+            if jpeg is not None:
+                self._jpeg_bytes = jpeg
+            return jpeg, orientation
+
+    def _pull(self) -> tuple[bool, bytes | None]:
+        """Whether the appsink gave a sample, and its JPEG."""
         if self._appsink is None:
-            return None
+            return True, None
         try:
             import gi
 
             gi.require_version("Gst", "1.0")
             from gi.repository import Gst
         except (ImportError, ValueError):
-            return None
+            return True, None
 
         # Serialise the pull (one in-flight encode at a time) but do NOT hold
         # _state_lock across it – that's what would otherwise block set_valve.
@@ -276,11 +303,5 @@ class SnapshotProvider:
                         self._clear_valve(valve)
 
             if sample is None:
-                with self._state_lock:
-                    return self._jpeg_bytes  # return last cached frame
-
-            jpeg = PreviewProvider._extract_jpeg(sample, Gst)
-            with self._state_lock:
-                if jpeg is not None:
-                    self._jpeg_bytes = jpeg
-                return jpeg
+                return False, None
+            return True, PreviewProvider._extract_jpeg(sample, Gst)

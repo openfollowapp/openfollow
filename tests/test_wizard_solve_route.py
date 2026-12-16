@@ -843,3 +843,22 @@ def test_a_saved_lens_never_travels_with_an_export(base: str, lens_dir: Path) ->
     with urllib.request.urlopen(f"{base}/api/config/export", timeout=10) as r:
         exported = r.read().decode()
     assert "Unmistakable Lens" not in exported
+
+
+@pytest.mark.parametrize(
+    ("orientation", "sign"), [("normal", (1, 1)), ("rotate_180", (-1, -1)), ("mirror_vertical", (1, -1))]
+)
+def test_an_opencv_files_centre_is_turned_into_the_corrected_picture(
+    base: str, mirrored: Callable[[str], None], orientation: str, sign: tuple[int, int]
+) -> None:
+    """The calibration describes the camera, as the picture comes from it, before the station turns it over."""
+    from tests._opencv_files import opencv_xml
+
+    body = {"xml": opencv_xml(1500.0, (989.5, 519.5)), "image_width": 1920, "image_height": 1080}
+    mirrored("normal")
+    _status, plain = _send(base, "/api/wizard/lens/opencv", body)
+    mirrored(orientation)
+    status, data = _send(base, "/api/wizard/lens/opencv", body)
+    assert status == 200
+    assert plain["cx"] > 0 and plain["cy"] < 0
+    assert (data["cx"], data["cy"]) == pytest.approx((sign[0] * plain["cx"], sign[1] * plain["cy"]))

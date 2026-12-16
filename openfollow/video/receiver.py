@@ -133,6 +133,8 @@ class GstNativeSinkReceiver:
         self._detector = detector
         self._preview_provider = preview_provider
         self._snapshot_provider = snapshot_provider
+        if snapshot_provider is not None:
+            snapshot_provider.clear_cache(self.picture_orientation)
 
         self._pipeline = None
         self._discovery_source_id: int | None = None
@@ -632,7 +634,7 @@ class GstNativeSinkReceiver:
         # instead of the previous source's stale frame (e.g. the Setup Wizard
         # preview after switching the video source).
         if self._snapshot_provider is not None:
-            self._snapshot_provider.clear_cache()
+            self._snapshot_provider.clear_cache(self.picture_orientation)
         if self._preview_provider is not None:
             self._preview_provider.clear_cache()
 

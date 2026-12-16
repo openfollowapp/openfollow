@@ -67,7 +67,7 @@ def _open_main_page(url: str) -> str:
 
 _LEAVE = (
     # The confirm's red button, as discardAndLeave hands it to the dialog.
-    wizard_var("STORAGE_KEY") + "session[STORAGE_KEY] = '{}'; var dialog;"
+    wizard_var("STORAGE_KEY") + "session[STORAGE_KEY] = '{}'; var dialog, pictureTurned = false;"
     "function openModal(opts) { dialog = opts; } function closeModal() {}"
     + wizard_window_function("discardAndLeave")
     + "window.discardAndLeave();"

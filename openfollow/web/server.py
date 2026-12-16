@@ -393,7 +393,7 @@ class ConfigWebServer:
         # ``(update_github_repo, update_include_prereleases)`` as the station started with them.
         update_source_provider: Callable[[], tuple[str, bool]] | None = None,
         full_snapshot_provider: Callable[[], bytes | None] | None = None,
-        picture_orientation_provider: Callable[[], str | None] | None = None,
+        oriented_snapshot_provider: Callable[[], tuple[bytes | None, str]] | None = None,
         mouse3d_button_provider: Callable[[], int | None] | None = None,
         osc_binding_status_provider: Callable[[str], dict[str, Any] | None] | None = None,
         osc_binding_preview_provider: Callable[[str], dict[str, Any] | None] | None = None,
@@ -522,7 +522,7 @@ class ConfigWebServer:
         self._marker_move_speeds_provider = marker_move_speeds_provider
         self._update_source_provider = update_source_provider
         self._full_snapshot_provider = full_snapshot_provider
-        self._picture_orientation_provider = picture_orientation_provider
+        self._oriented_snapshot_provider = oriented_snapshot_provider
         self._mouse3d_button_provider = mouse3d_button_provider
         self._osc_binding_status_provider = osc_binding_status_provider
         self._osc_binding_preview_provider = osc_binding_preview_provider
@@ -1272,9 +1272,11 @@ class ConfigWebServer:
             return None
         return self._full_snapshot_provider()
 
-    def picture_orientation(self) -> str | None:
-        """The picture orientation the running video input is built with, or None when unknown."""
-        return None if self._picture_orientation_provider is None else self._picture_orientation_provider()
+    def get_oriented_snapshot(self) -> tuple[bytes | None, str | None]:
+        """A full-resolution JPEG snapshot and the picture orientation it was taken in, None where unknown."""
+        if self._oriented_snapshot_provider is None:
+            return self.get_full_snapshot(), None
+        return self._oriented_snapshot_provider()
 
     def latest_mouse3d_button(self) -> int | None:
         """Return the 3D Mouse button index currently held, or None."""

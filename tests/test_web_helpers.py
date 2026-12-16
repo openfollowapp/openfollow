@@ -4792,6 +4792,24 @@ def test_another_input_with_another_orientation_is_not_an_orientation_change() -
     assert (cfg.camera.lens_cx, cfg.camera.lens_cy) == pytest.approx((0.04, -0.02))
 
 
+@pytest.mark.parametrize(
+    ("held", "posted", "flipped"), [("rotate_180", "normal", True), ("normal", "mirror_vertical", False)]
+)
+def test_switching_to_an_input_with_a_new_orientation_turns_what_is_stored(
+    held: str, posted: str, flipped: bool
+) -> None:
+    """The input switched to is judged against what it held: its picture turns over in the same save."""
+    cfg = _oriented_station("normal")
+    cfg.srt_orientation = held
+    assert apply_section_data(cfg, "video_source", {"video_source_type": "srt", "srt_orientation": posted})
+    assert _calibration(cfg.camera) == _UNCALIBRATED
+    turned_x = [1.0 - x if flipped else x for x, _y in _MASK]
+    assert _flat(cfg.detection.masks[0].vertices) == pytest.approx(
+        _flat([[x, 1.0 - y] for x, (_x, y) in zip(turned_x, _MASK, strict=True)])
+    )
+    assert (cfg.camera.lens_cx, cfg.camera.lens_cy) == pytest.approx((-0.04 if flipped else 0.04, 0.02))
+
+
 def test_an_import_keeps_the_files_calibration_and_masks_under_a_new_orientation() -> None:
     """The file's calibration was solved on its own corrected picture."""
     from openfollow.web.routes import _apply_import_data

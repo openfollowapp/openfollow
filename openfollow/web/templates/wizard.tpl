@@ -6,7 +6,10 @@
 % _len_type = 'text' if _imp else 'number'
 % _len_step = '' if _imp else ' step="0.01"'
 % import json
-% from openfollow.configuration import MAX_CALIBRATION_MARKS
+% from openfollow.configuration import MAX_CALIBRATION_MARKS, ORIENTATION_FIELDS
+% from openfollow.picture_orientation import ORIENTATION_FLIPS
+% from openfollow.video.inputs import get_input_class
+% _orient_cls = get_input_class(config.video_source_type)
 % from openfollow.lens_model import C_BOUND
 % from openfollow.scene.opencv_lens import MAX_FILE_BYTES
 % _cam = config.camera
@@ -22,7 +25,9 @@
 %   'lens_rating': config.camera.calibration_lens_rating,
 %   'lens': [_lens_k1, _lens_k2, _lens_cx, _lens_cy],
 %   'max_marks': MAX_CALIBRATION_MARKS,
-%   'orientation': [config.video_source_type, getattr(config, config.video_source_type + '_orientation', 'normal')],
+%   'orientations': {name: getattr(config, name) for name in ORIENTATION_FIELDS},
+%   'orientation_field': (_orient_cls.orientation_field_name() if _orient_cls else None) or '',
+%   'orientation_flips': ORIENTATION_FLIPS,
 % }
 
 <style>
@@ -2848,6 +2853,10 @@
     var cx = cam.lens_cx === undefined ? 0 : cam.lens_cx, cy = cam.lens_cy === undefined ? 0 : cam.lens_cy;
     var numbers = [k1, k2, cx, cy].every(function(v) { return typeof v === 'number' && isFinite(v); });
     if (!numbers) return { error: 'This settings file has no lens calibration.' };
+    // Its centre is of the picture as that station corrected it.
+    var theirs = typeof cfg.video_source_type === 'string' ? cfg[cfg.video_source_type + '_orientation'] : null;
+    var c = wizTurnedCentre([cx, cy], wizFlipsBetween(SAVED.orientation_flips[theirs] ? theirs : 'normal', wizHeldOrientation()));
+    cx = c[0]; cy = c[1];
     if (!wizLensIsValid(k1, k2, cx, cy)) return { error: 'With the lens values of this file, the overlay cannot follow the picture out to its corners.' };
     return { k1: k1, k2: k2, cx: cx, cy: cy };
   }
@@ -4151,7 +4160,7 @@
     openModal({
       title: 'Leave without saving?',
       bodyHTML: pictureTurned
-        ? '<p>The picture orientation saved on the Video step stays, and the camera and lens turned with it. None of your other changes in the Setup Wizard are saved.</p>'
+        ? '<p>The picture orientation saved on the Video step stays. The station cleared its calibration when it was saved, and turned its detection masks and lens centre with the picture. None of your other changes in the Setup Wizard are saved.</p>'
         : '<p>None of your changes in the Setup Wizard are saved. The station keeps its current camera, lens and grid.</p>',
       footerButtons: [
         { label: 'Cancel', onClick: function() { closeModal(); } },
@@ -4169,27 +4178,37 @@
   // ---------------------------------------------------------------
   // The orientation the station holds. A new one for the same input turns the pins and the lens centre,
   // as the station turns its masks, so a calibration in progress carries on over the corrected picture.
-  var ORIENT_FLIPS = { normal: [false, false], rotate_180: [true, true], mirror_horizontal: [true, false], mirror_vertical: [false, true] };
-  var heldOrientation = { type: SAVED.orientation[0], value: SAVED.orientation[1] };
+  // The orientations the station holds, by config field, and the field of the input in use.
+  var heldOrientations = Object.assign({}, SAVED.orientations);
+  var heldField = SAVED.orientation_field;
+  function wizHeldOrientation() { return heldOrientations[heldField] || 'normal'; }
   function wizOrientation() {
     var type = document.getElementById('wizard-video-source-type').value;
     var el = document.querySelector('[data-wizard-input-type="' + type + '"] select[name$="_orientation"]');
-    return { type: type, value: el ? el.value : 'normal' };
+    return { field: el ? el.name : '', value: el ? el.value : 'normal' };
   }
-  function wizTurnWithThePicture(from, to) {
-    var a = ORIENT_FLIPS[from] || [false, false], b = ORIENT_FLIPS[to] || [false, false];
-    var h = a[0] !== b[0], v = a[1] !== b[1];
-    if (!h && !v) return;
-    var size = S.pinSize || [1, 1];  // pins are snapshot pixels, or fractions before it loaded
-    var turn = function(p) { return p ? [h ? size[0] - p[0] : p[0], v ? size[1] - p[1] : p[1]] : p; };
-    var centre = function(c) { return [h ? -c[0] : c[0], v ? -c[1] : c[1]]; };
+  // Which axes the picture turns over from one orientation to another.
+  function wizFlipsBetween(from, to) {
+    var a = SAVED.orientation_flips[from] || [false, false], b = SAVED.orientation_flips[to] || [false, false];
+    return [a[0] !== b[0], a[1] !== b[1]];
+  }
+  function wizTurnedCentre(c, f) { return [f[0] ? -c[0] : c[0], f[1] ? -c[1] : c[1]]; }
+  // Pins are snapshot pixels, or fractions before it loaded; the lens centre this calibration uses follows them.
+  function wizTurnCalibration(f) {
+    var size = S.pinSize || [1, 1];
+    var turn = function(p) { return p ? [f[0] ? size[0] - p[0] : p[0], f[1] ? size[1] - p[1] : p[1]] : p; };
     CORNERS.forEach(function(c) { if (S.cornerMoved[c]) S.cornerPins[c] = turn(S.cornerPins[c]); });
     S.points.forEach(function(p) { p.pin = turn(p.pin); });
-    // The station turned its own lens centre too; a loaded one follows, traced lines are of the old picture.
-    var saved = centre([SAVED.lens[2], SAVED.lens[3]]);
+    if (S.lensLoaded) { var loaded = wizTurnedCentre([S.lensLoaded.cx, S.lensLoaded.cy], f); S.lensLoaded.cx = loaded[0]; S.lensLoaded.cy = loaded[1]; }
+  }
+  function wizTurnWithThePicture(from, to) {
+    var f = wizFlipsBetween(from, to);
+    if (!f[0] && !f[1]) return;
+    wizTurnCalibration(f);
+    // The station turned its own lens centre too; traced lines are of the old picture.
+    var saved = wizTurnedCentre([SAVED.lens[2], SAVED.lens[3]], f);
     SAVED.lens[2] = saved[0]; SAVED.lens[3] = saved[1];
-    if (S.lensLoaded) { var loaded = centre([S.lensLoaded.cx, S.lensLoaded.cy]); S.lensLoaded.cx = loaded[0]; S.lensLoaded.cy = loaded[1]; }
-    wizSetLensCentre(centre(S.lensCentre));
+    wizSetLensCentre(wizTurnedCentre(S.lensCentre, f));
     if (lensLines.length) {
       window.lensClearLines();
       lensShowNotice('The picture orientation changed, so the lines on the picture were removed.');
@@ -4232,11 +4251,14 @@
         throw new Error('Save failed');
       }
       saveError.clear(videoBox);
-      if (orientation.type === heldOrientation.type && orientation.value !== heldOrientation.value) {
-        wizTurnWithThePicture(heldOrientation.value, orientation.value);
+      // The station turns what it holds when the input in use gets a new orientation, whichever input it was before.
+      var was = heldOrientations[orientation.field];
+      heldField = orientation.field;
+      if (orientation.field && was !== undefined && orientation.value !== was) {
+        heldOrientations[orientation.field] = orientation.value;
+        wizTurnWithThePicture(was, orientation.value);
         awaitedOrientation = orientation.value;
       }
-      heldOrientation = orientation;
       var msgEl = document.getElementById('wizard-video-saved');
       msgEl.textContent = 'Video source saved.';
       msgEl.style.display = 'block';
@@ -4431,7 +4453,8 @@
         points: S.points.map(function(p) { return Object.assign({}, p, { pin: keepPins ? p.pin : frac(p.pin) }); }), nextId: S.nextId,
         cam: ['x', 'y', 'z'].map(function(k) { return $('cam_pos_' + k).value; }), height: $('cam_height').value, units: WUNIT.isImperial() ? 'imperial' : 'metric',
         lensTouched: S.lensTouched, lensLoaded: S.lensLoaded, lensChoice: S.lensChoice,
-        floor: S.floorTouched ? S.floor : null, floorFrom: S.floorFrom
+        floor: S.floorTouched ? S.floor : null, floorFrom: S.floorFrom,
+        orientation: [heldField, wizHeldOrientation()], turned: pictureTurned
       }));
     } catch (e) {}
   }
@@ -4481,6 +4504,17 @@
         if (typeof raw.height === 'string') $('cam_height').value = raw.height;
         if (typeof raw.floor === 'string' && typeof raw.floorFrom === 'number') { S.floor = raw.floor; S.floorFrom = raw.floorFrom; S.floorTouched = true; $('floor_h').value = raw.floor; }
       }
+      // Pins and lines were placed on the picture as it was then; the same input since turned has them follow.
+      var then = raw.orientation;
+      if (Array.isArray(then) && heldField && then[0] === heldField && typeof then[1] === 'string') {
+        var f = wizFlipsBetween(then[1], wizHeldOrientation());
+        if (f[0] || f[1]) {
+          wizTurnCalibration(f);
+          S.lensCentre = wizTurnedCentre(S.lensCentre, f);
+          lensLines = []; lensLast = null; lensFit = null; lensRejected = [];
+        }
+      }
+      pictureTurned = raw.turned === true;
       if (typeof raw.stepKey === 'string' && WIZ[raw.stepKey] !== undefined) currentStep = WIZ[raw.stepKey];
       return true;
     } catch (e) { return false; }

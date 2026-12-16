@@ -1783,13 +1783,18 @@ def _active_orientation(cfg: AppConfig) -> tuple[str, str]:
 
     input_cls = get_input_class(cfg.video_source_type)
     name = input_cls.orientation_field_name() if input_cls is not None else None
-    return cfg.video_source_type, str(getattr(cfg, name)) if name else DEFAULT_ORIENTATION
+    return cfg.video_source_type, str(getattr(cfg, name, DEFAULT_ORIENTATION)) if name else DEFAULT_ORIENTATION
 
 
 def _turn_with_the_picture(cfg: AppConfig, old: str, new: str) -> None:
-    """Move what is stored in picture coordinates (detection masks, the lens centre) with a new orientation."""
+    """Move what is stored in picture coordinates (detection masks, the lens centre) with a new orientation.
+
+    A half turn is the camera rolled half a turn, so the pose follows it; a mirror has no pose.
+    """
     flip_h, flip_v = flips_between(old, new)
     cam = cfg.camera
+    if flip_h and flip_v:
+        cam.roll = (cam.roll + 360.0) % 360.0 - 180.0
     cam.lens_cx, cam.lens_cy = (-cam.lens_cx if flip_h else cam.lens_cx), (-cam.lens_cy if flip_v else cam.lens_cy)
     for mask in cfg.detection.masks:
         mask.vertices = [[1.0 - x if flip_h else x, 1.0 - y if flip_v else y] for x, y in mask.vertices]
@@ -3628,6 +3633,7 @@ def _apply_file_import_data(cfg: AppConfig, data: dict[str, Any]) -> None:
     video_fields = strip_device_local_fields("video_source", data)
     for input_cls in get_registry().values():
         input_cls.apply_config_fields(cfg, video_fields)
+    coerce_orientations(cfg)
 
     for section in ("mouse3d", "operator_messages"):
         if isinstance(data.get(section), dict):

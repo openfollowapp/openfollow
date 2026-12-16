@@ -9533,3 +9533,105 @@ def test_only_a_calibration_past_the_station_s_cap_is_refused_before_it_is_sent(
         second=second,
     )
     assert out == [True, posted, said, -1]
+
+
+@needs_node
+@pytest.mark.parametrize("old", ["normal", "rotate_180", "mirror_horizontal", "mirror_vertical"])
+@pytest.mark.parametrize("new", ["normal", "rotate_180", "mirror_horizontal", "mirror_vertical"])
+@pytest.mark.parametrize("size", [None, [1920, 1080]])
+def test_the_wizard_turns_its_pins_as_the_station_turns_the_picture(old: str, new: str, size: list | None) -> None:
+    """A new orientation saved on the Video step moves the pins and lens centre as the station moves its masks."""
+    from openfollow.picture_orientation import flips_between
+
+    w, h = size or (1, 1)
+    pin, corner = [0.25 * w, 0.1 * h], [0.7 * w, 0.6 * h]
+    state = {
+        "pinSize": size,
+        "points": [{"id": 1, "pin": pin}, {"id": 2, "pin": None}],
+        "cornerPins": {"DSL": corner, "DSR": [5, 5], "USR": None, "USL": None},
+        "cornerMoved": {"DSL": True, "DSR": False, "USR": False, "USL": False},
+        "lensCentre": [0.04, -0.02],
+    }
+    out = run_wizard_js(
+        "(wizTurnWithThePicture(old, now), S)",
+        functions=("wizTurnWithThePicture",),
+        variables=("ORIENT_FLIPS", "CORNERS"),
+        prelude="function wizSetLensCentre(c) { S.lensCentre = c; } function solveSoon() {} "
+        "function saveToSession() {}",
+        S=state,
+        old=old,
+        now=new,
+    )
+    fh, fv = flips_between(old, new)
+
+    def turned(p: list[float]) -> list[float]:
+        return [w - p[0] if fh else p[0], h - p[1] if fv else p[1]]
+
+    assert out["points"][0]["pin"] == pytest.approx(turned(pin))
+    assert out["points"][1]["pin"] is None
+    assert out["cornerPins"]["DSL"] == pytest.approx(turned(corner))
+    assert out["cornerPins"]["DSR"] == [5, 5]
+    assert out["lensCentre"] == pytest.approx([-0.04 if fh else 0.04, 0.02 if fv else -0.02])
+
+
+_VIDEO_PAGE = """
+var calls = [];
+var SAVED = { orientation: [held[0], held[1]] };
+function wizTurnWithThePicture(a, b) { calls.push([a, b]); }
+var panel = {
+  querySelectorAll: function() { return [{ name: 'rtsp_orientation', type: 'select-one', value: chosen[1] }]; }
+};
+var document = {
+  getElementById: function(id) {
+    if (id === 'wizard-video-source-type') return { value: chosen[0] };
+    return { style: {}, textContent: '' };
+  },
+  querySelector: function(sel) {
+    if (sel.indexOf('select[name$="_orientation"]') !== -1) return { value: chosen[1] };
+    if (sel.indexOf('data-wizard-input-type') !== -1) return panel;
+    return {};
+  }
+};
+function FormData() { this.append = function() {}; }
+var window = { OpenFollow: { saveError: { show: function() {}, clear: function() {},
+  fromResponse: function() { return Promise.resolve({}); } } } };
+function fetch() { return Promise.resolve({ ok: ok }); }
+"""
+
+
+@pytest.mark.parametrize(
+    ("held", "chosen", "ok", "calls"),
+    [
+        (["rtsp", "normal"], ["rtsp", "rotate_180"], True, [["normal", "rotate_180"]]),
+        (["rtsp", "normal"], ["rtsp", "normal"], True, [["normal", "normal"]]),
+        (["rtsp", "normal"], ["srt", "rotate_180"], True, []),
+        (["rtsp", "normal"], ["rtsp", "rotate_180"], False, []),
+    ],
+)
+def test_the_video_step_turns_the_pins_only_for_a_saved_change_of_its_own_input(
+    held: list[str], chosen: list[str], ok: bool, calls: list[list[str]]
+) -> None:
+    out = run_wizard_js(
+        "window.saveWizardVideoSource().then(function() { return calls; }, function() { return calls; })",
+        functions=("wizOrientation",),
+        variables=("heldOrientation",),
+        prelude=f"var held = {json.dumps(held)}, chosen = {json.dumps(chosen)}, ok = {json.dumps(ok)};\n"
+        + _VIDEO_PAGE
+        + "\n"
+        + wizard_window_function("saveWizardVideoSource"),
+    )
+    assert out == calls
+
+
+def test_a_second_save_turns_from_what_the_first_saved() -> None:
+    out = run_wizard_js(
+        "window.saveWizardVideoSource().then(function() { chosen[1] = 'mirror_horizontal';"
+        " return window.saveWizardVideoSource(); }).then(function() { return calls; })",
+        functions=("wizOrientation",),
+        variables=("heldOrientation",),
+        prelude='var held = ["rtsp", "normal"], chosen = ["rtsp", "rotate_180"], ok = true;\n'
+        + _VIDEO_PAGE
+        + "\n"
+        + wizard_window_function("saveWizardVideoSource"),
+    )
+    assert out == [["normal", "rotate_180"], ["rotate_180", "mirror_horizontal"]]

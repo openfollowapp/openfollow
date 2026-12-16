@@ -63,7 +63,7 @@ The Setup Wizard's **Save and finish** also adds the picture it calibrated on, w
 
 Corrects the picture as it leaves the camera, before anything else sees it: **Rotate 180°** for a camera hung upside down, **Mirror horizontally** or **Mirror vertically** for one that sends a mirrored picture, such as many webcams. Each video input keeps its own; the Media Gallery has none.
 
-A change rebuilds the video input and clears the camera calibration, so run the Setup Wizard again. Detection masks and the lens centre turn with the picture.
+A change rebuilds the video input and clears the camera calibration, so run the Setup Wizard again. Detection masks and the lens centre turn with the picture. A change between Normal and Rotate 180° also turns the camera's roll, so the grid stays on the stage meanwhile; after a mirror it is off until the Setup Wizard has run.
 
 ## Connection recovery
 

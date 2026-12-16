@@ -22,6 +22,7 @@
 %   'lens_rating': config.camera.calibration_lens_rating,
 %   'lens': [_lens_k1, _lens_k2, _lens_cx, _lens_cy],
 %   'max_marks': MAX_CALIBRATION_MARKS,
+%   'orientation': [config.video_source_type, getattr(config, config.video_source_type + '_orientation', 'normal')],
 % }
 
 <style>
@@ -4159,7 +4160,30 @@
   // ---------------------------------------------------------------
   // Video Source
   // ---------------------------------------------------------------
+  // The orientation the station holds. A new one for the same input turns the pins and the lens centre,
+  // as the station turns its masks, so a calibration in progress carries on over the corrected picture.
+  var ORIENT_FLIPS = { normal: [false, false], rotate_180: [true, true], mirror_horizontal: [true, false], mirror_vertical: [false, true] };
+  var heldOrientation = { type: SAVED.orientation[0], value: SAVED.orientation[1] };
+  function wizOrientation() {
+    var type = document.getElementById('wizard-video-source-type').value;
+    var el = document.querySelector('[data-wizard-input-type="' + type + '"] select[name$="_orientation"]');
+    return { type: type, value: el ? el.value : 'normal' };
+  }
+  function wizTurnWithThePicture(from, to) {
+    var a = ORIENT_FLIPS[from] || [false, false], b = ORIENT_FLIPS[to] || [false, false];
+    var h = a[0] !== b[0], v = a[1] !== b[1];
+    if (!h && !v) return;
+    var size = S.pinSize || [1, 1];  // pins are snapshot pixels, or fractions before it loaded
+    var turn = function(p) { return p ? [h ? size[0] - p[0] : p[0], v ? size[1] - p[1] : p[1]] : p; };
+    CORNERS.forEach(function(c) { if (S.cornerMoved[c]) S.cornerPins[c] = turn(S.cornerPins[c]); });
+    S.points.forEach(function(p) { p.pin = turn(p.pin); });
+    wizSetLensCentre([h ? -S.lensCentre[0] : S.lensCentre[0], v ? -S.lensCentre[1] : S.lensCentre[1]]);
+    solveSoon(); saveToSession();
+  }
+  window.wizTurnWithThePicture = wizTurnWithThePicture;
+
   window.saveWizardVideoSource = function() {
+    var orientation = wizOrientation();
     var formData = new FormData();
     formData.append('video_source_type', document.getElementById('wizard-video-source-type').value);
     // Collect plugin-specific fields from the visible input panel
@@ -4190,6 +4214,8 @@
         throw new Error('Save failed');
       }
       saveError.clear(videoBox);
+      if (orientation.type === heldOrientation.type) wizTurnWithThePicture(heldOrientation.value, orientation.value);
+      heldOrientation = orientation;
       var msgEl = document.getElementById('wizard-video-saved');
       msgEl.textContent = 'Video source saved.';
       msgEl.style.display = 'block';

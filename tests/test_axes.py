@@ -50,8 +50,8 @@ def test_the_default_settings_send_the_stage_frame_untouched() -> None:
     axes = _settings()
     assert axes == IDENTITY
     assert axes.code == "X,Y,Z"
-    assert axes.to_wire(_STAGE) is _STAGE
-    assert axes.from_wire(_STAGE) is _STAGE
+    assert axes.to_wire(_STAGE) == _STAGE
+    assert axes.from_wire(_STAGE) == _STAGE
 
 
 @pytest.mark.parametrize(

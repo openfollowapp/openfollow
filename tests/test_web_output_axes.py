@@ -57,7 +57,8 @@ def test_each_output_shows_its_axes_behind_advanced(net_server, section: str, id
     advanced = body[body.index(f'id="{id_prefix}-advanced"') :]
     assert f'name="{prefix}up"' in advanced
     assert '<option value="z" selected>Z up (default)</option>' in advanced
-    assert f'id="{id_prefix}-axes-sent-as"' in advanced
+    assert f'id="{id_prefix}-axes-sent-as" role="status" aria-live="polite"' in advanced
+    assert f'hx-target="#{id_prefix}-axes-sent-as" hx-swap="innerHTML"' in advanced
     assert f'hx-get="/section/{section}/axes-sent-as"' in advanced
 
 
@@ -65,19 +66,19 @@ def test_sent_as_follows_the_settings_before_they_are_saved(net_server, tmp_path
     _fake, base = net_server
     status, body = _get(base, "/section/psn/axes-sent-as?psn_axes_up=y_toward_audience&psn_axes_flip_x=on")
     assert status == 200
-    assert 'id="psn-axes-sent-as"' in body
     assert [line.strip() for line in body.splitlines() if "<span>" in line] == [
         "<span>X = <strong>Stage right</strong></span>",
         "<span>Y = <strong>Up</strong></span>",
         "<span>Z = <strong>Downstage</strong></span>",
     ]
+    # Only the contents: the live region stays in place, so a screen reader announces the change.
+    assert "axes-sent-as" not in body
     assert _saved(tmp_path).psn_axis_map.is_identity
 
 
 def test_sent_as_reads_an_output_section_by_its_own_field_names(net_server) -> None:  # noqa: ANN001, F811
     _fake, base = net_server
     _status, body = _get(base, "/section/rttrpm_output/axes-sent-as?axes_swap_xy=on&psn_axes_flip_x=on")
-    assert 'id="rttrpm-output-axes-sent-as"' in body
     assert "X = <strong>Upstage</strong>" in body
 
 

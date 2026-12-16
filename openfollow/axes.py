@@ -124,7 +124,7 @@ class AxisMap:
 
 IDENTITY = AxisMap()
 
-PSN_AXES_STEP = "Set the same axes in the PSN section's Advanced settings on every station."
+PSN_AXES_STEP = "Set the same axes under PSN Output → Advanced on every station."
 
 
 def _peer_label(peer: Mapping[str, str]) -> str:

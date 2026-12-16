@@ -2301,8 +2301,8 @@ def _as_ip_list(value: Any, default: list[str]) -> list[str]:
 _FieldParser = Callable[[Any, Any], Any]
 
 
-# Each section with axis settings, and the id prefix its form uses.
-_AXES_ID_PREFIXES = {"psn": "psn", "otp_output": "otp-output", "rttrpm_output": "rttrpm-output"}
+# The sections with axis settings.
+_AXES_SECTIONS = frozenset({"psn", "otp_output", "rttrpm_output"})
 
 _OUTPUT_AXES_PARSERS: dict[str, _FieldParser] = {
     OUTPUT_AXES_FIELDS[0]: _as_str,
@@ -8758,13 +8758,12 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
     @app.get("/section/<name>/axes-sent-as")
     def axes_sent_as(name: str) -> Any:
         """The Sent As line for the axis settings in the query, before they are saved."""
-        id_prefix = _AXES_ID_PREFIXES.get(name)
-        if id_prefix is None:
+        if name not in _AXES_SECTIONS:
             abort(404, "Unknown section")
         prefix = "psn_axes_" if name == "psn" else "axes_"
         switches = (prefix + switch in request.query for switch in ("swap_xy", "flip_x", "flip_y", "flip_z"))
         axis_map = AxisMap.from_settings(request.query.get(prefix + "up", ""), *switches)
-        return template("partials/axes_sent_as", id_prefix=id_prefix, axis_map=axis_map)
+        return template("partials/axes_sent_as", axis_map=axis_map)
 
     @app.post("/section/paths")
     def update_paths_settings() -> Any:

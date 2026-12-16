@@ -5,7 +5,7 @@
     <summary>Advanced</summary>
     <div class="inline-advanced-content group" id="{{id_prefix}}-axes"
          hx-get="/section/{{section}}/axes-sent-as" hx-trigger="change" hx-include="#{{id_prefix}}-axes"
-         hx-target="#{{id_prefix}}-axes-sent-as" hx-swap="outerHTML">
+         hx-target="#{{id_prefix}}-axes-sent-as" hx-swap="innerHTML">
         <h3 class="group-title">Axes</h3>
         <div class="row">
             <div class="field">
@@ -24,8 +24,8 @@
                 </div>
             </div>
             <div class="field checkbox-field">
-                <label>Axis Flip</label>
-                <div class="checkbox-wrap axes-flips">
+                <label id="{{id_prefix}}-axes-flip-label">Axis Flip</label>
+                <div class="checkbox-wrap axes-flips" role="group" aria-labelledby="{{id_prefix}}-axes-flip-label">
                     % for _axis in ('x', 'y', 'z'):
                     <div class="checkbox-field inline">
                         <input type="checkbox" id="{{id_prefix}}-axes-flip-{{_axis}}" name="{{prefix}}flip_{{_axis}}" {{'checked' if getattr(owner, prefix + 'flip_' + _axis) else ''}}>
@@ -37,8 +37,10 @@
         </div>
         <div class="row">
             <div class="field wide">
-                <label>Sent As</label>
-                % include('partials/axes_sent_as.tpl', id_prefix=id_prefix, axis_map=owner_axis_map)
+                <label id="{{id_prefix}}-axes-sent-as-label">Sent As</label>
+                <div class="axes-sent-as" id="{{id_prefix}}-axes-sent-as" role="status" aria-live="polite" aria-labelledby="{{id_prefix}}-axes-sent-as-label">
+                    % include('partials/axes_sent_as.tpl', axis_map=owner_axis_map)
+                </div>
             </div>
         </div>
     </div>

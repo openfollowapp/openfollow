@@ -4635,3 +4635,29 @@ def test_an_imported_prediction_map_is_coerced(raw: object) -> None:
     expected = {1: 1000} if isinstance(raw, dict) else {}
     current = AppConfig(controlled_marker_ids=[1, 2])
     assert _apply_import_data(current, {"marker_prediction_ms": raw}).marker_prediction_ms == expected
+
+
+@pytest.mark.parametrize("up", [3, "Z", "sideways", True])
+def test_apply_section_data_psn_reads_an_unknown_up_axis_as_z_up(up: object) -> None:
+    cfg = AppConfig(psn_axes_up="y_upstage")
+    apply_section_data(cfg, "psn", {"psn_axes_up": up})
+    assert cfg.psn_axes_up == "z"
+
+
+def test_apply_section_data_psn_keeps_the_up_axis_on_none() -> None:
+    cfg = AppConfig(psn_axes_up="y_upstage")
+    apply_section_data(cfg, "psn", {"psn_axes_up": None})
+    assert cfg.psn_axes_up == "y_upstage"
+
+
+@pytest.mark.parametrize("raw", [None, "abc", 1, [True]])
+def test_apply_section_data_psn_keeps_a_switch_it_cannot_read(raw: object) -> None:
+    cfg = AppConfig(psn_axes_flip_x=True, psn_axes_swap_xy=False)
+    apply_section_data(cfg, "psn", {"psn_axes_flip_x": raw, "psn_axes_swap_xy": raw})
+    assert (cfg.psn_axes_flip_x, cfg.psn_axes_swap_xy) == (True, False)
+
+
+def test_apply_section_data_psn_leaves_absent_axes_alone() -> None:
+    cfg = AppConfig(psn_axes_up="y_upstage", psn_axes_flip_z=True)
+    apply_section_data(cfg, "psn", {"psn_system_name": "Truss"})
+    assert cfg.psn_axis_map.code == "X,Z,-Y"

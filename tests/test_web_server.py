@@ -39,7 +39,7 @@ import openfollow.web.discovery as discovery_module
 from openfollow.configuration import MOUSE3D_AXIS_FORM_LABELS, AppConfig, CameraConfig, load_config, save_config
 from openfollow.marker_catalog import MarkerCatalog
 from openfollow.palette import AUTO_PICK_ORDER
-from openfollow.runtime.overlay_links import SUPPORT
+from openfollow.runtime.overlay_links import DISCORD, INSTAGRAM, SUPPORT
 from openfollow.web import diagnostics, peer_auth
 from openfollow.web import whats_new as whats_new_module
 from openfollow.web.embedded_browser import APPLICATION_NAME
@@ -754,7 +754,7 @@ def after_in_app_update(tmp_path, monkeypatch):
     return seen_file
 
 
-_WHATS_NEW_TRIGGER = "document.addEventListener('DOMContentLoaded', openfollowShowWhatsNew)"
+_AFTER_UPDATE_TRIGGER = "document.addEventListener('DOMContentLoaded', openfollowShowWelcome)"
 
 
 @pytest.fixture()
@@ -776,31 +776,31 @@ def test_a_failed_install_is_reported_by_the_station_it_restarted(after_a_failed
     assert '<div class="notice error">' in body
     assert "<div>Update failed.</div>" in body
     assert '<div class="notice-sub">E: dpkg error</div>' in body
-    assert _WHATS_NEW_TRIGGER not in body
+    assert _AFTER_UPDATE_TRIGGER not in body
 
 
-def test_whats_new_does_not_open_on_an_ordinary_start(live_server) -> None:
+def test_the_update_steps_do_not_open_on_an_ordinary_start(live_server) -> None:
     _, base = live_server
     for path in ("/", "/wizard"):
         status, body = _get(base, path)
         assert status == 200
-        assert _WHATS_NEW_TRIGGER not in body
+        assert _AFTER_UPDATE_TRIGGER not in body
 
 
-def test_whats_new_opens_on_every_full_page_after_an_in_app_update(after_in_app_update, live_server) -> None:
+def test_the_update_steps_open_on_every_full_page_after_an_in_app_update(after_in_app_update, live_server) -> None:
     _, base = live_server
     for path in ("/", "/wizard"):
         status, body = _get(base, path)
         assert status == 200
-        assert _WHATS_NEW_TRIGGER in body
+        assert _AFTER_UPDATE_TRIGGER in body
 
 
-def test_dismissing_whats_new_closes_it_for_the_station(after_in_app_update, live_server) -> None:
+def test_dismissing_the_update_steps_closes_them_for_the_station(after_in_app_update, live_server) -> None:
     _, base = live_server
     status, data = _post_json(base, "/api/whats-new/dismiss", {})
     assert (status, data) == (200, {"ok": True})
     assert after_in_app_update.read_text() == openfollow.__version__
-    assert _WHATS_NEW_TRIGGER not in _get(base, "/")[1]
+    assert _AFTER_UPDATE_TRIGGER not in _get(base, "/")[1]
 
 
 def test_whats_new_serves_the_notes_for_the_installed_release(live_server, tmp_path, monkeypatch) -> None:
@@ -811,18 +811,13 @@ def test_whats_new_serves_the_notes_for_the_installed_release(live_server, tmp_p
     monkeypatch.setattr(whats_new_module, "STATE_DIR", tmp_path)
     status, data = _get_json(base, "/api/whats-new")
     assert status == 200
-    assert data.pop("support_html")
-    assert data == {
-        "version": openfollow.__version__,
-        "matches": True,
-        "html": "<h2>Controllers</h2>\n",
-        "backup": None,
-    }
+    assert data.pop("welcome_html")
+    assert data == {"version": openfollow.__version__, "matches": True, "html": "<h2>Controllers</h2>\n"}
 
     notes.write_text("v0.0.1\n\n## Something older\n", encoding="utf-8")
     _, data = _get_json(base, "/api/whats-new")
-    assert data.pop("support_html")
-    assert data == {"version": openfollow.__version__, "matches": False, "html": "", "backup": None}
+    assert data.pop("welcome_html")
+    assert data == {"version": openfollow.__version__, "matches": False, "html": ""}
 
 
 _SUPPORT_REQUEST = (
@@ -831,104 +826,103 @@ _SUPPORT_REQUEST = (
 )
 
 
-@pytest.mark.parametrize("first_line", ["v{version}", "v0.0.1"], ids=["notes", "fallback"])
-def test_whats_new_carries_the_support_card(live_server, tmp_path, monkeypatch, first_line: str) -> None:
-    """With the release's notes or without them, the dialog brings the compact card."""
-    _, base = live_server
-    notes = tmp_path / "whatsnew.md"
-    notes.write_text(first_line.format(version=openfollow.__version__) + "\n\n## Controllers\n", encoding="utf-8")
-    monkeypatch.setattr(whats_new_module, "WHATS_NEW_FILE", notes)
+def _welcome(base: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
     monkeypatch.setattr(whats_new_module, "STATE_DIR", tmp_path)
     _, data = _get_json(base, "/api/whats-new")
-    card = data["support_html"]
-    assert 'class="support-card support-card--compact"' in card
-    assert _SUPPORT_REQUEST in card
-    assert 'href="https://openfollow.app/support-openfollow"' in card
-    assert len(re.findall(r"M\d+ \d+h1v1h-1z", card)) == sum(row.count("#") for row in SUPPORT.symbol)
+    return data["welcome_html"]
 
 
-def test_whats_new_docks_the_support_card_beside_continue(live_server) -> None:
-    """In the footer row, not the notes: long notes scroll, the card stays in view."""
+def _cards(welcome: str) -> list[str]:
+    return re.findall(r'<section class="(?:welcome-card|support-card)".*?</section>', welcome, re.S)
+
+
+def test_the_welcome_step_offers_discord_instagram_and_support_as_equals(live_server, tmp_path, monkeypatch) -> None:
+    """Three cards in that order, each one QR code and one link; only Support takes its own edge."""
+    _, base = live_server
+    cards = _cards(_welcome(base, tmp_path, monkeypatch))
+    expected = [
+        ("welcome-card", DISCORD, "Join Discord", "Ask questions and talk to other people who use OpenFollow."),
+        ("welcome-card", INSTAGRAM, "Open Instagram", 'tag <strong class="welcome-handle">@openfollowapp</strong>'),
+        ("support-card", SUPPORT, "Donate", _SUPPORT_REQUEST),
+    ]
+    assert len(cards) == len(expected)
+    for card, (cls, code, label, text) in zip(cards, expected, strict=True):
+        assert card.startswith(f'<section class="{cls}"')
+        assert re.findall(r'<a [^>]*href="([^"]+)"[^>]*>([^<]+)</a>', card) == [(code.url, label)]
+        assert len(re.findall(r"M\d+ \d+h1v1h-1z", card)) == sum(row.count("#") for row in code.symbol)
+        assert text in card
+        # Offline contract: nothing in it loads from anywhere.
+        assert "src=" not in card
+    assert 'class="support-heart"' in cards[2]
+
+
+def test_the_welcome_step_names_no_backup_when_the_update_made_none(live_server, tmp_path, monkeypatch) -> None:
+    _, base = live_server
+    assert "notice" not in _welcome(base, tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize(
+    ("error", "level", "line"),
+    [
+        ("", "success", "The settings of v0.5.1 were backed up before the update."),
+        ("disk <full>", "warning", "The settings could not be backed up before the update: disk &lt;full&gt;"),
+    ],
+)
+def test_the_welcome_step_opens_with_the_backup_the_update_made(
+    live_server, tmp_path, monkeypatch, error: str, level: str, line: str
+) -> None:
+    _, base = live_server
+    (tmp_path / "backups").mkdir()
+    record = {"from": "0.5.1", "to": openfollow.__version__, "archive": "of-1.ofbackup", "error": error, "ts": "x"}
+    (tmp_path / "backups" / "last-backup.json").write_text(json.dumps(record), encoding="utf-8")
+    welcome = _welcome(base, tmp_path, monkeypatch)
+    notice = welcome[welcome.index('<div class="notice') :]
+    assert notice.startswith(f'<div class="notice {level}">')
+    assert f"<div>{line}</div>" in notice
+    assert welcome.index('<div class="notice') < welcome.index("<section")
+
+
+def _css_rule(body: str, selector: str) -> dict[str, str]:
+    found = re.search(rf"\n {re.escape(selector)} \{{([^}}]*)\}}", body)
+    assert found, selector
+    return dict(part.strip().split(": ", 1) for part in found.group(1).split(";") if part.strip())
+
+
+def test_the_welcome_cards_share_one_shape(live_server) -> None:
+    """Equal in weight: Support differs from the other two in its edge alone."""
     _, base = live_server
     _, body = _get(base, "/")
-    opener = body[body.index("async function openfollowShowWhatsNew()") :]
-    opener = opener[: opener.index("``modalChooseTemplate``")]
-    assert "footerHTML: notes.support_html" in opener
-    assert "notes.support_html" not in opener[: opener.index("footerHTML:")]
-    open_modal = body[body.index(" function openModal(opts) {") :]
-    open_modal = open_modal[: open_modal.index(" function ", 1)]
-    lead = open_modal[open_modal.index("if (opts.footerHTML)") :]
-    assert lead.index("lead.className = 'modal-footer-lead'") < lead.index("opts.footerButtons")
+    welcome, support = _css_rule(body, ".welcome-card"), _css_rule(body, ".support-card")
+    assert welcome.pop("border") == "1px solid var(--border)"
+    assert support.pop("border") == "1.5px dashed var(--support-border)"
+    assert welcome == support
+    assert _css_rule(body, ".welcome-card .qr") == _css_rule(body, ".support-card .qr")
 
 
-def test_the_docked_card_hugs_its_content_and_continue_keeps_clear(live_server) -> None:
-    """The card is as wide as its text, not the row; Continue sits at the row's foot, apart from it."""
-    _, base = live_server
-    _, body = _get(base, "/")
-    footer = re.search(r"\.modal-footer \{([^}]*)\}", body).group(1)
-    assert "align-items: flex-end;" in footer
-    lead = re.search(r"\.modal-footer-lead \{([^}]*)\}", body).group(1)
-    assert "flex: 0 1 auto;" in lead and "max-width:" in lead
-    assert re.search(r"\.modal-footer-lead \+ button \{ margin-left: [\d.]+rem; \}", body)
-
-
-@pytest.mark.parametrize("selector", [r"\.support-card", r"\.support-card--compact"])
-def test_the_support_card_is_padded_evenly(live_server, selector: str) -> None:
+@pytest.mark.parametrize("selector", [".support-card", ".welcome-card"])
+def test_the_cards_are_padded_evenly(live_server, selector: str) -> None:
     _, base = live_server
     _, body = _get(base, "/about")
-    padding = re.search(selector + r" \{[^}]*padding: ([^;]+);", body).group(1)
-    assert len(padding.split()) == 1
+    assert len(_css_rule(body, selector)["padding"].split()) == 1
 
 
-def test_whats_new_reads_at_a_narrower_width_than_the_large_dialog(live_server) -> None:
+def test_the_update_steps_read_at_a_narrower_width_than_the_large_dialog(live_server) -> None:
     _, base = live_server
     _, body = _get(base, "/")
-    opener = body[body.index("async function openfollowShowWhatsNew()") :]
-    assert "size: 'notes'" in opener[: opener.index("``modalChooseTemplate``")]
+    steps = body[body.index("function _openWelcome(") : body.index("async function openfollowShowWelcome(")]
+    assert steps.count("size: 'notes'") == 2
     notes = re.search(r"\.modal-card\.modal-card-notes \{ width: min\((\d+)px, 100%\)", body)
     large = re.search(r"\.modal-card\.modal-card-large \{ width: min\((\d+)px, 100%\)", body)
     assert notes and large and int(notes.group(1)) < int(large.group(1))
 
 
-def test_the_docked_support_card_has_the_same_space_above_left_and_below(live_server) -> None:
-    """One padding on the What's new footer, equal to the notes' own left edge."""
+def test_the_dialog_header_has_room_for_a_step_counter(live_server) -> None:
     _, base = live_server
     _, body = _get(base, "/")
-    footer = re.search(r"\.modal-card-notes \.modal-footer \{ padding: ([^;]+); \}", body)
-    notes_left = re.search(r"\.modal-body \{\s*padding: [^ ;]+ ([^;]+);", body)
-    assert footer and notes_left
-    assert footer.group(1).split() == [notes_left.group(1)]
-
-
-def test_whats_new_names_the_settings_backup_the_update_made(live_server, tmp_path, monkeypatch) -> None:
-    _, base = live_server
-    monkeypatch.setattr(whats_new_module, "STATE_DIR", tmp_path)
-    (tmp_path / "backups").mkdir()
-    record = {"from": "0.0.1", "to": openfollow.__version__, "archive": "", "error": "Disk full", "ts": ""}
-    (tmp_path / "backups" / "last-backup.json").write_text(json.dumps(record), encoding="utf-8")
-    _, data = _get_json(base, "/api/whats-new")
-    assert data["backup"]["level"] == "warning"
-    assert "Disk full" in data["backup"]["text"]
-
-
-def test_whats_new_escapes_the_backup_note(live_server) -> None:
-    _, base = live_server
-    _, body = _get(base, "/")
-    opener = body[body.index("async function openfollowShowWhatsNew()") :]
-    opener = opener[: opener.index("``modalChooseTemplate``")]
-    assert "escapeHTML(notes.backup.text)" in opener
-    assert "escapeHTML(notes.backup.step)" in opener
-
-
-def test_whats_new_without_notes_points_to_the_docs_and_any_close_dismisses(live_server) -> None:
-    _, base = live_server
-    _, body = _get(base, "/")
-    opener = body[body.index("async function openfollowShowWhatsNew()") :]
-    opener = opener[: opener.index("``modalChooseTemplate``")]
-    fallback = opener[opener.index(": '<p>Find the full release notes") :]
-    assert '<a href="https://openfollow.app/docs"' in fallback
-    # Closed by Continue, the ×, ESC or the backdrop: every path reaches onClose.
-    assert "onClose: () => { fetch('/api/whats-new/dismiss', { method: 'POST' })" in opener
+    header = body[body.index('<div class="modal-header">') :]
+    header = header[: header.index("</div>")]
+    assert header.index('id="modal-title"') < header.index('<span class="modal-step" id="modal-step" hidden>')
+    assert header.index('id="modal-step"') < header.index('class="modal-close"')
 
 
 def test_select_options_have_explicit_dark_background(live_server) -> None:
@@ -3279,7 +3273,6 @@ def test_about_page_carries_the_support_card(live_server) -> None:
     assert status == 200
     card = body[body.index('<aside class="support-card"') :]
     card = card[: card.index("</aside>")]
-    assert "support-card--compact" not in card
     assert 'href="https://openfollow.app/support-openfollow"' in card
     assert ">openfollow.app/support-openfollow</a>" in card
     assert _SUPPORT_REQUEST in card
@@ -3290,11 +3283,12 @@ def test_about_page_carries_the_support_card(live_server) -> None:
     assert "src=" not in card
 
 
-def test_the_support_qr_steps_aside_on_a_phone(live_server) -> None:
+@pytest.mark.parametrize("card", ["support-card", "welcome-card"])
+def test_the_qr_steps_aside_on_a_phone(live_server, card: str) -> None:
     """On a phone the code would be scanned by the screen showing it; the link stays."""
     _, base = live_server
     _, body = _get(base, "/about")
-    rule = re.search(r"@media \(max-width: (\d+)px\) \{ \.support-card \.qr \{ display: none; \} \}", body)
+    rule = re.search(rf"@media \(max-width: (\d+)px\) \{{ \.{card} \.qr \{{ display: none; \}} \}}", body)
     assert rule and int(rule.group(1)) <= 640
     assert ".support-card-url { display: none" not in body
 

@@ -51,7 +51,7 @@
         </div>
 
         <div class="group">
-            % include('partials/support_card.tpl', compact=False)
+            % include('partials/support_card.tpl', welcome=False)
         </div>
 
         <div class="group">

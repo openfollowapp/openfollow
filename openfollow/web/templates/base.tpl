@@ -2209,6 +2209,8 @@
  }
  .modal-close:hover { background: rgba(255, 255, 255, 0.06); color: var(--text); }
  .modal-close[hidden] { display: none; }
+ .modal-step { color: var(--muted); font-size: 0.8rem; white-space: nowrap; }
+ .modal-step[hidden] { display: none; }
  .modal-body {
  padding: 1rem 1.2rem;
  color: var(--text);
@@ -2235,11 +2237,25 @@
  padding: 0.85rem 1.2rem;
  border-top: 1px solid var(--border-soft);
  }
- /* Hugs its content; the buttons keep to the right, clear of it. */
- .modal-footer-lead { flex: 0 1 auto; max-width: 36rem; min-width: 0; margin-right: auto; }
- .modal-footer-lead + button { margin-left: 0.75rem; }
- /* The same space above, left of and below the docked support card, matching the notes' left edge. */
- .modal-card-notes .modal-footer { padding: 1.2rem; }
+ /* The Welcome step's cards (partials/welcome.tpl): the support card's shape with a plain edge. */
+ .welcome { display: grid; gap: 1rem; }
+ .welcome > .notice { margin: 0; }
+ .welcome-card {
+ display: flex;
+ align-items: center;
+ gap: 1rem;
+ padding: 1rem;
+ border: 1px solid var(--border);
+ border-radius: 3px;
+ background: var(--surface);
+ }
+ .welcome-card .qr { flex: none; width: 123px; height: 123px; }
+ .welcome-card-text { display: grid; gap: 0.5rem; justify-items: start; min-width: 0; }
+ .welcome-card-text h3 { display: flex; align-items: center; gap: 0.45rem; margin: 0; font-size: 1.15rem; line-height: 1.25; }
+ .welcome-card-text h3 .support-heart { color: var(--accent); }
+ .welcome-card-text p { margin: 0; line-height: 1.45; color: var(--muted); }
+ .welcome-handle { color: var(--accent); }
+ @media (max-width: 600px) { .welcome-card .qr { display: none; } }
  /* Support OpenFollow (partials/support_card.tpl). Not a status. */
  .support-card {
  display: flex;
@@ -2251,14 +2267,10 @@
  background: var(--surface);
  }
  .support-card .qr { flex: none; width: 123px; height: 123px; }
- .support-card--compact { gap: 0.8rem; padding: 0.75rem; }
- .support-card--compact .qr { width: 97px; height: 97px; }
  .qr-field { fill: var(--qr-light); }
  .qr-modules { fill: var(--qr-dark); }
  .support-card-text { display: grid; gap: 0.3rem; min-width: 0; }
  .support-card-text p { margin: 0; line-height: 1.45; color: var(--text); }
- .support-card--compact .support-card-text { max-width: 22rem; }
- .support-card--compact .support-card-text p { font-size: 0.86rem; line-height: 1.35; }
  .support-card-eyebrow {
  display: inline-flex;
  align-items: center;
@@ -2594,6 +2606,7 @@
  <div class="modal-card">
  <div class="modal-header">
  <h2 class="modal-title" id="modal-title"></h2>
+ <span class="modal-step" id="modal-step" hidden></span>
  <button type="button" class="modal-close" data-modal-close aria-label="Close">&times;</button>
  </div>
  <div class="modal-body" id="modal-body"></div>
@@ -3127,7 +3140,7 @@
  // close button, or a footer button that calls ``closeModal``).
  // ``size: 'large'`` widens the card for long, illustrated content;
  // ``size: 'notes'`` gives release notes a reading width and the window's height.
- // ``footerHTML`` (trusted markup) sits left of the footer buttons.
+ // ``step`` ("1 of 2") sits beside the title of a dialog in a sequence.
  // Returns nothing – caller wires its own confirm logic via
  // ``footerButtons.onClick``. Helper wrappers
  // (``modalPrompt``, ``modalConfirm``) provide the
@@ -3153,6 +3166,11 @@
  root.classList.toggle('modal-backdrop-notes', opts.size === 'notes');
  window.OpenFollow.saveError.clear(card);
  title.textContent = opts.title || '';
+ const step = document.getElementById('modal-step');
+ if (step) {
+ step.textContent = opts.step || '';
+ step.hidden = !opts.step;
+ }
  // Wipe previous content. ``replaceChildren`` is the modern
  // single-call API and avoids the double-set ``innerHTML = ''``
  // followed by ``append``.
@@ -3162,12 +3180,6 @@
  body.innerHTML = opts.bodyHTML;
  } else if (opts.bodyHTML instanceof Node) {
  body.appendChild(opts.bodyHTML);
- }
- if (opts.footerHTML) {
- const lead = document.createElement('div');
- lead.className = 'modal-footer-lead';
- lead.innerHTML = opts.footerHTML;
- footer.appendChild(lead);
  }
  const buttons = Array.isArray(opts.footerButtons) ? opts.footerButtons : [];
  buttons.forEach((spec) => {
@@ -3349,35 +3361,54 @@
  div.textContent = value == null ? '' : String(value);
  return div.innerHTML;
  }
- // The What's new step an in-app update ends in: this release's notes when
- // the package carries them, else where to find them. Closing it in any way
- // marks it seen for this station. The Support OpenFollow card docks beside
- // Continue, so long notes scroll without pushing it out of view.
- async function openfollowShowWhatsNew() {
- let notes;
+ // After an in-app update: Welcome (the backup the update made, and where the
+ // project lives outside the station), then What's new. Closing either in any
+ // way marks the update seen for this station. The footer link opens What's
+ // new alone.
+ async function _fetchWhatsNew() {
  try {
  const resp = await fetch('/api/whats-new', { headers: { 'Accept': 'application/json' } });
- if (!resp.ok) return;
- notes = await resp.json();
+ return resp.ok ? await resp.json() : null;
  } catch (err) {
- return;
+ return null;
  }
- const backup = notes.backup
- ? '<div class="notice ' + (notes.backup.level === 'warning' ? 'warning' : 'success') + '">'
- + '<div>' + escapeHTML(notes.backup.text) + '</div>'
- + '<div class="notice-sub">' + escapeHTML(notes.backup.step) + '</div></div>'
- : '';
+ }
+ function _dismissWhatsNew() {
+ fetch('/api/whats-new/dismiss', { method: 'POST' }).catch(() => {});
+ }
+ function _openWelcome(notes) {
+ openModal({
+ title: 'Welcome to OpenFollow ' + notes.version,
+ step: '1 of 2',
+ size: 'notes',
+ bodyHTML: notes.welcome_html,
+ footerButtons: [{ label: "Continue to What's new", kind: 'primary', onClick: () => _openWhatsNew(notes, true) }],
+ onClose: _dismissWhatsNew,
+ });
+ }
+ function _openWhatsNew(notes, afterWelcome) {
+ const continueButton = { label: 'Continue', kind: 'primary', onClick: () => closeModal() };
  openModal({
  title: notes.matches ? "What's new in v" + notes.version : 'Updated to v' + notes.version,
+ step: afterWelcome ? '2 of 2' : '',
  size: 'notes',
- bodyHTML: backup + (notes.matches
+ bodyHTML: notes.matches
  ? notes.html
  : '<p>Find the full release notes and changes on '
- + '<a href="https://openfollow.app/docs" target="_blank" rel="noopener noreferrer">openfollow.app/docs</a>.</p>'),
- footerHTML: notes.support_html,
- footerButtons: [{ label: 'Continue', kind: 'primary', onClick: () => closeModal() }],
- onClose: () => { fetch('/api/whats-new/dismiss', { method: 'POST' }).catch(() => {}); },
+ + '<a href="https://openfollow.app/docs" target="_blank" rel="noopener noreferrer">openfollow.app/docs</a>.</p>',
+ footerButtons: afterWelcome
+ ? [{ label: 'Back', onClick: () => _openWelcome(notes) }, continueButton]
+ : [continueButton],
+ onClose: _dismissWhatsNew,
  });
+ }
+ async function openfollowShowWelcome() {
+ const notes = await _fetchWhatsNew();
+ if (notes) _openWelcome(notes);
+ }
+ async function openfollowShowWhatsNew() {
+ const notes = await _fetchWhatsNew();
+ if (notes) _openWhatsNew(notes, false);
  }
  // ``modalChooseTemplate`` opens a list-style modal showing every
  // ``.oftemplate`` of a given type. Clicking a row applies
@@ -5557,7 +5588,7 @@
  });
  </script>
  % if defined('whats_new_pending') and whats_new_pending:
- <script>document.addEventListener('DOMContentLoaded', openfollowShowWhatsNew);</script>
+ <script>document.addEventListener('DOMContentLoaded', openfollowShowWelcome);</script>
  % end
  % if defined('config') and config:
  <script>

@@ -34,3 +34,4 @@ The table at the end of **Advanced Settings** lists what this station uses: one 
 - **OTP output** – the OTP Output section and its Interface Assignment row. Off, nothing is sent. On by default; a station updated from a release without this row keeps sending.
 - **RTTrPM output** – the RTTrPM Output section and its Interface Assignment row. Off, nothing is sent.
 - **Touch remote** – the Touch Remote section and its launcher. Off, every remote lets go of its marker.
+- **Output prediction** – the Prediction (ms) column in Markers & Zones and the Prediction group under Marker Movement. Off, every output sends each marker's real position; the values are kept. On by default on a new station; a station that had it off keeps it off after an update.

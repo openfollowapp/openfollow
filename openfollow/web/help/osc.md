@@ -22,7 +22,9 @@ With the server on and this list empty, any device on the LAN can move markers.
 
 `/surface/lock` and `/surface/unlock` lock and unlock this station's own input devices (Station Settings, Surface Lock); arguments are ignored. The allowed sender IPs apply to them too.
 
-`/marker/{id}/prediction <ms>` sets the marker's output prediction (Markers & Zones, Prediction (ms)), `0` to `1000`; `0` turns it off, a larger value is capped. Ignored for markers this station does not control.
+`/marker/{id}/prediction <ms>` sets the marker's output prediction (Markers & Zones, Prediction (ms)), `0` to `1000`; `0` turns it off, a larger value is capped, and a negative one empties the field, so the marker follows the station's prediction. Ignored for markers this station does not control.
+
+`/output/prediction <ms>` sets the station's prediction (Marker Movement, Prediction (ms)), which every marker with an empty field follows, `0` to `1000`; a value outside is moved to the nearer end.
 
 `/prediction/return <ms>` sets how long the prediction takes to come back after a stop (Marker Movement, Return time), `0` to `2000`; a value outside is moved to the nearer end.
 

@@ -1048,6 +1048,46 @@ class TestPredictionReturnEndpoint:
         assert status == 400
 
 
+class TestOutputPredictionEndpoint:
+    """The station-wide output prediction every marker without its own follows."""
+
+    @pytest.mark.parametrize("prediction_ms", [0, 150, 1000])
+    def test_a_prediction_is_saved_and_read_back(self, live_server, prediction_ms: int) -> None:
+        _, base, cfg_path, _, _ = live_server
+        status, _ = _request(
+            base, "/api/markers/output-prediction", method="PUT", body={"prediction_ms": prediction_ms}
+        )
+        assert status == 200
+        assert load_config(cfg_path).marker.prediction_ms == prediction_ms
+        _, body = _request(base, "/api/config/movement")
+        assert json.loads(body)["prediction_ms"] == prediction_ms
+
+    @pytest.mark.parametrize("prediction_ms", [-1, 1001, 99999])
+    def test_an_out_of_range_prediction_is_refused(self, live_server, prediction_ms: int) -> None:
+        _, base, cfg_path, _, _ = live_server
+        status, body = _request(
+            base, "/api/markers/output-prediction", method="PUT", body={"prediction_ms": prediction_ms}
+        )
+        assert status == 400
+        assert "0 to 1000" in json.loads(body)["error"]
+        assert load_config(cfg_path).marker.prediction_ms == 0
+
+    @pytest.mark.parametrize("prediction_ms", [None, "abc", "300", True, 12.5, [300]])
+    def test_a_wrong_type_prediction_is_refused(self, live_server, prediction_ms: object) -> None:
+        _, base, cfg_path, _, _ = live_server
+        status, _ = _request(
+            base, "/api/markers/output-prediction", method="PUT", body={"prediction_ms": prediction_ms}
+        )
+        assert status == 400
+        assert load_config(cfg_path).marker.prediction_ms == 0
+
+    @pytest.mark.parametrize("body", [[], "x", {}, {"prediction": 300}])
+    def test_a_malformed_body_is_refused(self, live_server, body: object) -> None:
+        _, base, _, _, _ = live_server
+        status, _ = _request(base, "/api/markers/output-prediction", method="PUT", body=body)  # type: ignore[arg-type]
+        assert status == 400
+
+
 class TestOutputSmoothingEndpoint:
     """The station-wide output smoothing."""
 
@@ -1105,13 +1145,24 @@ class TestPredictionEndpoint:
         _, body = _request(base, "/api/markers/catalog")
         assert json.loads(body)["this_station"]["prediction_ms"] == {"2": 450}
 
-    def test_zero_removes_the_prediction(self, live_server) -> None:
+    def test_zero_turns_the_prediction_off_and_null_follows_the_station(self, live_server) -> None:
         _, base, cfg_path, catalog, _ = live_server
         self._control(base, catalog, 1)
         _request(base, "/api/markers/prediction/1", method="PUT", body={"horizon_ms": 300})
         status, _ = _request(base, "/api/markers/prediction/1", method="PUT", body={"horizon_ms": 0})
         assert status == 200
+        assert load_config(cfg_path).marker_prediction_ms == {1: 0}
+        _, body = _request(base, "/api/markers/catalog")
+        assert json.loads(body)["this_station"]["prediction_ms"] == {"1": 0}
+        status, _ = _request(base, "/api/markers/prediction/1", method="PUT", body={"horizon_ms": None})
+        assert status == 200
         assert load_config(cfg_path).marker_prediction_ms == {}
+
+    def test_the_catalog_lists_the_station_prediction(self, live_server) -> None:
+        _, base, _, _, _ = live_server
+        _request(base, "/api/markers/output-prediction", method="PUT", body={"prediction_ms": 120})
+        _, body = _request(base, "/api/markers/catalog")
+        assert json.loads(body)["this_station"]["prediction_default_ms"] == 120
 
     @pytest.mark.parametrize("horizon", [-1, 1001, 99999])
     def test_an_out_of_range_prediction_is_refused(self, live_server, horizon: int) -> None:
@@ -1122,7 +1173,7 @@ class TestPredictionEndpoint:
         assert "0 to 1000" in json.loads(body)["error"]
         assert load_config(cfg_path).marker_prediction_ms == {}
 
-    @pytest.mark.parametrize("horizon", [None, "abc", "300", True, 12.5, [300]])
+    @pytest.mark.parametrize("horizon", ["abc", "300", True, 12.5, [300]])
     def test_a_wrong_type_prediction_is_refused(self, live_server, horizon: object) -> None:
         _, base, cfg_path, catalog, _ = live_server
         self._control(base, catalog, 1)

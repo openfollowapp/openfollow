@@ -1422,6 +1422,23 @@ def test_every_axes_switch_has_a_rule(section: str, prefix: str, name: str) -> N
     assert prefix + name in validation.FIELD_RULES[section]
 
 
+@pytest.mark.parametrize("raw", ["0", "150", "1000", ""])
+def test_validate_accepts_a_station_prediction_in_range(raw: str) -> None:
+    assert validation.validate("movement", "prediction_ms", raw) is None
+
+
+@pytest.mark.parametrize("raw", ["-1", "1001"])
+def test_validate_rejects_a_station_prediction_out_of_range(raw: str) -> None:
+    assert validation.validate("movement", "prediction_ms", raw) == (
+        "Prediction must be a whole number of ms between 0 and 1000."
+    )
+
+
+@pytest.mark.parametrize("raw", ["abc", "150.5", "soon"])
+def test_validate_rejects_a_station_prediction_that_is_no_whole_number(raw: str) -> None:
+    assert validation.validate("movement", "prediction_ms", raw) is not None
+
+
 @pytest.mark.parametrize("raw", ["0", "250", "1000", ""])
 def test_validate_accepts_an_output_smoothing_in_range(raw: str) -> None:
     assert validation.validate("movement", "output_smoothing_ms", raw) is None

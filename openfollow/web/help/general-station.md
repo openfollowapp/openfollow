@@ -4,9 +4,9 @@ This station's name, web access and display units, plus the settings you set onc
 
 **Station name displayed on the network** – up to 64 characters, shown in the web UI header and the Station Network list, and sent as the PSN system name. A cleared field reverts to `OpenFollow`.
 
-**Web access PIN (leave empty to disable)** – a numeric PIN (1–32 digits) that protects the web UI. While unset, anyone on the network can open it. Set a PIN on any station on a shared production network. Stations also use it to authenticate configuration exchanges with each other.
+**Web access PIN (leave empty to disable)** – a numeric PIN (1–32 digits) that protects the web UI. While unset, anyone on the network can open it. Stations also use it to authenticate configuration exchanges with each other.
 
-**Displayed unit system** – choose if Metric (m, m/s) or Imperial (ft / in, ft/s) are used in the user interface. Output protocols and stored values always stay metric.
+**Displayed unit system** – Metric (m, m/s) or Imperial (ft / in, ft/s) in the user interface. Output protocols and stored values always stay metric.
 
 **Surface Lock** – locks this station's own input devices. Applies at once.
 
@@ -58,3 +58,4 @@ The table at the end of **Advanced Settings** has one row per feature. A change 
 - **RTTrPM output** – the RTTrPM Output section. Off, nothing is sent.
 - **Touch remote** – the Touch Remote section. Off, every remote lets go of its marker.
 - **Zone heights** – the height fields of each zone in the Zone Editor. Off, zones are drawn on the stage floor and markers keep their own height.
+- **Output prediction** – the Prediction fields. Off, outputs send the real position.

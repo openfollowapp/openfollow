@@ -512,7 +512,10 @@ def build_marker_visual_state(
     # and returns restarts from its new position instead of a stale reference.
     velocity_states: dict[int, MarkerVelocityState] = app._marker_velocity_states
     prune_to_keep(velocity_states, controlled_set)
-    horizons: dict[int, int] = app._config.marker_prediction_ms if feature_on(app._config, "output_prediction") else {}
+    predicting = feature_on(app._config, "output_prediction")
+    horizons: dict[int, int] = app._config.marker_prediction_ms if predicting else {}
+    # A marker without its own prediction follows the station's.
+    default_horizon = app._config.marker.prediction_ms if predicting else 0
     return_ms = app._config.marker.prediction_return_ms
     smoothing_ms = app._config.marker.output_smoothing_ms
     for marker_id in controlled_set:
@@ -524,7 +527,7 @@ def build_marker_visual_state(
         # is not, or it would feed back into the velocity it is built from.
         lx, ly, lz = marker.lifted_pos
         velocity = estimate_marker_velocity(vstate, (lx, ly, lz), dt)
-        dx, dy = prediction_offset(vstate, horizons.get(marker_id, 0), dt, return_ms)
+        dx, dy = prediction_offset(vstate, horizons.get(marker_id, default_horizon), dt, return_ms)
         target = (lx + dx, ly + dy, lz)
         smoothed = smoothed_sent_point(vstate, target, smoothing_ms, dt, velocity)
         if smoothed is None:

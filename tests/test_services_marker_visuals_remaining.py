@@ -2031,14 +2031,17 @@ class TestOutputPrediction:
     """The prediction rides on what every output sends; the station itself keeps the real position."""
 
     @staticmethod
-    def _app(*, horizon_ms: int | None = 500, feature: bool = True) -> tuple[SimpleNamespace, Marker]:
+    def _app(
+        *, horizon_ms: int | None = 500, feature: bool = True, station_ms: int = 0
+    ) -> tuple[SimpleNamespace, Marker]:
         marker = Marker(1, "T1")
         marker.set_pos(0.0, 0.0, 1.0)
         app = _build_app(controlled=[1], viewer=[1], server_markers={1: marker})  # type: ignore[dict-item]
         if horizon_ms is not None:
             app._config.marker_prediction_ms = {1: horizon_ms}
-        if feature:
-            app._config.ui.shown_features = [*app._config.ui.shown_features, "output_prediction"]
+        app._config.marker.prediction_ms = station_ms
+        others = [k for k in app._config.ui.shown_features if k != "output_prediction"]
+        app._config.ui.shown_features = [*others, "output_prediction"] if feature else others
         return app, marker
 
     @staticmethod
@@ -2082,6 +2085,22 @@ class TestOutputPrediction:
         app._config.ui.shown_features = [k for k in app._config.ui.shown_features if k != "output_prediction"]
         _build(app)
         assert _shift(marker) == (0.0, 0.0)
+
+    def test_a_marker_without_its_own_horizon_follows_the_station(self) -> None:
+        app, marker = self._app(horizon_ms=None, station_ms=500)
+        self._walk(app, marker, vx=1.5)
+        x, y, z = marker.pos
+        assert marker.sent_pos == pytest.approx((x + 0.75, y, z), abs=1e-3)
+
+    def test_an_own_zero_outranks_the_station(self) -> None:
+        app, marker = self._app(horizon_ms=0, station_ms=500)
+        self._walk(app, marker, vx=1.5)
+        assert marker.sent_pos == marker.pos
+
+    def test_the_feature_off_ignores_the_station_prediction(self) -> None:
+        app, marker = self._app(horizon_ms=None, station_ms=500, feature=False)
+        self._walk(app, marker, vx=1.5)
+        assert marker.sent_pos == marker.pos
 
     def test_a_marker_without_a_horizon_is_not_predicted(self) -> None:
         app, marker = self._app(horizon_ms=None)

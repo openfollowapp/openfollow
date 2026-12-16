@@ -139,6 +139,7 @@ class _FakeOscHandler:
     next_predictions: dict[int, float] = {}
     next_prediction_return: float | None = None
     next_output_smoothing: float | None = None
+    next_output_prediction: float | None = None
 
     def __init__(
         self,
@@ -190,6 +191,10 @@ class _FakeOscHandler:
     def flush_output_smoothing(self) -> float | None:
         smoothing_ms, _FakeOscHandler.next_output_smoothing = _FakeOscHandler.next_output_smoothing, None
         return smoothing_ms
+
+    def flush_output_prediction(self) -> float | None:
+        prediction_ms, _FakeOscHandler.next_output_prediction = _FakeOscHandler.next_output_prediction, None
+        return prediction_ms
 
 
 class _FakePathOscAdapter:
@@ -306,6 +311,7 @@ def _patch_handlers(monkeypatch: pytest.MonkeyPatch) -> None:
     _FakeOscHandler.next_predictions = {}
     _FakeOscHandler.next_prediction_return = None
     _FakeOscHandler.next_output_smoothing = None
+    _FakeOscHandler.next_output_prediction = None
     _FakeOperatorMessageAdapter.instances = []
     _FakeKeyboardHandler.next_velocity = None
     _FakeGamepadHandler.next_update = GamepadUpdate()
@@ -584,6 +590,41 @@ class TestOscPredictionReturn:
         assert "Failed to save the prediction return time." in caplog.text
 
 
+class TestOscOutputPrediction:
+    @pytest.fixture
+    def app(self, tmp_path) -> _DummyApp:  # noqa: ANN001
+        app = _DummyApp(osc_enabled=True)
+        app._config_path = str(tmp_path / "config.toml")
+        save_config(app._config, app._config_path)
+        return app
+
+    @pytest.mark.parametrize(("sent", "want"), [(150.0, 150), (0.0, 0), (99.9, 99), (-40.0, 0), (5000.0, 1000)])
+    def test_a_station_prediction_applies_live_and_in_the_file(self, app: _DummyApp, sent: float, want: int) -> None:
+        app._config.marker.prediction_ms = 333
+        save_config(app._config, app._config_path)
+        manager = _clocked(InputManager(app))
+        _FakeOscHandler.next_output_prediction = sent
+        _settle(manager)
+        assert app._config.marker.prediction_ms == want
+        assert load_config(app._config_path).marker.prediction_ms == want
+
+    def test_no_message_leaves_the_station_prediction_alone(self, app: _DummyApp) -> None:
+        app._config.marker.prediction_ms = 200
+        manager = _clocked(InputManager(app))
+        manager.update(0.016)
+        assert app._config.marker.prediction_ms == 200
+        assert load_config(app._config_path).marker.prediction_ms == 0
+
+    def test_an_unreadable_file_keeps_the_station_prediction_live(self, app: _DummyApp, caplog) -> None:  # noqa: ANN001
+        Path(app._config_path).write_text("not [[ toml", encoding="utf-8")
+        manager = _clocked(InputManager(app))
+        _FakeOscHandler.next_output_prediction = 120.0
+        with caplog.at_level("ERROR"):
+            _settle(manager)
+        assert app._config.marker.prediction_ms == 120
+        assert "Failed to save the output prediction." in caplog.text
+
+
 class TestOscOutputSmoothing:
     @pytest.fixture
     def app(self, tmp_path) -> _DummyApp:  # noqa: ANN001
@@ -641,9 +682,9 @@ class TestOscOutputSmoothing:
     def test_a_sweep_is_one_write_once_it_holds(self, app: _DummyApp, monkeypatch: pytest.MonkeyPatch) -> None:
         manager = _clocked(InputManager(app))
         writes: list[int] = []
-        original = input_manager_module.save_output_smoothing
+        original = input_manager_module.save_marker_setting
         monkeypatch.setattr(
-            input_manager_module, "save_output_smoothing", lambda *a, **kw: writes.append(a[2]) or original(*a, **kw)
+            input_manager_module, "save_marker_setting", lambda *a, **kw: writes.append(a[3]) or original(*a, **kw)
         )
         for value in range(100, 1000, 100):
             _FakeOscHandler.next_output_smoothing = float(value)
@@ -687,7 +728,11 @@ class TestOscOutputSmoothing:
 
     @pytest.mark.parametrize(
         ("message", "field"),
-        [("next_output_smoothing", "output_smoothing_ms"), ("next_prediction_return", "prediction_return_ms")],
+        [
+            ("next_output_smoothing", "output_smoothing_ms"),
+            ("next_prediction_return", "prediction_return_ms"),
+            ("next_output_prediction", "prediction_ms"),
+        ],
     )
     @pytest.mark.parametrize("reloaded", [True, False])
     def test_a_setting_set_elsewhere_while_it_settles_is_theirs(
@@ -803,7 +848,7 @@ class TestOscPrediction:
         save_config(app._config, app._config_path)
         return app
 
-    def test_a_prediction_applies_live_and_in_the_file_and_zero_removes_it(self, app: _DummyApp) -> None:
+    def test_a_prediction_applies_live_and_in_the_file_and_a_negative_follows_the_station(self, app: _DummyApp) -> None:
         manager = InputManager(app)
         _FakeOscHandler.next_predictions = {10: 400.0, 11: 1500.0, 99: 300.0}
         manager.update(0.016)
@@ -811,6 +856,10 @@ class TestOscPrediction:
         assert load_config(app._config_path).marker_prediction_ms == {10: 400, 11: 1000}
         _FakeOscHandler.next_predictions = {10: 0.0}
         manager.update(0.016)
+        assert load_config(app._config_path).marker_prediction_ms == {10: 0, 11: 1000}
+        _FakeOscHandler.next_predictions = {10: -1.0}
+        manager.update(0.016)
+        assert app._config.marker_prediction_ms == {11: 1000}
         assert load_config(app._config_path).marker_prediction_ms == {11: 1000}
 
     def test_a_resent_prediction_leaves_the_file_alone(self, app: _DummyApp) -> None:

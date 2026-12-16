@@ -125,7 +125,11 @@ mutmut lives in the optional `mutation` Poetry group, outside the default
 `poetry install`. Install it once with
 `poetry install --with mutation -E detection` (add any other extras you use:
 `poetry install` removes those it is not given); the `make mutation*` targets
-stop with that hint when it is missing.
+stop with that hint when it is missing. On macOS they also start mutmut
+with `OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES`: mutmut's proxy lookup
+leaves it multi-threaded before it forks, and the Objective-C runtime
+then aborts a forked child that loads a framework (pygame's SDL does).
+Prefix a direct `poetry run mutmut run` the same way.
 
 ```shell
 # Run the default audit (zones/engine).
@@ -263,7 +267,7 @@ Remaining survivors grouped by pattern:
 #### `openfollow/psn/receiver.py`
 
 Run: 302 covered mutants, 257 killed + 4 timeouts, **41 survivors**.
-Reproduce with `poetry run mutmut run --max-children 4
+Reproduce with `OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES poetry run mutmut run --max-children 4
 "openfollow.psn.receiver.*"` (`source_paths` stays at `openfollow/`, so
 the rest of the package is still copied for the mutants to import) and
 the whole receiver suite as the test selection, not just the mutation

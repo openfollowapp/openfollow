@@ -1887,7 +1887,7 @@ def test_apply_import_data_ui_section_absent_field_preserves_current() -> None:
     assert new.ui.shown_features == ["paths"]
 
     new = _apply_import_data(_current(), {"ui": {"shown_features": [], "known_features": ["otp"]}})
-    assert new.ui.shown_features == ["zones", "midi", "psn_input"]
+    assert new.ui.shown_features == ["zones", "midi", "psn_input", "output_prediction"]
     assert new.ui.unit_system == "imperial"
 
 

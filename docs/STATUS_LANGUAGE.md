@@ -411,8 +411,8 @@ attributes, so it spells the token's value.
 - Status rows show faults, progress and results. Two caution rows: the touch
   remote's ("Web remote holds marker 2"), shown while a touch remote holds
   markers, which other input then leaves alone; and "PSN axes differ: Truss",
-  shown while another station's beacon names other PSN axes, since the two
-  read each other's markers wrong. Any other limitation worth knowing lives on
+  shown while another station sends PSN on other axes (a beacon naming none
+  counts as the default axes), since the two read each other's markers wrong. Any other limitation worth knowing lives on
   the web UI and the on-screen Network screen.
 - The markers this station controls that another station controls too are
   one error row for all of them: "Control conflict: Marker 3 (Lead)" for one,

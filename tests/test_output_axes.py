@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import struct
+from unittest.mock import MagicMock
 
 import pypsn
 import pytest
@@ -13,7 +14,7 @@ from conftest import psn_packet_clock
 
 import openfollow.psn.receiver as receiver_module
 from openfollow.axes import IDENTITY, AxisMap
-from openfollow.otp.server import _M_TO_UM, _build_position_module, encode_otp_transform_packet
+from openfollow.otp.server import _M_TO_UM, OtpServer, _build_position_module, encode_otp_transform_packet
 from openfollow.psn.receiver import PsnReceiver
 from openfollow.psn.server import PsnServer
 from openfollow.rttrpm.server import RttrpmServer
@@ -158,6 +159,19 @@ class TestOtp:
         packet = _otp_packet(_Y_UP_TOWARD_AUDIENCE)
         assert _otp_module(1.0, 3.0, -2.0) in packet
         assert _otp_module(*_STAGE) not in packet
+
+    def test_set_axes_applies_from_the_next_folio(self) -> None:
+        server = OtpServer()
+        server._socket = MagicMock()
+        marker = PsnServer(mcast_ip=None).add_marker(1, "T1")
+        marker.set_pos(*_STAGE)
+        server.register_marker(marker)
+        server._send_transform_packet()
+        server.set_axes(_Y_UP_TOWARD_AUDIENCE)
+        server._send_transform_packet()
+        first, second = (call.args[0] for call in server._socket.sendto.call_args_list)
+        assert _otp_module(*_STAGE) in first
+        assert _otp_module(1.0, 3.0, -2.0) in second
 
 
 def _rttrpm_packets(

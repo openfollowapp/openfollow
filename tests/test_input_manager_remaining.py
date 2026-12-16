@@ -717,6 +717,16 @@ class TestOscOutputSmoothing:
         manager.settle_osc_settings()
         assert load_config(app._config_path).marker.output_smoothing_ms == 400
 
+    def test_a_forgotten_setting_is_not_written_at_stop(self, app: _DummyApp) -> None:
+        """A restart drops it: Restore defaults may have set the very value it replaced."""
+        manager = _clocked(InputManager(app))
+        _FakeOscHandler.next_output_smoothing = 300.0
+        manager.update(0.016)
+        manager.forget_osc_settings()
+        manager.stop()
+        assert app._config.marker.output_smoothing_ms == 300
+        assert load_config(app._config_path).marker.output_smoothing_ms == 0
+
     def test_a_setting_is_saved_after_the_osc_listener_is_gone(self, app: _DummyApp) -> None:
         manager = _clocked(InputManager(app))
         _FakeOscHandler.next_prediction_return = 600.0

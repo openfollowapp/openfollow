@@ -642,6 +642,10 @@ class InputManager:
                 self._osc_apply_err_log.log()
         self.settle_osc_settings()
 
+    def forget_osc_settings(self) -> None:
+        """Drop the OSC settings not yet saved, live as they are."""
+        self._osc_saves_due.clear()
+
     def settle_osc_settings(self) -> None:
         """Hold the OSC settings not yet saved, and save those that have settled; every frame, menus included."""
         self._save_osc_settings(settled_only=True)

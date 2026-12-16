@@ -269,14 +269,29 @@ class TestReposition:
         estimate_marker_velocity(state, (4.0, 0.0, 0.0), _FRAME_DT)
         assert state.since_reposition_s == 0.0
 
-    def test_a_long_slow_step_long_after_a_restart_is_not_one(self) -> None:
-        """3 m over half a second is a 6 m/s move, not the rest of the snap before it."""
+    @pytest.mark.parametrize("rested", [6, 24, 29, 42])
+    def test_a_long_step_after_a_nudge_from_rest_is_one(self, rested: int) -> None:
+        """A reset half a second after a two-frame nudge: neither a restart nor a fast step, still from rest."""
         state = MarkerVelocityState()
         self._rest(state, (0.0, 0.0, 0.0))
-        estimate_marker_velocity(state, (1.0, 0.0, 0.0), _FRAME_DT)
-        self._rest(state, (1.0, 0.0, 0.0), frames=29)
-        estimate_marker_velocity(state, (4.0, 0.0, 0.0), _FRAME_DT)
-        assert state.since_reposition_s == math.inf
+        estimate_marker_velocity(state, (0.02, 0.0, 0.0), _FRAME_DT)
+        estimate_marker_velocity(state, (0.04, 0.0, 0.0), _FRAME_DT)
+        self._rest(state, (0.04, 0.0, 0.0), frames=rested)
+        estimate_marker_velocity(state, (4.04, 0.0, 0.0), _FRAME_DT)
+        assert state.since_reposition_s == 0.0
+
+    def test_a_long_step_of_a_slow_writer_still_moving_is_not_one(self) -> None:
+        """3 m every third of a second is 9 m/s: the marker is moving, and under the jump speed."""
+        state = MarkerVelocityState()
+        self._rest(state, (0.0, 0.0, 0.0))
+        x = 0.0
+        for frame in range(120):
+            if frame % 20 == 0:
+                x += 3.0
+            estimate_marker_velocity(state, (x, 0.0, 0.0), _FRAME_DT)
+            if frame >= 60 and frame % 20 == 0:
+                assert any(state.velocity[:2])
+                assert state.since_reposition_s > 0.0
 
     def test_a_snap_taken_back_the_next_frame_is_one_too(self) -> None:
         """Back where the restart started, but 3 m from where it landed."""

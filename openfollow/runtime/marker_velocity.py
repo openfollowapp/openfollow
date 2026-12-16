@@ -184,6 +184,7 @@ def estimate_marker_velocity(state: MarkerVelocityState, pos: Vec3, dt: float) -
     writer's samples the last velocity holds.
     """
     seconds = max(dt, _MIN_SAMPLE_DT)
+    at_rest = not any(state.velocity[:2])
     state.since_jump_s += seconds
     state.since_reposition_s += seconds
     prev = state.xy.prev
@@ -192,10 +193,13 @@ def estimate_marker_velocity(state: MarkerVelocityState, pos: Vec3, dt: float) -
     # From rest a restart leaves no velocity to throw the point, so only a moving marker's jump holds it.
     if step_speed > REPOSITION_SPEED_MPS and (not restarted or any(state.velocity[:2])):
         state.since_jump_s = 0.0
-    # A restart's step, and the rest of its snap, are also measured from where the restart started.
+    # From rest any long step lands, moving only a jump; a restart's step and the rest of its snap are
+    # also measured from where the restart started.
     snap_from = state.xy.snap_from if restarted else None
     if (snap_from is not None and math.dist(pos[:2], snap_from) > REPOSITION_STEP_M) or (
-        step_speed > REPOSITION_SPEED_MPS and prev is not None and math.dist(pos[:2], prev) > REPOSITION_STEP_M
+        (at_rest or step_speed > REPOSITION_SPEED_MPS)
+        and prev is not None
+        and math.dist(pos[:2], prev) > REPOSITION_STEP_M
     ):
         state.since_reposition_s = 0.0
     vx, vy = _smoothed(state.velocity[:2], xy, dt)

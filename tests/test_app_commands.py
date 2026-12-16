@@ -10,6 +10,7 @@ update worker.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -39,6 +40,7 @@ def test_restart_app_shuts_down_canvas_and_calls_execv(monkeypatch) -> None:
     class _App:
         _runtime_services = _RuntimeServices()
         _canvas = _Canvas()
+        _input_manager = None
 
     captured_execv: list[tuple[str, list[str]]] = []
 
@@ -85,6 +87,7 @@ def test_restart_app_exits_for_systemd_instead_of_execv(monkeypatch) -> None:
     class _App:
         _runtime_services = _RuntimeServices()
         _canvas = _Canvas()
+        _input_manager = None
 
     def _fail_execv(path: str, argv: list[str]) -> None:
         pytest.fail("must not os.execv under systemd – should exit for a unit respawn")
@@ -239,3 +242,18 @@ def test_check_update_unknown_kind_is_ignored(monkeypatch) -> None:
 
     assert spawned == {}
     assert app._update_worker is None
+
+
+def test_restart_app_drops_unsaved_osc_settings_before_shutting_down(monkeypatch) -> None:
+    """What asked for the restart wrote the file; a setting still settling must not be written over it."""
+    calls: list[str] = []
+
+    class _App:
+        _input_manager = SimpleNamespace(forget_osc_settings=lambda: calls.append("forget"))
+        _runtime_services = SimpleNamespace(shutdown=lambda: calls.append("shutdown"))
+        _canvas = SimpleNamespace(close=lambda: calls.append("close"))
+
+    monkeypatch.setenv("INVOCATION_ID", "test")
+    with pytest.raises(SystemExit):
+        app_commands.restart_app(_App())  # type: ignore[arg-type]
+    assert calls == ["forget", "shutdown", "close"]

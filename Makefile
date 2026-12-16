@@ -177,9 +177,13 @@ MUTATION_CLEAN = rm -rf mutants .mutmut-cache
 mutation-clean:
 	$(MUTATION_CLEAN)
 
+# mutmut's macOS proxy lookup leaves it multi-threaded before it forks, so the ObjC runtime
+# aborts a child that loads a framework (pygame's SDL). Read at exec; no effect off macOS.
+MUTMUT_RUN = OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES poetry run mutmut run
+
 mutation: mutation-deps
 	$(MUTATION_CLEAN)
-	poetry run mutmut run
+	$(MUTMUT_RUN)
 
 # Mutate one module by mutant-name pattern, which mutmut derives from the dotted
 # module path:
@@ -196,7 +200,7 @@ mutation-module:
 	@test -n "$(MODULE)" || { echo "usage: make mutation-module MODULE=openfollow.<module>"; exit 2; }
 	@$(MUTMUT_CHECK)
 	@echo "note: mutants run against $(MUTATION_TESTS) - a module outside that reports every mutant survived"
-	poetry run mutmut run "$(MODULE).*"
+	$(MUTMUT_RUN) "$(MODULE).*"
 
 mutation-results: mutation-deps
 	poetry run mutmut results

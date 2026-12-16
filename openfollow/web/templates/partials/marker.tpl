@@ -622,9 +622,10 @@
         prediction.addEventListener('change', function() {
             savePrediction(tr, id, prediction);
         });
-        // Clearing text the field could not read fires no change, yet the empty field now means "follow the station".
+        // A number field keeps an empty value under text it cannot read, so typing such text into an empty
+        // field, or clearing it, fires no change: leaving the field saves when its readability changed.
         prediction.addEventListener('blur', function() {
-            if (tr._predictionUnread && !(prediction.validity && prediction.validity.badInput)) {
+            if (!!(prediction.validity && prediction.validity.badInput) !== !!tr._predictionUnread) {
                 savePrediction(tr, id, prediction);
             }
         });
@@ -705,7 +706,11 @@
             tr._predictionUntil = 0;
             tr._predictionRefusedAt = null;
         }
-        if (Date.now() >= tr._predictionUntil) setInputIfChanged(prediction, stationPrediction);
+        if (Date.now() >= tr._predictionUntil && document.activeElement !== prediction) {
+            // The station's value replaces whatever the field held.
+            tr._predictionUnread = false;
+            setInputIfChanged(prediction, stationPrediction);
+        }
         const markerName = entry.name || ('Marker ' + entry.id);
         const label = 'This station: ' + markerName;
         if (toggle.getAttribute('aria-label') !== label) toggle.setAttribute('aria-label', label);

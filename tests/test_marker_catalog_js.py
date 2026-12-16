@@ -504,6 +504,42 @@ def test_clearing_text_the_field_could_not_read_saves_the_empty_field() -> None:
     }
 
 
+def test_a_refused_entry_the_station_has_since_replaced_saves_nothing_on_a_tab_through() -> None:
+    out = _run_async(
+        _PREDICTION_STEPS + "pollPrediction({'3': 150}); typeInto(pred(3), '');"
+        " Object.defineProperty(pred(3), 'validity', {value: {badInput: true}, configurable: true});"
+        " pred(3).blur(); await settle();"
+        " Object.defineProperty(pred(3), 'validity', {value: {badInput: false}, configurable: true});"
+        " pollPrediction({'3': 300}); out.shown = pred(3).value;"
+        " pred(3).focus(); pred(3).blur(); await settle(); out.puts = predictionPuts();"
+    )
+    assert out == {"shown": "300", "puts": []}
+
+
+def test_a_poll_while_the_operator_clears_unreadable_text_still_saves_the_empty_field() -> None:
+    out = _run_async(
+        _PREDICTION_STEPS + "pollPrediction({'3': 150}); typeInto(pred(3), '');"
+        " Object.defineProperty(pred(3), 'validity', {value: {badInput: true}, configurable: true});"
+        " pred(3).blur(); await settle();"
+        " Object.defineProperty(pred(3), 'validity', {value: {badInput: false}, configurable: true});"
+        " pred(3).focus(); pred(3).value = ''; pollPrediction({'3': 300});"
+        " pred(3).blur(); await settle(); out.puts = predictionPuts();"
+    )
+    assert out == {"puts": [["PUT", "/api/markers/prediction/3", {"horizon_ms": None}]]}
+
+
+def test_unreadable_text_typed_into_an_empty_field_is_an_error_on_leaving() -> None:
+    """The value stays empty, so no change fires; the field must not read as saved."""
+    out = _run_async(
+        _PREDICTION_STEPS
+        + "var shown = []; window.OpenFollow.saveError.show = function (box, info) { shown.push(info.error); };"
+        " pollPrediction({}); pred(3).focus();"
+        " Object.defineProperty(pred(3), 'validity', {value: {badInput: true}, configurable: true});"
+        " pred(3).blur(); await settle(); out.shown = shown; out.puts = predictionPuts();"
+    )
+    assert out == {"shown": ["Prediction must be empty or a whole number from 0 to 1000 ms."], "puts": []}
+
+
 def test_a_slow_save_holds_the_typed_prediction_until_it_answers() -> None:
     """The hold starts when the save answers, so a poll during a long save never shows the old prediction."""
     out = _run_async(

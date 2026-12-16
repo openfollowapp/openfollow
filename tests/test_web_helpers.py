@@ -1753,6 +1753,17 @@ def test_apply_import_data_window_dims_and_pin_pass_through() -> None:
     assert new.web_pin == "4242"
 
 
+def test_an_imported_known_list_without_a_features_list_leaves_this_stations_alone() -> None:
+    from openfollow.web.routes import _apply_import_data
+
+    current = AppConfig()
+    current.ui.shown_features = ["zones"]
+
+    new = _apply_import_data(current, {"ui": {"known_features": ["zones"], "unit_system": "imperial"}})
+
+    assert (new.ui.shown_features, new.ui.unit_system) == (["zones"], "imperial")
+
+
 def test_a_feature_switched_off_stays_off_through_export_and_import() -> None:
     from openfollow.web.routes import _apply_import_data
 

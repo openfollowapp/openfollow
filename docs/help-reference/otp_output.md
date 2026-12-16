@@ -1,8 +1,6 @@
 # OTP Output
 
-> OTP output is currently experimental. Test thoroughly with your receiver before relying on it in a show.
-
-Sends tracked marker positions as ANSI E1.59 Object Transform Protocol (OTP) multicast UDP packets, running in parallel with any other active outputs. OTP receivers pick up each controlled marker as an OTP point – marker ID 1 appears as OTP point 1, and so on.
+Sends tracked marker positions as ANSI E1.59 Object Transform Protocol (OTP) multicast UDP packets, running in parallel with any other active outputs. The section is shown while **OTP output** is on under Features (General tab); switched off there, nothing is sent and the settings are kept. OTP receivers pick up each controlled marker as an OTP point – marker ID 1 appears as OTP point 1, and so on.
 
 ## OTP Network
 

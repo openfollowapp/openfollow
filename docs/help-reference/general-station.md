@@ -31,5 +31,6 @@ The table at the end of **Advanced Settings** lists what this station uses: one 
 - **PSN input** – receiving other stations' markers. Off, they are neither shown nor counted by zones. Nothing is hidden.
 - **Lens line suggestions** – the dashed suggested lines in the Setup Wizard's Lens step. Off, the Lens step suggests no lines, and lines are drawn by hand.
 - **Person detection** – the Person Detection tab. Off, detection does not run.
+- **OTP output** – the OTP Output section and its Interface Assignment row. Off, nothing is sent. On by default; a station updated from a release without this row keeps sending.
 - **RTTrPM output** – the RTTrPM Output section and its Interface Assignment row. Off, nothing is sent.
 - **Touch remote** – the Touch Remote section and its launcher. Off, every remote lets go of its marker.

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import tomllib
@@ -9437,6 +9438,8 @@ class TestUiConfig:
             # Not a list: read as knowing every feature, so nothing is switched on behind the operator.
             ('shown_features = ["zones"]\nknown_features = "otp"\n', ["zones"]),
             ('shown_features = ["zones"]\nknown_features = 3\n', ["zones"]),
+            # Every feature switched off on purpose.
+            (f"shown_features = []\nknown_features = {json.dumps(list(FEATURE_KEYS))}\n", []),
         ],
     )
     def test_a_feature_new_since_the_list_was_written_starts_at_its_default(

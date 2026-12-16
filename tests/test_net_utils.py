@@ -1649,7 +1649,13 @@ class TestBoundedResolver:
         dns.answers["cam.example"] = ["192.0.2.20"]
         assert resolver.lookup("cam.example", 0.0).outcome == "pending"
         stale, fresh = waiting
-        for finish in (stale, fresh) if stale_first else (fresh, stale):
+
+        def fail_stale() -> None:
+            dns.answers.pop("cam.example")
+            stale()
+            dns.answers["cam.example"] = ["192.0.2.20"]
+
+        for finish in (fail_stale, fresh) if stale_first else (fresh, fail_stale):
             finish()
         assert resolver.lookup("cam.example", 0.0) == HostLookup("resolved", ("192.0.2.20",))
         assert len(dns.calls) == 2

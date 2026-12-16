@@ -175,11 +175,11 @@ def restart_app(app: OpenFollowApp) -> None:
     set by systemd for the service and inherited down the exec chain.
 
     Outside systemd (dev ``poetry run``) nothing would respawn us, so fall back
-    to the re-exec. An OSC setting not yet saved is saved, unless the file was written since it
-    changed: what asked for the restart (Restore defaults, an import) wrote what the station comes back with.
+    to the re-exec. An OSC setting not yet saved is saved at shutdown, unless Restore defaults or a restore
+    asked for the restart: the station comes back with what they wrote.
     """
-    if app._input_manager is not None:
-        app._input_manager.forget_osc_settings_written_over()
+    if app._input_manager is not None and app._web_commands.config_replaced():
+        app._input_manager.forget_osc_settings()
     app._runtime_services.shutdown()
     assert app._canvas is not None
     app._canvas.close()

@@ -250,6 +250,8 @@ class WebCommandQueue:
         self._restart_requested_at: float | None = None
         # Set once a restart is taken: the process is going down, so no update may start.
         self._restart_taken = False
+        # Set while a change a restart follows writes the settings, and from then on.
+        self._config_replaced = False
         self._update_requested = threading.Event()
         self._button_detection_requested = threading.Event()
         self._button_detection_cancel_requested = threading.Event()
@@ -359,9 +361,21 @@ class WebCommandQueue:
         with self._update_lock:
             if self._update_status.get("state", "idle") in _UPDATE_BUSY_STATES:
                 return False
-            change()
+            with self._restart_lock:
+                self._config_replaced = True
+            try:
+                change()
+            except BaseException:
+                with self._restart_lock:
+                    self._config_replaced = False
+                raise
             self.request_restart()
             return True
+
+    def config_replaced(self) -> bool:
+        """True from the moment a change a restart follows (Restore defaults, a restore) starts writing."""
+        with self._restart_lock:
+            return self._config_replaced
 
     def is_restart_pending(self) -> bool:
         """True from a restart request until the process goes down; no update may start."""

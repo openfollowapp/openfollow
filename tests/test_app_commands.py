@@ -244,16 +244,22 @@ def test_check_update_unknown_kind_is_ignored(monkeypatch) -> None:
     assert app._update_worker is None
 
 
-def test_restart_app_drops_osc_settings_written_over_before_shutting_down(monkeypatch) -> None:
-    """What asked for the restart may have written the file; a setting still settling must not be written over it."""
+@pytest.mark.parametrize(
+    ("replaced", "want"), [(True, ["forget", "shutdown", "close"]), (False, ["shutdown", "close"])]
+)
+def test_restart_app_drops_unsaved_osc_settings_only_after_restore_defaults(
+    monkeypatch, replaced: bool, want: list[str]
+) -> None:
+    """Restore defaults wrote what the station comes back with; a plain restart saves them at shutdown."""
     calls: list[str] = []
 
     class _App:
-        _input_manager = SimpleNamespace(forget_osc_settings_written_over=lambda: calls.append("forget"))
+        _input_manager = SimpleNamespace(forget_osc_settings=lambda: calls.append("forget"))
+        _web_commands = SimpleNamespace(config_replaced=lambda: replaced)
         _runtime_services = SimpleNamespace(shutdown=lambda: calls.append("shutdown"))
         _canvas = SimpleNamespace(close=lambda: calls.append("close"))
 
     monkeypatch.setenv("INVOCATION_ID", "test")
     with pytest.raises(SystemExit):
         app_commands.restart_app(_App())  # type: ignore[arg-type]
-    assert calls == ["forget", "shutdown", "close"]
+    assert calls == want

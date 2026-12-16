@@ -297,6 +297,28 @@ def test_a_change_waiting_on_a_restart_is_not_made_while_an_update_is_busy(state
     assert q.consume_restart_requested() is False
 
 
+def test_the_settings_count_as_replaced_from_the_change_on() -> None:
+    q = WebCommandQueue()
+    q.request_restart()
+    assert q.config_replaced() is False
+    seen: list[bool] = []
+    assert q.restart_after(lambda: seen.append(q.config_replaced())) is True
+    assert seen == [True]
+    assert q.consume_restart_requested() is True
+    assert q.config_replaced() is True
+
+
+def test_a_change_that_fails_leaves_the_settings_unreplaced() -> None:
+    q = WebCommandQueue()
+
+    def fail() -> None:
+        raise OSError("disk full")
+
+    with pytest.raises(OSError):
+        q.restart_after(fail)
+    assert q.config_replaced() is False
+
+
 def test_a_change_that_fails_requests_no_restart() -> None:
     q = WebCommandQueue()
 

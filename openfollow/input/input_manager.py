@@ -17,7 +17,6 @@ from openfollow.configuration import (
     SlotMarkerConfig,
     SlotPinConfig,
     _apply_with_fallback,
-    _file_signature,
     coerce_output_smoothing_ms,
     coerce_prediction_return_ms,
     feature_gated,
@@ -121,7 +120,6 @@ class _HeldOscSetting(NamedTuple):
     since: float  # clock time of its last change
     before: int  # the value it replaced
     value: int
-    file: tuple[int, int, int] | None  # the config file's signature when it was first held
 
 
 def resolve_osc_multicast_iface(listen_iface: str, station_iface: str) -> str | None:
@@ -653,16 +651,9 @@ class InputManager:
             except Exception:
                 self._osc_apply_err_log.log()
 
-    def forget_osc_settings_written_over(self) -> None:
-        """Drop the OSC settings not yet saved whose file was written since, live as they are.
-
-        Before a restart: what asked for it (Restore defaults, an import) may have written the very value
-        a setting replaced, which only the file's own change tells apart.
-        """
-        file = _file_signature(self.app._config_path)
-        for name, held in list(self._osc_saves_due.items()):
-            if held.file != file:
-                del self._osc_saves_due[name]
+    def forget_osc_settings(self) -> None:
+        """Drop the OSC settings not yet saved, live as they are."""
+        self._osc_saves_due.clear()
 
     def settle_osc_settings(self) -> None:
         """Hold the OSC settings not yet saved, and save those that have settled."""
@@ -746,9 +737,7 @@ class InputManager:
     def _hold_osc_setting(self, name: str, before: int, value: int) -> None:
         held = self._osc_saves_due.get(name)
         if held is None:
-            self._osc_saves_due[name] = _HeldOscSetting(
-                self._clock(), before, value, _file_signature(self.app._config_path)
-            )
+            self._osc_saves_due[name] = _HeldOscSetting(self._clock(), before, value)
         elif value != held.value:
             self._osc_saves_due[name] = held._replace(since=self._clock(), value=value)
 

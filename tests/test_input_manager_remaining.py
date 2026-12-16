@@ -719,37 +719,15 @@ class TestOscOutputSmoothing:
         manager.settle_osc_settings()
         assert load_config(app._config_path).marker.output_smoothing_ms == 400
 
-    def test_a_setting_whose_file_was_written_since_is_not_saved_by_a_restart(self, app: _DummyApp) -> None:
-        """Restore defaults wrote the very value it replaced: the file, not the value, tells it apart."""
+    def test_a_forgotten_setting_is_not_written_at_stop(self, app: _DummyApp) -> None:
+        """Restore defaults may have written the very value it replaced."""
         manager = _clocked(InputManager(app))
         _FakeOscHandler.next_output_smoothing = 300.0
         manager.update(0.016)
         save_config(AppConfig(), app._config_path)
-        manager.forget_osc_settings_written_over()
+        manager.forget_osc_settings()
         manager.stop()
         assert app._config.marker.output_smoothing_ms == 300
-        assert load_config(app._config_path).marker.output_smoothing_ms == 0
-
-    def test_a_plain_restart_saves_a_setting_still_settling(self, app: _DummyApp) -> None:
-        manager = _clocked(InputManager(app))
-        _FakeOscHandler.next_output_smoothing = 300.0
-        _FakeOscHandler.next_prediction_return = 600.0
-        manager.update(0.016)
-        manager.forget_osc_settings_written_over()
-        manager.stop()
-        saved = load_config(app._config_path).marker
-        assert (saved.output_smoothing_ms, saved.prediction_return_ms) == (300, 600)
-
-    def test_a_setting_changed_again_counts_the_file_from_its_first_change(self, app: _DummyApp) -> None:
-        """A sweep is one held setting: a write between its steps still drops it at a restart."""
-        manager = _clocked(InputManager(app))
-        _FakeOscHandler.next_output_smoothing = 300.0
-        manager.update(0.016)
-        save_config(AppConfig(), app._config_path)
-        _FakeOscHandler.next_output_smoothing = 350.0
-        manager.update(0.016)
-        manager.forget_osc_settings_written_over()
-        manager.stop()
         assert load_config(app._config_path).marker.output_smoothing_ms == 0
 
     def test_a_value_resent_unchanged_still_settles(self, app: _DummyApp) -> None:

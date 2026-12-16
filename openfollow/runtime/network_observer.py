@@ -66,6 +66,10 @@ def _always_complete() -> bool:
     return True
 
 
+def _no_notice() -> None:
+    return None
+
+
 def _bare_name(iface: str) -> str:
     return iface
 
@@ -91,6 +95,8 @@ class Plane:
     # Bind nothing. Called when the configured interface has no address, so no
     # traffic leaves on an interface the operator did not choose.
     suspend: Callable[[], None]
+    # Called on an outage's first addressless poll, when its row appears, long before the suspend.
+    outage: Callable[[], None] = _no_notice
     # False when there is nothing to follow: the output is switched off, or no
     # interface pins it and the routing table chooses. Such a plane is never
     # touched and never alerts – it is not broken.
@@ -277,6 +283,13 @@ class NetworkPlaneObserver:
         except Exception:  # noqa: BLE001 - naming must never cost an alert
             return iface
 
+    @staticmethod
+    def _notify_outage(plane: Plane) -> None:
+        try:
+            plane.outage()
+        except Exception:  # noqa: BLE001 - the notice must never cost the row or the stop
+            logger.exception("Network observer: %s outage notice failed", plane.label)
+
     def _record_failure(self, plane: Plane, now: float, exc: Exception) -> None:
         state = self._state(plane.state_key)
         if now < state.retry_at:
@@ -347,6 +360,7 @@ class NetworkPlaneObserver:
     def _handle_down(self, plane: Plane, state: _PlaneState, iface: str, *, backing_off: bool) -> None:
         if state.down_polls == 0:
             state.superseded = bool(state.failure)
+            self._notify_outage(plane)
         state.down_polls += 1
         state.saw_outage = True
         if state.down_polls < DOWN_POLLS_BEFORE_SUSPEND:

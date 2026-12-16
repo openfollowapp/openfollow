@@ -3006,10 +3006,14 @@ class _RecordingVideoReceiver:
     def __init__(self, pinned_to: str | None = None) -> None:
         self.pinned_to = pinned_to
         self.released: list[str] = []
+        self.pin_outages = 0
 
     def release_for_pin(self, detail: str) -> None:
         self.released.append(detail)
         self.pinned_to = None
+
+    def mark_pin_down(self) -> None:
+        self.pin_outages += 1
 
 
 def _video_plane(services, receiver):
@@ -3143,7 +3147,9 @@ def test_a_source_on_this_station_outlives_another_interface(monkeypatch) -> Non
     plane, swaps = _local_source_plane(monkeypatch, services, "eth1", receiver)
 
     plane.suspend()
+    plane.outage()
     assert receiver.released == []
+    assert receiver.pin_outages == 0
 
     _fake_ifaces(monkeypatch, {"eth0": "192.168.1.5", "eth1": "10.0.0.9"})
     plane.apply("10.0.0.9")
@@ -3183,6 +3189,23 @@ def test_video_input_plane_stops_and_rebuilds_the_input(monkeypatch) -> None:
     services._app._video_receiver = None
     plane.suspend()  # nothing to stop
     assert receiver.released == ["eth1 has no address"]
+
+
+def test_video_input_plane_marks_the_picture_lost_when_its_interface_goes(monkeypatch) -> None:
+    """The card over the last picture appears with the interface's row, not once the input is stopped."""
+    services = _build_services_with_psutil_backend(monkeypatch)
+    services._app._config.video_source_type = "srt"
+    services._app._config.video_input_iface = "eth1"
+    receiver = _RecordingVideoReceiver(pinned_to="10.0.0.9")
+    plane = _video_plane(services, receiver)
+
+    plane.outage()
+    assert receiver.pin_outages == 1
+    assert receiver.released == []
+
+    services._app._video_receiver = None
+    plane.outage()  # nothing to mark
+    assert receiver.pin_outages == 1
 
 
 def test_address_sources_provider_hands_the_backends_readings_on(monkeypatch) -> None:

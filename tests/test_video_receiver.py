@@ -2597,6 +2597,31 @@ class TestTheLastPicture:
         r.stop()
         assert r.showing_last_frame is False
 
+    @pytest.mark.parametrize(
+        ("phase", "held"),
+        [
+            pytest.param(ConnectionPhase.DECODING, True, id="seen"),
+            pytest.param(ConnectionPhase.DATA_ARRIVING, False, id="never-decoded"),
+        ],
+    )
+    def test_a_pin_outage_holds_the_picture_while_the_input_runs_on(
+        self, fake_gst, fake_glib, fake_input_cls, phase, held: bool
+    ) -> None:
+        """The interface's row appears at once; the input is stopped only once the outage outlasts a DHCP renewal."""
+        r = self._live(phase)
+        pipeline = r._pipeline
+        r.mark_pin_down()
+        assert r.showing_last_frame is held
+        assert r._pipeline is pipeline
+        assert FakeState.NULL not in pipeline.state_changes
+
+    def test_a_frame_after_a_pin_outage_ends_it(self, fake_gst, fake_glib, fake_input_cls) -> None:
+        """An address back within the renewal window, and the feed never stopped."""
+        r = self._live()
+        r.mark_pin_down()
+        r._state.mark_frame_received()
+        assert r.showing_last_frame is False
+
     def test_a_picker_opened_while_live_restores_no_connection_after_the_feed_dropped(
         self, fake_gst, fake_glib, fake_input_cls, monkeypatch
     ) -> None:

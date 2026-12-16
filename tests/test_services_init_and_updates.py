@@ -82,6 +82,14 @@ class _FakePsnServer:
         # Mirror ``PsnServer._mcast_ip`` for the ``psn_mcast_ip``
         # transactional-rollback capture.
         self._mcast_ip: str | None = None
+        self.running = True
+        self.set_mcast_ip_calls: list[str] = []
+
+    def bound_source_ip(self) -> str | None:
+        return self._source_ip if self.running else None
+
+    def set_mcast_ip(self, mcast_ip: str) -> None:
+        self.set_mcast_ip_calls.append(mcast_ip)
 
     def add_marker(self, marker_id: int, name: str) -> _FakeMarker:  # noqa: ARG002
         t = _FakeMarker(marker_id)
@@ -3558,6 +3566,16 @@ class TestApplyPsnMcastIpChange:
         services._app._server = None
         services.apply_psn_mcast_ip_change("239.0.0.1")
 
+    def test_a_stopped_server_takes_the_group_without_starting(self, services: AppRuntimeServices) -> None:
+        server = _FakePsnServer(source_ip="192.0.2.5")
+        server.running = False
+        services._app._server = server
+
+        services.apply_psn_mcast_ip_change("239.0.0.1")
+
+        assert server.set_mcast_ip_calls == ["239.0.0.1"]
+        assert server.rebind_mcast_ip_calls == []
+
     def test_rebind_failure_rolls_server_back_to_old_mcast_ip(self, services: AppRuntimeServices) -> None:
 
         class _RaisingServer(_FakePsnServer):
@@ -5203,11 +5221,13 @@ class TestSuspendPsnPlanes:
     def test_a_group_given_is_where_the_stopped_server_resumes(
         self, services: AppRuntimeServices, given: dict[str, str], expected: list[str]
     ) -> None:
-        groups: list[str] = []
-        services._app._server = SimpleNamespace(stop=lambda: None, set_mcast_ip=groups.append)  # type: ignore[assignment]
-        services._app._psn_receiver = None
+        events: list[str] = []
+        services._app._server = SimpleNamespace(  # type: ignore[assignment]
+            stop=lambda: events.append("server stopped"), set_mcast_ip=events.append
+        )
+        services._app._psn_receiver = SimpleNamespace(stop=lambda: events.append("receiver stopped"))  # type: ignore[assignment]
         services.suspend_psn_planes(**given)
-        assert groups == expected
+        assert events == ["server stopped", "receiver stopped", *expected]
 
     @pytest.mark.parametrize("mode", ["simple", "advanced"])
     def test_the_station_interface_is_named_by_its_label(self, services: AppRuntimeServices, caplog, mode) -> None:

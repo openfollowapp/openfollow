@@ -2647,7 +2647,6 @@ def test_apply_runtime_combines_psn_mcast_and_iface_change(monkeypatch) -> None:
     # Single-field paths did NOT fire (would be a second rebind cycle).
     assert app._runtime_services.psn_source_ip_changes == []
     assert app._runtime_services.psn_group_adverts == 1
-    assert app._config.psn_mcast_ip == "239.0.0.1"
     assert app._runtime_services.psn_mcast_ip_changes == []
     # Both fields committed to stored config.
     assert app._config.psn_mcast_ip == "239.0.0.1"
@@ -2672,6 +2671,8 @@ def test_apply_runtime_combined_psn_failure_reverts_both_fields(monkeypatch) -> 
         lambda: {"eth0": [SimpleNamespace(family=_socket.AF_INET, address="192.168.1.5")]},
     )
 
+    advertised: list[str] = []
+
     class _FailingRuntimeServices(_DummyRuntimeServices):
         def apply_psn_source_ip_change(
             self,
@@ -2680,6 +2681,9 @@ def test_apply_runtime_combined_psn_failure_reverts_both_fields(monkeypatch) -> 
             new_mcast_ip: object = None,
         ) -> None:
             raise OSError("simulated combined apply failure")
+
+        def advertise_psn_group(self) -> None:
+            advertised.append(app._config.psn_mcast_ip)
 
     app = _DummyApp(
         AppConfig(psn_mcast_ip="236.10.10.10", psn_source_iface="wlan0"),
@@ -2694,6 +2698,7 @@ def test_apply_runtime_combined_psn_failure_reverts_both_fields(monkeypatch) -> 
 
     assert app._config.psn_mcast_ip == "236.10.10.10"
     assert app._config.psn_source_iface == "wlan0"
+    assert advertised == ["236.10.10.10"]
     assert app._web_commands.restart_requested is False
     # A live interface takes the rebind path, never the fail-closed suspend.
     assert app._runtime_services.psn_suspends == 0
@@ -6873,7 +6878,7 @@ def test_apply_runtime_down_iface_suspends_and_never_rebinds(monkeypatch) -> Non
     assert app._config.psn_source_iface == "ghost0"
 
 
-def test_a_group_change_onto_a_down_iface_resumes_and_advertises_the_new_group(monkeypatch) -> None:
+def test_a_group_change_onto_a_down_iface_suspends_with_and_advertises_the_new_group(monkeypatch) -> None:
     import openfollow.net_utils as net_utils_module
 
     monkeypatch.setattr(net_utils_module.psutil, "net_if_addrs", dict)

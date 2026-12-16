@@ -2669,11 +2669,11 @@ class AppRuntimeServices:
         server = self._app._server
         if server is not None:
             server.stop()
-            if not isinstance(mcast_ip, _Unchanged):
-                server.set_mcast_ip(mcast_ip)
         receiver = self._app._psn_receiver
         if receiver is not None:
             receiver.stop()
+        if server is not None and not isinstance(mcast_ip, _Unchanged):
+            server.set_mcast_ip(mcast_ip)
 
     def apply_psn_source_ip_change(
         self,
@@ -2788,6 +2788,10 @@ class AppRuntimeServices:
         """
         server = self._app._server
         if server is None:
+            return
+        if server.bound_source_ip() is None:
+            # Stopped for want of an address: resume there, never on the interface it last held.
+            server.set_mcast_ip(new_mcast_ip)
             return
         old_mcast_ip = server._mcast_ip
         try:

@@ -52,6 +52,7 @@ The table at the end of **Advanced Settings** has one row per feature. A change 
 - **Trigger zones** – the Trigger Zones and Zone Editor sections and the Toggle Zones bindings. Off, zones neither fire nor show.
 - **MIDI** – the MIDI patches and each virtual fader's MIDI source. Off, no MIDI device is opened.
 - **PSN input** – receiving other stations' markers. Off, they are neither shown nor counted by zones.
+- **OTP output** – the OTP Output section. Off, nothing is sent.
 - **Lens line suggestions** – the suggested lines in the Setup Wizard's Lens step. Off, lines are drawn by hand.
 - **Person detection** – the Person Detection tab. Off, detection does not run.
 - **RTTrPM output** – the RTTrPM Output section. Off, nothing is sent.

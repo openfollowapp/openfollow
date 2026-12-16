@@ -1444,7 +1444,7 @@ class AppRuntimeServices:
         def _apply_otp(_address: str) -> None:
             # The orchestrator re-resolves the pin itself, so it always binds
             # the address this poll just observed.
-            self.apply_otp_output_change(self._app._config.otp_output)
+            self.apply_otp_output_change(self.otp_config())
 
         def _current_otp() -> str | None:
             server = self._app._otp_server
@@ -1597,7 +1597,7 @@ class AppRuntimeServices:
                 suspend=_suspend_otp,
                 # A switched-off output is not broken; alerting on it would put
                 # a second fault on the HUD for a protocol nobody enabled.
-                enabled=lambda: self._app._config.otp_output.enabled,
+                enabled=lambda: self.otp_config().enabled,
             ),
             Plane(
                 label="RTTrPM output",
@@ -2014,7 +2014,7 @@ class AppRuntimeServices:
         return resolved
 
     def init_otp(self, *, retry_open: bool = True) -> None:
-        cfg = self._app._config.otp_output
+        cfg = self.otp_config()
         if not cfg.enabled:
             return
         source_ip = self._resolved_plane_source_ip(cfg.source_iface, label="otp_output.source_iface")
@@ -2075,6 +2075,10 @@ class AppRuntimeServices:
     def detection_config(self) -> DetectionConfig:
         """``detection`` as the detector runs it: off while the Person detection feature is off."""
         return feature_gated(self._app._config.detection, self._app._config, "detection")
+
+    def otp_config(self) -> OtpOutputConfig:
+        """``otp_output`` as the sender runs it: off while the OTP feature is off."""
+        return feature_gated(self._app._config.otp_output, self._app._config, "otp")
 
     def rttrpm_config(self) -> RttrpmOutputConfig:
         """``rttrpm_output`` as the sender runs it: off while the RTTrPM feature is off."""
@@ -2615,7 +2619,7 @@ class AppRuntimeServices:
             raise errors[0]
 
     def _follow_station_otp(self) -> None:
-        otp_cfg = self._app._config.otp_output
+        otp_cfg = self.otp_config()
         if self._app._otp_server is not None and otp_cfg.enabled and not otp_cfg.source_iface:
             self.apply_otp_output_change(otp_cfg)
 

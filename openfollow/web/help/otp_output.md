@@ -1,8 +1,6 @@
 # OTP Output
 
-> OTP output is experimental. Test it with your receiver before a show.
-
-Sends marker positions as ANSI E1.59 Object Transform Protocol (OTP) multicast, alongside any other output. Marker ID 1 appears as OTP point 1, and so on.
+Sends marker positions as ANSI E1.59 Object Transform Protocol (OTP) multicast, alongside any other output. Marker ID 1 appears as OTP point 1, and so on. Shown while **OTP output** is on under Features (General tab).
 
 ## OTP Network
 

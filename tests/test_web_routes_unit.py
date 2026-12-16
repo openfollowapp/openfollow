@@ -1458,6 +1458,10 @@ class TestInterfaceAssignmentRows:
     def _row(cfg: AppConfig, label: str) -> dict:
         return next(r for r in build_interface_assignment_rows(cfg) if r["label"] == label)
 
+    def test_the_otp_row_hides_with_its_feature(self, monkeypatch) -> None:
+        self._ifaces(monkeypatch, {"eth0": "192.168.1.5"})
+        assert self._row(AppConfig(), "OTP output")["feature"] == "otp"
+
     def test_the_rttrpm_row_follows_the_station_and_its_own_pin(self, monkeypatch) -> None:
         self._ifaces(monkeypatch, {"eth0": "192.168.1.5", "eth1": "10.0.0.9"})
         cfg = AppConfig(network_mode="advanced", psn_source_iface="eth0")

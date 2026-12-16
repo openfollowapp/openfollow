@@ -2950,7 +2950,19 @@ DEFAULT_SHOWN_FEATURES: tuple[str, ...] = tuple(key for key in FEATURE_KEYS if k
 CONFIG_ONLY_FEATURES: frozenset[str] = frozenset({"paths"})
 OFFERED_FEATURES: tuple[str, ...] = tuple(key for key in FEATURE_KEYS if key not in CONFIG_ONLY_FEATURES)
 # The features a ``[ui]`` written without ``known_features`` knew of; a later one starts at its default there.
-_FEATURES_BEFORE_KNOWN: tuple[str, ...] = tuple(key for key in FEATURE_KEYS if key != "otp")
+# Fixed: a feature added after ``known_features`` is never among them.
+_FEATURES_BEFORE_KNOWN: tuple[str, ...] = (
+    "zones",
+    "midi",
+    "psn_input",
+    "lens_suggestions",
+    "detection",
+    "rttrpm",
+    "paths",
+    "touch_remote",
+    "zone_heights",
+    "output_prediction",
+)
 
 
 def _coerce_feature_list(value: Any) -> list[str]:

@@ -1753,6 +1753,16 @@ def test_apply_import_data_window_dims_and_pin_pass_through() -> None:
     assert new.web_pin == "4242"
 
 
+def test_a_feature_switched_off_stays_off_through_export_and_import() -> None:
+    from openfollow.web.routes import _apply_import_data
+
+    source = AppConfig()
+    source.ui.shown_features = ["zones"]
+    payload = json.loads(json.dumps(_config_dict_redacted(source)))
+
+    assert _apply_import_data(AppConfig(), payload).ui.shown_features == ["zones"]
+
+
 def test_apply_import_data_applies_ui_section() -> None:
     """The exported ``[ui]`` block (unit_system + shown_features) round-trips on import."""
     from openfollow.configuration import FEATURE_KEYS

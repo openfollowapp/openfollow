@@ -499,6 +499,19 @@ def test_example_config_seeds_the_default_features_and_names_the_experimental_on
     assert sorted(named) == sorted(EXPERIMENTAL_FEATURES)
 
 
+def test_example_config_knows_every_feature_so_a_feature_left_out_stays_off() -> None:
+    from pathlib import Path
+
+    from openfollow.configuration import FEATURE_KEYS, UiConfig, migrate_ui_keys
+
+    text = (Path(__file__).resolve().parents[1] / "config.example.toml").read_text(encoding="utf-8")
+    ui = tomllib.loads(text)["ui"]
+    assert ui["known_features"] == list(FEATURE_KEYS)
+    ui["shown_features"] = ["zones"]
+    migrate_ui_keys(ui)
+    assert UiConfig(**ui).shown_features == ["zones"]
+
+
 @pytest.mark.parametrize(("section", "defaults"), [("controller", ControllerConfig()), ("mouse3d", Mouse3DConfig())])
 def test_example_config_seeds_the_input_defaults(section: str, defaults: object) -> None:
     """A first boot, a config missing the keys and Restore defaults must drive the pad alike."""

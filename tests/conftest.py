@@ -10,6 +10,7 @@ any test collected without a suite marker to ``unit`` so it can't silently
 vanish from both ``-m unit`` and ``-m "integration or smoke"`` selections.
 """
 
+import importlib.metadata
 import os
 import socket
 import sys
@@ -19,6 +20,8 @@ from pathlib import Path
 
 import pytest
 from hypothesis import settings
+
+from tests import _lock_check as lock_check
 
 # Hypothesis profiles. Registered at import time so they exist before any
 # ``@given`` test is collected. ``deadline=None`` disables the per-example
@@ -259,6 +262,18 @@ def _no_real_midi_backend(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pyt
 @pytest.fixture
 def temp_config_path(tmp_path: Path) -> Path:
     return tmp_path / "config.toml"
+
+
+def pytest_sessionstart(session: pytest.Session) -> None:
+    """Refuse to run against packages ``poetry.lock`` does not name (see tests/_lock_check.py)."""
+    if hasattr(session.config, "workerinput") or os.environ.get(lock_check.SKIP_ENV) == "1":
+        return
+    lock_path = Path(__file__).resolve().parent.parent / "poetry.lock"
+    mismatches = lock_check.lock_mismatches(
+        lock_path.read_text(encoding="utf-8"), importlib.metadata.distributions(), Path(sys.prefix)
+    )
+    if mismatches:
+        pytest.exit(lock_check.mismatch_report(mismatches, lock_path), returncode=pytest.ExitCode.USAGE_ERROR)
 
 
 def pytest_configure(config: pytest.Config) -> None:

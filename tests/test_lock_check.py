@@ -1,0 +1,190 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 OpenFollow Project
+# Copyright (C) 2026 Michel Honold and Paul Hermann
+"""The suite refuses to run against packages ``poetry.lock`` does not name."""
+
+from __future__ import annotations
+
+import importlib.metadata
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+
+import pytest
+
+from tests import _lock_check as lock_check
+
+pytestmark = pytest.mark.unit
+
+_LOCK = """
+[[package]]
+name = "pyspacemouse"
+version = "2.2.0"
+groups = ["main"]
+
+[[package]]
+name = "PyYAML"
+version = "6.0.3"
+groups = ["dev", "main"]
+
+[[package]]
+name = "nvidia-cublas"
+version = "13.1.1.3"
+groups = ["main"]
+
+[[package]]
+name = "nvidia-cublas"
+version = "13.6.1.10"
+groups = ["main"]
+
+[[package]]
+name = "mutmut"
+version = "3.10.0"
+groups = ["mutation"]
+
+[[package]]
+name = "oddball"
+version = "build-7"
+groups = ["dev"]
+"""
+
+
+def _install(site: Path, name: str, version: str) -> None:
+    info = site / f"{name.replace('-', '_')}-{version}.dist-info"
+    info.mkdir(parents=True)
+    (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n", encoding="utf-8")
+
+
+def _env(tmp_path: Path, *installed: tuple[str, str], base: tuple[tuple[str, str], ...] = ()) -> list[Path]:
+    """The venv's site-packages, then the base interpreter's, in import order."""
+    venv = tmp_path / "venv" / "lib" / "site-packages"
+    outside = tmp_path / "base" / "lib" / "site-packages"
+    for site, packages in ((venv, installed), (outside, base)):
+        site.mkdir(parents=True)
+        for name, version in packages:
+            _install(site, name, version)
+    return [venv, outside]
+
+
+def _mismatches(tmp_path: Path, *installed: tuple[str, str], base: tuple[tuple[str, str], ...] = ()) -> list:
+    path = _env(tmp_path, *installed, base=base)
+    return lock_check.lock_mismatches(_LOCK, importlib.metadata.distributions(path=path), tmp_path / "venv")
+
+
+def test_an_environment_installed_from_the_lock_passes(tmp_path: Path) -> None:
+    assert _mismatches(tmp_path, ("pyspacemouse", "2.2.0"), ("PyYAML", "6.0.3"), ("mutmut", "3.10.0")) == []
+
+
+def test_a_package_at_another_version_than_the_lock_is_reported(tmp_path: Path) -> None:
+    assert _mismatches(tmp_path, ("pyspacemouse", "2.1.0"), ("mutmut", "3.8.0")) == [
+        lock_check.Mismatch("mutmut", "3.8.0", ("3.10.0",), ("mutation",)),
+        lock_check.Mismatch("pyspacemouse", "2.1.0", ("2.2.0",), ("main",)),
+    ]
+
+
+@pytest.mark.parametrize("version", ["13.1.1.3", "13.6.1.10"])
+def test_a_package_locked_twice_may_be_at_either_version(tmp_path: Path, version: str) -> None:
+    assert _mismatches(tmp_path, ("nvidia-cublas", version)) == []
+
+
+def test_a_package_locked_twice_at_neither_version_lists_both(tmp_path: Path) -> None:
+    (mismatch,) = _mismatches(tmp_path, ("nvidia-cublas", "12.0"))
+    assert mismatch.locked == ("13.1.1.3", "13.6.1.10")
+
+
+@pytest.mark.parametrize(
+    ("name", "version", "reported"),
+    [
+        ("pyyaml", "6.0.3", False),
+        ("PyYAML", "6.0.3.0", False),
+        ("PyYAML", "6.0.4", True),
+        ("oddball", "build-7", False),
+        ("oddball", "build-8", True),
+    ],
+    ids=["name-case", "version-spelling", "version-differs", "non-pep440-same", "non-pep440-differs"],
+)
+def test_names_and_versions_compare_as_packaging_spells_them(
+    tmp_path: Path, name: str, version: str, reported: bool
+) -> None:
+    assert bool(_mismatches(tmp_path, (name, version))) is reported
+
+
+def test_a_package_the_lock_does_not_name_is_left_alone(tmp_path: Path) -> None:
+    assert _mismatches(tmp_path, ("openfollow", "0.5.0"), ("pyspacemouse", "2.2.0")) == []
+
+
+def test_a_locked_package_that_is_not_installed_is_left_alone(tmp_path: Path) -> None:
+    assert _mismatches(tmp_path) == []
+
+
+def test_a_package_from_outside_the_environment_is_left_alone(tmp_path: Path) -> None:
+    assert _mismatches(tmp_path, base=(("pyspacemouse", "2.1.0"),)) == []
+
+
+def test_a_distribution_without_a_name_is_skipped(tmp_path: Path) -> None:
+    site = _env(tmp_path, ("pyspacemouse", "2.1.0"))
+    nameless = site[0] / "broken-1.0.dist-info"
+    nameless.mkdir()
+    (nameless / "METADATA").write_text("Metadata-Version: 2.1\nVersion: 1.0\n", encoding="utf-8")
+    found = lock_check.lock_mismatches(_LOCK, importlib.metadata.distributions(path=site), tmp_path / "venv")
+    assert [m.name for m in found] == ["pyspacemouse"]
+
+
+def test_the_report_names_each_package_and_the_way_out() -> None:
+    report = lock_check.mismatch_report(
+        [lock_check.Mismatch("pyspacemouse", "2.1.0", ("2.2.0",), ("main",))], Path("/repo/poetry.lock")
+    )
+    assert "do not match /repo/poetry.lock" in report
+    assert "pyspacemouse 2.1.0 installed, the lock has 2.2.0 (main)" in report
+    assert "poetry install -E detection" in report
+    assert "unset VIRTUAL_ENV" in report
+    assert f"{lock_check.SKIP_ENV}=1" in report
+    assert "more" not in report
+
+
+def test_a_long_report_lists_the_first_ten_and_counts_the_rest() -> None:
+    many = [lock_check.Mismatch(f"pkg{i:02}", "1", ("2",), ("dev",)) for i in range(13)]
+    report = lock_check.mismatch_report(many, Path("poetry.lock"))
+    assert "pkg09 1 installed" in report
+    assert "pkg10" not in report
+    assert "and 3 more" in report
+
+
+def _conftest(config: pytest.Config) -> ModuleType:
+    tests_dir = Path(__file__).resolve().parent
+    for plugin in config.pluginmanager.get_plugins():
+        if (
+            isinstance(plugin, ModuleType)
+            and Path(getattr(plugin, "__file__", "")).resolve() == tests_dir / "conftest.py"
+        ):
+            return plugin
+    raise AssertionError("tests/conftest.py is not loaded")
+
+
+@pytest.fixture
+def stale_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = _env(tmp_path, ("pyspacemouse", "2.1.0"))
+    monkeypatch.setattr(
+        importlib.metadata, "distributions", lambda: importlib.metadata.Distribution.discover(path=path)
+    )
+    monkeypatch.setattr("sys.prefix", str(tmp_path / "venv"))
+    monkeypatch.delenv(lock_check.SKIP_ENV, raising=False)
+
+
+@pytest.mark.usefixtures("stale_environment")
+def test_a_run_against_a_stale_environment_stops_before_any_test(request: pytest.FixtureRequest) -> None:
+    session = SimpleNamespace(config=SimpleNamespace())
+    with pytest.raises(pytest.exit.Exception) as stopped:
+        _conftest(request.config).pytest_sessionstart(session)
+    assert stopped.value.returncode == pytest.ExitCode.USAGE_ERROR
+    assert "pyspacemouse 2.1.0 installed, the lock has 2.2.0" in str(stopped.value.msg)
+
+
+@pytest.mark.usefixtures("stale_environment")
+def test_the_check_can_be_skipped(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(lock_check.SKIP_ENV, "1")
+    _conftest(request.config).pytest_sessionstart(SimpleNamespace(config=SimpleNamespace()))
+
+
+@pytest.mark.usefixtures("stale_environment")
+def test_an_xdist_worker_leaves_the_check_to_the_controller(request: pytest.FixtureRequest) -> None:
+    _conftest(request.config).pytest_sessionstart(SimpleNamespace(config=SimpleNamespace(workerinput={})))

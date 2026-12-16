@@ -11,10 +11,11 @@
 # gate catches arch- and version-specific failures the dev Mac masks (missing
 # cp313 wheels, mypy reexport rules, ...). See CLAUDE.md "Development".
 #
-# Mechanism: rsync the working tree onto the Pi's existing checkout, run
-# `make ci` in its already-installed poetry env (no fresh install – a fresh
-# trixie venv would recompile rtmidi/pycairo from source), then restore the Pi
-# to its exact pre-run commit. Device-local ignored files (config.toml, models)
+# Mechanism: rsync the working tree onto the Pi's existing checkout, sync its
+# poetry env to the branch's lock (in place, as GitHub CI's `test` job installs:
+# a fresh trixie venv would recompile rtmidi/pycairo from source), run `make ci`
+# there, then restore the Pi to its exact pre-run commit. The env keeps the
+# branch's packages; the next gate syncs it to its own lock. Device-local ignored files (config.toml, models)
 # are excluded from the sync, so they are neither overwritten nor deleted. An
 # interrupted gate stops its own run on the Pi before that restore.
 #
@@ -225,10 +226,18 @@ if [ "$PERF" = 1 ]; then
   perf_archive | remote "tar -x -C '$perf_dir'"
 fi
 
-log "Running 'make ci' on ${HOST} (real aarch64 / py3.13 target)"
+# The suite refuses packages the lock does not name, so the env follows the branch.
+log "Installing the branch's poetry.lock on ${HOST}"
 set +e
-remote_run "make ci"
+remote_run "poetry sync --no-interaction -E detection"
 status=$?
+if [ "$status" -eq 0 ]; then
+  log "Running 'make ci' on ${HOST} (real aarch64 / py3.13 target)"
+  remote_run "make ci"
+  status=$?
+else
+  log "poetry.lock could not be installed on ${HOST}; 'make ci' did not run."
+fi
 perf_status=0
 if [ "$status" -eq 0 ] && [ "$PERF" = 1 ]; then
   log "Timing the Operator Screen drawing against ${perf_base:0:9} on ${HOST}"

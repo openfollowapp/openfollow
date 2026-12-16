@@ -52,6 +52,11 @@ version = "80.0.0"
 groups = ["dev"]
 
 [[package]]
+name = "wheel"
+version = "0.45.0"
+groups = ["dev"]
+
+[[package]]
 name = "oddball"
 version = "build-7"
 groups = ["dev"]
@@ -122,7 +127,7 @@ def test_a_package_the_lock_does_not_name_is_left_alone(tmp_path: Path) -> None:
     assert _mismatches(tmp_path, ("openfollow", "0.5.0"), ("pyspacemouse", "2.2.0")) == []
 
 
-@pytest.mark.parametrize("installer", ["pip", "setuptools"])
+@pytest.mark.parametrize("installer", ["pip", "setuptools", "wheel"])
 def test_an_upgraded_installer_is_left_alone(tmp_path: Path, installer: str) -> None:
     assert _mismatches(tmp_path, (installer, "99.0")) == []
 
@@ -176,8 +181,11 @@ def _conftest(config: pytest.Config) -> ModuleType:
 
 
 @pytest.fixture
-def stale_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def stale_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
     venv_site, _ = _env(tmp_path, ("pyspacemouse", "2.1.0"))
+    lock = tmp_path / "poetry.lock"
+    lock.write_text(_LOCK, encoding="utf-8")
+    monkeypatch.setattr(_conftest(request.config), "_LOCK_PATH", lock)
     monkeypatch.syspath_prepend(str(venv_site))
     monkeypatch.setattr("sys.prefix", str(tmp_path / "venv"))
     monkeypatch.delenv(lock_check.SKIP_ENV, raising=False)
@@ -201,3 +209,9 @@ def test_the_check_can_be_skipped(request: pytest.FixtureRequest, monkeypatch: p
 @pytest.mark.usefixtures("stale_environment")
 def test_an_xdist_worker_leaves_the_check_to_the_controller(request: pytest.FixtureRequest) -> None:
     _conftest(request.config).pytest_sessionstart(SimpleNamespace(config=SimpleNamespace(workerinput={})))
+
+
+@pytest.mark.usefixtures("stale_environment")
+def test_a_copy_of_the_suite_without_the_lock_runs(request: pytest.FixtureRequest, tmp_path: Path) -> None:
+    (tmp_path / "poetry.lock").unlink()
+    _conftest(request.config).pytest_sessionstart(SimpleNamespace(config=SimpleNamespace()))

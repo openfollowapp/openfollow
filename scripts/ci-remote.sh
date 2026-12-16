@@ -227,18 +227,12 @@ if [ "$PERF" = 1 ]; then
   perf_archive | remote "tar -x -C '$perf_dir'"
 fi
 
-# The suite refuses packages the lock does not name, so the env follows the branch.
-log "Installing the branch's poetry.lock on ${HOST}"
+# The suite refuses packages at versions the lock does not list, so the env follows the
+# branch. One run, so another gate cannot start on this Pi between the two steps.
+log "Installing the branch's poetry.lock and running 'make ci' on ${HOST} (real aarch64 / py3.13 target)"
 set +e
-remote_run "poetry sync --no-interaction -E detection"
+remote_run "{ poetry sync --no-interaction -E detection || { echo 'poetry.lock could not be installed on ${HOST}, so make ci did not run.' >&2; exit 1; }; make ci; }"
 status=$?
-if [ "$status" -eq 0 ]; then
-  log "Running 'make ci' on ${HOST} (real aarch64 / py3.13 target)"
-  remote_run "make ci"
-  status=$?
-else
-  log "poetry.lock could not be installed on ${HOST}; 'make ci' did not run."
-fi
 perf_status=0
 if [ "$status" -eq 0 ] && [ "$PERF" = 1 ]; then
   log "Timing the Operator Screen drawing against ${perf_base:0:9} on ${HOST}"
@@ -249,7 +243,7 @@ set -e
 
 # The next gate runs on this checkout, so leaving it broken fails this one.
 if ! restore; then
-  log "CI FAILED on ${HOST}: make ci exited ${status}, but the Pi was left in an unknown state."
+  log "CI FAILED on ${HOST}: the gate exited ${status}, but the Pi was left in an unknown state."
   exit 3
 fi
 if [ "$status" -ne 0 ]; then

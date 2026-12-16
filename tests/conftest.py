@@ -264,18 +264,20 @@ def temp_config_path(tmp_path: Path) -> Path:
     return tmp_path / "config.toml"
 
 
+_LOCK_PATH = Path(__file__).resolve().parent.parent / "poetry.lock"
+
+
 def pytest_sessionstart(session: pytest.Session) -> None:
-    """Refuse to run against packages ``poetry.lock`` does not name (see tests/_lock_check.py)."""
+    """Refuse to run against versions ``poetry.lock`` does not list (see tests/_lock_check.py)."""
     if hasattr(session.config, "workerinput") or os.environ.get(lock_check.SKIP_ENV) == "1":
         return
-    lock_path = Path(__file__).resolve().parent.parent / "poetry.lock"
-    if not lock_path.exists():  # a copy of the suite without the lock has nothing to compare
+    if not _LOCK_PATH.exists():  # a copy of the suite without the lock has nothing to compare
         return
     mismatches = lock_check.lock_mismatches(
-        lock_path.read_text(encoding="utf-8"), importlib.metadata.distributions(), Path(sys.prefix)
+        _LOCK_PATH.read_text(encoding="utf-8"), importlib.metadata.distributions(), Path(sys.prefix)
     )
     if mismatches:
-        pytest.exit(lock_check.mismatch_report(mismatches, lock_path), returncode=pytest.ExitCode.USAGE_ERROR)
+        pytest.exit(lock_check.mismatch_report(mismatches, _LOCK_PATH), returncode=pytest.ExitCode.USAGE_ERROR)
 
 
 def pytest_configure(config: pytest.Config) -> None:

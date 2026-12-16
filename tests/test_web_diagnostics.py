@@ -4286,6 +4286,25 @@ def test_the_bundle_names_station_default_when_its_interface_is_down(down: bool,
     assert providers.iface_ip() == expected
 
 
+def test_the_bundle_lists_each_peer_with_the_psn_axes_and_group_its_beacon_named() -> None:
+    from openfollow.web.discovery import PeerInfo
+    from openfollow.web.routes import _build_diagnostics_providers
+
+    peer = PeerInfo(
+        name="Truss",
+        ip="192.0.2.9",
+        web_port=80,
+        version="0.0.0",
+        last_seen=0.0,
+        psn_axes="X,Z,-Y",
+        psn_group="236.10.10.20",
+    )
+    providers = _build_diagnostics_providers(_io_server(get_peers=lambda: [peer]), SimpleNamespace(web_port=8080))
+    assert providers.known_peers is not None
+    [listed] = providers.known_peers()
+    assert (listed["name"], listed["psn_axes"], listed["psn_group"]) == ("Truss", "X,Z,-Y", "236.10.10.20")
+
+
 def test_the_bundle_carries_the_calibration_marks_with_where_they_were_solved() -> None:
     import tomllib
 
@@ -7399,3 +7418,39 @@ def test_collect_usb_lists_host_data_type_devices_in_the_table(monkeypatch: pyte
     joined = "\n".join(diag.collect_usb(diag.DiagnosticsProviders(midi_port_names=lambda: ["MIDI Mix"])))
     assert "09e8:0031" in joined
     assert "MIDI: MIDI Mix" in joined
+
+
+def test_collect_runtime_state_names_the_psn_axes_and_each_station_on_others() -> None:
+    stats = _stats()
+    stats["psn_axes"] = {
+        "code": "X,Z,-Y",
+        "group": "236.10.10.10",
+        "differing_peers": [
+            {"name": "Truss", "ip": "192.0.2.9", "code": "X,Y,Z", "group": "236.10.10.10"},
+            {"name": "Old", "ip": "192.0.2.8", "code": "X,Y,Z", "group": ""},
+        ],
+    }
+    rows = diag.collect_runtime_state(diag.DiagnosticsProviders(runtime_stats=lambda: stats))
+    first = rows.index("  PSN axes:               X,Z,-Y on 236.10.10.10")
+    assert rows[first + 1] == "    differs at Truss (192.0.2.9): X,Y,Z on 236.10.10.10"
+    assert rows[first + 2] == "    differs at Old (192.0.2.8): X,Y,Z on ?"
+
+
+def test_collect_discovery_names_each_peers_psn_axes() -> None:
+    p = diag.DiagnosticsProviders(
+        beacon_receiver_health=dict,
+        known_peers=lambda: [
+            {
+                "name": "Truss",
+                "ip": "192.0.2.9",
+                "web_port": 80,
+                "last_seen_age_s": "0.4",
+                "psn_axes": "X,Z,Y",
+                "psn_group": "236.10.10.10",
+            },
+            {"name": "Old", "ip": "192.0.2.8", "web_port": 80, "last_seen_age_s": "0.4", "psn_axes": ""},
+        ],
+    )
+    rows = diag.collect_discovery(p)
+    assert any(row.startswith("    Truss") and row.endswith("psn_axes=X,Z,Y  psn_group=236.10.10.10") for row in rows)
+    assert any(row.startswith("    Old") and row.endswith("psn_axes=?  psn_group=?") for row in rows)

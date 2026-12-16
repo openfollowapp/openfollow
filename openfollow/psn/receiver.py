@@ -21,6 +21,7 @@ from collections.abc import Callable
 
 import pypsn
 
+from openfollow.axes import IDENTITY, AxisMap
 from openfollow.net_utils import join_multicast_group_on_iface
 from openfollow.psn.marker import Marker
 from openfollow.receive_gate import ReceiveGate
@@ -125,8 +126,8 @@ class _RobustReceiver(pypsn.Receiver):  # type: ignore[misc]
 
 
 DEFAULT_PORT = 56565
-# The group pypsn's own receiver joins.
-_PSN_GROUP = "236.10.10.10"
+# The group pypsn's own receiver joins, whatever group this station sends on.
+RECEIVE_GROUP = "236.10.10.10"
 
 
 def _pinned_socket(ip_addr: str, port: int, iface: str) -> socket.socket:
@@ -134,8 +135,8 @@ def _pinned_socket(ip_addr: str, port: int, iface: str) -> socket.socket:
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
     try:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind((_PSN_GROUP, port))
-        join_multicast_group_on_iface(sock, _PSN_GROUP, ip_addr, iface)
+        sock.bind((RECEIVE_GROUP, port))
+        join_multicast_group_on_iface(sock, RECEIVE_GROUP, ip_addr, iface)
     except OSError:
         sock.close()
         raise
@@ -173,8 +174,11 @@ class PsnReceiver:
         *,
         enabled: bool = True,
         own_source: Callable[[], tuple[str, int] | None] = lambda: None,
+        axes: AxisMap = IDENTITY,
     ) -> None:
         self._port = port
+        # The station's PSN axis setting, undone on everything received.
+        self._axes = axes
         # Where this station's own PSN output comes from, read per packet.
         self._own_source = own_source
         self._enabled = enabled
@@ -198,6 +202,13 @@ class PsnReceiver:
     def enabled(self) -> bool:
         """Whether the receiver may listen at all."""
         return self._enabled
+
+    def set_axes(self, axes: AxisMap) -> None:
+        """Read every tracker received from now on through these wire axes."""
+        with self._lock:
+            self._axes = axes
+            # A speed derived across the change would span two frames.
+            self._last_pos.clear()
 
     def set_enabled(self, enabled: bool) -> None:
         """Allow or forbid listening; forbidding stops it and forgets every received marker."""
@@ -316,6 +327,7 @@ class PsnReceiver:
                 # not comparable to the sender-timed stamp the marker carries.
                 now = time.monotonic()
                 self._sweep_if_due_locked(now)
+                axes = self._axes
                 for t in data.trackers:
                     # tracker_id 0 is the reserved "ignored" id on the PSN wire;
                     # Marker(0) raises, which would abort the loop and drop every
@@ -333,7 +345,7 @@ class PsnReceiver:
                     if t.tracker_id not in self._markers:
                         self._markers[t.tracker_id] = Marker(t.tracker_id, f"Marker {t.tracker_id}", remote=True)
                     tid = t.tracker_id
-                    new_pos = (t.pos.x, t.pos.y, t.pos.z)
+                    new_pos = axes.from_wire((t.pos.x, t.pos.y, t.pos.z))
                     wire = t.speed
                     if wire is not None and (wire.x != 0.0 or wire.y != 0.0 or wire.z != 0.0):
                         self._wire_speed_sender[tid] = sender
@@ -345,7 +357,7 @@ class PsnReceiver:
                         # packet - a frame that omits the speed chunk, or one from
                         # a second station on the same tracker id, derives instead
                         # of freezing on a vector nobody is refreshing.
-                        speed = (wire.x, wire.y, wire.z)
+                        speed = axes.from_wire((wire.x, wire.y, wire.z))
                     else:
                         # No speed to trust: derive it from the position delta,
                         # only when moving, so the last known speed stays visible

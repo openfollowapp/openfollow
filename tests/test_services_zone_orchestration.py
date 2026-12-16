@@ -426,6 +426,15 @@ class TestCollectMarkerPositions:
             (("marker", 2), 5.0, 6.0),
         ]
 
+    def test_zones_see_the_real_position_not_the_one_sent(self, services: AppRuntimeServices) -> None:
+        from openfollow.psn.marker import Marker
+
+        marker = Marker(1, "T1")
+        marker.set_pos(1.0, 2.0, 0.0)
+        marker.set_motion((0.0, 0.0, 0.0), (0.5, 0.5), (-3.0, -4.0, 0.0))
+        services._app = _make_app(controlled=[1], viewer=[1], psn_markers={1: marker})  # type: ignore[dict-item]
+        assert services._collect_marker_positions() == [(("marker", 1), 1.0, 2.0)]
+
     def test_offline_viewer_marker_is_dropped(self, services: AppRuntimeServices) -> None:
         services._app = _make_app(
             viewer=[5],

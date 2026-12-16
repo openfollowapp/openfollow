@@ -519,10 +519,12 @@ def test_start_subscribes_prediction_and_stop_drops_it() -> None:
     try:
         assert "/marker/*/prediction" in svc._subscriptions
         assert "/prediction/return" in svc._subscriptions
+        assert "/output/smoothing" in svc._subscriptions
     finally:
         a.stop()
     assert "/marker/*/prediction" not in svc._subscriptions
     assert "/prediction/return" not in svc._subscriptions
+    assert "/output/smoothing" not in svc._subscriptions
 
 
 @pytest.mark.parametrize(("arg", "expected"), [(400, 400.0), (250.5, 250.5), ("300", 300.0), (0, 0.0)])
@@ -552,6 +554,35 @@ def test_a_malformed_prediction_return_time_is_dropped(address: str, args: tuple
     a = _adapter()
     a._handle_prediction_return(address, *args)
     assert a.flush_prediction_return() is None
+
+
+@pytest.mark.parametrize(("arg", "expected"), [(400, 400.0), (250.5, 250.5), ("300", 300.0), (0, 0.0)])
+def test_the_latest_output_smoothing_is_queued(arg: Any, expected: float) -> None:
+    a = _adapter()
+    a._handle_output_smoothing("/output/smoothing", 10)
+    a._handle_output_smoothing("/output/smoothing", arg)
+    assert a.flush_output_smoothing() == expected
+    assert a.flush_output_smoothing() is None
+
+
+@pytest.mark.parametrize(
+    ("address", "args"),
+    [
+        ("/output/smoothing/now", (100,)),
+        ("/output/smoothing", ()),
+        ("/output/smoothing", (100, 200)),
+        ("/output/smoothing", ("abc",)),
+        ("/output/smoothing", (None,)),
+        ("/output/smoothing", (float("nan"),)),
+        ("/output/smoothing", (float("inf"),)),
+        ("/output/smoothing", (True,)),
+        ("/output/smoothing", (False,)),
+    ],
+)
+def test_a_malformed_output_smoothing_is_dropped(address: str, args: tuple[Any, ...]) -> None:
+    a = _adapter()
+    a._handle_output_smoothing(address, *args)
+    assert a.flush_output_smoothing() is None
 
 
 # ---------------------------------------------------------------------------

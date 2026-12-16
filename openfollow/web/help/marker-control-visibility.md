@@ -32,8 +32,8 @@ Each controlled marker can be sent ahead of where it is: **Prediction (ms)**, `0
 
 - `0` (or an empty field) sends the real position. The prediction is this station's setting, like its marker selection: it travels with export and import, not with a push to other stations, and a marker that leaves View & Control loses its prediction. OSC sets it too: `/marker/{id}/prediction <ms>`.
 - Only X and Y are predicted; Z is sent as it is.
-- Every output carries the predicted position: PSN, OTP, RTTrPM and OSC. Other OpenFollow stations that receive this station's PSN see it too. The PSN speed field stays the real speed.
-- On this station the Operator Screen, zones, paths and person detection keep working on the real position. **Predicted position** under Marker Visuals draws where it is sent. Another OpenFollow station only has the predicted position it receives, so its Operator Screen and its zones use that.
+- Every output carries the predicted position: PSN, OTP, RTTrPM and OSC. Other OpenFollow stations that receive this station's PSN see it too. The PSN speed field stays the real speed, unless Output smoothing under Marker Movement is on.
+- On this station the Operator Screen, zones, paths and person detection keep working on the real position. **Sent position** under Marker Visuals draws where it is sent. Another OpenFollow station only has the predicted position it receives, so its Operator Screen and its zones use that.
 - The prediction builds up and turns over about a quarter of a second, so a short nudge, a wobbling stick or a turn barely moves the sent point. When the marker stops or clearly slows down it comes back over the **Return time** under Marker Movement.
 - Below 0.2 m/s there is no prediction; it fades in up to full at 0.5 m/s, so a marker standing still is sent where it is.
 - When a performer stops abruptly after a steady move, the sent point overshoots by up to speed × prediction, halts there and eases back over the **Return time**. It is not clipped to the grid.

@@ -237,7 +237,7 @@ def test_a_prediction_offset_is_sent_offset_free_and_zones_see_the_real_position
     app = _make_app(_grid(ox, oy, oz))
     ctrl = app._server.add_marker(1)
     ctrl.set_pos(2.0, 3.0, 0.5)
-    ctrl.set_prediction(0.4, -0.6)
+    ctrl.set_motion((0.0, 0.0, 0.0), (0.4, -0.6), None)
     app._controlled_ids = [1]
     app._viewer_ids = [1]
 

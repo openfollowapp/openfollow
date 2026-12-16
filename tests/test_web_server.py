@@ -8295,11 +8295,13 @@ def test_marker_visuals_renders_the_predicted_position_group(live_server, shown:
 
     assert status == 200
     group = re.search(
-        r'data-feature="output_prediction">.*?(<input[^>]*name="predicted_position_visible"[^>]*>)', body, re.S
+        r'<div class="group">\s*<h3 class="group-title">Sent Position</h3>(.*?)</div>\s*</div>\s*</div>', body, re.S
     )
     assert group is not None
-    assert ("checked" in group.group(1)) is shown
-    assert "Show as a ghost marker" in body
+    field = re.search(r'<input[^>]*name="predicted_position_visible"[^>]*>', group.group(1))
+    assert field is not None
+    assert ("checked" in field.group(0)) is shown
+    assert "Show as a ghost marker" in group.group(1)
 
 
 @pytest.mark.parametrize(("raw", "want"), [("900", 900), ("0", 0), ("-20", 0), ("99999", 2000)])
@@ -8336,6 +8338,45 @@ def test_marker_movement_renders_the_prediction_return_time(live_server) -> None
     assert field is not None
     assert 'value="1250"' in field.group(1)
     assert 'name="prediction_return_ms"' not in _get(base, "/section/marker")[1]
+
+
+@pytest.mark.parametrize(("raw", "want"), [("300", 300), ("0", 0), ("-20", 0), ("99999", 1000)])
+def test_movement_save_sets_the_output_smoothing(live_server, raw: str, want: int) -> None:
+    server, base = live_server
+
+    status, _ = _post_form(base, "/section/movement", {"output_smoothing_ms": raw})
+
+    assert status == 200
+    assert load_config(server.config_path).marker.output_smoothing_ms == want
+
+
+def test_movement_save_keeps_the_output_smoothing_on_a_bad_value(live_server) -> None:
+    server, base = live_server
+    cfg = load_config(server.config_path)
+    cfg.marker.output_smoothing_ms = 650
+    save_config(cfg, server.config_path)
+
+    _post_form(base, "/section/movement", {"output_smoothing_ms": "soon"})
+
+    assert load_config(server.config_path).marker.output_smoothing_ms == 650
+
+
+def test_marker_movement_renders_the_output_smoothing_outside_any_feature(live_server) -> None:
+    server, base = live_server
+    cfg = load_config(server.config_path)
+    cfg.marker.output_smoothing_ms = 450
+    save_config(cfg, server.config_path)
+
+    status, body = _get(base, "/section/movement")
+
+    assert status == 200
+    group = re.search(
+        r'<div class="group">\s*<h3 class="group-title">Smoothing</h3>(.*?)</div>\s*</div>\s*</div>', body, re.S
+    )
+    assert group is not None
+    field = re.search(r'<input[^>]*name="output_smoothing_ms"[^>]*>', group.group(1))
+    assert field is not None
+    assert 'value="450"' in field.group(0)
 
 
 def test_marker_save_preserves_the_control_frame(live_server) -> None:

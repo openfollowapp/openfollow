@@ -19,7 +19,7 @@ import threading
 import time
 import tomllib
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 import tomli_w
 
 from openfollow import quiet_reads
+from openfollow.axes import AXES_UP_CHOICES, AXES_UP_Z, AxisMap
 from openfollow.binding_conflicts import BindingMove, settle_duplicates
 from openfollow.button_names import BUTTON_NAME_STYLES
 from openfollow.keyboard_layout import LAYOUT_RE as XKB_LAYOUT_RE
@@ -421,6 +422,28 @@ def _coerce_bool(value: Any, default: bool) -> bool:
         if lowered in _FALSY_STRINGS:
             return False
     return default
+
+
+def _coerce_axes(cfg: Any, prefix: str) -> None:
+    """Normalise an output's five axis settings, named ``<prefix>up`` / ``swap_xy`` / ``flip_x|y|z``."""
+    setattr(cfg, f"{prefix}up", _coerce_choice(getattr(cfg, f"{prefix}up"), AXES_UP_CHOICES, AXES_UP_Z))
+    for name in ("swap_xy", "flip_x", "flip_y", "flip_z"):
+        setattr(cfg, prefix + name, _coerce_bool(getattr(cfg, prefix + name), False))
+
+
+_AXES_SETTINGS = ("up", "swap_xy", "flip_x", "flip_y", "flip_z")
+PSN_AXES_FIELDS = tuple(f"psn_axes_{name}" for name in _AXES_SETTINGS)
+OUTPUT_AXES_FIELDS = tuple(f"axes_{name}" for name in _AXES_SETTINGS)
+
+
+def _axis_map(cfg: Any, prefix: str) -> AxisMap:
+    return AxisMap.from_settings(
+        getattr(cfg, f"{prefix}up"),
+        getattr(cfg, f"{prefix}swap_xy"),
+        getattr(cfg, f"{prefix}flip_x"),
+        getattr(cfg, f"{prefix}flip_y"),
+        getattr(cfg, f"{prefix}flip_z"),
+    )
 
 
 # --- Config dataclasses --------------------------------------------------
@@ -846,6 +869,8 @@ class MarkerConfig:
     predicted_position_visible: bool = False
     # How long output prediction takes to come back onto a marker that slowed down; 0 is at once.
     prediction_return_ms: int = 400
+    # How long the sent point takes to come within a tenth of a move; 0 sends the position as it is.
+    output_smoothing_ms: int = 0
 
     def __post_init__(self) -> None:
         # Speeds feed the motion integrator (bad types would crash the input
@@ -878,6 +903,7 @@ class MarkerConfig:
         self.z_display_from_stage = _coerce_bool(self.z_display_from_stage, True)
         self.predicted_position_visible = _coerce_bool(self.predicted_position_visible, False)
         self.prediction_return_ms = coerce_prediction_return_ms(self.prediction_return_ms)
+        self.output_smoothing_ms = coerce_output_smoothing_ms(self.output_smoothing_ms)
         self.ball_size = _coerce_float(self.ball_size, 0.15, lo=0.0)
         self.transparency = _coerce_float(self.transparency, 0.3, lo=0.0, hi=1.0)
         self.crosshair_size = _coerce_float(self.crosshair_size, 0.3, lo=0.0)
@@ -1559,8 +1585,15 @@ class OtpOutputConfig:
     source_iface: str = ""
     system_number: int = 1
     priority: int = 100
+    # Which stage direction each OTP axis carries (``openfollow.axes``).
+    axes_up: str = AXES_UP_Z
+    axes_swap_xy: bool = False
+    axes_flip_x: bool = False
+    axes_flip_y: bool = False
+    axes_flip_z: bool = False
 
     def __post_init__(self) -> None:
+        _coerce_axes(self, "axes_")
         self.port = _coerce_int(self.port, 5568, lo=1, hi=65535)
         # E1.59 §8.3: 1-200. Also drives the multicast destination
         # (transform_mcast_ip), so the clamp matters for routing.
@@ -1570,6 +1603,10 @@ class OtpOutputConfig:
         if not isinstance(self.source_iface, str):
             self.source_iface = ""
         self.source_iface = self.source_iface.strip()
+
+    @property
+    def axis_map(self) -> AxisMap:
+        return _axis_map(self, "axes_")
 
     @property
     def transform_mcast_ip(self) -> str:
@@ -1591,8 +1628,15 @@ class RttrpmOutputConfig:
     context: int = 0
     # Interface to send from, by name; blank follows ``psn_source_iface``.
     source_iface: str = ""
+    # Which stage direction each RTTrPM axis carries (``openfollow.axes``).
+    axes_up: str = AXES_UP_Z
+    axes_swap_xy: bool = False
+    axes_flip_x: bool = False
+    axes_flip_y: bool = False
+    axes_flip_z: bool = False
 
     def __post_init__(self) -> None:
+        _coerce_axes(self, "axes_")
         # fps drives ``1.0 / fps`` in the send loop – clamp to >= 1 to avoid
         # ZeroDivisionError. Upper bound mirrors ``openfollow/web/validation.py``.
         if not isinstance(self.fps, int) or isinstance(self.fps, bool) or self.fps < 1:
@@ -1610,6 +1654,10 @@ class RttrpmOutputConfig:
         if not isinstance(self.source_iface, str):
             self.source_iface = ""
         self.source_iface = self.source_iface.strip()
+
+    @property
+    def axis_map(self) -> AxisMap:
+        return _axis_map(self, "axes_")
 
 
 # ---------------------------------------------------------------------------
@@ -2966,6 +3014,14 @@ def coerce_prediction_return_ms(raw: object, default: int = MarkerConfig.predict
     return _coerce_int(raw, default, lo=0, hi=PREDICTION_RETURN_MAX_MS)
 
 
+OUTPUT_SMOOTHING_MAX_MS = 1000
+
+
+def coerce_output_smoothing_ms(raw: object, default: int = MarkerConfig.output_smoothing_ms) -> int:
+    """An output smoothing time in whole ms, clamped to ``0..OUTPUT_SMOOTHING_MAX_MS``; *default* when no number."""
+    return _coerce_int(raw, default, lo=0, hi=OUTPUT_SMOOTHING_MAX_MS)
+
+
 def coerce_marker_prediction_ms(raw: object) -> dict[int, int]:
     """``{marker_id: horizon_ms}`` from TOML, JSON or a form: ids >= 1, horizons clamped to
     ``0..PREDICTION_HORIZON_MAX_MS``; a bad pair or a zero horizon is dropped."""
@@ -3187,6 +3243,12 @@ class AppConfig:
     # across DHCP renewals and venue changes. Empty = auto-detect the primary
     # outbound IPv4 at startup.
     psn_source_iface: str = ""
+    # Which stage direction each PSN axis carries, out and back in (``openfollow.axes``).
+    psn_axes_up: str = AXES_UP_Z
+    psn_axes_swap_xy: bool = False
+    psn_axes_flip_x: bool = False
+    psn_axes_flip_y: bool = False
+    psn_axes_flip_z: bool = False
 
     # Web config UI
     web_port: int = 80
@@ -3316,6 +3378,7 @@ class AppConfig:
         if not isinstance(self.psn_mcast_ip, str):
             self.psn_mcast_ip = _DEFAULT_PSN_MCAST_IP
         self.psn_mcast_ip = self.psn_mcast_ip.strip()
+        _coerce_axes(self, "psn_axes_")
         # Canonicalise ``psn_system_name`` here too (not just in live-apply) so
         # startup ``init_psn`` / ``init_otp`` broadcast the same value.
         if not isinstance(self.psn_system_name, str):
@@ -3387,6 +3450,10 @@ class AppConfig:
             coerced[key] = value
         self.marker_move_speeds = coerced
         self.marker_prediction_ms = coerce_marker_prediction_ms(self.marker_prediction_ms)
+
+    @property
+    def psn_axis_map(self) -> AxisMap:
+        return _axis_map(self, "psn_axes_")
 
     def normalise_startup_settings(self) -> None:
         """Coerce the update and time-sync settings read at startup, so a hand-edited TOML or an
@@ -4157,23 +4224,70 @@ def save_prediction_changes(config: AppConfig, path: str, changes: Mapping[int, 
 _prediction_return_files: dict[str, tuple[tuple[int, int, int] | None, int]] = {}
 
 
-def save_prediction_return(config: AppConfig, path: str, return_ms: int) -> bool:
+def save_prediction_return(
+    config: AppConfig,
+    path: str,
+    return_ms: int,
+    *,
+    over: int | None = None,
+    unless: Callable[[], bool] | None = None,
+) -> bool:
     """Write *return_ms* as the prediction return time of the file at *path*, as :func:`save_prediction_changes` does.
 
     The rest of the file is its own, and a file unchanged since it last held this return time is not read
-    again. Returns whether the file was written.
+    again. With *over*, a file holding neither it nor *return_ms* was set by someone else and is left alone,
+    and the file is left alone too when *unless*, asked under the write lock, is true.
+    Returns whether the file was written.
     """
     with config_write_lock:
+        if unless is not None and unless():
+            return False
         signature = _file_signature(path)
         if signature is not None and _prediction_return_files.get(path) == (signature, return_ms):
             return False
         on_disk = read_config_whole(path)
+        if on_disk is not None and over is not None and on_disk.marker.prediction_return_ms not in (over, return_ms):
+            return False
         target = copy.deepcopy(config) if on_disk is None else on_disk
         written = on_disk is None or on_disk.marker.prediction_return_ms != return_ms
         if written:
             target.marker.prediction_return_ms = return_ms
             save_config(target, path)
         _prediction_return_files[path] = (_file_signature(path), return_ms)
+        return written
+
+
+# Per file: its stat signature when last read or written here, and the smoothing time it then held.
+_output_smoothing_files: dict[str, tuple[tuple[int, int, int] | None, int]] = {}
+
+
+def save_output_smoothing(
+    config: AppConfig,
+    path: str,
+    smoothing_ms: int,
+    *,
+    over: int | None = None,
+    unless: Callable[[], bool] | None = None,
+) -> bool:
+    """Write *smoothing_ms* as the output smoothing time of the file at *path*, as :func:`save_prediction_return` does.
+
+    Returns whether the file was written.
+    """
+    with config_write_lock:
+        if unless is not None and unless():
+            return False
+        signature = _file_signature(path)
+        if signature is not None and _output_smoothing_files.get(path) == (signature, smoothing_ms):
+            return False
+        on_disk = read_config_whole(path)
+        if on_disk is not None and over is not None and on_disk.marker.output_smoothing_ms not in (over, smoothing_ms):
+            return False
+        target = copy.deepcopy(config) if on_disk is None else on_disk
+        written = on_disk is None or on_disk.marker.output_smoothing_ms != smoothing_ms
+        if written:
+            target.marker.output_smoothing_ms = smoothing_ms
+            save_config(target, path)
+        _output_smoothing_files[path] = (_file_signature(path), smoothing_ms)
         return written
 
 
@@ -4247,6 +4361,17 @@ def _inactive_video_field_names(running_type: str) -> set[str]:
     if cls is not None:
         names -= {f.name for f in cls.config_fields()}
     return names
+
+
+def _same_but_axes(a: OtpOutputConfig | RttrpmOutputConfig, b: OtpOutputConfig | RttrpmOutputConfig) -> bool:
+    """Whether two output configs differ in their axis settings alone."""
+
+    def blank(cfg: OtpOutputConfig | RttrpmOutputConfig) -> object:
+        return replace(
+            cfg, axes_up=AXES_UP_Z, axes_swap_xy=False, axes_flip_x=False, axes_flip_y=False, axes_flip_z=False
+        )
+
+    return blank(a) == blank(b)
 
 
 def apply_runtime_config_changes(app: OpenFollowApp, new_config: AppConfig) -> bool:
@@ -4334,7 +4459,7 @@ def apply_runtime_config_changes(app: OpenFollowApp, new_config: AppConfig) -> b
         if not _apply(
             "psn_network",
             (
-                app._runtime_services.suspend_psn_planes
+                (lambda: app._runtime_services.suspend_psn_planes(mcast_ip=new_psn_mcast_ip))
                 if psn_iface_down
                 else lambda: app._runtime_services.apply_psn_source_ip_change(
                     new_resolved_source_ip,
@@ -4357,6 +4482,8 @@ def apply_runtime_config_changes(app: OpenFollowApp, new_config: AppConfig) -> b
             ),
         ):
             app._config.psn_mcast_ip = old_psn_mcast_ip
+    if psn_mcast_changed:
+        app._runtime_services.advertise_psn_group()
 
     # Window dimensions live-resize the GTK window. Normalise
     # (``max(1, int(...))``) before comparing/storing so a bad TOML value
@@ -4733,6 +4860,23 @@ def apply_runtime_config_changes(app: OpenFollowApp, new_config: AppConfig) -> b
     if new_config.touch_remote != app._config.touch_remote:
         app._config.touch_remote = new_config.touch_remote
 
+    # Axis settings only remap what is sent and read; no socket moves for them.
+    if any(getattr(new_config, name) != getattr(app._config, name) for name in PSN_AXES_FIELDS):
+        for name in PSN_AXES_FIELDS:
+            setattr(app._config, name, getattr(new_config, name))
+        app._runtime_services.apply_psn_axes_change()
+    output_axes = (app._config.otp_output.axis_map, app._config.rttrpm_output.axis_map)
+    if new_config.otp_output != app._config.otp_output and _same_but_axes(
+        new_config.otp_output, app._config.otp_output
+    ):
+        app._config.otp_output = new_config.otp_output
+    if (
+        new_config.rttrpm_output != app._config.rttrpm_output
+        and not _flipped("rttrpm")
+        and _same_but_axes(new_config.rttrpm_output, app._config.rttrpm_output)
+    ):
+        app._config.rttrpm_output = new_config.rttrpm_output
+
     if new_config.otp_output != app._config.otp_output:
         old_otp_output = app._config.otp_output
         app._config.otp_output = new_config.otp_output
@@ -4760,6 +4904,9 @@ def apply_runtime_config_changes(app: OpenFollowApp, new_config: AppConfig) -> b
             ),
         ):
             app._config.rttrpm_output = old_rttrpm_output
+    # After the restarts, from what each output kept: a reverted change keeps its axes too.
+    if (app._config.otp_output.axis_map, app._config.rttrpm_output.axis_map) != output_axes:
+        app._runtime_services.apply_output_axes_change()
 
     # OSC routing: transmitter rows reference a shared destination set, and the
     # zone engine resolves zone sends against the same set. A transmitter or

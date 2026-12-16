@@ -147,6 +147,12 @@
 % end
         </div>
 % end
+% if alerts.psn_axes is not None:
+        <div class="notice warning">
+            <div>{{alerts.psn_axes[0]}}</div>
+            <div class="notice-sub">{{alerts.psn_axes[1]}}</div>
+        </div>
+% end
         <dl class="metric-list">
             <div class="metric-row">
                 <dt class="metric-label">IP</dt>

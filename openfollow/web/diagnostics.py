@@ -606,6 +606,13 @@ def collect_runtime_state(p: DiagnosticsProviders) -> list[str]:
         stations = ", ".join(str(name) for name in conflict.get("stations") or [])
         owners = f"this station, {stations}" if conflict.get("this_station") else stations
         rows.append(f"    marker {conflict.get('marker_id', '?'):<4} controlled by {owners}")
+    psn_axes = stats.get("psn_axes") or {}
+    rows.append(f"  PSN axes:               {psn_axes.get('code') or '?'} on {psn_axes.get('group') or '?'}")
+    for peer in psn_axes.get("differing_peers") or []:
+        rows.append(
+            f"    differs at {peer.get('name') or '?'} ({peer.get('ip', '?')}): "
+            f"{peer.get('code', '?')} on {peer.get('group') or '?'}"
+        )
     system = stats.get("system") or {}
     out_res = system.get("output_resolution")
     rows.append(f"  Output resolution:      {_fmt_resolution(out_res) if out_res else '- (no canvas)'}")
@@ -1004,7 +1011,9 @@ def collect_discovery(p: DiagnosticsProviders) -> list[str]:
                     rows.append(
                         f"    {peer.get('name', '?'):<24} "
                         f"{peer.get('ip', '?')}:{peer.get('web_port', '?')}  "
-                        f"last_seen={peer.get('last_seen_age_s', '?')}s"
+                        f"last_seen={peer.get('last_seen_age_s', '?')}s  "
+                        f"psn_axes={peer.get('psn_axes') or '?'}  "
+                        f"psn_group={peer.get('psn_group') or '?'}"
                     )
         if p.iface_ip is not None:
             rows.append(f"  Multicast iface_ip:        {_safely(p.iface_ip, 'iface_ip')}")

@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from openfollow.axes import AXES_UP_CHOICES
 from openfollow.button_names import BUTTON_NAME_STYLES
 from openfollow.configuration import (
     _DEFAULT_PSN_MCAST_IP,
@@ -25,6 +26,7 @@ from openfollow.configuration import (
     MOUSE3D_BUTTON_FIELDS,
     NETWORK_MODES,
     OFFERED_FEATURES,
+    OUTPUT_SMOOTHING_MAX_MS,
     PREDICTION_RETURN_MAX_MS,
     RESERVED_MOVEMENT_KEYS,
     VALID_BUTTON_NAMES,
@@ -403,6 +405,14 @@ def _key_rule() -> FieldRule:
     )
 
 
+def _axes_rules(prefix: str) -> dict[str, FieldRule]:
+    """An output's axis settings: the up-axis choice and four switches."""
+    return {
+        f"{prefix}up": FieldRule(_as_str, choices=AXES_UP_CHOICES, human_error="Choose an up axis from the list."),
+        **{f"{prefix}{name}": FieldRule(_as_bool) for name in ("swap_xy", "flip_x", "flip_y", "flip_z")},
+    }
+
+
 # --- Registry ---------------------------------------------------------------
 # Order mirrors ``routes._SECTION_FIELD_PARSERS`` plus the special-section
 # fields validated inline at routes.apply_section_data. Every entry MUST
@@ -482,6 +492,12 @@ FIELD_RULES: dict[str, dict[str, FieldRule]] = {
             lo=0,
             hi=PREDICTION_RETURN_MAX_MS,
             human_error=f"Return time must be a whole number of ms between 0 and {PREDICTION_RETURN_MAX_MS}.",
+        ),
+        "output_smoothing_ms": FieldRule(
+            _as_int,
+            lo=0,
+            hi=OUTPUT_SMOOTHING_MAX_MS,
+            human_error=f"Smoothing must be a whole number of ms between 0 and {OUTPUT_SMOOTHING_MAX_MS}.",
         ),
     },
     "marker": {
@@ -662,6 +678,7 @@ FIELD_RULES: dict[str, dict[str, FieldRule]] = {
         # NICs), like ``psn_source_iface`` – no free-text FieldRule needed.
         "system_number": FieldRule(_as_int, lo=1, hi=200, human_error="System number must be between 1 and 200."),
         "priority": FieldRule(_as_int, lo=0, hi=200, human_error="Priority must be between 0 and 200."),
+        **_axes_rules("axes_"),
     },
     "rttrpm_output": {
         "enabled": FieldRule(_as_bool),
@@ -669,6 +686,7 @@ FIELD_RULES: dict[str, dict[str, FieldRule]] = {
         "port": FieldRule(_as_int, lo=1, hi=65535, human_error="Port must be between 1 and 65535."),
         "fps": FieldRule(_as_positive_int, lo=1, hi=240, human_error="FPS must be between 1 and 240."),
         "context": FieldRule(_as_int, lo=0, hi=4294967295, human_error="Context must be between 0 and 4294967295."),
+        **_axes_rules("axes_"),
     },
     "detection": {
         "enabled": FieldRule(_as_bool),
@@ -854,6 +872,7 @@ FIELD_RULES: dict[str, dict[str, FieldRule]] = {
     "psn": {
         "psn_system_name": FieldRule(_as_str, max_len=64, human_error="System name must be 1–64 characters."),
         "psn_mcast_ip": FieldRule(_as_str, max_len=64, custom=_validate_multicast_ip, human_error="PSN multicast IP."),
+        **_axes_rules("psn_axes_"),
     },
     "general": {
         "psn_system_name": FieldRule(_as_str, max_len=64, human_error="System name must be 1–64 characters."),

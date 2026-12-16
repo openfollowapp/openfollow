@@ -48,4 +48,18 @@ Shown while **Output prediction** is on under Features.
 
 **Return time (ms)** – how long the sent point takes to come back onto a marker that stops or clearly slows down, `0` to `2000`. Default `400`. After a stop the sent point halts where it is and eases back, starting slowly, so lights do not snap back from their overshoot; a return time well under the marker's prediction still pulls them back quickly. Longer is calmer, but the lights stay past the stop for longer before they come back; how far they run past it does not change. Below `200` it comes back as at `200`; `0` takes the prediction back at once. Applies to every marker. Kept by export and import, never pushed to other stations. OSC sets it too: `/prediction/return <ms>`.
 
+## Smoothing
+
+**Output smoothing (ms)** – how long the position every output sends (PSN, OTP, RTTrPM and the OSC transmitter) takes to come within a tenth of a move, `0` to `1000`. Default `0` sends the position as it is.
+
+The sent point follows the marker critically damped: it starts moving without a jump in speed, slows down onto a marker that stops without a jump either, and never runs past it (switched on while the marker moves, a stop within the first moments can carry it a little past). The PSN speed field carries the sent point's own speed, so a receiver dead-reckoning from it stays on the smoothed path.
+
+At a steady speed the sent point trails the marker by about half the setting's worth of travel: about 25 cm at 1 m/s and 500 ms. An output prediction of about half the smoothing (about 250 ms for 500 ms) makes that lag up while the marker moves; after a stop the prediction's own overshoot then shows, eased by the smoothing.
+
+A reset, a double-click reset or an OSC snap that moves the marker more than 2.5 m across the floor in one step is sent at once, whether the marker was moving or not, and lands with no speed; a shorter one is smoothed like any other move, however fast. An OSC sender that moves a marker in long steps at its own steady pace is smoothed as well. Z is smoothed too, and a change of height alone is always smoothed, so a zone height easing in is sent smoothed.
+
+Switching smoothing off (`0`, from the form, OSC or a push) does not jump the sent point onto the marker: the lag it trailed by fades out at the last setting's pace while the marker keeps moving.
+
+Zones, paths and this station's Operator Screen use the real position; **Sent position** under Marker Visuals draws the point that is sent. Another OpenFollow station only has the smoothed position it receives. Applies to every marker this station controls, and travels with export, import and a push to other stations. OSC sets it too: `/output/smoothing <ms>`; a value outside `0` to `1000` is moved to the nearer end.
+
 **Save** – write the current values to this station's configuration. Settings apply immediately but are not stored until you save.

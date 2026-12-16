@@ -16,6 +16,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from openfollow.axes import psn_axes_alert
 from openfollow.input.mouse3d_status import QUIT_DRIVER, status_notices
 from openfollow.platform_support import STEP as PLATFORM_STEP
 from openfollow.platform_support import PlatformSupport
@@ -69,6 +70,8 @@ class DiagnosticsAlerts:
     platform: tuple[str, str] | None = None
     # One (sentence, step) per 3D Mouse fault, as the 3D Mouse Input section shows it.
     mouse3d: tuple[tuple[str, str], ...] = ()
+    # Stations on other PSN axes, and the step.
+    psn_axes: tuple[str, str] | None = None
 
     def spoken(self) -> list[str]:
         """Every box's text in page order, as the announcer reads it."""
@@ -81,6 +84,8 @@ class DiagnosticsAlerts:
         out.extend(self.controllers)
         out.extend(_read_out(*row) for row in self.mouse3d)
         out.extend(" ".join(part for part in (alert.text, alert.step) if part) for alert in self.power)
+        if self.psn_axes is not None:
+            out.append(_read_out(*self.psn_axes))
         if self.detection is not None:
             out.append(f"{self.detection} {DETECTION_MISSING_STEP}")
         return out
@@ -140,6 +145,7 @@ def diagnostics_alerts(stats: Mapping[str, Any]) -> DiagnosticsAlerts:
             (n.text, QUIT_DRIVER_STEP if n.action == QUIT_DRIVER else n.step)
             for n in status_notices(stats.get("mouse3d") or {})
         ),
+        psn_axes=psn_axes_alert((stats.get("psn_axes") or {}).get("differing_peers") or []),
     )
 
 

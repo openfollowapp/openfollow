@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from bottle import html_escape, template
 
+from openfollow.axes import PSN_AXES_STEP
 from openfollow.input.mouse3d_status import DeviceState, Mouse3DDeviceStatus, Mouse3DStatus
 from openfollow.send_health import LOCAL_NETWORK_ACTION, LOCAL_NETWORK_TEXT
 from openfollow.video.source_limits import OverLimit, SourceReading, limits_snapshot
@@ -424,3 +425,44 @@ def test_the_platform_box_carries_the_step_the_stats_publish() -> None:
 
 def test_the_key_changes_when_the_warning_shows() -> None:
     assert diagnostics_alerts(_platform(True)).key() != diagnostics_alerts(_platform(False)).key()
+
+
+def _psn_axes(*peers: dict[str, str]) -> dict[str, Any]:
+    return _stats(psn_axes={"code": "X,Y,Z", "differing_peers": list(peers)})
+
+
+_TRUSS = {"name": "Truss", "ip": "192.0.2.9", "code": "X,Z,-Y"}
+
+
+def test_a_station_on_other_psn_axes_is_a_caution_box_with_its_step() -> None:
+    html = render_boxes(_psn_axes(_TRUSS))
+    assert (
+        '<div class="notice warning">\n'
+        "            <div>PSN axes differ from Truss.</div>\n"
+        f'            <div class="notice-sub">{html_escape(PSN_AXES_STEP)}</div>\n'
+        "        </div>"
+    ) in html
+    assert "role=" not in html
+
+
+@pytest.mark.parametrize(
+    "stats",
+    [_stats(), _stats(psn_axes=None), _psn_axes()],
+    ids=["no-section", "section-null", "no-differing-station"],
+)
+def test_agreeing_stations_raise_no_psn_axes_box(stats: dict[str, Any]) -> None:
+    assert diagnostics_alerts(stats).psn_axes is None
+    assert "PSN axes" not in render_boxes(stats)
+
+
+def test_the_announcer_speaks_the_psn_axes_after_the_power_alerts() -> None:
+    stats = _power(throttled_since_boot=True)
+    stats["psn_axes"] = {"code": "X,Y,Z", "differing_peers": [_TRUSS]}
+    assert diagnostics_alerts(stats).spoken() == [
+        "CPU throttling reported since the station last started.",
+        f"PSN axes differ from Truss. {PSN_AXES_STEP}",
+    ]
+
+
+def test_the_key_changes_when_the_stations_agree_again() -> None:
+    assert diagnostics_alerts(_psn_axes(_TRUSS)).key() != diagnostics_alerts(_psn_axes()).key()

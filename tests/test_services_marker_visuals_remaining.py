@@ -71,6 +71,7 @@ class _FakeMarker:
         self.speed = speed
         self.lift = 0.0
         self.prediction = (0.0, 0.0)
+        self.smoothed: tuple[float, float, float] | None = None
         self.set_speed_calls: list[tuple[float, float, float]] = []
 
     @property
@@ -78,8 +79,22 @@ class _FakeMarker:
         x, y, z = self.pos
         return (x, y, z + self.lift)
 
-    def set_prediction(self, dx: float, dy: float) -> None:
-        self.prediction = (dx, dy)
+    @property
+    def sent_pos(self) -> tuple[float, float, float]:
+        if self.smoothed is not None:
+            return self.smoothed
+        x, y, z = self.lifted_pos
+        return (x + self.prediction[0], y + self.prediction[1], z)
+
+    def set_motion(
+        self,
+        speed: tuple[float, float, float],
+        prediction: tuple[float, float],
+        smoothed: tuple[float, float, float] | None,
+    ) -> None:
+        self.set_speed(*speed)
+        self.prediction = prediction
+        self.smoothed = smoothed
 
     def set_pos(self, x: float, y: float, z: float) -> None:
         self.pos = (x, y, z)
@@ -2238,6 +2253,206 @@ class TestPredictedPositionGhost:
         (ghost,) = self._ghosts(state)
         assert _shift(marker)[0] > 0.5
         assert (ghost.x, ghost.y) == pytest.approx(marker.pos[:2])
+
+
+def _sent_x(marker: Marker) -> float:
+    return marker.sent_pos[0]
+
+
+class TestOutputSmoothing:
+    """Every output sends a point that eases after the marker; the station keeps the real position."""
+
+    @staticmethod
+    def _app(smoothing_ms: int = 500) -> tuple[SimpleNamespace, Marker]:
+        app, marker = TestOutputPrediction._app(horizon_ms=None, feature=False)
+        app._config.marker.output_smoothing_ms = smoothing_ms
+        return app, marker
+
+    def test_no_smoothing_sends_the_position_as_it_is(self) -> None:
+        app, marker = self._app(0)
+        TestOutputPrediction._walk(app, marker, vx=1.0)
+        assert marker.sent_pos == marker.pos
+        assert marker.speed == pytest.approx((1.0, 0.0, 0.0), abs=1e-3)
+
+    def test_a_walk_is_sent_behind_by_twice_the_time_constant(self) -> None:
+        app, marker = self._app(500)
+        TestOutputPrediction._walk(app, marker, vx=1.0, frames=240)
+        lag = marker.pos[0] - _sent_x(marker)
+        # Less half a frame's step: the target holds still within each frame.
+        assert lag == pytest.approx(2 * 0.5 / 3.89 - 0.5 * _FRAME_DT, abs=1e-3)
+        assert marker.sent_pos[1:] == pytest.approx(marker.pos[1:])
+
+    def test_the_station_draws_the_real_position(self) -> None:
+        app, marker = self._app(500)
+        state = TestOutputPrediction._walk(app, marker, vx=1.0)
+        (drawn,) = state.markers
+        assert (drawn.x, drawn.y, drawn.z) == pytest.approx(marker.pos)
+
+    def test_the_sent_speed_never_steps_from_rest_or_at_a_stop(self) -> None:
+        app, marker = self._app(500)
+        for _ in range(30):
+            _build(app)
+        speeds = [marker.speed[0]]
+        for frame in range(240):
+            if frame < 120:
+                x, y, z = marker.pos
+                marker.set_pos(x + 1.0 * _FRAME_DT, y, z)
+            _build(app)
+            speeds.append(marker.speed[0])
+        steps = [abs(b - a) for a, b in zip(speeds, speeds[1:], strict=False)]
+        # A walk that starts or stops at once would step a whole 1 m/s.
+        assert max(steps) < 0.1
+        assert max(speeds) < 1.0 + 1e-3
+
+    def test_a_stop_never_sends_the_point_past_the_marker(self) -> None:
+        app, marker = self._app(500)
+        TestOutputPrediction._walk(app, marker, vx=1.5)
+        sent = []
+        for _ in range(180):
+            _build(app)
+            sent.append(_sent_x(marker))
+        assert sent == sorted(sent)
+        assert max(sent) <= marker.pos[0]
+        assert sent[-1] == pytest.approx(marker.pos[0], abs=1e-3)
+
+    def test_the_setting_is_the_time_a_move_takes_to_come_within_a_tenth(self) -> None:
+        app, marker = self._app(500)
+        for _ in range(30):
+            _build(app)
+        marker.set_pos(1.0, 0.0, 1.0)
+        frames = 0
+        while _sent_x(marker) < 0.9:
+            _build(app)
+            frames += 1
+        assert frames * _FRAME_DT == pytest.approx(0.5, abs=2 * _FRAME_DT)
+
+    def test_z_is_smoothed_too(self) -> None:
+        app, marker = self._app(500)
+        for _ in range(30):
+            _build(app)
+        marker.set_pos(0.0, 0.0, 2.0)
+        _build(app)
+        assert 1.0 < marker.sent_pos[2] < 1.1
+
+    def test_a_reset_is_sent_in_one_frame(self) -> None:
+        app, marker = self._app(1000)
+        TestOutputPrediction._walk(app, marker, vx=1.0)
+        marker.set_pos(-6.0, 4.0, 1.0)
+        _build(app)
+        assert marker.sent_pos == pytest.approx(marker.pos)
+        # The jump's speed is not carried on: the point stays where the marker landed.
+        for _ in range(60):
+            _build(app)
+            assert math.dist(marker.sent_pos, marker.pos) < 1e-9
+
+    def test_a_long_reset_lands_still(self) -> None:
+        app, marker = self._app(1000)
+        TestOutputPrediction._walk(app, marker, vx=1.0)
+        marker.set_pos(-6.0, 4.0, 1.0)
+        _build(app)
+        assert marker.speed == (0.0, 0.0, 0.0)
+
+    def test_a_fast_drag_slowing_down_never_steps_its_speed(self) -> None:
+        app, marker = self._app(500)
+        speeds = []
+        for frame in range(90):
+            x, y, z = marker.pos
+            marker.set_pos(x + (15.0 if frame < 60 else 9.0) * _FRAME_DT, y, z)
+            _build(app)
+            speeds.append(math.hypot(*marker.speed))
+        assert min(speeds[30:]) > 5.0
+        assert max(abs(b - a) for a, b in zip(speeds, speeds[1:], strict=False)) < 1.5
+
+    def test_a_reset_from_rest_is_sent_in_one_frame(self) -> None:
+        app, marker = self._app(1000)
+        for _ in range(30):
+            _build(app)
+        marker.set_pos(5.0, 0.0, 1.0)
+        _build(app)
+        assert marker.sent_pos == pytest.approx(marker.pos)
+
+    def test_a_position_written_between_frames_is_sent_from_the_next_frame(self) -> None:
+        app, marker = self._app(500)
+        TestOutputPrediction._walk(app, marker, vx=1.0)
+        before = marker.sent_pos
+        x, y, z = marker.pos
+        marker.set_pos(x + 1.0, y, z)
+        assert marker.sent_pos == before
+
+    def test_switching_it_off_fades_the_lag_out_instead_of_stepping(self) -> None:
+        app, marker = self._app(500)
+        TestOutputPrediction._walk(app, marker, vx=1.0)
+        assert _sent_x(marker) < marker.pos[0] - 0.1
+        app._config.marker.output_smoothing_ms = 0
+        previous = _sent_x(marker)
+        _build(app)
+        assert _sent_x(marker) - previous < 0.1
+        for _ in range(120):
+            _build(app)
+        assert marker.sent_pos == marker.pos
+
+    def test_switching_it_on_starts_from_where_the_marker_is(self) -> None:
+        app, marker = self._app(0)
+        TestOutputPrediction._walk(app, marker, vx=1.0)
+        app._config.marker.output_smoothing_ms = 500
+        _build(app)
+        assert marker.sent_pos == pytest.approx(marker.pos)
+
+    def test_it_smooths_the_predicted_point(self) -> None:
+        """With a prediction of about twice the time constant the lag is made up."""
+        app, marker = TestOutputPrediction._app(horizon_ms=257)
+        app._config.marker.output_smoothing_ms = 500
+        TestOutputPrediction._walk(app, marker, vx=1.0, frames=300)
+        assert _sent_x(marker) == pytest.approx(marker.pos[0], abs=0.01)
+
+    def test_a_stall_moves_the_point_as_far_as_its_time(self) -> None:
+        stepped_app, stepped = self._app(500)
+        stalled_app, stalled = self._app(500)
+        for app in (stepped_app, stalled_app):
+            for _ in range(30):
+                _build(app)
+        stepped.set_pos(0.5, 0.0, 1.0)
+        stalled.set_pos(0.5, 0.0, 1.0)
+        for _ in range(12):
+            _build(stepped_app)
+        _build(stalled_app, dt=12 * _FRAME_DT)
+        assert _sent_x(stalled) == pytest.approx(_sent_x(stepped), rel=1e-9)
+
+
+class TestSentPositionGhost:
+    """The ghost marks the whole sent point: prediction and smoothing, Z included."""
+
+    def test_a_smoothed_marker_has_a_ghost_where_it_is_sent(self) -> None:
+        app, marker = TestOutputSmoothing._app(500)
+        app._config.marker.predicted_position_visible = True
+        state = TestOutputPrediction._walk(app, marker, vx=1.0)
+        (ghost,) = [m for m in state.markers if m.is_ghost]
+        assert (ghost.x, ghost.y, ghost.z) == pytest.approx(marker.sent_pos)
+
+    def test_the_ghost_trails_a_raised_marker(self) -> None:
+        app, marker = TestOutputSmoothing._app(500)
+        app._config.marker.predicted_position_visible = True
+        marker.set_lift(0.25)
+        for _ in range(30):
+            _build(app)
+        marker.set_pos(0.0, 0.0, 2.0)
+        state = _build(app)
+        (ghost,) = [m for m in state.markers if m.is_ghost]
+        assert (ghost.z, ghost.lift) == pytest.approx((marker.sent_pos[2], 0.25))
+        assert ghost.z < marker.pos[2] + 0.25 - 0.5
+
+    def test_a_received_marker_never_has_a_ghost(self) -> None:
+        """Its position can move between the two reads; a ghost would flicker a packet ahead."""
+        received = _FakeMarker(2, pos=(1.0, 2.0, 0.0))
+        received.smoothed = (1.5, 2.0, 0.0)
+        app = _build_app(viewer=[2], receiver_markers={2: received}, online={2: True})
+        app._config.marker.predicted_position_visible = True
+        assert [m for m in _build(app).markers if m.is_ghost] == []
+
+    def test_no_ghost_while_the_setting_is_off(self) -> None:
+        app, marker = TestOutputSmoothing._app(500)
+        state = TestOutputPrediction._walk(app, marker, vx=1.0)
+        assert [m for m in state.markers if m.is_ghost] == []
 
 
 class TestAssistGhostOverlay:

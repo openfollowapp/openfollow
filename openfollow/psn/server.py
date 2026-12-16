@@ -20,6 +20,7 @@ from typing import TypeVar
 import multicast_expert
 import pypsn
 
+from openfollow.axes import IDENTITY, AxisMap
 from openfollow.packet_chunking import MAX_DATAGRAM_BYTES, chunk_to_datagrams
 from openfollow.psn.clock import psn_timestamp_usec
 from openfollow.psn.marker import Marker, is_marker_stale
@@ -80,8 +81,10 @@ class PsnServer:
         info_fps: float = 1.0,
         clock: Callable[[], int] = psn_timestamp_usec,
         name_of: Callable[[int], str] | None = None,
+        axes: AxisMap = IDENTITY,
     ) -> None:
         self._system_name = system_name
+        self._axes = axes
         # Where a marker's name comes from, read under ``_lock`` on every add and rename;
         # it must never call back into this server.
         self._name_of = name_of
@@ -252,6 +255,10 @@ class PsnServer:
             self._mcast_ip = mcast_ip
         self.start(retry_open=False)
 
+    def set_mcast_ip(self, mcast_ip: str) -> None:
+        """Send to *mcast_ip* from the next start, without starting a stopped server."""
+        self._mcast_ip = mcast_ip.strip()
+
     def rebind_mcast_ip(self, mcast_ip: str | None) -> None:
         """Recreate multicast socket on new multicast group (preserves source_ip)."""
         self.rebind(self._source_ip, mcast_ip=mcast_ip)
@@ -260,6 +267,10 @@ class PsnServer:
         """Update system name announced in PSN info packets."""
         with self._lock:
             self._system_name = name
+
+    def set_axes(self, axes: AxisMap) -> None:
+        """Map the stage frame onto these wire axes from the next data packet on."""
+        self._axes = axes
 
     def __enter__(self) -> "PsnServer":
         self.start()
@@ -482,7 +493,8 @@ class PsnServer:
         # A marker the frame loop has stopped writing publishes STATUS as
         # invalid: this thread keeps transmitting at full rate regardless, so
         # validity is the only field that can say the position is no longer live.
-        trackers = [t.to_psn_marker(stale=is_marker_stale(t)) for t in markers]
+        axes = self._axes
+        trackers = [t.to_psn_marker(stale=is_marker_stale(t), axes=axes) for t in markers]
 
         def encode(info: pypsn.PsnInfo, chunk: Sequence[pypsn.PsnTracker]) -> bytes:
             payload: bytes = pypsn.prepare_psn_data_packet_bytes(pypsn.PsnDataPacket(info=info, trackers=list(chunk)))

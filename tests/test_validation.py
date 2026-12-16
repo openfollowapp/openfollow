@@ -1397,3 +1397,43 @@ def test_validate_rejects_a_prediction_return_time_out_of_range(raw: str) -> Non
 @pytest.mark.parametrize("raw", ["abc", "400.5", "soon"])
 def test_validate_rejects_a_prediction_return_time_that_is_no_whole_number(raw: str) -> None:
     assert validation.validate("movement", "prediction_return_ms", raw) is not None
+
+
+_AXES_UP_FIELDS = [("psn", "psn_axes_up"), ("otp_output", "axes_up"), ("rttrpm_output", "axes_up")]
+
+
+@pytest.mark.parametrize(("section", "field"), _AXES_UP_FIELDS)
+@pytest.mark.parametrize("raw", ["z", "y_toward_audience", "y_upstage"])
+def test_a_known_up_axis_validates(section: str, field: str, raw: str) -> None:
+    assert validate(section, field, raw) is None
+
+
+@pytest.mark.parametrize(("section", "field"), _AXES_UP_FIELDS)
+@pytest.mark.parametrize("raw", ["sideways", "Z", "y-up"])
+def test_an_unknown_up_axis_is_refused_on_blur(section: str, field: str, raw: str) -> None:
+    assert validate(section, field, raw) == "Choose an up axis from the list."
+
+
+@pytest.mark.parametrize(
+    ("section", "prefix"), [("psn", "psn_axes_"), ("otp_output", "axes_"), ("rttrpm_output", "axes_")]
+)
+@pytest.mark.parametrize("name", ["swap_xy", "flip_x", "flip_y", "flip_z"])
+def test_every_axes_switch_has_a_rule(section: str, prefix: str, name: str) -> None:
+    assert prefix + name in validation.FIELD_RULES[section]
+
+
+@pytest.mark.parametrize("raw", ["0", "250", "1000", ""])
+def test_validate_accepts_an_output_smoothing_in_range(raw: str) -> None:
+    assert validation.validate("movement", "output_smoothing_ms", raw) is None
+
+
+@pytest.mark.parametrize("raw", ["-1", "1001"])
+def test_validate_rejects_an_output_smoothing_out_of_range(raw: str) -> None:
+    assert validation.validate("movement", "output_smoothing_ms", raw) == (
+        "Smoothing must be a whole number of ms between 0 and 1000."
+    )
+
+
+@pytest.mark.parametrize("raw", ["abc", "250.5", "soon"])
+def test_validate_rejects_an_output_smoothing_that_is_no_whole_number(raw: str) -> None:
+    assert validation.validate("movement", "output_smoothing_ms", raw) is not None

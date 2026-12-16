@@ -35,6 +35,7 @@ from openfollow.runtime.latency_warning import INFO as LATENCY_WARNING_INFO
 from openfollow.runtime.latency_warning import MESSAGE as LATENCY_WARNING_MESSAGE
 from openfollow.runtime.latency_warning import card_showing as latency_card_showing
 from openfollow.runtime.marker_prediction import prediction_offset
+from openfollow.runtime.marker_smoothing import smoothed_sent_point
 from openfollow.runtime.marker_velocity import MarkerVelocityState, estimate_marker_velocity
 from openfollow.runtime.overlay_draw_style import STATUS_LEVELS, status_level
 from openfollow.runtime.overlay_state import (
@@ -76,7 +77,7 @@ def _port_suffix(port: int) -> str:
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 # A shorter lead would draw a second crosshair over the marker itself.
-_PREDICTION_GHOST_MIN_M = 0.01
+_SENT_GHOST_MIN_M = 0.01
 
 # Single source of truth for sync_grid_config fallbacks. Instantiated once at
 # module load so shim objects / in-place mutations that skip
@@ -513,6 +514,7 @@ def build_marker_visual_state(
     prune_to_keep(velocity_states, controlled_set)
     horizons: dict[int, int] = app._config.marker_prediction_ms if feature_on(app._config, "output_prediction") else {}
     return_ms = app._config.marker.prediction_return_ms
+    smoothing_ms = app._config.marker.output_smoothing_ms
     for marker_id in controlled_set:
         marker = app._server.get_marker(marker_id)
         if marker is None:
@@ -520,9 +522,15 @@ def build_marker_visual_state(
         vstate: MarkerVelocityState = get_or_create(velocity_states, marker_id, MarkerVelocityState)
         # A zone's lift easing in moves the sent Z, so it is in the velocity; the prediction
         # is not, or it would feed back into the velocity it is built from.
-        velocity = estimate_marker_velocity(vstate, marker.lifted_pos, dt)
-        marker.set_speed(*velocity)
-        marker.set_prediction(*prediction_offset(vstate, horizons.get(marker_id, 0), dt, return_ms))
+        lx, ly, lz = marker.lifted_pos
+        velocity = estimate_marker_velocity(vstate, (lx, ly, lz), dt)
+        dx, dy = prediction_offset(vstate, horizons.get(marker_id, 0), dt, return_ms)
+        target = (lx + dx, ly + dy, lz)
+        smoothed = smoothed_sent_point(vstate, target, smoothing_ms, dt, velocity)
+        if smoothed is None:
+            marker.set_motion(velocity, (dx, dy), None)
+        else:
+            marker.set_motion(smoothed[1], (dx, dy), smoothed[0])
 
     # Fetch controller info once and build a reverse map so the per-marker
     # loop can stamp each marker card with its bound controller without an
@@ -691,9 +699,9 @@ def build_marker_visual_state(
     _fader_bus = getattr(_runtime_services, "_virtual_faders", None) if _runtime_services is not None else None
     # A ghost marks where the outputs send a marker drawn elsewhere: assist mode's
     # AI-corrected output beside the operator-steered anchor, and, when shown, the
-    # predicted position. Built while iterating, appended after the loop.
+    # sent position. Built while iterating, appended after the loop.
     ghost_entries: list[MarkerOverlayData] = []
-    show_prediction = cfg.marker.predicted_position_visible
+    show_sent = cfg.marker.predicted_position_visible
     for marker_id in app._viewer_ids:
         if marker_id in controlled_set:
             marker = app._server.get_marker(marker_id)
@@ -735,18 +743,22 @@ def build_marker_visual_state(
         # A zone's lift: the floor and Z are drawn where they are sent.
         lift = marker.lift
 
-        # Zero for a received marker, with the feature off, or while not shown.
-        dx, dy = marker.prediction if show_prediction else (0.0, 0.0)
+        # Prediction and smoothing; zero with both off or while not shown. A received marker has neither,
+        # and its position can move between two reads.
+        dx, dy, dz = (0.0, 0.0, 0.0)
+        if show_sent and is_controlled:
+            sx, sy, sz = marker.sent_pos
+            dx, dy, dz = sx - px, sy - py, sz - pz - lift
 
         # An assist marker's card moves to its anchor; until it is seeded the two coincide.
         assist = is_assist_controlled(app, marker_id)
-        if assist or math.hypot(dx, dy) >= _PREDICTION_GHOST_MIN_M:
+        if assist or math.hypot(dx, dy, dz) >= _SENT_GHOST_MIN_M:
             ghost_entries.append(
                 MarkerOverlayData(
                     marker_id=marker_id,
                     x=px + dx,
                     y=py + dy,
-                    z=pz + lift,
+                    z=pz + lift + dz,
                     lift=lift,
                     color=color,
                     radius=cfg.marker.ball_size,

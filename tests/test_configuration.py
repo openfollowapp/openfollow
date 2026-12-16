@@ -80,6 +80,7 @@ class _DummyRuntimeServices:
         self.psn_mcast_ip_changes: list[str] = []
         self.psn_combined_changes: list[tuple[str, str]] = []
         self.psn_suspends = 0
+        self.psn_suspend_groups: list[object] = []
         self.station_iface_follow_calls = 0
         self.psn_system_name_changes: list[str] = []
         self.detection_changes: list[DetectionConfig] = []
@@ -90,6 +91,18 @@ class _DummyRuntimeServices:
         self.station_fqdn_changes: list[str] = []
         self.psn_input_changes = 0
         self.osc_record_sweeps = 0
+        self.psn_axes_changes = 0
+        self.output_axes_changes = 0
+        self.psn_group_adverts = 0
+
+    def advertise_psn_group(self) -> None:
+        self.psn_group_adverts += 1
+
+    def apply_psn_axes_change(self) -> None:
+        self.psn_axes_changes += 1
+
+    def apply_output_axes_change(self) -> None:
+        self.output_axes_changes += 1
 
     def apply_psn_input_change(self) -> None:
         self.psn_input_changes += 1
@@ -123,8 +136,9 @@ class _DummyRuntimeServices:
                 (new_source_ip, str(new_mcast_ip)),
             )
 
-    def suspend_psn_planes(self) -> None:
+    def suspend_psn_planes(self, *, mcast_ip: object = None) -> None:
         self.psn_suspends += 1
+        self.psn_suspend_groups.append(mcast_ip)
 
     def apply_station_iface_change(self) -> None:
         self.station_iface_follow_calls += 1
@@ -2641,6 +2655,7 @@ def test_apply_runtime_rebinds_psn_mcast_ip_without_restart() -> None:
 
     assert app._config.psn_mcast_ip == "236.20.20.20"
     assert app._runtime_services.psn_mcast_ip_changes == ["236.20.20.20"]
+    assert app._runtime_services.psn_group_adverts == 1
     assert app._web_commands.restart_requested is False
 
 
@@ -2653,6 +2668,7 @@ def test_apply_runtime_strips_whitespace_from_psn_mcast_ip() -> None:
 
     # No rebind triggered because stored + new strip to the same value.
     assert app._runtime_services.psn_mcast_ip_changes == []
+    assert app._runtime_services.psn_group_adverts == 0
     assert app._web_commands.restart_requested is False
 
 
@@ -2691,6 +2707,7 @@ def test_apply_runtime_combines_psn_mcast_and_iface_change(monkeypatch) -> None:
     ]
     # Single-field paths did NOT fire (would be a second rebind cycle).
     assert app._runtime_services.psn_source_ip_changes == []
+    assert app._runtime_services.psn_group_adverts == 1
     assert app._runtime_services.psn_mcast_ip_changes == []
     # Both fields committed to stored config.
     assert app._config.psn_mcast_ip == "239.0.0.1"
@@ -2715,6 +2732,8 @@ def test_apply_runtime_combined_psn_failure_reverts_both_fields(monkeypatch) -> 
         lambda: {"eth0": [SimpleNamespace(family=_socket.AF_INET, address="192.168.1.5")]},
     )
 
+    advertised: list[str] = []
+
     class _FailingRuntimeServices(_DummyRuntimeServices):
         def apply_psn_source_ip_change(
             self,
@@ -2723,6 +2742,9 @@ def test_apply_runtime_combined_psn_failure_reverts_both_fields(monkeypatch) -> 
             new_mcast_ip: object = None,
         ) -> None:
             raise OSError("simulated combined apply failure")
+
+        def advertise_psn_group(self) -> None:
+            advertised.append(app._config.psn_mcast_ip)
 
     app = _DummyApp(
         AppConfig(psn_mcast_ip="236.10.10.10", psn_source_iface="wlan0"),
@@ -2737,6 +2759,7 @@ def test_apply_runtime_combined_psn_failure_reverts_both_fields(monkeypatch) -> 
 
     assert app._config.psn_mcast_ip == "236.10.10.10"
     assert app._config.psn_source_iface == "wlan0"
+    assert advertised == ["236.10.10.10"]
     assert app._web_commands.restart_requested is False
     # A live interface takes the rebind path, never the fail-closed suspend.
     assert app._runtime_services.psn_suspends == 0
@@ -2744,9 +2767,14 @@ def test_apply_runtime_combined_psn_failure_reverts_both_fields(monkeypatch) -> 
 
 def test_apply_runtime_psn_mcast_ip_failure_reverts_config() -> None:
 
+    advertised: list[str] = []
+
     class _FailingRuntimeServices(_DummyRuntimeServices):
         def apply_psn_mcast_ip_change(self, new_mcast_ip: str) -> None:
             raise OSError(f"failed to bind to {new_mcast_ip!r}")
+
+        def advertise_psn_group(self) -> None:
+            advertised.append(app._config.psn_mcast_ip)
 
     app = _DummyApp(AppConfig(psn_mcast_ip="236.10.10.10"))
     app._runtime_services = _FailingRuntimeServices()
@@ -2754,8 +2782,9 @@ def test_apply_runtime_psn_mcast_ip_failure_reverts_config() -> None:
 
     apply_runtime_config_changes(app, new_config)
 
-    # Stored config reverted so a subsequent reload retries.
+    # Stored config reverted so a subsequent reload retries, and the beacon names the group still in use.
     assert app._config.psn_mcast_ip == "236.10.10.10"
+    assert advertised == ["236.10.10.10"]
     assert app._web_commands.restart_requested is False
 
 
@@ -3771,6 +3800,66 @@ def test_save_prediction_return_writes_a_missing_file_from_the_running_config(te
     saved = load_config(str(temp_config_path))
     assert (saved.marker.prediction_return_ms, saved.controlled_marker_ids) == (1200, [3])
     assert running.marker.prediction_return_ms == 400
+
+
+def test_save_output_smoothing_writes_only_a_changed_smoothing(temp_config_path) -> None:
+    from openfollow.configuration import save_output_smoothing
+
+    save_config(AppConfig(marker=MarkerConfig(output_smoothing_ms=300)), str(temp_config_path))
+    os.utime(temp_config_path, ns=(1_000_000_000, 1_000_000_000))
+    assert save_output_smoothing(AppConfig(), str(temp_config_path), 300) is False
+    assert temp_config_path.stat().st_mtime_ns == 1_000_000_000
+    assert save_output_smoothing(AppConfig(), str(temp_config_path), 700) is True
+    assert load_config(str(temp_config_path)).marker.output_smoothing_ms == 700
+
+
+@pytest.mark.parametrize("save", ["save_output_smoothing", "save_prediction_return"])
+@pytest.mark.parametrize(("on_disk", "written"), [(300, True), (700, False), (500, False)])
+def test_a_setting_saved_over_a_value_is_written_only_while_the_file_holds_it(
+    temp_config_path, save: str, on_disk: int, written: bool
+) -> None:
+    """A file that holds neither the replaced value nor the new one was set by someone else."""
+    from openfollow import configuration
+
+    field = "output_smoothing_ms" if save == "save_output_smoothing" else "prediction_return_ms"
+    save_config(AppConfig(marker=MarkerConfig(**{field: on_disk})), str(temp_config_path))
+    assert getattr(configuration, save)(AppConfig(), str(temp_config_path), 700, over=300) is (
+        written and on_disk != 700
+    )
+    assert getattr(load_config(str(temp_config_path)).marker, field) == (700 if written else on_disk)
+
+
+@pytest.mark.parametrize("save", ["save_output_smoothing", "save_prediction_return"])
+@pytest.mark.parametrize("replaced", [True, False])
+def test_a_setting_saved_unless_the_settings_were_replaced(temp_config_path, save: str, replaced: bool) -> None:
+    from openfollow import configuration
+
+    field = "output_smoothing_ms" if save == "save_output_smoothing" else "prediction_return_ms"
+    save_config(AppConfig(marker=MarkerConfig(**{field: 300})), str(temp_config_path))
+    assert (
+        getattr(configuration, save)(AppConfig(), str(temp_config_path), 700, unless=lambda: replaced) is not replaced
+    )
+    assert getattr(load_config(str(temp_config_path)).marker, field) == (300 if replaced else 700)
+
+
+def test_save_output_smoothing_writes_a_missing_file_from_the_running_config(temp_config_path) -> None:
+    from openfollow.configuration import save_output_smoothing
+
+    temp_config_path.unlink(missing_ok=True)
+    running = AppConfig(controlled_marker_ids=[3])
+    assert save_output_smoothing(running, str(temp_config_path), 250) is True
+    saved = load_config(str(temp_config_path))
+    assert (saved.marker.output_smoothing_ms, saved.controlled_marker_ids) == (250, [3])
+    assert running.marker.output_smoothing_ms == 0
+
+
+def test_save_output_smoothing_leaves_an_unreadable_file_alone(temp_config_path) -> None:
+    from openfollow.configuration import ConfigFileUnreadableError, save_output_smoothing
+
+    temp_config_path.write_text("not [[ toml", encoding="utf-8")
+    with pytest.raises(ConfigFileUnreadableError):
+        save_output_smoothing(AppConfig(), str(temp_config_path), 300)
+    assert temp_config_path.read_text(encoding="utf-8") == "not [[ toml"
 
 
 def test_save_prediction_changes_writes_only_a_changed_prediction(temp_config_path) -> None:
@@ -4883,6 +4972,25 @@ def test_marker_config_clamps_the_prediction_return_time(raw: int, want: int) ->
 @pytest.mark.parametrize("raw", ["abc", None, True, False, [400], float("nan")])
 def test_marker_config_falls_back_on_a_bad_prediction_return_time(raw: object) -> None:
     assert MarkerConfig(prediction_return_ms=raw).prediction_return_ms == 400  # type: ignore[arg-type]
+
+
+def test_marker_config_sends_the_position_unsmoothed_by_default() -> None:
+    assert MarkerConfig().output_smoothing_ms == 0
+
+
+@pytest.mark.parametrize(("raw", "want"), [(0, 0), (250, 250), ("750", 750), (1000, 1000), (300.7, 300)])
+def test_marker_config_keeps_a_valid_output_smoothing(raw: object, want: int) -> None:
+    assert MarkerConfig(output_smoothing_ms=raw).output_smoothing_ms == want  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(("raw", "want"), [(-1, 0), (-500, 0), (1001, 1000), (10**9, 1000)])
+def test_marker_config_clamps_the_output_smoothing(raw: int, want: int) -> None:
+    assert MarkerConfig(output_smoothing_ms=raw).output_smoothing_ms == want
+
+
+@pytest.mark.parametrize("raw", ["abc", None, True, False, [400], float("nan")])
+def test_marker_config_falls_back_on_a_bad_output_smoothing(raw: object) -> None:
+    assert MarkerConfig(output_smoothing_ms=raw).output_smoothing_ms == 0  # type: ignore[arg-type]
 
 
 def test_marker_config_coerces_all_boolean_flags() -> None:
@@ -6918,6 +7026,24 @@ def test_apply_runtime_down_iface_suspends_and_never_rebinds(monkeypatch) -> Non
     assert app._runtime_services.psn_combined_changes == []
     # The operator's choice is honoured and kept - the plane stops, the pin stays.
     assert app._config.psn_source_iface == "ghost0"
+
+
+def test_a_group_change_onto_a_down_iface_suspends_with_and_advertises_the_new_group(monkeypatch) -> None:
+    import openfollow.net_utils as net_utils_module
+
+    monkeypatch.setattr(net_utils_module.psutil, "net_if_addrs", dict)
+    advertised: list[str] = []
+
+    class _Recording(_DummyRuntimeServices):
+        def advertise_psn_group(self) -> None:
+            advertised.append(app._config.psn_mcast_ip)
+
+    app = _DummyApp(AppConfig(psn_mcast_ip="236.10.10.10", psn_source_iface=""))
+    app._runtime_services = _Recording()
+    apply_runtime_config_changes(app, AppConfig(psn_mcast_ip="236.10.10.20", psn_source_iface="ghost0"))
+
+    assert app._runtime_services.psn_suspend_groups == ["236.10.10.20"]
+    assert advertised == ["236.10.10.20"]
 
 
 def test_apply_runtime_suspend_failure_reverts_config(monkeypatch) -> None:
@@ -10898,3 +11024,146 @@ def test_picture_orientations_round_trip_through_toml(temp_config_path) -> None:
         "mirror_horizontal",
         "normal",
     )
+
+
+# --- Output axes ---------------------------------------------------------
+
+_AXES_OWNERS = [
+    pytest.param(OtpOutputConfig, "axes_", id="otp"),
+    pytest.param(RttrpmOutputConfig, "axes_", id="rttrpm"),
+    pytest.param(AppConfig, "psn_axes_", id="psn"),
+]
+
+
+@pytest.mark.parametrize(("owner", "prefix"), _AXES_OWNERS)
+@pytest.mark.parametrize("up", ["y_toward_audience", "y_upstage"])
+def test_axes_keep_a_known_up_axis(owner: Callable[..., object], prefix: str, up: str) -> None:
+    assert getattr(owner(**{f"{prefix}up": up}), f"{prefix}up") == up
+
+
+@pytest.mark.parametrize(("owner", "prefix"), _AXES_OWNERS)
+@pytest.mark.parametrize("up", ["sideways", "Z", "", None, 3, True])
+def test_axes_read_an_unknown_up_axis_as_z_up(owner: Callable[..., object], prefix: str, up: object) -> None:
+    assert getattr(owner(**{f"{prefix}up": up}), f"{prefix}up") == "z"
+
+
+@pytest.mark.parametrize(("owner", "prefix"), _AXES_OWNERS)
+@pytest.mark.parametrize("name", ["swap_xy", "flip_x", "flip_y", "flip_z"])
+@pytest.mark.parametrize(("raw", "expected"), [(True, True), ("true", True), ("false", False), (False, False)])
+def test_axes_switches_accept_bools_and_their_strings(
+    owner: Callable[..., object], prefix: str, name: str, raw: object, expected: bool
+) -> None:
+    assert getattr(owner(**{prefix + name: raw}), prefix + name) is expected
+
+
+@pytest.mark.parametrize(("owner", "prefix"), _AXES_OWNERS)
+@pytest.mark.parametrize("name", ["swap_xy", "flip_x", "flip_y", "flip_z"])
+@pytest.mark.parametrize("raw", ["abc", None, 1, 0.0, [True]])
+def test_axes_switches_read_anything_else_as_off(
+    owner: Callable[..., object], prefix: str, name: str, raw: object
+) -> None:
+    assert getattr(owner(**{prefix + name: raw}), prefix + name) is False
+
+
+def test_each_output_builds_its_axis_map_from_its_own_settings() -> None:
+    cfg = AppConfig(
+        psn_axes_up="y_upstage",
+        otp_output=OtpOutputConfig(axes_up="y_toward_audience"),
+        rttrpm_output=RttrpmOutputConfig(axes_swap_xy=True, axes_flip_z=True),
+    )
+    assert cfg.psn_axis_map.code == "X,Z,Y"
+    assert cfg.otp_output.axis_map.code == "X,Z,-Y"
+    assert cfg.rttrpm_output.axis_map.code == "Y,X,-Z"
+    assert AppConfig().psn_axis_map.code == "X,Y,Z"
+
+
+def test_axes_load_from_toml_and_survive_a_save(temp_config_path) -> None:  # noqa: ANN001
+    temp_config_path.write_text(
+        'psn_axes_up = "y_upstage"\npsn_axes_flip_x = true\n'
+        '[otp_output]\naxes_up = "nonsense"\naxes_swap_xy = true\n'
+        '[rttrpm_output]\naxes_flip_y = "true"\n',
+        encoding="utf-8",
+    )
+    loaded = load_config(str(temp_config_path))
+    assert (loaded.psn_axes_up, loaded.psn_axes_flip_x) == ("y_upstage", True)
+    assert (loaded.otp_output.axes_up, loaded.otp_output.axes_swap_xy) == ("z", True)
+    assert loaded.rttrpm_output.axes_flip_y is True
+
+    save_config(loaded, str(temp_config_path))
+    again = load_config(str(temp_config_path))
+    assert again.psn_axis_map == loaded.psn_axis_map
+    assert again.otp_output.axis_map == loaded.otp_output.axis_map
+    assert again.rttrpm_output.axis_map == loaded.rttrpm_output.axis_map
+
+
+def test_a_psn_axes_change_applies_without_touching_the_sockets() -> None:
+    app = _app_with()
+    apply_runtime_config_changes(app, AppConfig(psn_axes_up="y_toward_audience", psn_axes_flip_z=True))
+
+    services = app._runtime_services
+    assert app._config.psn_axis_map.code == "X,Z,Y"
+    assert services.psn_axes_changes == 1
+    assert services.psn_source_ip_changes == services.psn_mcast_ip_changes == services.psn_combined_changes == []
+    assert services.psn_input_changes == 0
+    assert app._web_commands.restart_requested is False
+
+
+def test_an_unchanged_config_applies_no_axes() -> None:
+    app = _app_with()
+    apply_runtime_config_changes(app, AppConfig())
+    assert app._runtime_services.psn_axes_changes == 0
+    assert app._runtime_services.output_axes_changes == 0
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"axes_up": "y_toward_audience"},
+        {"axes_swap_xy": True},
+        {"axes_flip_x": True},
+        {"axes_flip_y": True},
+        {"axes_flip_z": True},
+    ],
+    ids=lambda change: next(iter(change)),
+)
+def test_an_otp_axes_change_alone_does_not_restart_the_sender(change: dict[str, object]) -> None:
+    app = _app_with()
+    new_otp = OtpOutputConfig(**change)
+    apply_runtime_config_changes(app, AppConfig(otp_output=new_otp))
+
+    assert app._config.otp_output == new_otp
+    assert app._runtime_services.otp_changes == []
+    assert app._runtime_services.output_axes_changes == 1
+
+
+@pytest.mark.usefixtures("every_feature_on")
+def test_an_rttrpm_axes_change_alone_does_not_restart_the_sender() -> None:
+    app = _app_with()
+    new_rttrpm = RttrpmOutputConfig(axes_flip_x=True)
+    apply_runtime_config_changes(app, AppConfig(rttrpm_output=new_rttrpm))
+
+    assert app._config.rttrpm_output == new_rttrpm
+    assert app._runtime_services.rttrpm_changes == []
+    assert app._runtime_services.output_axes_changes == 1
+
+
+def test_an_otp_change_with_axes_restarts_once_and_then_applies_the_axes() -> None:
+    app = _app_with()
+    new_otp = OtpOutputConfig(priority=50, axes_up="y_upstage")
+    apply_runtime_config_changes(app, AppConfig(otp_output=new_otp))
+
+    assert app._runtime_services.otp_changes == [new_otp]
+    assert app._runtime_services.output_axes_changes == 1
+
+
+def test_a_reverted_otp_change_keeps_its_axes() -> None:
+    class _FailingRuntimeServices(_DummyRuntimeServices):
+        def apply_otp_output_change(self, new_cfg: OtpOutputConfig) -> None:
+            raise OSError("simulated mcast bind failure")
+
+    app = _app_with()
+    app._runtime_services = _FailingRuntimeServices()
+    apply_runtime_config_changes(app, AppConfig(otp_output=OtpOutputConfig(priority=50, axes_up="y_upstage")))
+
+    assert app._config.otp_output.axis_map.is_identity
+    assert app._runtime_services.output_axes_changes == 0

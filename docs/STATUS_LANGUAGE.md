@@ -408,10 +408,13 @@ attributes, so it spells the token's value.
   station's sends, with the permission in its next step. The HUD shows no
   next step and its operator is at that station, so its row names the
   permission itself ("macOS refuses network sends – check Local Network").
-- Status rows show faults, progress and results. The one caution row is the
-  touch remote's ("Web remote holds marker 2"), shown while a touch remote
-  holds markers, which other input then leaves alone. Any other limitation worth
-  knowing lives on the web UI and the on-screen Network screen.
+- Status rows show faults, progress and results. Two caution rows: the touch
+  remote's ("Web remote holds marker 2"), shown while a touch remote holds
+  markers, which other input then leaves alone; and "PSN axes differ: Truss",
+  shown while another station whose PSN meets this one's sends on other axes (a
+  beacon naming none counts as the default axes), since the two read each
+  other's markers wrong. Any other limitation worth knowing lives on
+  the web UI and the on-screen Network screen.
 - The markers this station controls that another station controls too are
   one error row for all of them: "Control conflict: Marker 3 (Lead)" for one,
   "Control conflict: Markers 3, 4, 5" for several, cut with "…" so it stays on

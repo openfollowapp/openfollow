@@ -14,6 +14,7 @@ from typing import Any
 
 import pypsn
 
+from openfollow.axes import IDENTITY, AxisMap
 from openfollow.psn.clock import psn_timestamp_usec
 
 Vec3 = tuple[float, float, float]
@@ -76,7 +77,9 @@ class Marker:
     ``lift`` is a Z a zone adds to everything sent (``sent_pos``), kept apart
     from ``pos`` so the operator's own Z is never changed by it. ``prediction`` is the
     X/Y shift output prediction adds to everything sent, kept apart the same way.
-    Setting either is not a data write: it neither stamps nor marks the marker valid.
+    ``smoothed`` is the point output smoothing sends instead of all three, ``None``
+    while it is off. Setting any of them is not a data write: it neither stamps nor
+    marks the marker valid.
     """
 
     __slots__ = (
@@ -91,6 +94,7 @@ class Marker:
         "_timestamp",
         "_lift",
         "_prediction",
+        "_smoothed",
         "_remote",
         "_clock",
         "_lock",
@@ -122,6 +126,7 @@ class Marker:
         self._timestamp: int = 0
         self._lift: float = 0.0
         self._prediction: tuple[float, float] = (0.0, 0.0)
+        self._smoothed: Vec3 | None = None
         self._remote: bool = bool(remote)
         self._clock = clock
         self._lock = threading.Lock()
@@ -137,24 +142,21 @@ class Marker:
             return self._lift
 
     @property
-    def prediction(self) -> tuple[float, float]:
-        with self._lock:
-            return self._prediction
-
-    @property
     def lifted_pos(self) -> Vec3:
-        """``pos`` with ``lift`` added to Z and no ``prediction``: where the marker really is, as sent."""
+        """``pos`` with ``lift`` added to Z, unpredicted and unsmoothed: where the marker really is."""
         with self._lock:
             x, y, z = self._pos
             return (x, y, z + self._lift)
 
     @property
     def sent_pos(self) -> Vec3:
-        """What every output sends: ``pos`` with ``prediction`` on X/Y and ``lift`` on Z, read under one lock."""
+        """What every output sends: ``smoothed``, else ``pos`` with ``prediction`` on X/Y and ``lift`` on Z."""
         with self._lock:
             return self._sent_pos_locked()
 
     def _sent_pos_locked(self) -> Vec3:
+        if self._smoothed is not None:
+            return self._smoothed
         x, y, z = self._pos
         dx, dy = self._prediction
         return (x + dx, y + dy, z + self._lift)
@@ -217,10 +219,16 @@ class Marker:
         with self._lock:
             self._lift = float(lift)
 
-    def set_prediction(self, dx: float, dy: float) -> None:
-        """Set the X/Y shift added to what is sent; no stamp, like :meth:`set_lift`."""
+    def set_motion(self, speed: Vec3, prediction: tuple[float, float], smoothed: Vec3 | None) -> None:
+        """Write a frame's speed, prediction and smoothed point (``None``: send the position) in one stamp.
+
+        One write, so no packet pairs one frame's speed with another frame's point.
+        """
         with self._lock:
-            self._prediction = (float(dx), float(dy))
+            self._speed = (float(speed[0]), float(speed[1]), float(speed[2]))
+            self._prediction = (float(prediction[0]), float(prediction[1]))
+            self._smoothed = None if smoothed is None else (float(smoothed[0]), float(smoothed[1]), float(smoothed[2]))
+            self._stamp_locked()
 
     def set_name(self, name: str) -> None:
         """Update the marker name (used by live catalog rename)."""
@@ -277,23 +285,24 @@ class Marker:
         if self._status is None:
             self._status = _VALID
 
-    def to_psn_marker(self, *, stale: bool = False) -> pypsn.PsnTracker:
+    def to_psn_marker(self, *, stale: bool = False, axes: AxisMap = IDENTITY) -> pypsn.PsnTracker:
         """Convert to pypsn.PsnTracker with all fields under lock.
 
         *stale* publishes STATUS as invalid for this packet only - the stored
         status is left alone, so the marker reports its real validity again the
         moment it is written. The caller decides staleness (see
         :func:`is_marker_stale`): computing it here would re-enter ``_lock``.
+        *axes* maps every vector from the stage frame onto the wire's axes.
         """
         with self._lock:
             # pypsn uses tracker_id (wire protocol); we translate at boundary.
             return pypsn.PsnTracker(
                 tracker_id=self.marker_id,
-                pos=pypsn.PsnVector3(*self._sent_pos_locked()),
-                speed=pypsn.PsnVector3(*self._speed),
-                ori=pypsn.PsnVector3(*self._ori),
-                accel=pypsn.PsnVector3(*self._accel),
-                trgtpos=pypsn.PsnVector3(*self._trgtpos),
+                pos=pypsn.PsnVector3(*axes.to_wire(self._sent_pos_locked())),
+                speed=pypsn.PsnVector3(*axes.to_wire(self._speed)),
+                ori=pypsn.PsnVector3(*axes.orientation_to_wire(self._ori)),
+                accel=pypsn.PsnVector3(*axes.to_wire(self._accel)),
+                trgtpos=pypsn.PsnVector3(*axes.to_wire(self._trgtpos)),
                 status=_INVALID if stale or self._status is None else self._status,
                 timestamp=self._timestamp,
             )

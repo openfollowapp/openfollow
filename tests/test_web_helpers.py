@@ -174,6 +174,12 @@ def test_a_push_never_carries_the_prediction_return_time(section: str) -> None:
     assert scrubbed == {"ball_size": 0.2}
 
 
+@pytest.mark.parametrize("section", ["marker", "movement"])
+def test_a_push_carries_the_output_smoothing(section: str) -> None:
+    scrubbed = strip_device_local_fields(section, {"output_smoothing_ms": 300, "ball_size": 0.2})
+    assert scrubbed == {"output_smoothing_ms": 300, "ball_size": 0.2}
+
+
 def test_interface_assignment_is_device_local_in_full() -> None:
     """Every row names a NIC on this box. A pin copied to a peer would repin
     that peer's PSN and OTP to an interface it may not even have."""
@@ -3103,6 +3109,8 @@ def test_get_section_data_psn_returns_dedicated_psn_dict() -> None:
     cfg.psn_system_name = "Stage A"
     cfg.psn_mcast_ip = "236.10.10.10"
     cfg.psn_source_iface = "eth0"
+    cfg.psn_axes_up = "y_upstage"
+    cfg.psn_axes_flip_y = True
 
     data = get_section_data(cfg, "psn")
 
@@ -3110,6 +3118,11 @@ def test_get_section_data_psn_returns_dedicated_psn_dict() -> None:
         "psn_system_name": "Stage A",
         "psn_mcast_ip": "236.10.10.10",
         "psn_source_iface": "eth0",
+        "psn_axes_up": "y_upstage",
+        "psn_axes_swap_xy": False,
+        "psn_axes_flip_x": False,
+        "psn_axes_flip_y": True,
+        "psn_axes_flip_z": False,
     }
 
 
@@ -4919,3 +4932,29 @@ def test_an_import_keeps_the_files_calibration_and_masks_under_a_new_orientation
     assert _calibration(imported.camera) == _CALIBRATED
     assert (imported.camera.lens_cx, imported.camera.lens_cy) == pytest.approx((0.04, -0.02))
     assert _flat(imported.detection.masks[0].vertices) == pytest.approx(_flat(_MASK))
+
+
+@pytest.mark.parametrize("up", [3, "Z", "sideways", True])
+def test_apply_section_data_psn_reads_an_unknown_up_axis_as_z_up(up: object) -> None:
+    cfg = AppConfig(psn_axes_up="y_upstage")
+    apply_section_data(cfg, "psn", {"psn_axes_up": up})
+    assert cfg.psn_axes_up == "z"
+
+
+def test_apply_section_data_psn_keeps_the_up_axis_on_none() -> None:
+    cfg = AppConfig(psn_axes_up="y_upstage")
+    apply_section_data(cfg, "psn", {"psn_axes_up": None})
+    assert cfg.psn_axes_up == "y_upstage"
+
+
+@pytest.mark.parametrize("raw", [None, "abc", 1, [True]])
+def test_apply_section_data_psn_keeps_a_switch_it_cannot_read(raw: object) -> None:
+    cfg = AppConfig(psn_axes_flip_x=True, psn_axes_swap_xy=False)
+    apply_section_data(cfg, "psn", {"psn_axes_flip_x": raw, "psn_axes_swap_xy": raw})
+    assert (cfg.psn_axes_flip_x, cfg.psn_axes_swap_xy) == (True, False)
+
+
+def test_apply_section_data_psn_leaves_absent_axes_alone() -> None:
+    cfg = AppConfig(psn_axes_up="y_upstage", psn_axes_flip_z=True)
+    apply_section_data(cfg, "psn", {"psn_system_name": "Truss"})
+    assert cfg.psn_axis_map.code == "X,Z,-Y"

@@ -3144,6 +3144,8 @@ def _simple_app(monkeypatch, tmp_path, *, station: str = "", auto: str = "eth0",
                 app._config.psn_source_iface = load_config(app._config_path).psn_source_iface
 
     app._check_config_reload = _check_config_reload
+    app._events = []
+    app._settle_osc_settings = lambda: app._events.append(("settle", app._reloads))
     anm.enter_pi_network(app)
     return app
 
@@ -3444,6 +3446,8 @@ class TestTheSimpleInterfacePicker:
         _confirm_key(app, "pick:wlan0")
         assert load_config(app._config_path).psn_source_iface == "wlan0"
         assert app._reloads == 1
+        # The OSC settings held live are put back right after that reload, before a frame runs.
+        assert app._events == [("settle", 1)]
         assert app._config.psn_source_iface == "wlan0"
         assert app._pi_network_active_iface == "wlan0"
         assert app._pi_network_picker == ""

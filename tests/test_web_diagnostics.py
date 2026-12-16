@@ -4124,6 +4124,25 @@ def test_the_bundle_names_station_default_when_its_interface_is_down(down: bool,
     assert providers.iface_ip() == expected
 
 
+def test_the_bundle_lists_each_peer_with_the_psn_axes_and_group_its_beacon_named() -> None:
+    from openfollow.web.discovery import PeerInfo
+    from openfollow.web.routes import _build_diagnostics_providers
+
+    peer = PeerInfo(
+        name="Truss",
+        ip="192.0.2.9",
+        web_port=80,
+        version="0.0.0",
+        last_seen=0.0,
+        psn_axes="X,Z,-Y",
+        psn_group="236.10.10.20",
+    )
+    providers = _build_diagnostics_providers(_io_server(get_peers=lambda: [peer]), SimpleNamespace(web_port=8080))
+    assert providers.known_peers is not None
+    [listed] = providers.known_peers()
+    assert (listed["name"], listed["psn_axes"], listed["psn_group"]) == ("Truss", "X,Z,-Y", "236.10.10.20")
+
+
 def test_the_bundle_carries_the_calibration_marks_with_where_they_were_solved() -> None:
     import tomllib
 

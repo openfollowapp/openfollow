@@ -12,3 +12,12 @@ Sends marker positions as RTTrPM unicast UDP datagrams, for immersive audio engi
 - **Source Interface** – read-only; set under **General → Network Interface Assignment**. Not shown in Simple network mode. A pinned interface that is down stops RTTrPM.
 
 **Save** writes the settings; unsaved changes are lost on reload.
+
+## Axes (Advanced)
+
+- **Up Axis** – which axis carries height. **Z up (default)** sends the stage frame unchanged: X stage left, Y upstage, Z up.
+- **Axis Swap** – exchanges X and Y.
+- **Axis Flip** – reverses one axis.
+- **Sent As** – read-only: the stage direction each RTTrPM axis carries.
+
+Some receivers can remap axes themselves; a remap on both sides adds up.

@@ -14,6 +14,7 @@ from typing import Any
 
 import pypsn
 
+from openfollow.axes import IDENTITY, AxisMap
 from openfollow.psn.clock import psn_timestamp_usec
 
 Vec3 = tuple[float, float, float]
@@ -277,23 +278,24 @@ class Marker:
         if self._status is None:
             self._status = _VALID
 
-    def to_psn_marker(self, *, stale: bool = False) -> pypsn.PsnTracker:
+    def to_psn_marker(self, *, stale: bool = False, axes: AxisMap = IDENTITY) -> pypsn.PsnTracker:
         """Convert to pypsn.PsnTracker with all fields under lock.
 
         *stale* publishes STATUS as invalid for this packet only - the stored
         status is left alone, so the marker reports its real validity again the
         moment it is written. The caller decides staleness (see
         :func:`is_marker_stale`): computing it here would re-enter ``_lock``.
+        *axes* maps every vector from the stage frame onto the wire's axes.
         """
         with self._lock:
             # pypsn uses tracker_id (wire protocol); we translate at boundary.
             return pypsn.PsnTracker(
                 tracker_id=self.marker_id,
-                pos=pypsn.PsnVector3(*self._sent_pos_locked()),
-                speed=pypsn.PsnVector3(*self._speed),
-                ori=pypsn.PsnVector3(*self._ori),
-                accel=pypsn.PsnVector3(*self._accel),
-                trgtpos=pypsn.PsnVector3(*self._trgtpos),
+                pos=pypsn.PsnVector3(*axes.to_wire(self._sent_pos_locked())),
+                speed=pypsn.PsnVector3(*axes.to_wire(self._speed)),
+                ori=pypsn.PsnVector3(*axes.orientation_to_wire(self._ori)),
+                accel=pypsn.PsnVector3(*axes.to_wire(self._accel)),
+                trgtpos=pypsn.PsnVector3(*axes.to_wire(self._trgtpos)),
                 status=_INVALID if stale or self._status is None else self._status,
                 timestamp=self._timestamp,
             )

@@ -39,7 +39,7 @@ Centroid Position module (type 0x02) – struct "!BHHddd" = 29 bytes:
   double  y        (metres, IEEE 754 double precision)
   double  z        (metres, IEEE 754 double precision)
 
-Positions are taken directly from Marker.sent_pos (metres) with no unit
+Positions are Marker.sent_pos (metres) on the output's axes, with no unit
 conversion – RTTrPM uses doubles where OTP uses integer micrometres.
 
 Example sizes:
@@ -58,6 +58,7 @@ import time
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, NamedTuple
 
+from openfollow.axes import IDENTITY, AxisMap
 from openfollow.net_egress import Egress, is_multicast_host, pin_socket_egress
 from openfollow.packet_chunking import MAX_DATAGRAM_BYTES, chunk_to_datagrams
 from openfollow.psn.marker import is_marker_stale
@@ -248,8 +249,10 @@ class RttrpmServer:
         fps: float = 60.0,
         context: int = 0,
         egress: Egress | None = None,
+        axes: AxisMap = IDENTITY,
     ) -> None:
         self._host = host
+        self._axes = axes
         self._port = port
         self._fps = fps
         self._context = context
@@ -346,6 +349,10 @@ class RttrpmServer:
             sock.close()
         self._send_health.reset()
 
+    def set_axes(self, axes: AxisMap) -> None:
+        """Map the stage frame onto these wire axes from the next packet on."""
+        self._axes = axes
+
     def restart(self, *, host: str, port: int, fps: float, context: int, egress: Egress | None) -> None:
         """Stop, reconfigure, and restart; marker registrations survive.
 
@@ -430,7 +437,8 @@ class RttrpmServer:
         # is 34 octets plus the name, and the size the split budgets against is
         # read separately from the size the datagram is encoded at - a rename
         # landing between the two would put a chunk over the MTU.
-        frozen = [_FrozenMarker(marker.name, marker.sent_pos) for marker in markers]
+        axes = self._axes
+        frozen = [_FrozenMarker(marker.name, axes.to_wire(marker.sent_pos)) for marker in markers]
         pkt_id = self._next_pkt_id()
         payload = encode_rttrpm_packet(pkt_id, frozen, self._context)
         if len(payload) <= MAX_DATAGRAM_BYTES:

@@ -14,3 +14,12 @@ Sends marker positions as ANSI E1.59 Object Transform Protocol (OTP) multicast, 
 - **Source Interface** – read-only: the interface OTP leaves from, set under **General → Network Interface Assignment**. Not shown in Simple network mode. A pinned interface that is down stops OTP until it returns.
 
 **Save** applies live.
+
+## Axes (Advanced)
+
+- **Up Axis** – which axis carries height. **Z up (default)** sends the stage frame unchanged: X stage left, Y upstage, Z up.
+- **Axis Swap** – exchanges X and Y.
+- **Axis Flip** – reverses one axis.
+- **Sent As** – read-only: the stage direction each OTP axis carries.
+
+Some receivers can remap axes themselves; a remap on both sides adds up.

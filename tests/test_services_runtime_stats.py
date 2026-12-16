@@ -34,6 +34,7 @@ from openfollow.power_health import PowerState
 from openfollow.services import AppRuntimeServices
 from openfollow.video.failure import ConnectionPhase, SourceKind, VideoFailure
 from openfollow.video.source_limits import OverLimit, SourceReading, limits_snapshot
+from openfollow.web.discovery import PeerInfo
 
 pytestmark = pytest.mark.unit
 
@@ -220,6 +221,7 @@ class TestDefaultRuntimeStatsSnapshot:
             "tracking",
             "hud",
             "marker_conflicts",
+            "psn_axes",
             "latency",
         }
         assert snap["marker_conflicts"] == []
@@ -1051,6 +1053,80 @@ class TestMarkerConflicts:
         services.update_marker_visuals(1 / 60)
         assert [c.to_dict() for c in handed] == services.get_runtime_stats_snapshot()["marker_conflicts"]
         assert handed
+
+
+class _FakeWebServer:
+    def __init__(self, peers: list[PeerInfo]) -> None:
+        self.peers = peers
+
+    def get_peers(self) -> list[PeerInfo]:
+        return list(self.peers)
+
+
+def _peer(name: str, ip: str, axes: str) -> PeerInfo:
+    return PeerInfo(name=name, ip=ip, web_port=80, version="0.0.0", last_seen=0.0, psn_axes=axes)
+
+
+class TestPsnAxes:
+    @pytest.fixture(autouse=True)
+    def _no_dependency_probe(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import openfollow.video.detection as det
+
+        monkeypatch.setattr(det, "check_detection_dependencies", lambda cfg: [])
+
+    @staticmethod
+    def _publish(services: AppRuntimeServices, peers: list[PeerInfo] | None) -> dict[str, Any]:
+        services._app._web_server = None if peers is None else _FakeWebServer(peers)  # type: ignore[attr-defined]
+        services.publish_runtime_stats(force=True)
+        return services.get_runtime_stats_snapshot()["psn_axes"]
+
+    def test_the_default_payload_names_this_stations_axes(self, services: AppRuntimeServices) -> None:
+        services._app._config.psn_axes_up = "y_upstage"
+        assert services._default_runtime_stats_snapshot()["psn_axes"] == {"code": "X,Z,Y", "differing_peers": []}
+
+    def test_stations_on_other_axes_are_published_and_raise_a_caution(self, services: AppRuntimeServices) -> None:
+        peers = [
+            _peer("Truss", "192.0.2.9", "X,Z,-Y"),
+            _peer("Balcony", "192.0.2.7", "X,Y,Z"),
+            _peer("balcony", "192.0.2.6", "-X,Y,Z"),
+        ]
+        services._app._config.psn_axes_flip_z = True
+        published = self._publish(services, peers)
+
+        assert published == {
+            "code": "X,Y,-Z",
+            "differing_peers": [
+                {"name": "balcony", "ip": "192.0.2.6", "code": "-X,Y,Z"},
+                {"name": "Balcony", "ip": "192.0.2.7", "code": "X,Y,Z"},
+                {"name": "Truss", "ip": "192.0.2.9", "code": "X,Z,-Y"},
+            ],
+        }
+        assert services._status_flags[services_module.PSN_AXES_FLAG] == (
+            "caution",
+            "PSN axes differ: balcony and 2 more",
+        )
+
+    @pytest.mark.parametrize(
+        "peers",
+        [
+            pytest.param(None, id="no-web-server"),
+            pytest.param([], id="no-peers"),
+            pytest.param([_peer("Truss", "192.0.2.9", "X,Y,Z")], id="same-axes"),
+            pytest.param([_peer("Truss", "192.0.2.9", "")], id="unknown-axes"),
+        ],
+    )
+    def test_agreeing_or_unknown_stations_raise_nothing(
+        self, services: AppRuntimeServices, peers: list[PeerInfo] | None
+    ) -> None:
+        assert self._publish(services, peers)["differing_peers"] == []
+        assert services._status_flags[services_module.PSN_AXES_FLAG] is None
+
+    def test_a_caution_clears_once_the_stations_agree(self, services: AppRuntimeServices) -> None:
+        peer = _peer("Truss", "192.0.2.9", "X,Z,-Y")
+        self._publish(services, [peer])
+        peer.psn_axes = "X,Y,Z"
+        self._publish(services, [peer])
+        assert services._status_flags[services_module.PSN_AXES_FLAG] is None
 
 
 # --------------------------------------------------------------------------- #

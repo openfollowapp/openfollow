@@ -32,6 +32,7 @@ from bottle import TEMPLATE_PATH, Bottle, HTTPError
 
 import openfollow
 from openfollow import net_utils
+from openfollow.axes import IDENTITY
 from openfollow.net_utils import get_local_ipv4_addresses, get_primary_local_ipv4, offered_loopback
 from openfollow.services import WebCommandQueue
 from openfollow.web.discovery import BeaconReceiver, BeaconSender, PeerInfo
@@ -361,6 +362,7 @@ class ConfigWebServer:
         host: str = "0.0.0.0",
         port: int = 80,
         system_name: str = "OpenFollow",
+        psn_axes: str = IDENTITY.code,
         command_queue: WebCommandQueue | None = None,
         local_ip: str = "",
         # Fail-closed station address for the beacons: an address pins them,
@@ -481,6 +483,7 @@ class ConfigWebServer:
         self._host = host
         self._port = port
         self._system_name = system_name
+        self._psn_axes = psn_axes
         if local_ip and local_ip in get_local_ipv4_addresses():
             self._local_ip = local_ip
         else:
@@ -612,6 +615,7 @@ class ConfigWebServer:
             version=openfollow.__version__,
             iface_ip=beacon_iface_ip,
             iface=beacon_iface,
+            psn_axes=psn_axes,
         )
         self._beacon_receiver = BeaconReceiver(
             on_peer_discovered=self._on_peer_discovered,
@@ -679,6 +683,11 @@ class ConfigWebServer:
         """Update beacon name when config changes."""
         self._system_name = name
         self._beacon_sender.update_name(name)
+
+    def update_psn_axes(self, code: str) -> None:
+        """Advertise the PSN axes this station sends and reads by."""
+        self._psn_axes = code
+        self._beacon_sender.update_psn_axes(code)
 
     def get_peers(self) -> list[PeerInfo]:
         """Get list of discovered peers."""
@@ -1044,6 +1053,7 @@ class ConfigWebServer:
             web_port=self.display_port,
             version=openfollow.__version__,
             last_seen=time.time(),
+            psn_axes=self._psn_axes,
         )
 
     def is_update_busy(self) -> bool:

@@ -88,6 +88,14 @@ class _DummyRuntimeServices:
         self.station_fqdn_changes: list[str] = []
         self.psn_input_changes = 0
         self.osc_record_sweeps = 0
+        self.psn_axes_changes = 0
+        self.output_axes_changes = 0
+
+    def apply_psn_axes_change(self) -> None:
+        self.psn_axes_changes += 1
+
+    def apply_output_axes_change(self) -> None:
+        self.output_axes_changes += 1
 
     def apply_psn_input_change(self) -> None:
         self.psn_input_changes += 1
@@ -10795,3 +10803,135 @@ def test_a_rolled_back_marker_is_sent_by_otp_and_rttrpm_too() -> None:
     for mirror in (app._otp_server, app._rttrpm_server):
         assert mirror.get_marker(2) is app._server.get_marker(2)
         assert mirror.get_marker(3) is None
+
+
+# --- Output axes ---------------------------------------------------------
+
+_AXES_OWNERS = [
+    pytest.param(OtpOutputConfig, "axes_", id="otp"),
+    pytest.param(RttrpmOutputConfig, "axes_", id="rttrpm"),
+    pytest.param(AppConfig, "psn_axes_", id="psn"),
+]
+
+
+@pytest.mark.parametrize(("owner", "prefix"), _AXES_OWNERS)
+@pytest.mark.parametrize("up", ["y_toward_audience", "y_upstage"])
+def test_axes_keep_a_known_up_axis(owner: Callable[..., object], prefix: str, up: str) -> None:
+    assert getattr(owner(**{f"{prefix}up": up}), f"{prefix}up") == up
+
+
+@pytest.mark.parametrize(("owner", "prefix"), _AXES_OWNERS)
+@pytest.mark.parametrize("up", ["sideways", "Z", "", None, 3, True])
+def test_axes_read_an_unknown_up_axis_as_z_up(owner: Callable[..., object], prefix: str, up: object) -> None:
+    assert getattr(owner(**{f"{prefix}up": up}), f"{prefix}up") == "z"
+
+
+@pytest.mark.parametrize(("owner", "prefix"), _AXES_OWNERS)
+@pytest.mark.parametrize("name", ["swap_xy", "flip_x", "flip_y", "flip_z"])
+@pytest.mark.parametrize(("raw", "expected"), [(True, True), ("true", True), ("false", False), (False, False)])
+def test_axes_switches_accept_bools_and_their_strings(
+    owner: Callable[..., object], prefix: str, name: str, raw: object, expected: bool
+) -> None:
+    assert getattr(owner(**{prefix + name: raw}), prefix + name) is expected
+
+
+@pytest.mark.parametrize(("owner", "prefix"), _AXES_OWNERS)
+@pytest.mark.parametrize("name", ["swap_xy", "flip_x", "flip_y", "flip_z"])
+@pytest.mark.parametrize("raw", ["abc", None, 1, 0.0, [True]])
+def test_axes_switches_read_anything_else_as_off(
+    owner: Callable[..., object], prefix: str, name: str, raw: object
+) -> None:
+    assert getattr(owner(**{prefix + name: raw}), prefix + name) is False
+
+
+def test_each_output_builds_its_axis_map_from_its_own_settings() -> None:
+    cfg = AppConfig(
+        psn_axes_up="y_upstage",
+        otp_output=OtpOutputConfig(axes_up="y_toward_audience"),
+        rttrpm_output=RttrpmOutputConfig(axes_swap_xy=True, axes_flip_z=True),
+    )
+    assert cfg.psn_axis_map.code == "X,Z,Y"
+    assert cfg.otp_output.axis_map.code == "X,Z,-Y"
+    assert cfg.rttrpm_output.axis_map.code == "Y,X,-Z"
+    assert AppConfig().psn_axis_map.code == "X,Y,Z"
+
+
+def test_axes_load_from_toml_and_survive_a_save(temp_config_path) -> None:  # noqa: ANN001
+    temp_config_path.write_text(
+        'psn_axes_up = "y_upstage"\npsn_axes_flip_x = true\n'
+        '[otp_output]\naxes_up = "nonsense"\naxes_swap_xy = true\n'
+        '[rttrpm_output]\naxes_flip_y = "true"\n',
+        encoding="utf-8",
+    )
+    loaded = load_config(str(temp_config_path))
+    assert (loaded.psn_axes_up, loaded.psn_axes_flip_x) == ("y_upstage", True)
+    assert (loaded.otp_output.axes_up, loaded.otp_output.axes_swap_xy) == ("z", True)
+    assert loaded.rttrpm_output.axes_flip_y is True
+
+    save_config(loaded, str(temp_config_path))
+    again = load_config(str(temp_config_path))
+    assert again.psn_axis_map == loaded.psn_axis_map
+    assert again.otp_output.axis_map == loaded.otp_output.axis_map
+    assert again.rttrpm_output.axis_map == loaded.rttrpm_output.axis_map
+
+
+def test_a_psn_axes_change_applies_without_touching_the_sockets() -> None:
+    app = _app_with()
+    apply_runtime_config_changes(app, AppConfig(psn_axes_up="y_toward_audience", psn_axes_flip_z=True))
+
+    services = app._runtime_services
+    assert app._config.psn_axis_map.code == "X,Z,Y"
+    assert services.psn_axes_changes == 1
+    assert services.psn_source_ip_changes == services.psn_mcast_ip_changes == services.psn_combined_changes == []
+    assert services.psn_input_changes == 0
+    assert app._web_commands.restart_requested is False
+
+
+def test_an_unchanged_config_applies_no_axes() -> None:
+    app = _app_with()
+    apply_runtime_config_changes(app, AppConfig())
+    assert app._runtime_services.psn_axes_changes == 0
+    assert app._runtime_services.output_axes_changes == 0
+
+
+def test_an_otp_axes_change_alone_does_not_restart_the_sender() -> None:
+    app = _app_with()
+    new_otp = OtpOutputConfig(axes_up="y_toward_audience")
+    apply_runtime_config_changes(app, AppConfig(otp_output=new_otp))
+
+    assert app._config.otp_output == new_otp
+    assert app._runtime_services.otp_changes == []
+    assert app._runtime_services.output_axes_changes == 1
+
+
+@pytest.mark.usefixtures("every_feature_on")
+def test_an_rttrpm_axes_change_alone_does_not_restart_the_sender() -> None:
+    app = _app_with()
+    new_rttrpm = RttrpmOutputConfig(axes_flip_x=True)
+    apply_runtime_config_changes(app, AppConfig(rttrpm_output=new_rttrpm))
+
+    assert app._config.rttrpm_output == new_rttrpm
+    assert app._runtime_services.rttrpm_changes == []
+    assert app._runtime_services.output_axes_changes == 1
+
+
+def test_an_otp_change_with_axes_restarts_once_and_then_applies_the_axes() -> None:
+    app = _app_with()
+    new_otp = OtpOutputConfig(priority=50, axes_up="y_upstage")
+    apply_runtime_config_changes(app, AppConfig(otp_output=new_otp))
+
+    assert app._runtime_services.otp_changes == [new_otp]
+    assert app._runtime_services.output_axes_changes == 1
+
+
+def test_a_reverted_otp_change_keeps_its_axes() -> None:
+    class _FailingRuntimeServices(_DummyRuntimeServices):
+        def apply_otp_output_change(self, new_cfg: OtpOutputConfig) -> None:
+            raise OSError("simulated mcast bind failure")
+
+    app = _app_with()
+    app._runtime_services = _FailingRuntimeServices()
+    apply_runtime_config_changes(app, AppConfig(otp_output=OtpOutputConfig(priority=50, axes_up="y_upstage")))
+
+    assert app._config.otp_output.axis_map.is_identity
+    assert app._runtime_services.output_axes_changes == 0

@@ -5364,3 +5364,100 @@ class TestRttrpmOnLoopback:
         self._on_lo0(services, monkeypatch, "192.0.2.50")
         planes = {plane.label: plane for plane in services._build_network_planes()}
         assert planes["RTTrPM output"].enabled() is False
+
+
+# --------------------------------------------------------------------------- #
+# Output axes
+# --------------------------------------------------------------------------- #
+
+
+class _AxesRecorder:
+    def __init__(self) -> None:
+        self.axes: list[str] = []
+
+    def set_axes(self, axes: Any) -> None:
+        self.axes.append(axes.code)
+
+
+class TestOutputAxes:
+    @pytest.fixture(autouse=True)
+    def _hermetic_iface(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from openfollow import net_utils
+
+        monkeypatch.setattr(net_utils, "resolve_plane_source_ip", lambda pin, station="": ("", "none"))
+
+    def test_every_output_starts_on_its_configured_axes(
+        self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        services._app._config = replace(
+            services._app._config,
+            psn_source_iface="",
+            psn_axes_up="y_upstage",
+            otp_output=OtpOutputConfig(enabled=True, axes_up="y_toward_audience"),
+            rttrpm_output=RttrpmOutputConfig(enabled=True, axes_swap_xy=True),
+        )
+        factory = _FakePsnServerFactory()
+        monkeypatch.setattr(services_module, "PsnServer", factory)
+        monkeypatch.setattr(services_module, "PsnReceiver", _FakePsnReceiver)
+        monkeypatch.setattr(services_module, "OtpServer", _FakeOtpServer)
+        monkeypatch.setattr(services_module, "RttrpmServer", _FakeRttrpmServer)
+        services._app._controlled_ids = []
+
+        services.init_psn()
+        services._app._server = None
+        services.init_psn_receiver()
+        services._app._server = _FakePsnServer()
+        services.init_otp()
+        services.init_rttrpm()
+
+        assert factory.last_kwargs["axes"].code == "X,Z,Y"
+        assert services._app._psn_receiver.kwargs["axes"].code == "X,Z,Y"
+        assert services._app._otp_server.kwargs["axes"].code == "X,Z,-Y"
+        assert services._app._rttrpm_server.kwargs["axes"].code == "Y,X,Z"
+
+    def test_the_web_server_advertises_the_psn_axes_from_the_start(
+        self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from openfollow import web
+
+        monkeypatch.setattr(web, "ConfigWebServer", _FakeWebServer)
+        services._preview_provider = SimpleNamespace(get_snapshot=lambda: None)
+        services._snapshot_provider = SimpleNamespace(get_snapshot=lambda: None)
+        services._app._config = replace(services._app._config, psn_axes_flip_y=True)
+
+        services.init_web_server()
+        assert services._app._web_server.kwargs["psn_axes"] == "X,-Y,Z"
+
+    def test_a_psn_axes_change_reaches_the_sender_the_receiver_and_the_beacon(
+        self, services: AppRuntimeServices
+    ) -> None:
+        server, receiver = _AxesRecorder(), _AxesRecorder()
+        advertised: list[str] = []
+        services._app._server = server
+        services._app._psn_receiver = receiver
+        services._app._web_server = SimpleNamespace(update_psn_axes=advertised.append)
+        services._app._config = replace(services._app._config, psn_axes_up="y_toward_audience")
+
+        services.apply_psn_axes_change()
+
+        assert server.axes == receiver.axes == advertised == ["X,Z,-Y"]
+
+    def test_an_output_axes_change_reaches_both_senders(self, services: AppRuntimeServices) -> None:
+        otp, rttrpm = _AxesRecorder(), _AxesRecorder()
+        services._app._otp_server = otp
+        services._app._rttrpm_server = rttrpm
+        services._app._config = replace(
+            services._app._config,
+            otp_output=OtpOutputConfig(axes_flip_x=True),
+            rttrpm_output=RttrpmOutputConfig(axes_up="y_upstage"),
+        )
+
+        services.apply_output_axes_change()
+
+        assert (otp.axes, rttrpm.axes) == (["-X,Y,Z"], ["X,Z,Y"])
+
+    def test_no_running_output_is_no_error(self, services: AppRuntimeServices) -> None:
+        for name in ("_server", "_psn_receiver", "_web_server", "_otp_server", "_rttrpm_server"):
+            setattr(services._app, name, None)
+        services.apply_psn_axes_change()
+        services.apply_output_axes_change()

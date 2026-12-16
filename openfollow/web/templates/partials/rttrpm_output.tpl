@@ -65,6 +65,8 @@
         </div>
     </div>
 
+    % include('partials/axes_fields.tpl', owner=config.rttrpm_output, prefix='axes_', id_prefix='rttrpm-output', section='rttrpm_output', owner_axis_map=config.rttrpm_output.axis_map)
+
     <div class="actions">
         <button type="submit" class="save-btn">Save</button>
     </div>

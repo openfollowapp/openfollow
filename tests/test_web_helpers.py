@@ -3106,6 +3106,8 @@ def test_get_section_data_psn_returns_dedicated_psn_dict() -> None:
     cfg.psn_system_name = "Stage A"
     cfg.psn_mcast_ip = "236.10.10.10"
     cfg.psn_source_iface = "eth0"
+    cfg.psn_axes_up = "y_upstage"
+    cfg.psn_axes_flip_y = True
 
     data = get_section_data(cfg, "psn")
 
@@ -3113,6 +3115,11 @@ def test_get_section_data_psn_returns_dedicated_psn_dict() -> None:
         "psn_system_name": "Stage A",
         "psn_mcast_ip": "236.10.10.10",
         "psn_source_iface": "eth0",
+        "psn_axes_up": "y_upstage",
+        "psn_axes_swap_xy": False,
+        "psn_axes_flip_x": False,
+        "psn_axes_flip_y": True,
+        "psn_axes_flip_z": False,
     }
 
 

@@ -1518,12 +1518,17 @@
 
   // ``notice``: say so on Camera Calibration, where the pins stay where they are.
   var snapshotSeq = 0;
+  var awaitedOrientation = null;  // the orientation a snapshot must be taken in, after one was saved
   // Only the newest request lands: an older answer or retry arriving late is dropped.
   window.loadSnapshot = function(attempt, notice, seq) {
     attempt = attempt || 0;
     if (!attempt) seq = ++snapshotSeq;
     fetch('/api/video/snapshot/full?t=' + Date.now()).then(function(r) {
       if (!r.ok) throw new Error('No feed');
+      // After a new orientation, a frame from the pipeline it replaces would not match the turned pins.
+      var shown = r.headers && r.headers.get('X-Picture-Orientation');
+      if (awaitedOrientation && shown && shown !== awaitedOrientation) throw new Error('Not turned yet');
+      awaitedOrientation = null;
       return r.blob();
     }).then(function(blob) {
       if (seq !== snapshotSeq) return;
@@ -1548,7 +1553,7 @@
       // A just-changed source may still be connecting – retry briefly so the
       // new feed appears on its own, without a manual Refresh Image.
       if (seq !== snapshotSeq) return;
-      if (attempt < 6) {
+      if (attempt < (awaitedOrientation ? 20 : 6)) {
         setTimeout(function() { loadSnapshot(attempt + 1, notice, seq); }, 700);
       } else {
         showNoFeed();
@@ -4145,7 +4150,9 @@
   window.discardAndLeave = function() {
     openModal({
       title: 'Leave without saving?',
-      bodyHTML: '<p>None of your changes in the Setup Wizard are saved. The station keeps its current camera, lens and grid.</p>',
+      bodyHTML: pictureTurned
+        ? '<p>The picture orientation saved on the Video step stays, and the camera and lens turned with it. None of your other changes in the Setup Wizard are saved.</p>'
+        : '<p>None of your changes in the Setup Wizard are saved. The station keeps its current camera, lens and grid.</p>',
       footerButtons: [
         { label: 'Cancel', onClick: function() { closeModal(); } },
         { label: 'Leave without saving', kind: 'danger', onClick: function() {
@@ -4175,12 +4182,23 @@
     if (!h && !v) return;
     var size = S.pinSize || [1, 1];  // pins are snapshot pixels, or fractions before it loaded
     var turn = function(p) { return p ? [h ? size[0] - p[0] : p[0], v ? size[1] - p[1] : p[1]] : p; };
+    var centre = function(c) { return [h ? -c[0] : c[0], v ? -c[1] : c[1]]; };
     CORNERS.forEach(function(c) { if (S.cornerMoved[c]) S.cornerPins[c] = turn(S.cornerPins[c]); });
     S.points.forEach(function(p) { p.pin = turn(p.pin); });
-    wizSetLensCentre([h ? -S.lensCentre[0] : S.lensCentre[0], v ? -S.lensCentre[1] : S.lensCentre[1]]);
+    // The station turned its own lens centre too; a loaded one follows, traced lines are of the old picture.
+    var saved = centre([SAVED.lens[2], SAVED.lens[3]]);
+    SAVED.lens[2] = saved[0]; SAVED.lens[3] = saved[1];
+    if (S.lensLoaded) { var loaded = centre([S.lensLoaded.cx, S.lensLoaded.cy]); S.lensLoaded.cx = loaded[0]; S.lensLoaded.cy = loaded[1]; }
+    wizSetLensCentre(centre(S.lensCentre));
+    if (lensLines.length) {
+      window.lensClearLines();
+      lensShowNotice('The picture orientation changed, so the lines on the picture were removed.');
+    }
+    pictureTurned = true;
     solveSoon(); saveToSession();
   }
   window.wizTurnWithThePicture = wizTurnWithThePicture;
+  var pictureTurned = false;
 
   window.saveWizardVideoSource = function() {
     var orientation = wizOrientation();
@@ -4214,7 +4232,10 @@
         throw new Error('Save failed');
       }
       saveError.clear(videoBox);
-      if (orientation.type === heldOrientation.type) wizTurnWithThePicture(heldOrientation.value, orientation.value);
+      if (orientation.type === heldOrientation.type && orientation.value !== heldOrientation.value) {
+        wizTurnWithThePicture(heldOrientation.value, orientation.value);
+        awaitedOrientation = orientation.value;
+      }
       heldOrientation = orientation;
       var msgEl = document.getElementById('wizard-video-saved');
       msgEl.textContent = 'Video source saved.';

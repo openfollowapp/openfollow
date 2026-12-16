@@ -3247,6 +3247,9 @@ class AppRuntimeServices:
                 self._app._config.update_include_prereleases,
             ),
             full_snapshot_provider=self._snapshot_provider.get_snapshot,
+            picture_orientation_provider=lambda: (
+                None if self._app._video_receiver is None else self._app._video_receiver.picture_orientation
+            ),
             mouse3d_button_provider=self._mouse3d_latest_button,
             # Diagnostics + conflict-probe hooks. The web server may be built
             # before ``init_osc_transmitters``, so the manager can be ``None``

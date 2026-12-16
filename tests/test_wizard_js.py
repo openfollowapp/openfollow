@@ -9551,31 +9551,47 @@ def test_the_wizard_turns_its_pins_as_the_station_turns_the_picture(old: str, ne
         "cornerPins": {"DSL": corner, "DSR": [5, 5], "USR": None, "USL": None},
         "cornerMoved": {"DSL": True, "DSR": False, "USR": False, "USL": False},
         "lensCentre": [0.04, -0.02],
+        "lensLoaded": {"name": "Zoom", "k1": -0.2, "k2": 0.0, "cx": 0.03, "cy": 0.01},
     }
-    out = run_wizard_js(
-        "(wizTurnWithThePicture(old, now), S)",
+    result = run_wizard_js(
+        "(wizTurnWithThePicture(old, now), { S: S, saved: SAVED.lens, lines: lensLines.length, notice: notice,"
+        " turned: pictureTurned })",
         functions=("wizTurnWithThePicture",),
         variables=("ORIENT_FLIPS", "CORNERS"),
         prelude="function wizSetLensCentre(c) { S.lensCentre = c; } function solveSoon() {} "
-        "function saveToSession() {}",
+        "function saveToSession() {} var SAVED = { lens: [-0.2, 0.0, 0.05, -0.04] }; var lensLines = [{}];"
+        " var notice = ''; function lensShowNotice(t) { notice = t; } var pictureTurned = false;"
+        " var window = { lensClearLines: function() { lensLines = []; notice = ''; } };",
         S=state,
         old=old,
         now=new,
     )
+    out = result["S"]
     fh, fv = flips_between(old, new)
+    assert result["saved"] == pytest.approx([-0.2, 0.0, -0.05 if fh else 0.05, 0.04 if fv else -0.04])
+    assert [out["lensLoaded"]["cx"], out["lensLoaded"]["cy"]] == pytest.approx(
+        [-0.03 if fh else 0.03, -0.01 if fv else 0.01]
+    )
+    turned = fh or fv
+    assert result["lines"] == (0 if turned else 1)
+    assert result["notice"] == (
+        "The picture orientation changed, so the lines on the picture were removed." if turned else ""
+    )
+    assert result["turned"] is turned
 
-    def turned(p: list[float]) -> list[float]:
+    def turn(p: list[float]) -> list[float]:
         return [w - p[0] if fh else p[0], h - p[1] if fv else p[1]]
 
-    assert out["points"][0]["pin"] == pytest.approx(turned(pin))
+    assert out["points"][0]["pin"] == pytest.approx(turn(pin))
     assert out["points"][1]["pin"] is None
-    assert out["cornerPins"]["DSL"] == pytest.approx(turned(corner))
+    assert out["cornerPins"]["DSL"] == pytest.approx(turn(corner))
     assert out["cornerPins"]["DSR"] == [5, 5]
     assert out["lensCentre"] == pytest.approx([-0.04 if fh else 0.04, 0.02 if fv else -0.02])
 
 
 _VIDEO_PAGE = """
 var calls = [];
+var awaitedOrientation = null;
 var SAVED = { orientation: [held[0], held[1]] };
 function wizTurnWithThePicture(a, b) { calls.push([a, b]); }
 var panel = {
@@ -9600,19 +9616,21 @@ function fetch() { return Promise.resolve({ ok: ok }); }
 
 
 @pytest.mark.parametrize(
-    ("held", "chosen", "ok", "calls"),
+    ("held", "chosen", "ok", "calls", "awaited"),
     [
-        (["rtsp", "normal"], ["rtsp", "rotate_180"], True, [["normal", "rotate_180"]]),
-        (["rtsp", "normal"], ["rtsp", "normal"], True, [["normal", "normal"]]),
-        (["rtsp", "normal"], ["srt", "rotate_180"], True, []),
-        (["rtsp", "normal"], ["rtsp", "rotate_180"], False, []),
+        (["rtsp", "normal"], ["rtsp", "rotate_180"], True, [["normal", "rotate_180"]], "rotate_180"),
+        (["rtsp", "normal"], ["rtsp", "normal"], True, [], None),
+        (["rtsp", "normal"], ["srt", "rotate_180"], True, [], None),
+        (["rtsp", "normal"], ["rtsp", "rotate_180"], False, [], None),
     ],
 )
 def test_the_video_step_turns_the_pins_only_for_a_saved_change_of_its_own_input(
-    held: list[str], chosen: list[str], ok: bool, calls: list[list[str]]
+    held: list[str], chosen: list[str], ok: bool, calls: list[list[str]], awaited: str | None
 ) -> None:
+    """A turn also has the next snapshot wait for a picture taken in the new orientation."""
     out = run_wizard_js(
-        "window.saveWizardVideoSource().then(function() { return calls; }, function() { return calls; })",
+        "window.saveWizardVideoSource().then(function() { return [calls, awaitedOrientation]; },"
+        " function() { return [calls, awaitedOrientation]; })",
         functions=("wizOrientation",),
         variables=("heldOrientation",),
         prelude=f"var held = {json.dumps(held)}, chosen = {json.dumps(chosen)}, ok = {json.dumps(ok)};\n"
@@ -9620,7 +9638,7 @@ def test_the_video_step_turns_the_pins_only_for_a_saved_change_of_its_own_input(
         + "\n"
         + wizard_window_function("saveWizardVideoSource"),
     )
-    assert out == calls
+    assert out == [calls, awaited]
 
 
 def test_a_second_save_turns_from_what_the_first_saved() -> None:
@@ -9635,3 +9653,68 @@ def test_a_second_save_turns_from_what_the_first_saved() -> None:
         + wizard_window_function("saveWizardVideoSource"),
     )
     assert out == [["normal", "rotate_180"], ["rotate_180", "mirror_horizontal"]]
+
+
+_LOAD_SNAPSHOT_PAGE = """
+var window = {}, snapshotSeq = 0, snapshotUrl = null, imageWidth = 0, imageHeight = 0;
+var timers = [], blobs = 0, shown = 0, noFeed = 0;
+function fetch() {
+  var headers = { get: function(n) { return n === 'X-Picture-Orientation' ? header : null; } };
+  return Promise.resolve({ ok: ok, headers: headers,
+    blob: function() { blobs++; return Promise.resolve('jpeg'); } });
+}
+var URL = { createObjectURL: function() { return 'blob:1'; } };
+function Image() { var self = this; Object.defineProperty(this, 'src', { set: function() { self.onload(); } }); }
+function revokeSnapshotUrl() {} function showSnapshotOnCurrentStep() { shown++; } function showRefreshed() {}
+function showNoFeed() { noFeed++; }
+function setTimeout(fn, ms) { timers.push(ms); }
+"""
+
+
+@pytest.mark.parametrize(
+    ("awaited", "header", "ok", "attempt", "expected"),
+    [
+        ("rotate_180", "normal", True, 0, [0, 0, 1, 0, "rotate_180"]),
+        ("rotate_180", "rotate_180", True, 0, [1, 1, 0, 0, None]),
+        ("rotate_180", None, True, 0, [1, 1, 0, 0, None]),
+        (None, "normal", True, 0, [1, 1, 0, 0, None]),
+        ("rotate_180", "normal", True, 6, [0, 0, 1, 0, "rotate_180"]),
+        ("rotate_180", "normal", True, 20, [0, 0, 0, 1, "rotate_180"]),
+        (None, None, False, 6, [0, 0, 0, 1, None]),
+    ],
+    ids=["old picture", "turned picture", "no header", "nothing awaited", "waits longer", "gives up", "no feed"],
+)
+def test_after_a_turn_a_snapshot_waits_for_the_turned_picture(
+    awaited: str | None, header: str | None, ok: bool, attempt: int, expected: list
+) -> None:
+    out = run_wizard_js(
+        "(window.loadSnapshot(attempt, false, 0), new Promise(function(done) { setImmediate(function() {"
+        " setImmediate(done); }); }))"
+        ".then(function() { return [blobs, shown, timers.length, noFeed, awaitedOrientation]; })",
+        prelude=_LOAD_SNAPSHOT_PAGE + "\n" + wizard_window_function("loadSnapshot"),
+        awaitedOrientation=awaited,
+        header=header,
+        ok=ok,
+        attempt=attempt,
+    )
+    assert out == expected
+
+
+@pytest.mark.parametrize(
+    ("turned", "said"),
+    [
+        (
+            False,
+            "None of your changes in the Setup Wizard are saved. The station keeps its current camera, lens and grid.",
+        ),
+        (True, "The picture orientation saved on the Video step stays, and the camera and lens turned with it."),
+    ],
+)
+def test_leaving_without_saving_says_what_a_turn_already_saved(turned: bool, said: str) -> None:
+    out = run_wizard_js(
+        "(window.discardAndLeave(), body)",
+        prelude="var window = { location: {} }, body = ''; function openModal(o) { body = o.bodyHTML; }\n"
+        + wizard_window_function("discardAndLeave"),
+        pictureTurned=turned,
+    )
+    assert said in out

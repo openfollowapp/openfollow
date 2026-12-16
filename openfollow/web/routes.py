@@ -1800,6 +1800,12 @@ def _turn_with_the_picture(cfg: AppConfig, old: str, new: str) -> None:
         mask.vertices = [[1.0 - x if flip_h else x, 1.0 - y if flip_v else y] for x, y in mask.vertices]
 
 
+def _sensor_lens_centre(cfg: AppConfig, cx: float, cy: float) -> tuple[float, float]:
+    """A lens centre between the picture in use and the uncorrected one; the same flip both ways."""
+    flip_h, flip_v = flips_between(DEFAULT_ORIENTATION, _active_orientation(cfg)[1])
+    return (-cx if flip_h else cx), (-cy if flip_v else cy)
+
+
 def apply_section_data(cfg: AppConfig, section: str, data: Mapping[str, Any]) -> bool:
     """Apply section updates in-place. Returns False for unknown sections.
 
@@ -11244,10 +11250,14 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
 
     @app.get("/api/video/snapshot/full")
     def api_video_snapshot_full() -> Any:
-        """Return a full-resolution JPEG snapshot for the wizard."""
+        """Return a full-resolution JPEG snapshot for the wizard, with the orientation it was taken in."""
+        # Read first: a pipeline built for a new orientation clears the old one's frame.
+        orientation = server.picture_orientation()
         jpeg = server.get_full_snapshot()
         if jpeg is None:
             abort(503, "No snapshot available")
+        if orientation:
+            response.set_header("X-Picture-Orientation", orientation)
         response.content_type = "image/jpeg"
         response.set_header("Cache-Control", "no-store")
         return jpeg
@@ -11458,10 +11468,21 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
 
     @app.get("/api/wizard/lens/calibrations")
     def api_wizard_lens_calibrations() -> Any:
-        """The lens calibrations saved on this station, newest first."""
+        """The lens calibrations saved on this station, newest first, centred on the picture in use.
+
+        They are kept with the centre of the uncorrected picture, so a new orientation turns them too.
+        """
         response.content_type = "application/json"
+        cfg = _request_config(server)
         directory = lens_calibrations.calibrations_dir(server.config_path)
-        return json.dumps({"calibrations": [asdict(c) for c in lens_calibrations.list_calibrations(directory)]})
+        return json.dumps(
+            {
+                "calibrations": [
+                    {**asdict(c), **dict(zip(("cx", "cy"), _sensor_lens_centre(cfg, c.cx, c.cy), strict=True))}
+                    for c in lens_calibrations.list_calibrations(directory)
+                ]
+            }
+        )
 
     @app.post("/api/wizard/lens/calibrations")
     def api_wizard_lens_save() -> Any:
@@ -11482,6 +11503,8 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         if problem:
             response.status = 400
             return json.dumps({"error": problem})
+        cfg = _request_config(server)
+        cx, cy = _sensor_lens_centre(cfg, float(data["cx"]), float(data["cy"]))
         directory = lens_calibrations.calibrations_dir(server.config_path)
         try:
             saved = lens_calibrations.save_calibration(
@@ -11489,8 +11512,8 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
                 data["name"],
                 data["k1"],
                 data["k2"],
-                data["cx"],
-                data["cy"],
+                cx,
+                cy,
                 openfollow.__version__,
                 datetime.now().date(),
                 width=width,
@@ -11502,7 +11525,8 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             logger.warning("saving lens calibration failed: %s", exc)
             response.status = 500
             return json.dumps({"error": "The station could not write the file."})
-        return json.dumps({"saved": asdict(saved)})
+        shown = dict(zip(("cx", "cy"), _sensor_lens_centre(cfg, saved.cx, saved.cy), strict=True))
+        return json.dumps({"saved": {**asdict(saved), **shown}})
 
     @app.post("/api/wizard/lens/snap")
     def api_wizard_lens_snap() -> Any:

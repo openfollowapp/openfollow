@@ -702,6 +702,56 @@ def test_a_saved_lens_lands_beside_the_config_with_the_version(base: str, lens_d
     assert _send(base, "/api/wizard/lens/calibrations") == (200, {"calibrations": [saved]})
 
 
+@pytest.fixture
+def mirrored(station: tuple[ConfigWebServer, str]) -> Iterator[Callable[[str], None]]:
+    """Set the input in use's picture orientation; the station's config comes back after."""
+    path = Path(station[0].config_path)
+    before = path.read_bytes() if path.exists() else None
+
+    def turn(orientation: str) -> None:
+        cfg = load_config(str(path))
+        cfg.video_source_type = "rtsp"
+        cfg.rtsp_orientation = orientation
+        save_config(cfg, str(path))
+
+    yield turn
+    if before is None:
+        path.unlink(missing_ok=True)
+    else:
+        path.write_bytes(before)
+
+
+@pytest.mark.parametrize(
+    ("orientation", "stored"),
+    [
+        ("normal", (0.04, -0.03)),
+        ("mirror_horizontal", (-0.04, -0.03)),
+        ("mirror_vertical", (0.04, 0.03)),
+        ("rotate_180", (-0.04, 0.03)),
+    ],
+)
+def test_a_saved_lens_keeps_the_uncorrected_pictures_centre(
+    base: str, lens_dir: Path, mirrored: Callable[[str], None], orientation: str, stored: tuple[float, float]
+) -> None:
+    mirrored(orientation)
+    body = {"name": "Zoom wide", "k1": -0.2, "k2": 0.03, "cx": 0.04, "cy": -0.03}
+    _, data = _send(base, "/api/wizard/lens/calibrations", body)
+    assert (data["saved"]["cx"], data["saved"]["cy"]) == (0.04, -0.03)
+    (path,) = lens_dir.glob("*.json")
+    on_disk = json.loads(path.read_text(encoding="utf-8"))
+    assert (on_disk["cx"], on_disk["cy"]) == stored
+    (listed,) = _send(base, "/api/wizard/lens/calibrations")[1]["calibrations"]
+    assert (listed["cx"], listed["cy"]) == (0.04, -0.03)
+
+
+def test_a_saved_lens_turns_with_a_new_orientation(base: str, lens_dir: Path, mirrored: Callable[[str], None]) -> None:
+    mirrored("normal")
+    _send(base, "/api/wizard/lens/calibrations", {"name": "Zoom wide", "k1": -0.2, "k2": 0.03, "cx": 0.04, "cy": -0.03})
+    mirrored("rotate_180")
+    (listed,) = _send(base, "/api/wizard/lens/calibrations")[1]["calibrations"]
+    assert (listed["cx"], listed["cy"]) == (-0.04, 0.03)
+
+
 def test_saving_a_name_again_ignoring_case_replaces_it(base: str, lens_dir: Path) -> None:
     _send(base, "/api/wizard/lens/calibrations", {"name": "Zoom Wide", "k1": -0.2, "k2": 0.03, "cx": 0.0, "cy": 0.0})
     _send(base, "/api/wizard/lens/calibrations", {"name": "zoom wide", "k1": -0.1, "k2": 0.0, "cx": 0.0, "cy": 0.0})

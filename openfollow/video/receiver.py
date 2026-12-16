@@ -15,6 +15,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, cast
 
 from openfollow.net_utils import get_iface_ipv4
+from openfollow.picture_orientation import DEFAULT_ORIENTATION
 from openfollow.runtime.receiver_bus import BusError, ReceiverBusHandler
 from openfollow.runtime.receiver_pipeline import ReceiverPipelineAssembler
 from openfollow.runtime.receiver_state import ReceiverStateMachine
@@ -214,6 +215,12 @@ class GstNativeSinkReceiver:
         )
 
     # -- Plugin-driven properties ---------------------------------------------
+
+    @property
+    def picture_orientation(self) -> str:
+        """The picture orientation the input in use is built with."""
+        name = self._input.orientation_field_name()
+        return str(self._input_config.get(name) or DEFAULT_ORIENTATION) if name else DEFAULT_ORIENTATION
 
     @property
     def has_source_selection(self) -> bool:

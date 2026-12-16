@@ -319,6 +319,10 @@ class FakeInput:
     def flip_method(cls, config: dict[str, Any]) -> str | None:
         return config.get("flip")
 
+    @classmethod
+    def orientation_field_name(cls) -> str | None:
+        return None
+
     frame_meter_element_name: str | None = None
 
     # Defaults – override per-test via subclass.
@@ -7066,6 +7070,18 @@ class TestThePictureIsCorrectedBehindTheRealInput:
         flip = receiver._pipeline.get_by_name("orientation_flip")
         assert flip is not None
         assert flip.properties["method"] == "rotate-180"
+
+    def test_it_reports_the_orientation_it_is_built_with(self, receiver) -> None:
+        assert receiver.picture_orientation == "rotate_180"
+        receiver.swap_input("rtsp", {"rtsp_url": "rtsp://192.0.2.20:554/stream1"})
+        assert receiver.picture_orientation == "normal"
+        receiver.swap_input(
+            "rtsp", {"rtsp_url": "rtsp://192.0.2.20:554/stream1", "rtsp_orientation": "mirror_vertical"}
+        )
+        assert receiver.picture_orientation == "mirror_vertical"
+
+    def test_an_input_without_an_orientation_reports_normal(self, fake_gst, fake_glib, fake_input_cls) -> None:
+        assert _make_receiver(input_config={"fake_orientation": "rotate_180"}).picture_orientation == "normal"
 
     def test_a_saved_normal_orientation_takes_the_flip_out(self, receiver) -> None:
         receiver.play()

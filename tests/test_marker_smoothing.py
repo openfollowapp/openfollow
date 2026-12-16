@@ -278,6 +278,15 @@ class TestReposition:
         estimate_marker_velocity(state, (4.0, 0.0, 0.0), _FRAME_DT)
         assert state.since_reposition_s == math.inf
 
+    def test_a_snap_taken_back_the_next_frame_is_one_too(self) -> None:
+        """Back where the restart started, but 3 m from where it landed."""
+        state = MarkerVelocityState()
+        self._rest(state, (0.0, 0.0, 0.0))
+        estimate_marker_velocity(state, (3.0, 0.0, 0.0), _FRAME_DT)
+        estimate_marker_velocity(state, (3.0, 0.0, 0.0), _FRAME_DT)
+        estimate_marker_velocity(state, (0.0, 0.0, 0.0), _FRAME_DT)
+        assert state.since_reposition_s == 0.0
+
     def test_a_short_snap_split_across_two_frames_is_not(self) -> None:
         state = MarkerVelocityState()
         self._rest(state, (0.0, 0.0, 0.0))

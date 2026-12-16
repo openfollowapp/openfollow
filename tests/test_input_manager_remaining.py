@@ -705,6 +705,18 @@ class TestOscOutputSmoothing:
         assert getattr(load_config(app._config_path).marker, field) == 250
         assert getattr(app._config.marker, field) == (250 if reloaded else 400)
 
+    def test_a_setting_held_while_no_input_frame_runs_is_kept_and_saved(self, app: _DummyApp) -> None:
+        """A menu stops the input frame; the housekeeping pass after the reload holds and saves the setting."""
+        manager = _clocked(InputManager(app))
+        _FakeOscHandler.next_output_smoothing = 400.0
+        manager.update(0.016)
+        app._config.marker = load_config(app._config_path).marker
+        manager.settle_osc_settings()
+        assert app._config.marker.output_smoothing_ms == 400
+        manager.now += 1.0  # type: ignore[attr-defined]
+        manager.settle_osc_settings()
+        assert load_config(app._config_path).marker.output_smoothing_ms == 400
+
     def test_a_setting_is_saved_after_the_osc_listener_is_gone(self, app: _DummyApp) -> None:
         manager = _clocked(InputManager(app))
         _FakeOscHandler.next_prediction_return = 600.0

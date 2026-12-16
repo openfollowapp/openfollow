@@ -149,6 +149,7 @@ def _make_fake_app(
         _calls=calls,
         _handle_key_press=_recorder("handle_key_press"),
         _check_config_reload=_recorder("check_config_reload"),
+        _settle_osc_settings=_recorder("settle_osc_settings"),
         _check_update_request=_recorder("check_update_request"),
         _check_restart_request=_recorder("check_restart_request"),
         _check_pi_network_worker=_recorder("check_pi_network_worker"),
@@ -368,6 +369,7 @@ class TestHousekeeping:
         assert result is True  # truthy -> GLib re-arms the timeout
         assert app._calls == [
             "check_config_reload",
+            "settle_osc_settings",
             "check_update_request",
             "check_restart_request",
             "check_pi_network_worker",
@@ -409,6 +411,7 @@ class TestHousekeeping:
         # The checks before and after the failing one all ran.
         assert app._calls == [
             "check_config_reload",
+            "settle_osc_settings",
             "check_update_request",
             "check_pi_network_worker",
             "check_diagnostics_export",
@@ -421,6 +424,14 @@ class TestHousekeeping:
             "check_frame_loop_stall",
             "observe_network_planes",
         ]
+
+
+def test_settling_osc_settings_reaches_the_input_manager_when_there_is_one() -> None:
+    settled: list[bool] = []
+    orch.settle_osc_settings(SimpleNamespace(_input_manager=None))
+    manager = SimpleNamespace(settle_osc_settings=lambda: settled.append(True))
+    orch.settle_osc_settings(SimpleNamespace(_input_manager=manager))
+    assert settled == [True]
 
 
 # --------------------------------------------------------------------------- #

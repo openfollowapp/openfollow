@@ -640,6 +640,10 @@ class InputManager:
                 self._apply_osc_output_smoothing(self.osc_handler.flush_output_smoothing())
             except Exception:
                 self._osc_apply_err_log.log()
+        self.settle_osc_settings()
+
+    def settle_osc_settings(self) -> None:
+        """Hold the OSC settings not yet saved, and save those that have settled; every frame, menus included."""
         self._save_osc_settings(settled_only=True)
 
     def forward_osc_surface(self) -> None:

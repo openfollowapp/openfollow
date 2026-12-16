@@ -71,6 +71,7 @@ REQUIRED_GST_ELEMENTS = (
     "udpsrc",
     "valve",
     "videoconvert",
+    "videoflip",
     "videoscale",
     "videotestsrc",
     # plugged by decodebin: PNG / WebP uploads and WebM / VP8 clips

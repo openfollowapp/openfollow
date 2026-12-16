@@ -193,6 +193,7 @@ _ELEMENT_PLUGINS = {
     "udpsrc": "libgstudp.dylib",
     "valve": "libgstcoreelements.dylib",
     "videoconvert": "libgstvideoconvertscale.dylib",
+    "videoflip": "libgstvideofilter.dylib",
     "videoscale": "libgstvideoconvertscale.dylib",
     "videotestsrc": "libgstvideotestsrc.dylib",
     "webpdec": "libgstwebp.dylib",

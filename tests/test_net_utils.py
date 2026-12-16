@@ -1895,3 +1895,24 @@ class TestMulticastIfaceInfo:
         monkeypatch.setattr(_driver_alias, "INDEX", {**_driver_alias.INDEX, "en0.10": 5, "en0.20": 6})
         with pytest.raises(net_utils_module.InterfaceUnavailable, match=reason):
             net_utils_module.multicast_iface_info(**kwargs)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("236.10.10.10", "236.10.10.10"),
+        (" 239.255.50.50 ", "239.255.50.50"),
+        ("224.0.0.0", "224.0.0.0"),
+        ("192.0.2.1", ""),
+        ("240.0.0.1", ""),
+        ("236.10.10.256", ""),
+        ("236.010.10.10", ""),
+        ("ff02::1", ""),
+        ("", ""),
+        (None, ""),
+        (236, ""),
+        (True, ""),
+    ],
+)
+def test_multicast_ipv4_keeps_only_an_ipv4_multicast_address(value: object, expected: str) -> None:
+    assert net_utils_module.multicast_ipv4(value) == expected

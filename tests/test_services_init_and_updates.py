@@ -82,6 +82,14 @@ class _FakePsnServer:
         # Mirror ``PsnServer._mcast_ip`` for the ``psn_mcast_ip``
         # transactional-rollback capture.
         self._mcast_ip: str | None = None
+        self.running = True
+        self.set_mcast_ip_calls: list[str] = []
+
+    def bound_source_ip(self) -> str | None:
+        return self._source_ip if self.running else None
+
+    def set_mcast_ip(self, mcast_ip: str) -> None:
+        self.set_mcast_ip_calls.append(mcast_ip)
 
     def add_marker(self, marker_id: int, name: str) -> _FakeMarker:  # noqa: ARG002
         t = _FakeMarker(marker_id)
@@ -3571,6 +3579,16 @@ class TestApplyPsnMcastIpChange:
         services._app._server = None
         services.apply_psn_mcast_ip_change("239.0.0.1")
 
+    def test_a_stopped_server_takes_the_group_without_starting(self, services: AppRuntimeServices) -> None:
+        server = _FakePsnServer(source_ip="192.0.2.5")
+        server.running = False
+        services._app._server = server
+
+        services.apply_psn_mcast_ip_change("239.0.0.1")
+
+        assert server.set_mcast_ip_calls == ["239.0.0.1"]
+        assert server.rebind_mcast_ip_calls == []
+
     def test_rebind_failure_rolls_server_back_to_old_mcast_ip(self, services: AppRuntimeServices) -> None:
 
         class _RaisingServer(_FakePsnServer):
@@ -5130,7 +5148,7 @@ class TestStationIfaceHotReloadFailsClosed:
             "apply_psn_source_ip_change",
             lambda ip, **_kw: rebinds.append(ip),
         )
-        monkeypatch.setattr(services, "suspend_psn_planes", lambda: suspends.append("suspended"))
+        monkeypatch.setattr(services, "suspend_psn_planes", lambda **_kw: suspends.append("suspended"))
         monkeypatch.setattr(services, "apply_station_iface_change", lambda: None)
 
         app = services._app
@@ -5182,7 +5200,7 @@ class TestStationIfaceHotReloadFailsClosed:
         rebinds: list[str] = []
         suspends: list[str] = []
         monkeypatch.setattr(services, "apply_psn_source_ip_change", lambda ip, **_kw: rebinds.append(ip))
-        monkeypatch.setattr(services, "suspend_psn_planes", lambda: suspends.append("suspended"))
+        monkeypatch.setattr(services, "suspend_psn_planes", lambda **_kw: suspends.append("suspended"))
         monkeypatch.setattr(services, "apply_station_iface_change", lambda: None)
         app = services._app
         app._runtime_services = services
@@ -5216,6 +5234,19 @@ class TestSuspendPsnPlanes:
         services._app._server = None
         services._app._psn_receiver = None
         services.suspend_psn_planes()  # must not raise
+        services.suspend_psn_planes(mcast_ip="236.10.10.20")
+
+    @pytest.mark.parametrize(("given", "expected"), [({}, []), ({"mcast_ip": "236.10.10.20"}, ["236.10.10.20"])])
+    def test_a_group_given_is_where_the_stopped_server_resumes(
+        self, services: AppRuntimeServices, given: dict[str, str], expected: list[str]
+    ) -> None:
+        events: list[str] = []
+        services._app._server = SimpleNamespace(  # type: ignore[assignment]
+            stop=lambda: events.append("server stopped"), set_mcast_ip=events.append
+        )
+        services._app._psn_receiver = SimpleNamespace(stop=lambda: events.append("receiver stopped"))  # type: ignore[assignment]
+        services.suspend_psn_planes(**given)
+        assert events == ["server stopped", "receiver stopped", *expected]
 
     @pytest.mark.parametrize("mode", ["simple", "advanced"])
     def test_the_station_interface_is_named_by_its_label(self, services: AppRuntimeServices, caplog, mode) -> None:
@@ -5383,3 +5414,117 @@ class TestRttrpmOnLoopback:
         self._on_lo0(services, monkeypatch, "192.0.2.50")
         planes = {plane.label: plane for plane in services._build_network_planes()}
         assert planes["RTTrPM output"].enabled() is False
+
+
+# --------------------------------------------------------------------------- #
+# Output axes
+# --------------------------------------------------------------------------- #
+
+
+class _AxesRecorder:
+    def __init__(self) -> None:
+        self.axes: list[str] = []
+
+    def set_axes(self, axes: Any) -> None:
+        self.axes.append(axes.code)
+
+
+class TestOutputAxes:
+    @pytest.fixture(autouse=True)
+    def _hermetic_iface(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from openfollow import net_utils
+
+        monkeypatch.setattr(net_utils, "resolve_plane_source_ip", lambda pin, station="": ("", "none"))
+
+    def test_every_output_starts_on_its_configured_axes(
+        self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        services._app._config = replace(
+            services._app._config,
+            psn_source_iface="",
+            psn_axes_up="y_upstage",
+            otp_output=OtpOutputConfig(enabled=True, axes_up="y_toward_audience"),
+            rttrpm_output=RttrpmOutputConfig(enabled=True, axes_swap_xy=True),
+        )
+        factory = _FakePsnServerFactory()
+        monkeypatch.setattr(services_module, "PsnServer", factory)
+        monkeypatch.setattr(services_module, "PsnReceiver", _FakePsnReceiver)
+        monkeypatch.setattr(services_module, "OtpServer", _FakeOtpServer)
+        monkeypatch.setattr(services_module, "RttrpmServer", _FakeRttrpmServer)
+        services._app._controlled_ids = []
+
+        services.init_psn()
+        services._app._server = None
+        services.init_psn_receiver()
+        services._app._server = _FakePsnServer()
+        services.init_otp()
+        services.init_rttrpm()
+
+        assert factory.last_kwargs["axes"].code == "X,Z,Y"
+        assert services._app._psn_receiver.kwargs["axes"].code == "X,Z,Y"
+        assert services._app._otp_server.kwargs["axes"].code == "X,Z,-Y"
+        assert services._app._rttrpm_server.kwargs["axes"].code == "Y,X,Z"
+
+    def test_the_web_server_advertises_the_psn_axes_from_the_start(
+        self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from openfollow import web
+
+        monkeypatch.setattr(web, "ConfigWebServer", _FakeWebServer)
+        services._preview_provider = SimpleNamespace(get_snapshot=lambda: None)
+        services._snapshot_provider = SimpleNamespace(get_snapshot=lambda: None)
+        services._app._config = replace(services._app._config, psn_axes_flip_y=True, psn_mcast_ip="236.10.10.20")
+
+        services.init_web_server()
+        assert services._app._web_server.kwargs["psn_axes"] == "X,-Y,Z"
+        assert services._app._web_server.kwargs["psn_group"] == "236.10.10.20"
+
+    @pytest.mark.parametrize(
+        ("configured", "advertised"),
+        [("236.10.10.20", "236.10.10.20"), ("192.0.2.1", ""), ("", "")],
+    )
+    def test_the_beacon_names_the_configured_psn_group(
+        self, services: AppRuntimeServices, configured: str, advertised: str
+    ) -> None:
+        groups: list[str] = []
+        services._app._web_server = SimpleNamespace(update_psn_group=groups.append)
+        services._app._config = replace(services._app._config, psn_mcast_ip=configured)
+
+        services.advertise_psn_group()
+
+        assert groups == [advertised]
+
+    def test_a_psn_axes_change_reaches_the_sender_the_receiver_and_the_beacon(
+        self, services: AppRuntimeServices
+    ) -> None:
+        server, receiver = _AxesRecorder(), _AxesRecorder()
+        advertised: list[str] = []
+        services._app._server = server
+        services._app._psn_receiver = receiver
+        services._app._web_server = SimpleNamespace(update_psn_axes=advertised.append)
+        services._app._config = replace(services._app._config, psn_axes_up="y_toward_audience")
+
+        services.apply_psn_axes_change()
+
+        assert server.axes == receiver.axes == advertised == ["X,Z,-Y"]
+
+    def test_an_output_axes_change_reaches_both_senders(self, services: AppRuntimeServices) -> None:
+        otp, rttrpm = _AxesRecorder(), _AxesRecorder()
+        services._app._otp_server = otp
+        services._app._rttrpm_server = rttrpm
+        services._app._config = replace(
+            services._app._config,
+            otp_output=OtpOutputConfig(axes_flip_x=True),
+            rttrpm_output=RttrpmOutputConfig(axes_up="y_upstage"),
+        )
+
+        services.apply_output_axes_change()
+
+        assert (otp.axes, rttrpm.axes) == (["-X,Y,Z"], ["X,Z,Y"])
+
+    def test_no_running_output_is_no_error(self, services: AppRuntimeServices) -> None:
+        for name in ("_server", "_psn_receiver", "_web_server", "_otp_server", "_rttrpm_server"):
+            setattr(services._app, name, None)
+        services.apply_psn_axes_change()
+        services.apply_output_axes_change()
+        services.advertise_psn_group()

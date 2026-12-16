@@ -55,6 +55,7 @@ if TYPE_CHECKING:
     from openfollow.web.server import ConfigWebServer
 
 from openfollow import config_restore, optional_packages, platform_support, restore_hold
+from openfollow.axes import AxisMap
 from openfollow.button_names import ButtonNameStyle, name_style
 from openfollow.configuration import (
     CALIBRATION_CORNERS,
@@ -73,9 +74,11 @@ from openfollow.configuration import (
     NETWORK_MODES,
     OFFERED_FEATURES,
     ORIENTATION_FIELDS,
+    OUTPUT_AXES_FIELDS,
     PLANE_PIN_FIELDS,
     PREDICTION_HORIZON_MAX_MS,
     PREDICTION_RETURN_MAX_MS,
+    PSN_AXES_FIELDS,
     VALID_BUTTON_NAMES,
     AppConfig,
     CalibrationMarkConfig,
@@ -87,6 +90,7 @@ from openfollow.configuration import (
     OscTransmitterConfig,
     PathConfig,
     TriggerZoneConfig,
+    _coerce_axes,
     _coerce_marker_tokens,
     apply_renamed_marker_keys,
     calibration_mark_drops,
@@ -1149,6 +1153,7 @@ def get_section_data(cfg: AppConfig, section: str) -> dict[str, Any] | None:
             "psn_mcast_ip": cfg.psn_mcast_ip,
             # Pin the source interface by name (eth0/wlan0).
             "psn_source_iface": cfg.psn_source_iface,
+            **{name: getattr(cfg, name) for name in PSN_AXES_FIELDS},
         }
     if section == "general":
         return {
@@ -1905,6 +1910,13 @@ def _apply_section(cfg: AppConfig, section: str, data: Mapping[str, Any]) -> boo
                 data["psn_source_iface"],
                 cfg.psn_source_iface,
             ).strip()
+        up, *switches = PSN_AXES_FIELDS
+        if up in data:
+            cfg.psn_axes_up = _as_str(data[up], cfg.psn_axes_up)
+        for name in switches:
+            if name in data:
+                setattr(cfg, name, _as_bool(data[name], getattr(cfg, name)))
+        _coerce_axes(cfg, "psn_axes_")
         return True
 
     if section == "general":
@@ -2368,6 +2380,14 @@ def _as_ip_list(value: Any, default: list[str]) -> list[str]:
 _FieldParser = Callable[[Any, Any], Any]
 
 
+# The sections with axis settings.
+_AXES_SECTIONS = frozenset({"psn", "otp_output", "rttrpm_output"})
+
+_OUTPUT_AXES_PARSERS: dict[str, _FieldParser] = {
+    OUTPUT_AXES_FIELDS[0]: _as_str,
+    **dict.fromkeys(OUTPUT_AXES_FIELDS[1:], _as_bool),
+}
+
 _SECTION_FIELD_PARSERS: dict[str, dict[str, _FieldParser]] = {
     "camera": {
         "pos_x": _as_float,
@@ -2530,6 +2550,7 @@ _SECTION_FIELD_PARSERS: dict[str, dict[str, _FieldParser]] = {
         "source_iface": _as_str,
         "system_number": _as_int,
         "priority": _as_int,
+        **_OUTPUT_AXES_PARSERS,
     },
     "rttrpm_output": {
         "enabled": _as_bool,
@@ -2537,6 +2558,7 @@ _SECTION_FIELD_PARSERS: dict[str, dict[str, _FieldParser]] = {
         "port": _as_int,
         "fps": _as_positive_int,
         "context": _as_int,
+        **_OUTPUT_AXES_PARSERS,
     },
 }
 
@@ -3700,6 +3722,7 @@ def _apply_import_data(current_cfg: AppConfig, data: dict[str, Any], *, pushed: 
 
     # General section (top-level scalar fields)
     apply_section_data(cfg, "general", strip_device_local_fields("general", data))
+    apply_section_data(cfg, "psn", strip_device_local_fields("psn", {k: data[k] for k in PSN_AXES_FIELDS if k in data}))
 
     # Before the camera and detection: a new picture orientation clears the calibration and turns the masks,
     # and the file's own then land on top.
@@ -4344,6 +4367,8 @@ def _build_diagnostics_providers(
                 "ip": p.ip,
                 "web_port": p.web_port,
                 "last_seen_age_s": f"{max(0.0, time.time() - p.last_seen):.1f}",
+                "psn_axes": p.psn_axes,
+                "psn_group": p.psn_group,
             }
             for p in server.get_peers()
         ],
@@ -8071,6 +8096,8 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
     def update_psn() -> Any:
         """Update PSN output settings."""
         form_data = dict(request.forms)
+        for name in PSN_AXES_FIELDS[1:]:
+            form_data[name] = name in form_data
         with _config_write_lock:
             cfg = _load_config_for_edit()
             apply_section_data(cfg, "psn", form_data)
@@ -8805,14 +8832,24 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
     @app.post("/section/otp_output")
     def update_otp_output() -> Any:
         """Update OTP output settings."""
-        cfg = _save_section_from_form("otp_output", bool_fields=("enabled",))
+        cfg = _save_section_from_form("otp_output", bool_fields=("enabled", *OUTPUT_AXES_FIELDS[1:]))
         return template("partials/otp_output", config=cfg, saved=True)
 
     @app.post("/section/rttrpm_output")
     def update_rttrpm_output() -> Any:
         """Update RTTrPM output settings."""
-        cfg = _save_section_from_form("rttrpm_output", bool_fields=("enabled",))
+        cfg = _save_section_from_form("rttrpm_output", bool_fields=("enabled", *OUTPUT_AXES_FIELDS[1:]))
         return template("partials/rttrpm_output", config=cfg, saved=True)
+
+    @app.get("/section/<name>/axes-sent-as")
+    def axes_sent_as(name: str) -> Any:
+        """The Sent As line for the axis settings in the query, before they are saved."""
+        if name not in _AXES_SECTIONS:
+            abort(404, "Unknown section")
+        prefix = "psn_axes_" if name == "psn" else "axes_"
+        switches = (prefix + switch in request.query for switch in ("swap_xy", "flip_x", "flip_y", "flip_z"))
+        axis_map = AxisMap.from_settings(request.query.get(prefix + "up", ""), *switches)
+        return template("partials/axes_sent_as", axis_map=axis_map)
 
     @app.post("/section/paths")
     def update_paths_settings() -> Any:

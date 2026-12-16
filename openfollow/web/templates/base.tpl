@@ -966,6 +966,9 @@
  background: var(--surface);
  }
  .ia-pointer-value { font-size: 0.86rem; }
+ .axes-flips { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 1.4rem; }
+ .axes-flips .checkbox-field.inline { min-width: 0; }
+ .axes-sent-as { display: flex; flex-wrap: wrap; gap: 0.2rem 1.4rem; padding: 0.5rem 0.7rem; border: 1px dashed var(--border); border-radius: 5px; background: var(--surface); font-size: 0.86rem; }
  /* Interface list: the status dot on each row's summary line. Up with an
  address: the success state dot. No address: the plain grey dot. */
  .ia-dot { display: inline-block; width: 0.55rem; height: 0.55rem; border-radius: 50%; background: var(--muted); vertical-align: middle; }

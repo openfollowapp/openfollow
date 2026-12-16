@@ -20,6 +20,7 @@ from uuid import uuid4
 
 import multicast_expert
 
+from openfollow.axes import IDENTITY, AxisMap
 from openfollow.packet_chunking import MAX_DATAGRAM_BYTES, chunk_to_datagrams
 from openfollow.psn.marker import Marker, marker_age_s
 from openfollow.retry_backoff import retry_with_backoff
@@ -356,6 +357,7 @@ def encode_otp_transform_packet(
     now_us: int | None = None,
     sampled_timestamp_us: int | None = None,
     full_point_set: bool = True,
+    axes: AxisMap = IDENTITY,
 ) -> bytes:
     """Build one page of an OTP Transform Message UDP payload.
 
@@ -381,7 +383,7 @@ def encode_otp_transform_packet(
         now_us = markers[0].clock_now_us if markers else 0
     point_pdu_parts: list[bytes] = []
     for marker in markers:
-        x, y, z = marker.sent_pos
+        x, y, z = axes.to_wire(marker.sent_pos)
         x_um = _metres_to_um_i32(x)
         y_um = _metres_to_um_i32(y)
         z_um = _metres_to_um_i32(z)
@@ -571,9 +573,11 @@ class OtpServer:
         *,
         mcast_ip: str | None = None,
         source_iface: str = "",
+        axes: AxisMap = IDENTITY,
     ) -> None:
         self._system_name = system_name
         self._system_number = system_number
+        self._axes = axes
         self._port = port
         self._source_ip = source_ip.strip()
         self._source_iface = source_iface.strip()
@@ -779,6 +783,10 @@ class OtpServer:
         """
         with self._lock:
             self._system_name = name
+
+    def set_axes(self, axes: AxisMap) -> None:
+        """Map the stage frame onto these wire axes from the next folio on."""
+        self._axes = axes
 
     def __enter__(self) -> OtpServer:
         self.start()
@@ -1012,6 +1020,7 @@ class OtpServer:
         # Transform Layer timestamp, so ageing them against different instants
         # would report identically-fresh points as different ages.
         now_us = markers[0].clock_now_us
+        axes = self._axes
 
         def encode(page_markers: Sequence[Marker], page: int, last_page: int) -> bytes:
             return encode_otp_transform_packet(
@@ -1025,6 +1034,7 @@ class OtpServer:
                 page=page,
                 last_page=last_page,
                 now_us=now_us,
+                axes=axes,
             )
 
         self._send_folio(markers, encode, self._transform_dest, "transform", stop_event)

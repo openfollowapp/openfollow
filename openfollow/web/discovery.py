@@ -22,10 +22,12 @@ import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 
+from openfollow.axes import IDENTITY, AxisMap
 from openfollow.net_utils import (
     bind_multicast_send_iface,
     get_local_ipv4_addresses,
     join_multicast_group_on_iface,
+    multicast_ipv4,
 )
 from openfollow.send_health import FailureCause, SendHealth
 
@@ -64,6 +66,10 @@ class PeerInfo:
     web_port: int
     version: str
     last_seen: float
+    # The PSN axes it sends and reads by, as an ``AxisMap`` code; "" when its beacon named none we read.
+    psn_axes: str = IDENTITY.code
+    # The multicast group it sends PSN to; "" when its beacon named none we read.
+    psn_group: str = ""
 
     @property
     def address(self) -> str:
@@ -82,6 +88,8 @@ class BeaconPacket:
     name: str = ""
     web_port: int = 80
     version: str = "0.1.0"
+    psn_axes: str = IDENTITY.code
+    psn_group: str = ""
 
     def to_bytes(self) -> bytes:
         return json.dumps(asdict(self)).encode("utf-8")
@@ -94,7 +102,9 @@ class BeaconPacket:
         must be an ``int`` in ``[1, 65535]`` (bool is rejected because
         ``bool`` is a subclass of ``int`` in Python); strings are capped
         and non-printable characters are stripped from ``name`` /
-        ``version``.
+        ``version``. A beacon without ``psn_axes`` comes from a station that
+        sends the stage axes; one that is not a valid code reads as ``""``, and
+        so does a ``psn_group`` that is not an IPv4 multicast address.
         """
         try:
             d = json.loads(data.decode("utf-8"))
@@ -111,8 +121,15 @@ class BeaconPacket:
 
         name = clean_peer_name(d.get("name", ""))
         version = _sanitize_beacon_text(d.get("version", "0.1.0"), BEACON_VERSION_MAX_LEN)
+        axes = AxisMap.from_code(d.get("psn_axes", IDENTITY.code))
 
-        return cls(name=name, web_port=web_port, version=version)
+        return cls(
+            name=name,
+            web_port=web_port,
+            version=version,
+            psn_axes=axes.code if axes is not None else "",
+            psn_group=multicast_ipv4(d.get("psn_group", "")),
+        )
 
 
 def clean_peer_name(value: object) -> str:
@@ -137,9 +154,18 @@ class BeaconSender:
     """Sends periodic beacon packets via UDP multicast."""
 
     def __init__(
-        self, name: str, web_port: int, version: str = "0.1.0", iface_ip: str | None = "", iface: str = ""
+        self,
+        name: str,
+        web_port: int,
+        version: str = "0.1.0",
+        iface_ip: str | None = "",
+        iface: str = "",
+        psn_axes: str = IDENTITY.code,
+        psn_group: str = "",
     ) -> None:
-        self._packet = BeaconPacket(name=name, web_port=web_port, version=version)
+        self._packet = BeaconPacket(
+            name=name, web_port=web_port, version=version, psn_axes=psn_axes, psn_group=psn_group
+        )
         self._iface_ip = iface_ip
         self._iface = iface
         self._stop_event = threading.Event()
@@ -174,6 +200,14 @@ class BeaconSender:
     def update_web_port(self, port: int) -> None:
         """Advertise the port the web UI serves on."""
         self._packet.web_port = port
+
+    def update_psn_axes(self, code: str) -> None:
+        """Advertise the PSN axes this station sends and reads by."""
+        self._packet.psn_axes = code
+
+    def update_psn_group(self, group: str) -> None:
+        """Advertise the multicast group this station sends PSN to."""
+        self._packet.psn_group = group
 
     def update_iface_ip(self, iface_ip: str | None, iface: str = "") -> None:
         """Repoint the multicast send interface after a host IP change.
@@ -538,6 +572,8 @@ class BeaconReceiver:
                 web_port=packet.web_port,
                 version=packet.version,
                 last_seen=now,
+                psn_axes=packet.psn_axes,
+                psn_group=packet.psn_group,
             )
             peer = self._peers[key]
 

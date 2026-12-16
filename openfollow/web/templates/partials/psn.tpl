@@ -56,6 +56,8 @@
         </div>
     </div>
 
+    % include('partials/axes_fields.tpl', owner=config, prefix='psn_axes_', id_prefix='psn', section='psn', owner_axis_map=config.psn_axis_map)
+
     <div class="actions">
         <button type="submit" class="save-btn">Save</button>
     </div>

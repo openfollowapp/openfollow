@@ -354,7 +354,7 @@ def _dummy_app(cfg: AppConfig | None = None) -> SimpleNamespace:
         _controlled_ids=[],
         _viewer_ids=[],
         _selected_id=None,
-        _web_commands=SimpleNamespace(),
+        _web_commands=SimpleNamespace(config_replaced=lambda: False),
         _log_ring=None,
         _touch_remote=TouchRemote(),
         _surface_lock=SurfaceLock(),
@@ -1269,6 +1269,18 @@ class TestInitInputManager:
         monkeypatch.setattr(services_module, "InputManager", _FakeInputManager)
         services.init_input_manager()
         assert isinstance(services._app._input_manager, _FakeInputManager)
+
+    def test_tells_the_input_manager_when_the_settings_are_replaced(
+        self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(services_module, "InputManager", _FakeInputManager)
+        replaced = [False]
+        services._app._web_commands = SimpleNamespace(config_replaced=lambda: replaced[0])  # type: ignore[assignment]
+        services.init_input_manager()
+        check = services._app._input_manager.settings_replaced  # type: ignore[attr-defined]
+        assert check() is False
+        replaced[0] = True
+        assert check() is True
 
     def test_attaches_event_bus_when_transmitter_manager_exists(
         self,

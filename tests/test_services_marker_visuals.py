@@ -66,6 +66,7 @@ def _make_marker_config() -> SimpleNamespace:
         z_display_from_stage=True,
         predicted_position_visible=False,
         prediction_return_ms=400,
+        output_smoothing_ms=0,
         min_speed=0.2,
         max_speed=5.0,
     )

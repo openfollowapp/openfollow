@@ -9,7 +9,7 @@ YOLO-based person detection finds people in the camera frame and can steer your 
 **Tracking** is the master switch. **AI Assisted** and **Fully Automatic** turn detection on; **Off** turns it off.
 
 - **Off** – no detection.
-- **AI Assisted** – default. Each controlled marker has a solid **manual anchor** you steer, and a dim **AI-corrected output** (the position zones use; drawn where it is sent while **Predicted position** is on). The output glides onto the detected person nearest the anchor, or back to the anchor when nobody is in range. Park the anchor near a person to choose who.
+- **AI Assisted** – default. Each controlled marker has a solid **manual anchor** you steer, and a dim **AI-corrected output** (the position zones use; drawn where it is sent while **Sent position** is on). The output glides onto the detected person nearest the anchor, or back to the anchor when nobody is in range. Park the anchor near a person to choose who.
 - **Fully Automatic** – drives one marker. Picks the largest visible person and sticks to them, holding through brief occlusions, until they stay gone past the **Grace period**.
 
 - **Follow marker** – *(Fully Automatic)* which marker detection drives: **Currently selected (controller)** or a pinned marker ID.

@@ -416,7 +416,7 @@ class TestRendering:
 
         marker = Marker(1, "T1")
         marker.set_pos(1.0, 2.0, 1.5)
-        marker.set_prediction(0.5, -0.25)
+        marker.set_motion((0.0, 0.0, 0.0), (0.5, -0.25), None)
         manager, svc = _manager(markers={1: marker})  # type: ignore[dict-item]
         manager.restart(OscTransmittersConfig(transmitters=[_row(marker_id=1, args=["[x]", "[y]", "[z]"])]))
         manager._tick_once()

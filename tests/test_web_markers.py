@@ -1048,6 +1048,42 @@ class TestPredictionReturnEndpoint:
         assert status == 400
 
 
+class TestOutputSmoothingEndpoint:
+    """The station-wide output smoothing."""
+
+    @pytest.mark.parametrize("smoothing_ms", [0, 300, 1000])
+    def test_a_smoothing_is_saved_and_read_back(self, live_server, smoothing_ms: int) -> None:
+        _, base, cfg_path, _, _ = live_server
+        status, _ = _request(base, "/api/markers/output-smoothing", method="PUT", body={"smoothing_ms": smoothing_ms})
+        assert status == 200
+        assert load_config(cfg_path).marker.output_smoothing_ms == smoothing_ms
+        _, body = _request(base, "/api/config/movement")
+        assert json.loads(body)["output_smoothing_ms"] == smoothing_ms
+
+    @pytest.mark.parametrize("smoothing_ms", [-1, 1001, 99999])
+    def test_an_out_of_range_smoothing_is_refused(self, live_server, smoothing_ms: int) -> None:
+        _, base, cfg_path, _, _ = live_server
+        status, body = _request(
+            base, "/api/markers/output-smoothing", method="PUT", body={"smoothing_ms": smoothing_ms}
+        )
+        assert status == 400
+        assert "0 to 1000" in json.loads(body)["error"]
+        assert load_config(cfg_path).marker.output_smoothing_ms == 0
+
+    @pytest.mark.parametrize("smoothing_ms", [None, "abc", "300", True, 12.5, [300]])
+    def test_a_wrong_type_smoothing_is_refused(self, live_server, smoothing_ms: object) -> None:
+        _, base, cfg_path, _, _ = live_server
+        status, _ = _request(base, "/api/markers/output-smoothing", method="PUT", body={"smoothing_ms": smoothing_ms})
+        assert status == 400
+        assert load_config(cfg_path).marker.output_smoothing_ms == 0
+
+    @pytest.mark.parametrize("body", [[], "x", {}, {"smoothing": 300}])
+    def test_a_malformed_body_is_refused(self, live_server, body: object) -> None:
+        _, base, _, _, _ = live_server
+        status, _ = _request(base, "/api/markers/output-smoothing", method="PUT", body=body)  # type: ignore[arg-type]
+        assert status == 400
+
+
 class TestPredictionEndpoint:
     """The catalog table's Prediction (ms) column: one controlled marker's output prediction horizon."""
 

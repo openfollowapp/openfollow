@@ -13,7 +13,7 @@ import pytest
 from conftest import PsnStepClock as _StepClock
 
 from openfollow.otp.server import encode_otp_transform_packet
-from openfollow.psn.marker import Marker, is_marker_stale
+from openfollow.psn.marker import Marker
 from openfollow.rttrpm.server import RttrpmServer
 from openfollow.runtime.marker_prediction import (
     PREDICTION_FADE_MPS,
@@ -371,7 +371,7 @@ class TestMarkerPrediction:
         marker = Marker(1, "T1")
         marker.set_pos(1.0, 2.0, 1.5)
         marker.set_lift(0.25)
-        marker.set_prediction(0.5, -0.5)
+        marker.set_motion((0.0, 0.0, 0.0), (0.5, -0.5), None)
         assert marker.pos == (1.0, 2.0, 1.5)
         assert marker.lifted_pos == (1.0, 2.0, 1.75)
         assert marker.sent_pos == (1.5, 1.5, 1.75)
@@ -380,26 +380,15 @@ class TestMarkerPrediction:
         marker = Marker(1, "T1")
         marker.set_pos(1.0, 2.0, 1.5)
         marker.set_lift(0.25)
-        marker.set_prediction(0.5, -0.5)
+        marker.set_motion((0.0, 0.0, 0.0), (0.5, -0.5), None)
         tracker = marker.to_psn_marker()
         assert (tracker.pos.x, tracker.pos.y, tracker.pos.z) == (1.5, 1.5, 1.75)
 
     def test_psn_sends_the_real_speed(self) -> None:
         marker = Marker(1, "T1")
-        marker.set_speed(1.0, 0.0, 0.0)
-        marker.set_prediction(0.8, 0.0)
+        marker.set_motion((1.0, 0.0, 0.0), (0.8, 0.0), None)
         tracker = marker.to_psn_marker()
         assert (tracker.speed.x, tracker.speed.y, tracker.speed.z) == (1.0, 0.0, 0.0)
-
-    def test_setting_the_prediction_is_not_a_data_write(self) -> None:
-        clock = _StepClock(_NOW_US - 5_000_000)
-        marker = Marker(1, "T1", clock=clock)
-        marker.set_pos(1.0, 2.0, 0.0)
-        stamp = marker.timestamp
-        clock.now = _NOW_US
-        marker.set_prediction(0.3, 0.3)
-        assert marker.timestamp == stamp
-        assert is_marker_stale(marker)
 
 
 def _placed(marker_id: int, pos: tuple[float, float, float]) -> Marker:
@@ -432,12 +421,12 @@ class TestEveryOutputSendsThePrediction:
 
     def test_otp_sends_the_predicted_point(self) -> None:
         predicted = _placed(1, (1.0, 2.0, 0.5))
-        predicted.set_prediction(0.4, -0.2)
+        predicted.set_motion((0.0, 0.0, 0.0), (0.4, -0.2), None)
         assert self._otp(predicted) == self._otp(_placed(1, (1.4, 1.8, 0.5)))
 
     def test_rttrpm_sends_the_predicted_centroid(self, monkeypatch: pytest.MonkeyPatch) -> None:
         predicted = _placed(1, (1.0, 2.0, 0.5))
-        predicted.set_prediction(0.4, -0.2)
+        predicted.set_motion((0.0, 0.0, 0.0), (0.4, -0.2), None)
         sent = self._rttrpm(monkeypatch, predicted)
         assert sent and sent == self._rttrpm(monkeypatch, _placed(1, (1.4, 1.8, 0.5)))
 

@@ -3731,6 +3731,66 @@ def test_save_prediction_return_writes_a_missing_file_from_the_running_config(te
     assert running.marker.prediction_return_ms == 400
 
 
+def test_save_output_smoothing_writes_only_a_changed_smoothing(temp_config_path) -> None:
+    from openfollow.configuration import save_output_smoothing
+
+    save_config(AppConfig(marker=MarkerConfig(output_smoothing_ms=300)), str(temp_config_path))
+    os.utime(temp_config_path, ns=(1_000_000_000, 1_000_000_000))
+    assert save_output_smoothing(AppConfig(), str(temp_config_path), 300) is False
+    assert temp_config_path.stat().st_mtime_ns == 1_000_000_000
+    assert save_output_smoothing(AppConfig(), str(temp_config_path), 700) is True
+    assert load_config(str(temp_config_path)).marker.output_smoothing_ms == 700
+
+
+@pytest.mark.parametrize("save", ["save_output_smoothing", "save_prediction_return"])
+@pytest.mark.parametrize(("on_disk", "written"), [(300, True), (700, False), (500, False)])
+def test_a_setting_saved_over_a_value_is_written_only_while_the_file_holds_it(
+    temp_config_path, save: str, on_disk: int, written: bool
+) -> None:
+    """A file that holds neither the replaced value nor the new one was set by someone else."""
+    from openfollow import configuration
+
+    field = "output_smoothing_ms" if save == "save_output_smoothing" else "prediction_return_ms"
+    save_config(AppConfig(marker=MarkerConfig(**{field: on_disk})), str(temp_config_path))
+    assert getattr(configuration, save)(AppConfig(), str(temp_config_path), 700, over=300) is (
+        written and on_disk != 700
+    )
+    assert getattr(load_config(str(temp_config_path)).marker, field) == (700 if written else on_disk)
+
+
+@pytest.mark.parametrize("save", ["save_output_smoothing", "save_prediction_return"])
+@pytest.mark.parametrize("replaced", [True, False])
+def test_a_setting_saved_unless_the_settings_were_replaced(temp_config_path, save: str, replaced: bool) -> None:
+    from openfollow import configuration
+
+    field = "output_smoothing_ms" if save == "save_output_smoothing" else "prediction_return_ms"
+    save_config(AppConfig(marker=MarkerConfig(**{field: 300})), str(temp_config_path))
+    assert (
+        getattr(configuration, save)(AppConfig(), str(temp_config_path), 700, unless=lambda: replaced) is not replaced
+    )
+    assert getattr(load_config(str(temp_config_path)).marker, field) == (300 if replaced else 700)
+
+
+def test_save_output_smoothing_writes_a_missing_file_from_the_running_config(temp_config_path) -> None:
+    from openfollow.configuration import save_output_smoothing
+
+    temp_config_path.unlink(missing_ok=True)
+    running = AppConfig(controlled_marker_ids=[3])
+    assert save_output_smoothing(running, str(temp_config_path), 250) is True
+    saved = load_config(str(temp_config_path))
+    assert (saved.marker.output_smoothing_ms, saved.controlled_marker_ids) == (250, [3])
+    assert running.marker.output_smoothing_ms == 0
+
+
+def test_save_output_smoothing_leaves_an_unreadable_file_alone(temp_config_path) -> None:
+    from openfollow.configuration import ConfigFileUnreadableError, save_output_smoothing
+
+    temp_config_path.write_text("not [[ toml", encoding="utf-8")
+    with pytest.raises(ConfigFileUnreadableError):
+        save_output_smoothing(AppConfig(), str(temp_config_path), 300)
+    assert temp_config_path.read_text(encoding="utf-8") == "not [[ toml"
+
+
 def test_save_prediction_changes_writes_only_a_changed_prediction(temp_config_path) -> None:
     from openfollow.configuration import save_prediction_changes
 
@@ -4841,6 +4901,25 @@ def test_marker_config_clamps_the_prediction_return_time(raw: int, want: int) ->
 @pytest.mark.parametrize("raw", ["abc", None, True, False, [400], float("nan")])
 def test_marker_config_falls_back_on_a_bad_prediction_return_time(raw: object) -> None:
     assert MarkerConfig(prediction_return_ms=raw).prediction_return_ms == 400  # type: ignore[arg-type]
+
+
+def test_marker_config_sends_the_position_unsmoothed_by_default() -> None:
+    assert MarkerConfig().output_smoothing_ms == 0
+
+
+@pytest.mark.parametrize(("raw", "want"), [(0, 0), (250, 250), ("750", 750), (1000, 1000), (300.7, 300)])
+def test_marker_config_keeps_a_valid_output_smoothing(raw: object, want: int) -> None:
+    assert MarkerConfig(output_smoothing_ms=raw).output_smoothing_ms == want  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(("raw", "want"), [(-1, 0), (-500, 0), (1001, 1000), (10**9, 1000)])
+def test_marker_config_clamps_the_output_smoothing(raw: int, want: int) -> None:
+    assert MarkerConfig(output_smoothing_ms=raw).output_smoothing_ms == want
+
+
+@pytest.mark.parametrize("raw", ["abc", None, True, False, [400], float("nan")])
+def test_marker_config_falls_back_on_a_bad_output_smoothing(raw: object) -> None:
+    assert MarkerConfig(output_smoothing_ms=raw).output_smoothing_ms == 0  # type: ignore[arg-type]
 
 
 def test_marker_config_coerces_all_boolean_flags() -> None:

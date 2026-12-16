@@ -26,6 +26,8 @@ Two more addresses park and unpark a marker this station controls: `/marker/{id}
 
 `/prediction/return` with one number sets how long every marker's prediction takes to come back after a stop, in milliseconds, as Return time under Marker Movement does: `0` returns at once, a value outside `0` to `2000` is moved to the nearer end, and a value that is not a number is ignored.
 
+`/output/smoothing` with one number sets the output smoothing in milliseconds, as Output smoothing under Marker Movement does: `0` sends the position as it is, a value outside `0` to `1000` is moved to the nearer end, and a value that is not a number is ignored.
+
 ## Saving
 
 - **Save** – writes the current settings and restarts the OSC receiver if the port or enabled state changed. Changes take effect immediately after saving.

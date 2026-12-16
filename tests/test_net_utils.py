@@ -1630,6 +1630,29 @@ class TestBoundedResolver:
         assert resolver.cached("cam.example") == ("192.0.2.20",)
         assert len(dns.calls) == 1
 
+    def test_forgetting_a_failure_drops_a_lookup_still_running(self, dns) -> None:
+        """One started without a route may fail after the route is back: its failure must not stick."""
+        waiting: list = []
+
+        class _Deferred:
+            def __init__(self, *, target, args, name, daemon) -> None:
+                self._run = lambda: target(*args)
+
+            def start(self) -> None:
+                waiting.append(self._run)
+
+        resolver = _resolver(ttl_s=30.0, failure_ttl_s=10.0, thread_factory=_Deferred)
+        dns.answers.pop("cam.example")
+        assert resolver.lookup("cam.example", 0.0).outcome == "pending"
+        resolver.forget_failure("cam.example")
+        dns.answers["cam.example"] = ["192.0.2.20"]
+        assert resolver.lookup("cam.example", 0.0).outcome == "pending"
+        stale, fresh = waiting
+        fresh()
+        stale()
+        assert resolver.lookup("cam.example", 0.0) == HostLookup("resolved", ("192.0.2.20",))
+        assert len(dns.calls) == 2
+
     def test_clear_forgets_every_answer(self, dns) -> None:
         resolver = _resolver(ttl_s=30.0)
         resolver.lookup("cam.example", 1.0)

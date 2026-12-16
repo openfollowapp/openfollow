@@ -762,8 +762,9 @@ class BoundedResolver:
         return known.addresses if known is not None else ()
 
     def forget_failure(self, host: str) -> None:
-        """Drop *host*'s remembered failure, so the next call looks it up again; an answer stays."""
+        """Drop *host*'s remembered failure and any lookup still running, which stores nothing; an answer stays."""
         with self._lock:
+            self._pending.pop(host, None)
             answer = self._answers.get(host)
             if answer is not None and not answer[1]:
                 del self._answers[host]
@@ -847,7 +848,8 @@ class BoundedResolver:
                 now = self._clock()
                 running.answer = (now, addresses, error)
                 self._alive -= 1
-                if running.generation == self._generation:
+                # A lookup ``clear()`` or ``forget_failure()`` dropped stores nothing.
+                if self._pending.get(running.host) is running:
                     del self._pending[running.host]
                     # Expired answers serve no one; dropped here so the map stays bounded.
                     self._answers = {h: a for h, a in self._answers.items() if not self._expired(a, now)}

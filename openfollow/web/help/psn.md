@@ -14,14 +14,13 @@ On managed switches, PSN multicast needs IGMP snooping with a querier on the VLA
 
 ## Axes (Advanced)
 
-The PSN specification describes X right, Y up and Z depth. Receivers differ in which frame they expect.
+The PSN specification describes X right, Y up and Z depth; receivers differ in the frame they expect.
 
 - **Up Axis** – which axis carries height. **Z up (default)** sends the stage frame unchanged: X stage left, Y upstage, Z up.
-- **Axis Swap** – exchanges X and Y.
-- **Axis Flip** – reverses one axis.
+- **Axis Swap**, **Axis Flip** – then change the order and direction of the axes.
 - **Sent As** – read-only: the stage direction each PSN axis carries.
 
-Some receivers can remap axes themselves; a remap on both sides adds up. Received PSN is read back through this setting, so stations sharing a PSN network need the same one; a station set differently raises a caution.
+A receiver's own remap adds to this one. Received PSN is read back through these settings, so every station needs the same; one set differently raises a caution.
 
 ## Tracker Status
 

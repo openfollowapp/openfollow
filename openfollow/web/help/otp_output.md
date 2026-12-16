@@ -18,8 +18,7 @@ Sends marker positions as ANSI E1.59 Object Transform Protocol (OTP) multicast, 
 ## Axes (Advanced)
 
 - **Up Axis** – which axis carries height. **Z up (default)** sends the stage frame unchanged: X stage left, Y upstage, Z up.
-- **Axis Swap** – exchanges X and Y.
-- **Axis Flip** – reverses one axis.
+- **Axis Swap**, **Axis Flip** – then change the order and direction of the axes.
 - **Sent As** – read-only: the stage direction each OTP axis carries.
 
-Some receivers can remap axes themselves; a remap on both sides adds up.
+A receiver's own remap adds to this one.

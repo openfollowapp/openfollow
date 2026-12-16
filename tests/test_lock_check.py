@@ -9,9 +9,8 @@ import importlib.metadata
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
+import _lock_check as lock_check
 import pytest
-
-from tests import _lock_check as lock_check
 
 pytestmark = pytest.mark.unit
 
@@ -127,6 +126,15 @@ def test_a_package_the_lock_does_not_name_is_left_alone(tmp_path: Path) -> None:
     assert _mismatches(tmp_path, ("openfollow", "0.5.0"), ("pyspacemouse", "2.2.0")) == []
 
 
+def test_a_package_without_a_version_is_reported(tmp_path: Path) -> None:
+    site = _env(tmp_path)
+    info = site[0] / "pyspacemouse-2.2.0.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text("Metadata-Version: 2.1\nName: pyspacemouse\n", encoding="utf-8")
+    found = lock_check.lock_mismatches(_LOCK, importlib.metadata.distributions(path=site), tmp_path / "venv")
+    assert [(m.name, m.installed) for m in found] == [("pyspacemouse", "(no version)")]
+
+
 @pytest.mark.parametrize("installer", ["pip", "setuptools", "wheel"])
 def test_an_upgraded_installer_is_left_alone(tmp_path: Path, installer: str) -> None:
     assert _mismatches(tmp_path, (installer, "99.0")) == []
@@ -221,3 +229,31 @@ def test_the_hook_reads_the_repository_s_lock(request: pytest.FixtureRequest) ->
     lock_path = _conftest(request.config)._LOCK_PATH
     assert lock_path == Path(__file__).resolve().parent.parent / "poetry.lock"
     assert lock_path.is_file()
+
+
+def test_this_checkout_s_code_passes(tmp_path: Path) -> None:
+    assert lock_check.foreign_code_report(tmp_path / "openfollow" / "__init__.py", tmp_path) is None
+
+
+def test_another_checkout_s_code_is_named_with_the_way_out(tmp_path: Path) -> None:
+    report = lock_check.foreign_code_report(tmp_path / "main" / "openfollow" / "__init__.py", tmp_path / "wt")
+    assert report is not None
+    assert f"would test {tmp_path / 'main' / 'openfollow'}, not {tmp_path / 'wt'}/openfollow" in report
+    assert "unset VIRTUAL_ENV" in report
+
+
+@pytest.mark.parametrize("skipped", [False, True], ids=["checked", "lock-check-skipped"])
+def test_a_run_testing_another_checkout_s_code_stops_even_when_the_lock_check_is_skipped(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, skipped: bool
+) -> None:
+    import openfollow
+
+    monkeypatch.setattr(openfollow, "__file__", str(tmp_path / "main" / "openfollow" / "__init__.py"))
+    if skipped:
+        monkeypatch.setenv(lock_check.SKIP_ENV, "1")
+    else:
+        monkeypatch.delenv(lock_check.SKIP_ENV, raising=False)
+    with pytest.raises(pytest.exit.Exception) as stopped:
+        _conftest(request.config).pytest_sessionstart(SimpleNamespace(config=SimpleNamespace()))
+    assert stopped.value.returncode == pytest.ExitCode.USAGE_ERROR
+    assert "would test" in str(stopped.value.msg)

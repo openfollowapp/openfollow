@@ -262,23 +262,31 @@ def temp_config_path(tmp_path: Path) -> Path:
     return tmp_path / "config.toml"
 
 
-_LOCK_PATH = Path(__file__).resolve().parent.parent / "poetry.lock"
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_LOCK_PATH = _REPO_ROOT / "poetry.lock"
 
 
 def pytest_sessionstart(session: pytest.Session) -> None:
-    """Refuse to run against versions ``poetry.lock`` does not list (see tests/_lock_check.py)."""
-    if hasattr(session.config, "workerinput") or os.environ.get("OPENFOLLOW_SKIP_LOCK_CHECK") == "1":
-        return
-    if not _LOCK_PATH.exists():  # a copy of the suite without the lock has nothing to compare
+    """Refuse to test another checkout's code, or versions ``poetry.lock`` does not list.
+
+    See tests/_lock_check.py.
+    """
+    # A copy of the suite without the lock has nothing to compare.
+    if hasattr(session.config, "workerinput") or not _LOCK_PATH.exists():
         return
     # By name from this directory, never through another checkout's ``tests`` package.
     import _lock_check as lock_check
 
-    mismatches = lock_check.lock_mismatches(
-        _LOCK_PATH.read_text(encoding="utf-8"), importlib.metadata.distributions(), Path(sys.prefix)
-    )
-    if mismatches:
-        pytest.exit(lock_check.mismatch_report(mismatches, _LOCK_PATH), returncode=pytest.ExitCode.USAGE_ERROR)
+    import openfollow
+
+    report = lock_check.foreign_code_report(Path(openfollow.__file__), _REPO_ROOT)
+    if report is None and os.environ.get(lock_check.SKIP_ENV) != "1":
+        mismatches = lock_check.lock_mismatches(
+            _LOCK_PATH.read_text(encoding="utf-8"), importlib.metadata.distributions(), Path(sys.prefix)
+        )
+        report = lock_check.mismatch_report(mismatches, _LOCK_PATH) if mismatches else None
+    if report:
+        pytest.exit(report, returncode=pytest.ExitCode.USAGE_ERROR)
 
 
 def pytest_configure(config: pytest.Config) -> None:

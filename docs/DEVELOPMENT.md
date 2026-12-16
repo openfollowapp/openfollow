@@ -48,9 +48,10 @@ naming each package that differs, when one does (`tests/_lock_check.py`). Packag
 outside the venv, locked ones that are not installed, and pip, setuptools and
 wheel are not compared.
 Set `OPENFOLLOW_SKIP_LOCK_CHECK=1` to run against other versions on purpose.
-A git worktree needs a venv of its own: a shell that has another checkout's
-venv active (`VIRTUAL_ENV`) makes poetry use that one, with that checkout's
-lock and its editable `openfollow`. Run `env -u VIRTUAL_ENV poetry install -E
+It also stops, whatever that variable says, when `openfollow` imports from
+another checkout. A git worktree needs a venv of its own: a shell that has
+another checkout's venv active (`VIRTUAL_ENV`) makes poetry use that one, with
+that checkout's lock and its editable `openfollow`. Run `env -u VIRTUAL_ENV poetry install -E
 detection` in the worktree, and `env -u VIRTUAL_ENV poetry run …` from then on.
 
 > On macOS the on-device **Settings → Open Web UI** action opens the running web

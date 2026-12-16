@@ -547,7 +547,8 @@
         // A refused entry stays in the field beside its error until the next change, here or on the station.
         // A later change outranks the answer to an earlier save.
         const save = tr._predictionSave = (tr._predictionSave || 0) + 1;
-        if (input.validity && input.validity.badInput) {
+        tr._predictionUnread = !!(input.validity && input.validity.badInput);
+        if (tr._predictionUnread) {
             holdRefusedPrediction(tr);
             writeFailed(input, {error: 'Prediction must be empty or a whole number from 0 to 1000 ms.', action: '', href: ''});
             flashRow(tr, false);
@@ -620,6 +621,12 @@
         const prediction = tr.querySelector('input[data-prediction]');
         prediction.addEventListener('change', function() {
             savePrediction(tr, id, prediction);
+        });
+        // Clearing text the field could not read fires no change, yet the empty field now means "follow the station".
+        prediction.addEventListener('blur', function() {
+            if (tr._predictionUnread && !(prediction.validity && prediction.validity.badInput)) {
+                savePrediction(tr, id, prediction);
+            }
         });
         park.addEventListener('click', function() {
             if (park.disabled) return;

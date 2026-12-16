@@ -3322,7 +3322,7 @@ class AppConfig:
     # Per-marker move-speed overrides; ``MarkerConfig.move_speed`` is the
     # fallback for a marker with no entry.
     marker_move_speeds: dict[int, float] = field(default_factory=dict)
-    # Output prediction horizon per marker, in ms; a marker with no entry sends no prediction.
+    # Output prediction horizon per marker, in ms; a marker with no entry follows ``MarkerConfig.prediction_ms``.
     marker_prediction_ms: dict[int, int] = field(default_factory=dict)
 
     # Shared marker catalog persisted in a separate file so the

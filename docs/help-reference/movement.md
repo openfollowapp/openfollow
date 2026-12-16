@@ -1,6 +1,6 @@
 # Marker Movement
 
-Speed limits, the default operating speed, the home position markers snap back to on a reset, the direction relative controllers steer in, and how output prediction returns. Speeds affect every input method – gamepad, keyboard, mouse, and OSC – since all draw from the same speed range.
+Speed limits, the default operating speed, the home position markers snap back to on a reset, the direction relative controllers steer in, output prediction and its return, and output smoothing. Speeds affect every input method – gamepad, keyboard, mouse, and OSC – since all draw from the same speed range.
 
 ## Speed
 

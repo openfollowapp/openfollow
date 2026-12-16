@@ -3047,6 +3047,9 @@ def coerce_marker_prediction_ms(raw: object) -> dict[int, int]:
             key = int(raw_key)
         except (TypeError, ValueError):
             continue
+        # The sign first: truncation would turn -0.5 into an own 0.
+        if isinstance(raw_value, float) and raw_value < 0:
+            continue
         horizon = _coerce_int(raw_value, -1, lo=-1, hi=PREDICTION_HORIZON_MAX_MS)
         if key >= 1 and horizon >= 0:
             coerced[key] = horizon

@@ -600,6 +600,8 @@ class TestOscOutputPrediction:
 
     @pytest.mark.parametrize(("sent", "want"), [(150.0, 150), (0.0, 0), (99.9, 99), (-40.0, 0), (5000.0, 1000)])
     def test_a_station_prediction_applies_live_and_in_the_file(self, app: _DummyApp, sent: float, want: int) -> None:
+        app._config.marker.prediction_ms = 333
+        save_config(app._config, app._config_path)
         manager = _clocked(InputManager(app))
         _FakeOscHandler.next_output_prediction = sent
         _settle(manager)

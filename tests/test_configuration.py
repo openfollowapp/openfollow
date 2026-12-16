@@ -1489,7 +1489,8 @@ def test_marker_prediction_ms_from_toml_string_keys() -> None:
 
 
 @pytest.mark.parametrize(
-    ("value", "expected"), [(1500, 1000), (1001, 1000), (-50, None), (-1, None), (0, 0), (12.7, 12), ("0", 0)]
+    ("value", "expected"),
+    [(1500, 1000), (1001, 1000), (-50, None), (-1, None), (-0.5, None), (0, 0), (0.0, 0), (12.7, 12), ("0", 0)],
 )
 def test_marker_prediction_ms_clamps_the_horizon(value: object, expected: int | None) -> None:
     horizons = AppConfig(controlled_marker_ids=_LED_IDS, marker_prediction_ms={1: value}).marker_prediction_ms

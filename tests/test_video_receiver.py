@@ -2597,6 +2597,64 @@ class TestTheLastPicture:
         r.stop()
         assert r.showing_last_frame is False
 
+    def test_a_pin_outage_ends_a_live_feed_at_once(self, fake_gst, fake_glib, fake_input_cls) -> None:
+        """The interface's row appears at once; the card with it, not at the stall timeout."""
+        r = self._live()
+        pipeline = r._pipeline
+        r.mark_pin_down("eth1 has no address")
+        assert r.showing_last_frame is True
+        assert FakeState.NULL in pipeline.state_changes
+        assert r._pipeline is None
+        assert r.status_marker.failure is VideoFailure.INTERFACE_DOWN
+        assert r.status_marker.error_message == "eth1 has no address"
+        assert r._state.reconnect_source_id in fake_glib.timers
+
+    def test_a_last_buffer_as_a_pin_outage_ends_the_feed_does_not_end_the_loss(
+        self, fake_gst, fake_glib, fake_input_cls
+    ) -> None:
+        r = self._live()
+        pipeline = r._pipeline
+        set_state = pipeline.set_state
+
+        def last_buffer_on_teardown(state: str) -> str:
+            if state == FakeState.NULL:
+                r._state.mark_frame_received()
+            return set_state(state)
+
+        pipeline.set_state = last_buffer_on_teardown
+        r.mark_pin_down("eth1 has no address")
+        assert r.showing_last_frame is True
+
+    def test_the_reconnect_a_pin_outage_schedules_is_refused_on_the_held_picture(
+        self, fake_gst, fake_glib, fake_input_cls, monkeypatch
+    ) -> None:
+        r = self._live()
+        r.mark_pin_down("eth1 has no address")
+        monkeypatch.setattr(FakeInput, "_refusal", PinRefusal(VideoFailure.INTERFACE_DOWN, "eth1 has no address"))
+        _, reconnect = fake_glib.timers[r._state.reconnect_source_id]
+        reconnect()
+        assert r._pipeline is None
+        assert r.status_marker.failure is VideoFailure.INTERFACE_DOWN
+        assert r.showing_last_frame is True
+
+    def test_a_pin_outage_leaves_a_feed_not_yet_live_to_its_attempt(self, fake_gst, fake_glib, fake_input_cls) -> None:
+        r = self._live(ConnectionPhase.DATA_ARRIVING)
+        r._state.connected = False
+        pipeline = r._pipeline
+        r.mark_pin_down("eth1 has no address")
+        assert r._pipeline is pipeline
+        assert FakeState.NULL not in pipeline.state_changes
+        assert r.showing_last_frame is False
+
+    def test_a_pin_outage_keeps_a_held_picture_held(self, fake_gst, fake_glib, fake_input_cls) -> None:
+        r = self._live()
+        r._schedule_reconnect("Stream stalled (no frames received)")
+        r._create_placeholder_pipeline()
+        hold = r._pipeline
+        r.mark_pin_down("eth1 has no address")
+        assert r._pipeline is hold
+        assert r.showing_last_frame is True
+
     def test_a_picker_opened_while_live_restores_no_connection_after_the_feed_dropped(
         self, fake_gst, fake_glib, fake_input_cls, monkeypatch
     ) -> None:

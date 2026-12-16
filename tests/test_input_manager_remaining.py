@@ -719,15 +719,34 @@ class TestOscOutputSmoothing:
         manager.settle_osc_settings()
         assert load_config(app._config_path).marker.output_smoothing_ms == 400
 
-    def test_a_forgotten_setting_is_not_written_at_stop(self, app: _DummyApp) -> None:
-        """Restore defaults may have written the very value it replaced."""
+    @pytest.mark.parametrize("stopped", [True, False])
+    def test_settings_replaced_by_restore_defaults_drop_what_is_held(self, app: _DummyApp, stopped: bool) -> None:
+        """Restore defaults wrote the very value it replaced: the station restarts with what they wrote."""
         manager = _clocked(InputManager(app))
         _FakeOscHandler.next_output_smoothing = 300.0
         manager.update(0.016)
         save_config(AppConfig(), app._config_path)
-        manager.forget_osc_settings()
-        manager.stop()
-        assert app._config.marker.output_smoothing_ms == 300
+        manager.settings_replaced = lambda: True
+        app._config.marker = load_config(app._config_path).marker
+        if stopped:
+            manager.stop()
+        else:
+            manager.now += 1.0  # type: ignore[attr-defined]
+            manager.settle_osc_settings()
+        assert app._config.marker.output_smoothing_ms == 0
+        assert load_config(app._config_path).marker.output_smoothing_ms == 0
+
+    def test_settings_replaced_while_a_save_waits_for_the_lock_are_left_alone(
+        self, app: _DummyApp, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Restore defaults writes between the check and the save: the save, asked again under the lock, holds off."""
+        manager = _clocked(InputManager(app))
+        _FakeOscHandler.next_output_smoothing = 300.0
+        manager.update(0.016)
+        checks = iter([False])
+        manager.settings_replaced = lambda: next(checks, True)
+        manager.now += 1.0  # type: ignore[attr-defined]
+        manager.settle_osc_settings()
         assert load_config(app._config_path).marker.output_smoothing_ms == 0
 
     def test_a_value_resent_unchanged_still_settles(self, app: _DummyApp) -> None:

@@ -69,7 +69,7 @@ def smoothed_sent_point(
             state.sent, state.sent_rate = target, clamped_speed(velocity)
         else:
             # Switched back on while fading out, it carries on from where the fade had it.
-            offset, offset_rate = state.fade
+            offset, offset_rate = _follow(*state.fade, _ZERO, _omega(state.smoothing_ms), seconds)
             state.fade = None
             state.sent, state.sent_rate = _plus(target, offset), _plus(clamped_speed(velocity), offset_rate)
         state.smoothing_ms = smoothing_ms

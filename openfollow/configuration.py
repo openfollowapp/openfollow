@@ -4128,14 +4128,24 @@ def save_prediction_changes(config: AppConfig, path: str, changes: Mapping[int, 
 _prediction_return_files: dict[str, tuple[tuple[int, int, int] | None, int]] = {}
 
 
-def save_prediction_return(config: AppConfig, path: str, return_ms: int, *, over: int | None = None) -> bool:
+def save_prediction_return(
+    config: AppConfig,
+    path: str,
+    return_ms: int,
+    *,
+    over: int | None = None,
+    unless: Callable[[], bool] | None = None,
+) -> bool:
     """Write *return_ms* as the prediction return time of the file at *path*, as :func:`save_prediction_changes` does.
 
     The rest of the file is its own, and a file unchanged since it last held this return time is not read
-    again. With *over*, a file holding neither it nor *return_ms* was set by someone else and is left alone.
+    again. With *over*, a file holding neither it nor *return_ms* was set by someone else and is left alone,
+    and the file is left alone too when *unless*, asked under the write lock, is true.
     Returns whether the file was written.
     """
     with config_write_lock:
+        if unless is not None and unless():
+            return False
         signature = _file_signature(path)
         if signature is not None and _prediction_return_files.get(path) == (signature, return_ms):
             return False
@@ -4155,12 +4165,21 @@ def save_prediction_return(config: AppConfig, path: str, return_ms: int, *, over
 _output_smoothing_files: dict[str, tuple[tuple[int, int, int] | None, int]] = {}
 
 
-def save_output_smoothing(config: AppConfig, path: str, smoothing_ms: int, *, over: int | None = None) -> bool:
+def save_output_smoothing(
+    config: AppConfig,
+    path: str,
+    smoothing_ms: int,
+    *,
+    over: int | None = None,
+    unless: Callable[[], bool] | None = None,
+) -> bool:
     """Write *smoothing_ms* as the output smoothing time of the file at *path*, as :func:`save_prediction_return` does.
 
     Returns whether the file was written.
     """
     with config_write_lock:
+        if unless is not None and unless():
+            return False
         signature = _file_signature(path)
         if signature is not None and _output_smoothing_files.get(path) == (signature, smoothing_ms):
             return False

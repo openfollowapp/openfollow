@@ -3729,6 +3729,19 @@ def test_a_setting_saved_over_a_value_is_written_only_while_the_file_holds_it(
     assert getattr(load_config(str(temp_config_path)).marker, field) == (700 if written else on_disk)
 
 
+@pytest.mark.parametrize("save", ["save_output_smoothing", "save_prediction_return"])
+@pytest.mark.parametrize("replaced", [True, False])
+def test_a_setting_saved_unless_the_settings_were_replaced(temp_config_path, save: str, replaced: bool) -> None:
+    from openfollow import configuration
+
+    field = "output_smoothing_ms" if save == "save_output_smoothing" else "prediction_return_ms"
+    save_config(AppConfig(marker=MarkerConfig(**{field: 300})), str(temp_config_path))
+    assert (
+        getattr(configuration, save)(AppConfig(), str(temp_config_path), 700, unless=lambda: replaced) is not replaced
+    )
+    assert getattr(load_config(str(temp_config_path)).marker, field) == (300 if replaced else 700)
+
+
 def test_save_output_smoothing_writes_a_missing_file_from_the_running_config(temp_config_path) -> None:
     from openfollow.configuration import save_output_smoothing
 

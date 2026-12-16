@@ -426,15 +426,11 @@ class TestHousekeeping:
         ]
 
 
-def test_settling_osc_settings_reaches_the_input_manager_until_the_settings_are_replaced() -> None:
+def test_settling_osc_settings_reaches_the_input_manager_when_there_is_one() -> None:
     settled: list[bool] = []
-    pending = [False]
-    commands = SimpleNamespace(config_replaced=lambda: pending[0])
-    orch.settle_osc_settings(SimpleNamespace(_input_manager=None, _web_commands=commands))
+    orch.settle_osc_settings(SimpleNamespace(_input_manager=None))
     manager = SimpleNamespace(settle_osc_settings=lambda: settled.append(True))
-    orch.settle_osc_settings(SimpleNamespace(_input_manager=manager, _web_commands=commands))
-    pending[0] = True
-    orch.settle_osc_settings(SimpleNamespace(_input_manager=manager, _web_commands=commands))
+    orch.settle_osc_settings(SimpleNamespace(_input_manager=manager))
     assert settled == [True]
 
 

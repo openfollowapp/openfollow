@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import copy
 import math
 
 import pytest
@@ -94,6 +95,18 @@ class TestSmoothedSentPoint:
         assert resumed[0][0] - faded[0][0] < 0.1
         assert x - resumed[0][0] > 0.4
         assert state.fade is None
+
+    def test_switched_back_on_it_starts_where_the_fade_would_have_been_this_frame(self) -> None:
+        state = _seeded()
+        x = self._walk_lagging(state)
+        x += 2.0 * _FRAME_DT
+        smoothed_sent_point(state, (x, 0.0, 0.0), 0, _FRAME_DT, (2.0, 0.0, 0.0))
+        fading = copy.deepcopy(state)
+        x += 2.0 * _FRAME_DT
+        faded = smoothed_sent_point(fading, (x, 0.0, 0.0), 0, _FRAME_DT, (2.0, 0.0, 0.0))
+        resumed = smoothed_sent_point(state, (x, 0.0, 0.0), 1000, _FRAME_DT, (2.0, 0.0, 0.0))
+        assert faded is not None and resumed is not None
+        assert resumed[0] == pytest.approx(faded[0], abs=1e-12)
 
     def test_a_reposition_ends_the_fade(self) -> None:
         state = _seeded()

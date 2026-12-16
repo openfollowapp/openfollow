@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 import math
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -208,6 +208,8 @@ class InputManager:
         # main loop only, read from any thread via ``_controller_slots``.
         self._clock = time.monotonic
         self._osc_saves_due: dict[str, _HeldOscSetting] = {}
+        # Whether Restore defaults or a restore has written the settings the station restarts with.
+        self.settings_replaced: Callable[[], bool] = lambda: False
         self._osc_save_err_logs = {
             name: ThrottledExceptionLogger(logger, f"Failed to save the {label}.")
             for name, (_field, label) in _OSC_SETTINGS.items()
@@ -651,10 +653,6 @@ class InputManager:
             except Exception:
                 self._osc_apply_err_log.log()
 
-    def forget_osc_settings(self) -> None:
-        """Drop the OSC settings not yet saved, live as they are."""
-        self._osc_saves_due.clear()
-
     def settle_osc_settings(self) -> None:
         """Hold the OSC settings not yet saved, and save those that have settled."""
         self._save_osc_settings(settled_only=True)
@@ -750,6 +748,10 @@ class InputManager:
         """
         if not self._osc_saves_due:
             return
+        if self.settings_replaced():
+            # The station comes back with what they wrote.
+            self._osc_saves_due.clear()
+            return
         now = self._clock()
         config, path = self.app._config, self.app._config_path
         for name, held in list(self._osc_saves_due.items()):
@@ -764,7 +766,7 @@ class InputManager:
                 continue
             save = save_prediction_return if name == "prediction_return" else save_output_smoothing
             try:
-                save(config, path, held.value, over=held.before)
+                save(config, path, held.value, over=held.before, unless=self.settings_replaced)
             except Exception:
                 # Tried again once it has held another settle time.
                 self._osc_saves_due[name] = held._replace(since=now)

@@ -306,9 +306,8 @@ def settle_osc_settings(app: OpenFollowApp) -> None:
     """Hold the OSC settings not yet saved, and save those that have settled.
 
     Right after the reload, so a reload of another write never reaches a frame with the setting taken back.
-    Not once Restore defaults or a restore writes: the station comes back with what they wrote.
     """
-    if app._input_manager is not None and not app._web_commands.config_replaced():
+    if app._input_manager is not None:
         app._input_manager.settle_osc_settings()
 
 

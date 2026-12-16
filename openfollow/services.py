@@ -3932,6 +3932,7 @@ class AppRuntimeServices:
 
     def init_input_manager(self) -> None:
         self._app._input_manager = InputManager(self._app)
+        self._app._input_manager.settings_replaced = self._app._web_commands.config_replaced
         # Wire the OSC transmitter manager's Hotkey / ControllerButton
         # trigger dispatch to the input event bus. ``init_osc_transmitters``
         # ran before the InputManager's bus existed, so this late-binding

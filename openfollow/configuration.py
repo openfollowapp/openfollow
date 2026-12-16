@@ -2932,6 +2932,7 @@ FEATURE_KEYS: tuple[str, ...] = (
     "zones",
     "midi",
     "psn_input",
+    "otp",
     "lens_suggestions",
     "detection",
     "rttrpm",
@@ -2948,6 +2949,20 @@ DEFAULT_SHOWN_FEATURES: tuple[str, ...] = tuple(key for key in FEATURE_KEYS if k
 # Only ``shown_features`` in config.toml (or an import or push carrying it) does.
 CONFIG_ONLY_FEATURES: frozenset[str] = frozenset({"paths"})
 OFFERED_FEATURES: tuple[str, ...] = tuple(key for key in FEATURE_KEYS if key not in CONFIG_ONLY_FEATURES)
+# The features a ``[ui]`` written without ``known_features`` knew of; a later one starts at its default there.
+# Fixed: a feature added after ``known_features`` is never among them.
+_FEATURES_BEFORE_KNOWN: tuple[str, ...] = (
+    "zones",
+    "midi",
+    "psn_input",
+    "lens_suggestions",
+    "detection",
+    "rttrpm",
+    "paths",
+    "touch_remote",
+    "zone_heights",
+    "output_prediction",
+)
 
 
 def _coerce_feature_list(value: Any) -> list[str]:
@@ -2959,12 +2974,16 @@ def _coerce_feature_list(value: Any) -> list[str]:
 
 
 def migrate_ui_keys(ui_data: dict[str, Any]) -> None:
-    """Map ``show_experimental_features`` onto ``shown_features`` when that is absent; drop the old key."""
-    if "show_experimental_features" not in ui_data:
-        return
-    shown_all = _coerce_bool(ui_data.pop("show_experimental_features"), False)
-    if shown_all and "shown_features" not in ui_data:
-        ui_data["shown_features"] = list(OFFERED_FEATURES)
+    """Map ``show_experimental_features`` onto ``shown_features`` when that is absent; drop the old key.
+
+    A features list written before ``known_features`` existed knew only ``_FEATURES_BEFORE_KNOWN``.
+    """
+    if "show_experimental_features" in ui_data:
+        shown_all = _coerce_bool(ui_data.pop("show_experimental_features"), False)
+        if shown_all and "shown_features" not in ui_data:
+            ui_data["shown_features"] = list(OFFERED_FEATURES)
+    if "shown_features" in ui_data and "known_features" not in ui_data:
+        ui_data["known_features"] = list(_FEATURES_BEFORE_KNOWN)
 
 
 def migrate_zone_keys(zone_data: Mapping[str, Any], *, partial: bool = False) -> dict[str, Any]:
@@ -3064,6 +3083,8 @@ class UiConfig:
 
     # Features that are on; every subsystem gated by one asks ``feature_on``.
     shown_features: list[str] = field(default_factory=lambda: list(DEFAULT_SHOWN_FEATURES))
+    # Config-only: the features this list was written knowing of; one added since starts at its default.
+    known_features: list[str] = field(default_factory=lambda: list(FEATURE_KEYS))
     # Config-only: shows the developer's views (the Lens step's edge view) and hides the unsupported-platform warning.
     developer_mode: bool = False
 
@@ -3074,6 +3095,14 @@ class UiConfig:
         choice = self.unit_system.strip().lower()
         self.unit_system = choice if choice in valid else "metric"
         self.shown_features = _coerce_feature_list(self.shown_features)
+        known = (
+            _coerce_feature_list(self.known_features)
+            if isinstance(self.known_features, (list, tuple))
+            else FEATURE_KEYS
+        )
+        added = {key for key in DEFAULT_SHOWN_FEATURES if key not in known}
+        self.shown_features = [key for key in FEATURE_KEYS if key in self.shown_features or key in added]
+        self.known_features = list(FEATURE_KEYS)
         self.developer_mode = _coerce_bool(self.developer_mode, False)
 
     def feature_on(self, key: str) -> bool:
@@ -4845,8 +4874,10 @@ def apply_runtime_config_changes(app: OpenFollowApp, new_config: AppConfig) -> b
             setattr(app._config, name, getattr(new_config, name))
         app._runtime_services.apply_psn_axes_change()
     output_axes = (app._config.otp_output.axis_map, app._config.rttrpm_output.axis_map)
-    if new_config.otp_output != app._config.otp_output and _same_but_axes(
-        new_config.otp_output, app._config.otp_output
+    if (
+        new_config.otp_output != app._config.otp_output
+        and not _flipped("otp")
+        and _same_but_axes(new_config.otp_output, app._config.otp_output)
     ):
         app._config.otp_output = new_config.otp_output
     if (
@@ -4856,7 +4887,7 @@ def apply_runtime_config_changes(app: OpenFollowApp, new_config: AppConfig) -> b
     ):
         app._config.rttrpm_output = new_config.rttrpm_output
 
-    if new_config.otp_output != app._config.otp_output:
+    if new_config.otp_output != app._config.otp_output or _flipped("otp"):
         old_otp_output = app._config.otp_output
         app._config.otp_output = new_config.otp_output
         # No ``on_failure`` clear here: the orchestrator owns ``_otp_server``'s
@@ -4866,7 +4897,7 @@ def apply_runtime_config_changes(app: OpenFollowApp, new_config: AppConfig) -> b
         if not _apply(
             "otp_output",
             lambda: app._runtime_services.apply_otp_output_change(
-                new_config.otp_output,
+                feature_gated(new_config.otp_output, app._config, "otp"),
             ),
         ):
             app._config.otp_output = old_otp_output

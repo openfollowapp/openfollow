@@ -62,6 +62,7 @@ from openfollow.configuration import (
     CALIBRATION_MODES,
     CONTROLLER_BINDING_FIELDS,
     DEFAULT_UPDATE_SERVICE_NAME,
+    FEATURE_KEYS,
     MARK_KINDS,
     MARK_REACH_M,
     MARKER_TOKEN_ALL,
@@ -1720,6 +1721,7 @@ def _interface_assignment_rows(
             "address": _addr(cfg.otp_output.source_iface),
             "editable": True,
             "blank": "station",
+            "feature": "otp",
         },
         {
             "key": "rttrpm_output.source_iface",
@@ -3804,6 +3806,9 @@ def _apply_import_data(current_cfg: AppConfig, data: dict[str, Any], *, pushed: 
             cfg.ui.unit_system = ui_data["unit_system"]
         if "shown_features" in ui_data:
             cfg.ui.shown_features = ui_data["shown_features"]
+        # What the list knew of says nothing about this station's own list.
+        if "shown_features" in ui_data:
+            cfg.ui.known_features = ui_data.get("known_features", FEATURE_KEYS)
         cfg.ui.__post_init__()
 
     # Fields not covered by any section

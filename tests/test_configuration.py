@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import tomllib
@@ -497,6 +498,19 @@ def test_example_config_seeds_the_default_features_and_names_the_experimental_on
         start -= 1
     named = re.findall(r'"([a-z_0-9]+)"', "\n".join(lines[start:end]))
     assert sorted(named) == sorted(EXPERIMENTAL_FEATURES)
+
+
+def test_example_config_knows_every_feature_so_a_feature_left_out_stays_off() -> None:
+    from pathlib import Path
+
+    from openfollow.configuration import FEATURE_KEYS, UiConfig, migrate_ui_keys
+
+    text = (Path(__file__).resolve().parents[1] / "config.example.toml").read_text(encoding="utf-8")
+    ui = tomllib.loads(text)["ui"]
+    assert ui["known_features"] == list(FEATURE_KEYS)
+    ui["shown_features"] = ["zones"]
+    migrate_ui_keys(ui)
+    assert UiConfig(**ui).shown_features == ["zones"]
 
 
 @pytest.mark.parametrize(("section", "defaults"), [("controller", ControllerConfig()), ("mouse3d", Mouse3DConfig())])
@@ -2290,6 +2304,21 @@ class TestFeatureGatesHotReload:
         apply_runtime_config_changes(app, new)
         assert app._runtime_services.rttrpm_changes[-1].enabled is feature_on
         assert app._config.rttrpm_output.enabled is True
+
+    @pytest.mark.parametrize("feature_on", [True, False])
+    def test_otp_runs_only_with_its_entry(self, feature_on) -> None:  # noqa: ANN001
+        app = _DummyApp(AppConfig())
+        new = AppConfig(otp_output=OtpOutputConfig(enabled=True))
+        _with_features(new, *(["otp"] if feature_on else []))
+        apply_runtime_config_changes(app, new)
+        assert app._runtime_services.otp_changes[-1].enabled is feature_on
+        assert app._config.otp_output.enabled is True
+
+    @pytest.mark.parametrize(("before", "after"), [(("otp",), ()), ((), ("otp",))])
+    def test_otp_entry_flip_alone_reapplies_the_sender(self, before, after) -> None:  # noqa: ANN001
+        app = _DummyApp(_with_features(AppConfig(otp_output=OtpOutputConfig(enabled=True)), *before))
+        apply_runtime_config_changes(app, _with_features(AppConfig(otp_output=OtpOutputConfig(enabled=True)), *after))
+        assert [cfg.enabled for cfg in app._runtime_services.otp_changes] == [bool(after)]
 
     def test_rttrpm_entry_flip_alone_reapplies_the_sender(self) -> None:
         app = _DummyApp(_with_features(AppConfig(rttrpm_output=RttrpmOutputConfig(enabled=True)), "rttrpm"))
@@ -9389,7 +9418,51 @@ class TestUiConfig:
         from openfollow.configuration import EXPERIMENTAL_FEATURES, FEATURE_KEYS, UiConfig
 
         assert UiConfig().shown_features == [key for key in FEATURE_KEYS if key not in EXPERIMENTAL_FEATURES]
-        assert UiConfig().shown_features == ["zones", "midi", "psn_input"]
+        assert UiConfig().shown_features == ["zones", "midi", "psn_input", "otp"]
+
+    def test_otp_is_a_standard_feature_on_by_default(self) -> None:
+        from openfollow.configuration import EXPERIMENTAL_FEATURES, OFFERED_FEATURES, UiConfig
+
+        assert "otp" in OFFERED_FEATURES and "otp" not in EXPERIMENTAL_FEATURES
+        assert UiConfig().feature_on("otp")
+
+    @pytest.mark.parametrize(
+        ("ui_toml", "expected"),
+        [
+            # Written before the OTP row: it reads as on, and the experimental row it never knew stays as written.
+            ('shown_features = ["zones"]\n', ["zones", "otp"]),
+            ("shown_features = []\n", ["otp"]),
+            # Written knowing of it: switched off stays off.
+            ('shown_features = ["zones"]\nknown_features = ["zones", "midi", "psn_input", "otp"]\n', ["zones"]),
+            ('shown_features = ["zones"]\nknown_features = ["otp", "warp_drive"]\n', ["zones", "midi", "psn_input"]),
+            # Not a list: read as knowing every feature, so nothing is switched on behind the operator.
+            ('shown_features = ["zones"]\nknown_features = "otp"\n', ["zones"]),
+            ('shown_features = ["zones"]\nknown_features = 3\n', ["zones"]),
+            # Every feature switched off on purpose.
+            (f"shown_features = []\nknown_features = {json.dumps(list(FEATURE_KEYS))}\n", []),
+        ],
+    )
+    def test_a_feature_new_since_the_list_was_written_starts_at_its_default(
+        self, temp_config_path, ui_toml, expected
+    ) -> None:  # noqa: ANN001
+        from openfollow.configuration import FEATURE_KEYS, load_config, save_config
+
+        temp_config_path.write_text("[ui]\n" + ui_toml)
+        loaded = load_config(str(temp_config_path))
+        assert loaded.ui.shown_features == expected
+        assert loaded.ui.known_features == list(FEATURE_KEYS)
+        save_config(loaded, str(temp_config_path))
+        assert load_config(str(temp_config_path)).ui.shown_features == expected
+
+    def test_an_experimental_feature_new_since_the_list_was_written_stays_off(self) -> None:
+        from openfollow.configuration import UiConfig
+
+        assert UiConfig(shown_features=["zones"], known_features=["zones"]).shown_features == [
+            "zones",
+            "midi",
+            "psn_input",
+            "otp",
+        ]
 
     def test_lens_line_suggestions_are_experimental_and_offered(self) -> None:
         from openfollow.configuration import EXPERIMENTAL_FEATURES, OFFERED_FEATURES, UiConfig
@@ -9406,7 +9479,7 @@ class TestUiConfig:
             '[ui]\nshown_features = ["zones", "lens_distortion", "psn_input"]\n'
         )
         loaded = load_config(str(temp_config_path))
-        assert loaded.ui.shown_features == ["zones", "psn_input"]
+        assert loaded.ui.shown_features == ["zones", "psn_input", "otp"]
         assert effective_lens(loaded) == (-0.2, 0.05, 0.03, -0.01)
 
     def test_shown_features_keeps_known_keys_in_list_order(self) -> None:
@@ -9464,8 +9537,8 @@ class TestUiConfig:
             ("show_experimental_features = false\n", "default"),
             ('show_experimental_features = "maybe"\n', "default"),
             ('unit_system = "metric"\n', "default"),
-            ('show_experimental_features = true\nshown_features = ["midi"]\n', ["midi"]),
-            ('show_experimental_features = false\nshown_features = ["paths"]\n', ["paths"]),
+            ('show_experimental_features = true\nshown_features = ["midi"]\n', ["midi", "otp"]),
+            ('show_experimental_features = false\nshown_features = ["paths"]\n', ["otp", "paths"]),
         ],
     )
     def test_show_experimental_features_migrates_on_load(self, temp_config_path, ui_toml, expected) -> None:  # noqa: ANN001
@@ -9537,7 +9610,7 @@ class TestUiConfig:
         save_config(AppConfig(ui=UiConfig(developer_mode=True)), str(temp_config_path))
         loaded = load_config(str(temp_config_path))
         assert loaded.ui.developer_mode is True
-        assert loaded.ui.shown_features == ["zones", "midi", "psn_input"]
+        assert loaded.ui.shown_features == ["zones", "midi", "psn_input", "otp"]
 
 
 class TestTriggerZonesConfigDropsNonObjectZones:
@@ -10861,7 +10934,8 @@ def test_a_stored_calibration_points_feature_is_dropped_as_unknown(temp_config_p
     from openfollow.configuration import EXPERIMENTAL_FEATURES, FEATURE_KEYS
 
     temp_config_path.write_text('[ui]\nshown_features = ["calibration_points", "paths"]\n', encoding="utf-8")
-    assert load_config(str(temp_config_path)).ui.shown_features == ["paths"]
+    # Written before OTP had a row, so it reads as on.
+    assert load_config(str(temp_config_path)).ui.shown_features == ["otp", "paths"]
     assert "calibration_points" not in FEATURE_KEYS
     assert "calibration_points" not in EXPERIMENTAL_FEATURES
 
@@ -11096,3 +11170,15 @@ def test_a_reverted_otp_change_keeps_its_axes() -> None:
 
     assert app._config.otp_output.axis_map.is_identity
     assert app._runtime_services.output_axes_changes == 0
+
+
+def test_an_axes_change_that_comes_with_switching_otp_on_reverts_with_it() -> None:
+    class _FailingRuntimeServices(_DummyRuntimeServices):
+        def apply_otp_output_change(self, new_cfg: OtpOutputConfig) -> None:
+            raise OSError("simulated mcast bind failure")
+
+    app = _DummyApp(_with_features(AppConfig()))
+    app._runtime_services = _FailingRuntimeServices()
+    apply_runtime_config_changes(app, _with_features(AppConfig(otp_output=OtpOutputConfig(axes_flip_x=True)), "otp"))
+
+    assert app._config.otp_output.axis_map.is_identity

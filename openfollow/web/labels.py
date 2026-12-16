@@ -33,6 +33,11 @@ FEATURE_LABELS: dict[str, FeatureLabel] = {
         "Shows the markers other stations send over PSN.",
         "other stations' markers disappear and no longer count for zones.",
     ),
+    "otp": FeatureLabel(
+        "OTP output",
+        "Sends marker positions as OTP, next to PSN.",
+        "OTP output stops sending.",
+    ),
     "lens_suggestions": FeatureLabel(
         "Lens line suggestions",
         "Suggests straight edges in the Setup Wizard's Lens step, to use or reject.",

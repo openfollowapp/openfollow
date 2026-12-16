@@ -126,6 +126,14 @@ def test_a_package_the_lock_does_not_name_is_left_alone(tmp_path: Path) -> None:
     assert _mismatches(tmp_path, ("openfollow", "0.5.0"), ("pyspacemouse", "2.2.0")) == []
 
 
+def test_the_copy_pip_keeps_while_uninstalling_is_left_alone(tmp_path: Path) -> None:
+    site = _env(tmp_path, ("PyYAML", "6.0.3"))
+    stash = site[0] / "~yyaml-6.0.2.dist-info"
+    stash.mkdir()
+    (stash / "METADATA").write_text("Metadata-Version: 2.1\nName: PyYAML\nVersion: 6.0.2\n", encoding="utf-8")
+    assert lock_check.lock_mismatches(_LOCK, importlib.metadata.distributions(path=site), tmp_path / "venv") == []
+
+
 def test_a_package_without_a_version_is_reported(tmp_path: Path) -> None:
     site = _env(tmp_path)
     info = site[0] / "pyspacemouse-2.2.0.dist-info"

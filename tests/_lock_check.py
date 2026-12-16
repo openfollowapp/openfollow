@@ -41,8 +41,9 @@ def lock_mismatches(lock_text: str, distributions: Iterable[Distribution], prefi
     """Packages installed under ``prefix`` at a version the lock does not list.
 
     One outside ``prefix`` (the base interpreter's, under an active venv) was
-    not installed from this lock, and pip, setuptools and wheel are left alone. A locked package that is
-    not installed is left to the import that needs it.
+    not installed from this lock. pip, setuptools and wheel are left alone, as is
+    the ``~`` copy pip keeps of a package it is uninstalling. A locked package
+    that is not installed is left to the import that needs it.
     """
     locked: dict[str, tuple[list[str], set[str]]] = {}
     for package in tomllib.loads(lock_text).get("package", []):
@@ -54,7 +55,7 @@ def lock_mismatches(lock_text: str, distributions: Iterable[Distribution], prefi
     mismatches = []
     for dist in distributions:
         raw_name = dist.metadata.get("Name")
-        if not raw_name:
+        if not raw_name or Path(str(getattr(dist, "_path", ""))).name.startswith("~"):
             continue
         name = canonicalize_name(raw_name)
         if name not in locked or name in _INSTALLERS or prefix not in Path(str(dist.locate_file(""))).resolve().parents:

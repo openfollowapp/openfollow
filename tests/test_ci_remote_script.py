@@ -68,7 +68,8 @@ def _long_step(running: Path, stopped: Path) -> str:
 _FAKE_POETRY = """#!/usr/bin/env bash
 if [ "$1" = sync ]; then
   made=no; [ -e "$FAKE_MAKE_LOG" ] && made=yes
-  echo "poetry $* in $(cat lock.txt 2>/dev/null || echo 'no tree'), make ran: $made" >> "$FAKE_MAKE_LOG.sync"
+  where="$(cat lock.txt 2>/dev/null || echo 'no tree')"
+  echo "poetry $* in $where, keyring: ${PYTHON_KEYRING_BACKEND:-default}, make ran: $made" >> "$FAKE_MAKE_LOG.sync"
   if [ -n "${FAKE_SYNC_HOOK:-}" ]; then eval "$FAKE_SYNC_HOOK"; fi
   exit "${FAKE_SYNC_STATUS:-0}"
 fi
@@ -223,7 +224,10 @@ def test_the_pi_env_is_synced_to_the_branch_s_lock_before_the_gate(tmp_path: Pat
     result = station.run()
 
     assert result.returncode == 0, result.stderr
-    assert station.synced() == ["poetry sync --no-interaction -E detection in the branch's lock, make ran: no"]
+    assert station.synced() == [
+        "poetry sync --no-interaction -E detection in the branch's lock,"
+        " keyring: keyring.backends.null.Keyring, make ran: no"
+    ]
     assert station.made() == ["make ci"]
 
 

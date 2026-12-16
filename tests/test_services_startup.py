@@ -3191,7 +3191,7 @@ def test_video_input_plane_stops_and_rebuilds_the_input(monkeypatch) -> None:
     assert receiver.released == ["eth1 has no address"]
 
 
-def test_video_input_plane_marks_the_picture_lost_when_its_interface_goes(monkeypatch) -> None:
+def test_video_input_plane_reports_the_outage_to_the_receiver(monkeypatch) -> None:
     """The card over the last picture appears with the interface's row, not once the plane is stopped."""
     services = _build_services_with_psutil_backend(monkeypatch)
     services._app._config.video_source_type = "srt"
@@ -3206,6 +3206,25 @@ def test_video_input_plane_marks_the_picture_lost_when_its_interface_goes(monkey
     services._app._video_receiver = None
     plane.outage()  # nothing to mark
     assert receiver.pin_outages == ["eth1 has no address"]
+
+
+def test_video_input_plane_looks_the_camera_up_again_before_rebuilding(monkeypatch) -> None:
+    """A lookup that failed while the interface had no address must not hold the camera off once it returns."""
+    from openfollow.video.inputs import _pin
+
+    services = _build_services_with_psutil_backend(monkeypatch)
+    cfg = services._app._config
+    cfg.video_source_type = "rtsp"
+    cfg.rtsp_url = "rtsp://camera.example:554/stream"
+    cfg.video_input_iface = "eth1"
+    forgotten: list[str] = []
+    monkeypatch.setattr(_pin, "forget_failure", forgotten.append)
+    swapped: list = []
+    monkeypatch.setattr(services, "swap_video", lambda c: swapped.append(list(forgotten)))
+    plane = _video_plane(services, _RecordingVideoReceiver(pinned_to=None))
+
+    plane.apply("10.0.0.9")
+    assert swapped == [["camera.example"]]
 
 
 def test_address_sources_provider_hands_the_backends_readings_on(monkeypatch) -> None:

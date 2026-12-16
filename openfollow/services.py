@@ -1453,6 +1453,10 @@ class AppRuntimeServices:
             # A source on this station kept running through the outage.
             if receiver is not None and receiver.pinned_to == address and _video_is_local():
                 return
+            from openfollow.video.inputs import _pin
+
+            # A lookup made while the interface had no address may have failed for want of a route.
+            _pin.forget_failure(_video_runtime()[1])
             self.swap_video(self._app._config)
 
         def _suspend_video() -> None:

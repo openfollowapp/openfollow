@@ -20,7 +20,7 @@ That is deliberate. During a show, output that has stopped is something you can 
 
 The function resumes on its own as soon as the interface has an address again – no restart, no re-save. The station checks about once a second, so a cable going back in recovers within a moment. Nothing about your configuration changes while the interface is away.
 
-From the moment its interface has no address, the on-screen display shows the function as a red row in the top-right corner, and the panel with the IP address turns red. That matters when the interface that went away is the one carrying this web page: the screen on the device is the only place left to look. The function itself is stopped after a few seconds, so the short gap an Apply or a DHCP renewal leaves shows the row without stopping anything.
+From the moment its interface has no address, the on-screen display shows the function as a red row in the top-right corner, and the panel with the IP address turns red. That matters when the interface that went away is the one carrying this web page: the screen on the device is the only place left to look. The function itself is stopped after a few seconds, so the short gap an Apply or a DHCP renewal leaves shows the row without stopping anything. The video input is the exception: its picture freezes the moment the address goes, so it ends its feed at once and the **LIVE VIDEO LOST** card shows over the last picture until the camera is back.
 
 PSN covers both directions. If PSN input cannot open its socket although the interface has an address, the on-screen display shows `PSN` as a red row with the reason while PSN output keeps sending, and the station keeps trying on its own: after two seconds, then less often, up to once a minute.
 

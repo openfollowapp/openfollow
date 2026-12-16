@@ -761,6 +761,13 @@ class BoundedResolver:
             known = self._known(host)
         return known.addresses if known is not None else ()
 
+    def forget_failure(self, host: str) -> None:
+        """Drop *host*'s remembered failure, so the next call looks it up again; an answer stays."""
+        with self._lock:
+            answer = self._answers.get(host)
+            if answer is not None and not answer[1]:
+                del self._answers[host]
+
     def clear(self) -> None:
         """Forget every answer and every running lookup; one still running stores nothing."""
         with self._lock:

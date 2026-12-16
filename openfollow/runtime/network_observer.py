@@ -24,7 +24,8 @@ the observer's back is noticed rather than assumed still suspended.
 *Suspension is debounced; resumption is not.* Applying an address or renewing a
 lease runs ``nmcli con down`` then ``con up``, so the interface is legitimately
 addressless for a second or more. Reacting to the first poll would mean the
-Network page's own buttons drop stage output.
+Network page's own buttons drop stage output. ``Plane.outage`` runs on that
+first poll only for what an outage has already stopped, such as a video feed.
 
 *A down→up transition rebuilds even when the address is unchanged.* Removing an
 address drops the interface's multicast memberships and routes; getting the

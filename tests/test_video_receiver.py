@@ -2625,6 +2625,18 @@ class TestTheLastPicture:
         r.mark_pin_down("eth1 has no address")
         assert r.showing_last_frame is True
 
+    def test_the_reconnect_a_pin_outage_schedules_is_refused_on_the_held_picture(
+        self, fake_gst, fake_glib, fake_input_cls, monkeypatch
+    ) -> None:
+        r = self._live()
+        r.mark_pin_down("eth1 has no address")
+        monkeypatch.setattr(FakeInput, "_refusal", PinRefusal(VideoFailure.INTERFACE_DOWN, "eth1 has no address"))
+        _, reconnect = fake_glib.timers[r._state.reconnect_source_id]
+        reconnect()
+        assert r._pipeline is None
+        assert r.status_marker.failure is VideoFailure.INTERFACE_DOWN
+        assert r.showing_last_frame is True
+
     def test_a_pin_outage_leaves_a_feed_not_yet_live_to_its_attempt(self, fake_gst, fake_glib, fake_input_cls) -> None:
         r = self._live(ConnectionPhase.DATA_ARRIVING)
         r._state.connected = False

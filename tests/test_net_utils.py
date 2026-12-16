@@ -1614,6 +1614,22 @@ class TestBoundedResolver:
         _join_test_lookups()
         assert resolver.lookup("b.example", 1.0).addresses == ("192.0.2.2",)
 
+    def test_forgetting_a_failure_looks_the_name_up_again(self, dns) -> None:
+        resolver = _resolver(ttl_s=30.0, failure_ttl_s=10.0)
+        assert resolver.lookup("gone.example", 1.0).outcome == "failed"
+        resolver.forget_failure("gone.example")
+        dns.answers["gone.example"] = ["192.0.2.30"]
+        assert resolver.lookup("gone.example", 1.0) == HostLookup("resolved", ("192.0.2.30",))
+        assert len(dns.calls) == 2
+
+    def test_forgetting_a_failure_keeps_an_answer(self, dns) -> None:
+        resolver = _resolver(ttl_s=30.0, failure_ttl_s=10.0)
+        resolver.lookup("cam.example", 1.0)
+        resolver.forget_failure("cam.example")
+        resolver.forget_failure("never.example")
+        assert resolver.cached("cam.example") == ("192.0.2.20",)
+        assert len(dns.calls) == 1
+
     def test_clear_forgets_every_answer(self, dns) -> None:
         resolver = _resolver(ttl_s=30.0)
         resolver.lookup("cam.example", 1.0)

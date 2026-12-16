@@ -9452,7 +9452,8 @@ class TestUiConfig:
             ("shown_features = []\n", ["otp"]),
             # Written knowing of it: switched off stays off.
             (
-                'shown_features = ["zones"]\nknown_features = ["zones", "midi", "psn_input", "otp", "output_prediction"]\n',
+                'shown_features = ["zones"]\n'
+                'known_features = ["zones", "midi", "psn_input", "otp", "output_prediction"]\n',
                 ["zones"],
             ),
             (

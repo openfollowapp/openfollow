@@ -192,7 +192,10 @@ class TestTransfer:
         [
             ({"rttrpm": True, "zones": False}, ["midi", "psn_input", "otp", "rttrpm", "output_prediction"]),
             ({"detection": "on", "midi": "off"}, ["zones", "psn_input", "otp", "detection", "output_prediction"]),
-            ({"lens_suggestions": True}, ["zones", "midi", "psn_input", "otp", "lens_suggestions", "output_prediction"]),
+            (
+                {"lens_suggestions": True},
+                ["zones", "midi", "psn_input", "otp", "lens_suggestions", "output_prediction"],
+            ),
             ({"warp_drive": True}, list(DEFAULT_SHOWN_FEATURES)),
         ],
     )

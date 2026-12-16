@@ -2257,6 +2257,7 @@
  .qr-modules { fill: var(--qr-dark); }
  .support-card-text { display: grid; gap: 0.3rem; min-width: 0; }
  .support-card-text p { margin: 0; line-height: 1.45; color: var(--text); }
+ .support-card--compact .support-card-text { max-width: 22rem; }
  .support-card--compact .support-card-text p { font-size: 0.86rem; line-height: 1.35; }
  .support-card-eyebrow {
  display: inline-flex;

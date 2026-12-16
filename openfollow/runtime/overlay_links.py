@@ -113,8 +113,8 @@ SUPPORT = LinkCode(
     url="https://openfollow.app/support-openfollow",
     lines=(
         "Support OpenFollow",
-        "Help pay for test hardware",
-        "and hosting",
+        "Free and non-commercial.",
+        "Please consider donating.",
     ),
     symbol=(
         "#######.##...#..####..#######",

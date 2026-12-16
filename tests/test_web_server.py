@@ -825,6 +825,12 @@ def test_whats_new_serves_the_notes_for_the_installed_release(live_server, tmp_p
     assert data == {"version": openfollow.__version__, "matches": False, "html": "", "backup": None}
 
 
+_SUPPORT_REQUEST = (
+    "OpenFollow is free, non-commercial software without outside funding. "
+    "If it is useful for you or your work, please consider donating to support its development."
+)
+
+
 @pytest.mark.parametrize("first_line", ["v{version}", "v0.0.1"], ids=["notes", "fallback"])
 def test_whats_new_carries_the_support_card(live_server, tmp_path, monkeypatch, first_line: str) -> None:
     """With the release's notes or without them, the dialog brings the compact card."""
@@ -836,6 +842,7 @@ def test_whats_new_carries_the_support_card(live_server, tmp_path, monkeypatch, 
     _, data = _get_json(base, "/api/whats-new")
     card = data["support_html"]
     assert 'class="support-card support-card--compact"' in card
+    assert _SUPPORT_REQUEST in card
     assert 'href="https://openfollow.app/support-openfollow"' in card
     assert len(re.findall(r"M\d+ \d+h1v1h-1z", card)) == sum(row.count("#") for row in SUPPORT.symbol)
 
@@ -3275,7 +3282,7 @@ def test_about_page_carries_the_support_card(live_server) -> None:
     assert "support-card--compact" not in card
     assert 'href="https://openfollow.app/support-openfollow"' in card
     assert ">openfollow.app/support-openfollow</a>" in card
-    assert "Contributions pay for the hardware we test on and for hosting." in card
+    assert _SUPPORT_REQUEST in card
     assert 'class="qr"' in card
     assert "buymeacoffee" not in card
     assert "own money" not in card

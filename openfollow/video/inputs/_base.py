@@ -22,6 +22,7 @@ from typing import Any
 
 from openfollow.net_egress import is_loopback_host
 from openfollow.net_utils import plane_source_iface
+from openfollow.picture_orientation import DEFAULT_ORIENTATION, PICTURE_ORIENTATIONS, flip_method
 from openfollow.runtime.receiver_bus import BusError
 from openfollow.video.failure import ConnectionPhase, SourceKind
 from openfollow.video.inputs._pin import PinRefusal, config_pin, prefetch
@@ -68,6 +69,18 @@ class ConfigField:
     # the secret and is invisible in a password field, so trimming one fails
     # authentication with nothing on screen to explain why.
     strip: bool = True
+
+
+def orientation_field(input_id: str) -> ConfigField:
+    """The picture orientation field an input lists last in ``config_fields``."""
+    return ConfigField(
+        f"{input_id}_orientation",
+        str,
+        DEFAULT_ORIENTATION,
+        "Picture orientation",
+        choices=tuple((value, label) for value, label, _method in PICTURE_ORIENTATIONS),
+        device_editable=False,
+    )
 
 
 @dataclass
@@ -318,6 +331,18 @@ class VideoInputBase(ABC):
         remember to opt out.
         """
         return None
+
+    @classmethod
+    def orientation_field_name(cls) -> str | None:
+        """This input's picture orientation field, or None for an input without one."""
+        name = f"{cls.input_id}_orientation"
+        return name if any(f.name == name for f in cls.config_fields()) else None
+
+    @classmethod
+    def flip_method(cls, config: dict[str, Any]) -> str | None:
+        """The ``videoflip`` method that corrects this input's picture, or None to leave it as it is."""
+        name = cls.orientation_field_name()
+        return flip_method(str(config.get(name, ""))) if name else None
 
     @classmethod
     def get_source_label(cls, config: dict[str, Any]) -> str:

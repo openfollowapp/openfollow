@@ -42,6 +42,7 @@ from openfollow.palette import AUTO_PICK_ORDER
 from openfollow.runtime.overlay_links import SUPPORT
 from openfollow.web import diagnostics, peer_auth
 from openfollow.web import whats_new as whats_new_module
+from openfollow.web.embedded_browser import APPLICATION_NAME
 from openfollow.web.routes import apply_section_data
 from openfollow.web.server import ConfigWebServer
 from tests._ports import live_on_free_port, start_on_free_port
@@ -5196,7 +5197,19 @@ _RESTORED_BY_A_FILE_ONLY = (
     "auto_time_sync",
     "time_sync_server",
 )
-_CHANGED_STRINGS = ("Cam 2", "192.0.2.10", "#336699", "imperial", "replace", "bottom", "nm", "H265", "720p", "x")
+_CHANGED_STRINGS = (
+    "Cam 2",
+    "192.0.2.10",
+    "#336699",
+    "imperial",
+    "replace",
+    "bottom",
+    "nm",
+    "H265",
+    "720p",
+    "rotate_180",
+    "x",
+)
 # Settings the web UI checks harder than a config.toml load does.
 _CHANGED_VALUES = {
     "update_github_repo": "stage-crew/openfollow",
@@ -5873,20 +5886,35 @@ def test_a_forwarded_for_header_does_not_escape_the_peer_lockout(frozen_throttle
     assert status2 == 429
 
 
+def _embedded_browser_page(base: str, path: str = "/", headers: dict[str, str] | None = None) -> str:
+    ua = {"User-Agent": f"Mozilla/5.0 AppleWebKit/605.1.15 {APPLICATION_NAME}/0.5.1"}
+    req = urllib.request.Request(f"{base}{path}", headers={**ua, **(headers or {})})
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        return resp.read().decode()
+
+
 def test_a_forwarded_for_header_does_not_decide_the_on_device_footer(live_server) -> None:
     """The embedded browser is recognised by its loopback connection, whatever a header says."""
     _, base = live_server
-    req = urllib.request.Request(f"{base}/", headers={"X-Forwarded-For": "198.51.100.7"})
+    body = _embedded_browser_page(base, headers={"X-Forwarded-For": "198.51.100.7"})
+    assert '<footer class="on-device-footer">' in body
+
+
+def test_another_browser_on_the_station_gets_no_on_device_footer(live_server) -> None:
+    """A Mac's own browser reaches the web UI over loopback too, and cannot close the embedded browser."""
+    _, base = live_server
+    safari = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.6 Safari/605.1.15"
+    req = urllib.request.Request(f"{base}/", headers={"User-Agent": safari})
     with urllib.request.urlopen(req, timeout=5) as resp:
         body = resp.read().decode()
-    assert '<footer class="on-device-footer">' in body
+    assert '<footer class="on-device-footer">' not in body
+    assert "closes the embedded browser" not in body
 
 
 def test_the_on_device_footer_names_the_controller_button_and_esc(live_server) -> None:
     """Both ways to close the embedded browser: the mapped cancel button on a controller, Esc on a keyboard."""
     _, base = live_server
-    with urllib.request.urlopen(f"{base}/", timeout=5) as resp:
-        body = resp.read().decode()
+    body = _embedded_browser_page(base)
     footer = body[body.index('<footer class="on-device-footer">') :]
     footer = footer[: footer.index("</footer>")]
     assert "<kbd>B</kbd> on a controller or <kbd>Esc</kbd> on a keyboard closes the embedded browser" in footer
@@ -5895,8 +5923,7 @@ def test_the_on_device_footer_names_the_controller_button_and_esc(live_server) -
 def test_the_on_device_footer_draws_the_cancel_buttons_symbol(live_server) -> None:
     server, base = live_server
     _post_form(base, "/section/gamepad", {"enabled": "true", "deadzone": "0.15", "button_name_style": "playstation"})
-    with urllib.request.urlopen(f"{base}/", timeout=5) as resp:
-        body = resp.read().decode()
+    body = _embedded_browser_page(base)
     footer = body[body.index('<footer class="on-device-footer">') :]
     footer = footer[: footer.index("</footer>")]
     kbd = footer[footer.index("<kbd>") : footer.index("</kbd>")]
@@ -8169,6 +8196,29 @@ def test_get_section_video_source_partial_includes_input_fragments(live_server) 
     assert "rtsp" in body.lower() or "video" in body.lower()
 
 
+def test_a_saved_picture_orientation_is_the_one_the_dropdown_shows(live_server) -> None:
+    server, base = live_server
+    status, _body = _post_form(
+        base,
+        "/section/video_source",
+        {"video_source_type": "rtsp", "rtsp_url": "rtsp://192.0.2.20:554/stream1", "rtsp_orientation": "rotate_180"},
+    )
+    assert status == 200
+    assert load_config(server.config_path).rtsp_orientation == "rotate_180"
+
+    _, body = _get(base, "/section/video_source")
+    dropdown = re.search(r'<select id="video-rtsp-orientation" name="rtsp_orientation">(.*?)</select>', body, re.S)
+    assert dropdown is not None
+    assert '<label for="video-rtsp-orientation">Picture orientation</label>' in body
+    assert re.findall(r'<option value="(\w+)"( selected)?>([^<]+)</option>', dropdown.group(1)) == [
+        ("normal", "", "Normal"),
+        ("rotate_180", " selected", "Rotate 180°"),
+        ("mirror_horizontal", "", "Mirror horizontally"),
+        ("mirror_vertical", "", "Mirror vertically"),
+    ]
+    assert 'name="testpattern_orientation"' not in body
+
+
 def test_update_grid_post_persists_and_renders_partial(live_server) -> None:
     server, base = live_server
     status, body = _post_form(
@@ -10089,6 +10139,24 @@ def test_an_upload_that_stops_arriving_is_answered_408_and_leaves_nothing_staged
     assert answer.startswith(b"HTTP/1.0 408 ")
     assert glob.glob(f"/tmp/*{token}*") == []  # nosec B108 - where the routes stage uploads
     assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
+
+
+@pytest.mark.parametrize(("orientation", "header"), [("mirror_horizontal", "mirror_horizontal"), (None, None)])
+def test_a_snapshot_names_the_orientation_it_was_taken_in(live_server, monkeypatch, orientation, header) -> None:
+    server, base = live_server
+    monkeypatch.setattr(server, "_oriented_snapshot_provider", lambda: (b"\xff\xd8jpeg", orientation))
+    with urllib.request.urlopen(f"{base}/api/video/snapshot/full", timeout=5) as r:
+        assert r.headers.get("X-Picture-Orientation") == header
+        assert r.read() == b"\xff\xd8jpeg"
+
+
+def test_a_station_without_an_oriented_snapshot_sends_no_orientation(live_server, monkeypatch) -> None:
+    server, base = live_server
+    monkeypatch.setattr(server, "_full_snapshot_provider", lambda: b"\xff\xd8jpeg")
+    monkeypatch.setattr(server, "_oriented_snapshot_provider", None)
+    with urllib.request.urlopen(f"{base}/api/video/snapshot/full", timeout=5) as r:
+        assert r.headers.get("X-Picture-Orientation") is None
+        assert r.read() == b"\xff\xd8jpeg"
 
 
 def test_a_large_answer_reaches_a_client_that_reads_late(live_server, monkeypatch) -> None:

@@ -1379,6 +1379,19 @@ class TestInitWebServer:
 
         assert services._app._web_server.kwargs["update_source_provider"]() == ("stage-crew/openfollow", True)
 
+    def test_wires_the_snapshot_with_the_orientation_it_was_taken_in(
+        self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from openfollow import web
+
+        monkeypatch.setattr(web, "ConfigWebServer", _FakeWebServer)
+        services._preview_provider = SimpleNamespace(get_snapshot=lambda: None)
+        services._snapshot_provider = SimpleNamespace(get_snapshot=lambda: None)
+        services.init_web_server()
+        services._snapshot_provider = SimpleNamespace(get_oriented_snapshot=lambda: (b"jpeg", "mirror_vertical"))
+        provider = services._app._web_server.kwargs["oriented_snapshot_provider"]
+        assert provider() == (b"jpeg", "mirror_vertical")
+
     def test_wires_the_network_bind_map_provider(
         self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -4155,6 +4168,7 @@ class TestSwapVideo:
             "rtsp_user": "",
             "rtsp_password": "",
             "video_input_iface": "",
+            "rtsp_orientation": "normal",
         }
 
     def test_a_successful_swap_settles_a_rebuild_a_failed_reload_left_owed(
@@ -4229,7 +4243,12 @@ class TestSwapVideo:
         # First call: forward swap with new cfg.
         assert receiver.swap_calls[0] == (
             "srt",
-            {"srt_host": "srt://10.0.0.5:5000", "srt_passphrase": "", "video_input_iface": ""},
+            {
+                "srt_host": "srt://10.0.0.5:5000",
+                "srt_passphrase": "",
+                "video_input_iface": "",
+                "srt_orientation": "normal",
+            },
         )
         # Second call: rollback to prior plugin/config.
         assert receiver.swap_calls[1] == (

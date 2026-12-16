@@ -26,6 +26,7 @@ from openfollow.configuration import (
 )
 from openfollow.input.control_frame import ControlFrame
 from openfollow.lens_model import lens_warp_is_valid
+from openfollow.web.embedded_browser import APPLICATION_NAME
 from openfollow.web.routes import (
     _as_int_list,
     _as_ip_list,
@@ -3443,68 +3444,60 @@ def test_apply_import_data_ignores_zones_key_when_value_is_not_a_list() -> None:
 
 
 # ---------------------------------------------------------------------------
-# _is_on_device_request – loopback detection for the on-device footer hint
+# _is_on_device_request – the Operator Screen's embedded browser
 # ---------------------------------------------------------------------------
 
+_EMBEDDED_UA = f"Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/605.1.15 Safari/605.1.15 {APPLICATION_NAME}/0.5.1"
+_SAFARI_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.6 Safari/605.1.15"
+
+
+def _on_device(monkeypatch, environ: dict[str, str]) -> bool:
+    from openfollow.web import routes as routes_mod
+
+    class _FakeReq:
+        pass
+
+    req = _FakeReq()
+    req.environ = environ
+    monkeypatch.setattr(routes_mod, "request", req)
+    return routes_mod._is_on_device_request()
+
+
+@pytest.mark.parametrize("remote", ["127.0.0.1", "::1", "localhost", "  127.0.0.1  "])
+def test_the_embedded_browser_on_loopback_is_on_device(monkeypatch, remote) -> None:
+    assert _on_device(monkeypatch, {"REMOTE_ADDR": remote, "HTTP_USER_AGENT": _EMBEDDED_UA}) is True
+
 
 @pytest.mark.parametrize(
-    "remote",
-    ["127.0.0.1", "::1", "localhost"],
+    "user_agent",
+    [
+        _SAFARI_UA,
+        "",
+        f"Mozilla/5.0 {APPLICATION_NAME}X/1.0",
+        f"Mozilla/5.0 X{APPLICATION_NAME}/1.0",
+    ],
 )
-def test_is_on_device_request_true_for_loopback(monkeypatch, remote) -> None:
-    """The embedded WebKit overlay loads ``http://127.0.0.1:<port>/``;
-    a loopback connection is the signal to render gamepad-only
-    affordances. Cover IPv4, IPv6, and the hostname-resolved form."""
-    from openfollow.web import routes as routes_mod
-
-    class _FakeReq:
-        def __init__(self, addr: str) -> None:
-            self.environ = {"REMOTE_ADDR": addr}
-
-    monkeypatch.setattr(routes_mod, "request", _FakeReq(remote))
-    assert routes_mod._is_on_device_request() is True
+def test_another_browser_on_the_same_machine_is_not_on_device(monkeypatch, user_agent) -> None:
+    """A Mac's own browser reaches the web UI over loopback too, and cannot close the embedded browser."""
+    assert _on_device(monkeypatch, {"REMOTE_ADDR": "127.0.0.1", "HTTP_USER_AGENT": user_agent}) is False
 
 
-@pytest.mark.parametrize(
-    "remote",
-    ["192.168.1.42", "10.0.0.5", "203.0.113.7", ""],
-)
-def test_is_on_device_request_false_for_lan_and_empty(monkeypatch, remote) -> None:
-    """LAN clients hit the server's external IP – never appear as
-    loopback. An empty ``REMOTE_ADDR`` (no source available) is
-    treated as off-device so the footer hint doesn't leak to remote
-    operators who can't act on the B-button instruction."""
-    from openfollow.web import routes as routes_mod
-
-    class _FakeReq:
-        def __init__(self, addr: str) -> None:
-            self.environ = {"REMOTE_ADDR": addr}
-
-    monkeypatch.setattr(routes_mod, "request", _FakeReq(remote))
-    assert routes_mod._is_on_device_request() is False
+def test_an_embedded_browser_without_a_version_is_on_device(monkeypatch) -> None:
+    ua = f"Mozilla/5.0 {APPLICATION_NAME}"
+    assert _on_device(monkeypatch, {"REMOTE_ADDR": "127.0.0.1", "HTTP_USER_AGENT": ua}) is True
 
 
-def test_is_on_device_request_strips_surrounding_whitespace(monkeypatch) -> None:
-    """Be lenient about whitespace in ``REMOTE_ADDR`` since some WSGI
-    layers normalise inconsistently; the loopback check must still
-    fire on ``" 127.0.0.1 "`` and similar."""
-    from openfollow.web import routes as routes_mod
+def test_a_loopback_request_without_a_user_agent_is_not_on_device(monkeypatch) -> None:
+    assert _on_device(monkeypatch, {"REMOTE_ADDR": "127.0.0.1"}) is False
 
-    class _FakeReq:
-        environ = {"REMOTE_ADDR": "  127.0.0.1  "}
 
-    monkeypatch.setattr(routes_mod, "request", _FakeReq())
-    assert routes_mod._is_on_device_request() is True
+@pytest.mark.parametrize("remote", ["192.0.2.42", "10.0.0.5", "203.0.113.7", ""])
+def test_a_lan_client_naming_the_embedded_browser_is_not_on_device(monkeypatch, remote) -> None:
+    assert _on_device(monkeypatch, {"REMOTE_ADDR": remote, "HTTP_USER_AGENT": _EMBEDDED_UA}) is False
 
 
 def test_is_on_device_request_handles_a_missing_connection_address(monkeypatch) -> None:
-    from openfollow.web import routes as routes_mod
-
-    class _FakeReq:
-        environ: dict[str, str] = {}
-
-    monkeypatch.setattr(routes_mod, "request", _FakeReq())
-    assert routes_mod._is_on_device_request() is False
+    assert _on_device(monkeypatch, {"HTTP_USER_AGENT": _EMBEDDED_UA}) is False
 
 
 def test_a_lan_client_claiming_loopback_in_forwarded_for_is_not_on_device(monkeypatch) -> None:
@@ -3512,7 +3505,9 @@ def test_a_lan_client_claiming_loopback_in_forwarded_for_is_not_on_device(monkey
 
     from openfollow.web import routes as routes_mod
 
-    req = LocalRequest({"REMOTE_ADDR": "192.0.2.5", "HTTP_X_FORWARDED_FOR": "127.0.0.1"})
+    req = LocalRequest(
+        {"REMOTE_ADDR": "192.0.2.5", "HTTP_X_FORWARDED_FOR": "127.0.0.1", "HTTP_USER_AGENT": _EMBEDDED_UA}
+    )
     monkeypatch.setattr(routes_mod, "request", req)
     assert routes_mod._is_on_device_request() is False
 
@@ -4706,3 +4701,221 @@ def test_an_imported_prediction_map_is_coerced(raw: object) -> None:
     expected = {1: 1000} if isinstance(raw, dict) else {}
     current = AppConfig(controlled_marker_ids=[1, 2])
     assert _apply_import_data(current, {"marker_prediction_ms": raw}).marker_prediction_ms == expected
+
+
+# --------------------------------------------------------------------------- #
+# Picture orientation
+# --------------------------------------------------------------------------- #
+
+_MASK = [[0.1, 0.2], [0.6, 0.2], [0.6, 0.9]]
+
+
+def _oriented_station(orientation: str = "normal") -> AppConfig:
+    from openfollow.configuration import DetectionMaskConfig
+
+    cfg = _calibrated()
+    cfg.video_source_type = "rtsp"
+    cfg.rtsp_orientation = orientation
+    cfg.camera.lens_k1, cfg.camera.lens_cx, cfg.camera.lens_cy = -0.1, 0.04, -0.02
+    cfg.detection.masks = [DetectionMaskConfig(name="Stage", vertices=[list(v) for v in _MASK])]
+    return cfg
+
+
+def _flat(vertices: list[list[float]]) -> list[float]:
+    return [c for vertex in vertices for c in vertex]
+
+
+def _calibration(camera) -> tuple:
+    return (camera.calibration_mode, len(camera.calibration_marks), camera.calibration_height, _record(camera))
+
+
+_CALIBRATED = ("advanced", 3, 9.8, _RECORD)
+_UNCALIBRATED = ("simple", 0, None, dict.fromkeys(_RECORD, ""))
+
+
+@pytest.mark.parametrize(
+    ("posted", "stored"),
+    [
+        ("rotate_180", "rotate_180"),
+        ("mirror_vertical", "mirror_vertical"),
+        (" rotate_180 ", "rotate_180"),
+        ("sideways", "mirror_horizontal"),
+        ("rotate-180", "mirror_horizontal"),
+        ("", "mirror_horizontal"),
+        (None, "mirror_horizontal"),
+        (180, "mirror_horizontal"),
+        (True, "mirror_horizontal"),
+    ],
+)
+def test_a_saved_picture_orientation_is_one_of_the_four(posted: object, stored: str) -> None:
+    """A value that is none of them changes nothing: as Normal it would turn the picture and clear the calibration."""
+    cfg = AppConfig(video_source_type="srt", srt_orientation="mirror_horizontal")
+    assert apply_section_data(cfg, "video_source", {"srt_orientation": posted})
+    assert cfg.srt_orientation == stored
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "lens", "mask"),
+    [
+        ("normal", "rotate_180", (-0.04, 0.02), [[0.9, 0.8], [0.4, 0.8], [0.4, 0.1]]),
+        ("normal", "mirror_horizontal", (-0.04, -0.02), [[0.9, 0.2], [0.4, 0.2], [0.4, 0.9]]),
+        ("normal", "mirror_vertical", (0.04, 0.02), [[0.1, 0.8], [0.6, 0.8], [0.6, 0.1]]),
+        ("mirror_horizontal", "rotate_180", (0.04, 0.02), [[0.1, 0.8], [0.6, 0.8], [0.6, 0.1]]),
+        ("rotate_180", "normal", (-0.04, 0.02), [[0.9, 0.8], [0.4, 0.8], [0.4, 0.1]]),
+    ],
+)
+def test_a_new_orientation_clears_the_calibration_and_turns_the_masks_and_lens_centre(
+    old: str, new: str, lens: tuple[float, float], mask: list[list[float]]
+) -> None:
+    cfg = _oriented_station(old)
+    assert apply_section_data(cfg, "video_source", {"rtsp_orientation": new})
+    assert cfg.rtsp_orientation == new
+    assert _calibration(cfg.camera) == _UNCALIBRATED
+    assert (cfg.camera.lens_cx, cfg.camera.lens_cy) == pytest.approx(lens)
+    assert cfg.camera.lens_k1 == pytest.approx(-0.1)
+    assert _flat(cfg.detection.masks[0].vertices) == pytest.approx(_flat(mask))
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "roll"),
+    [
+        ("normal", "rotate_180", -170.0),
+        ("rotate_180", "normal", -170.0),
+        ("mirror_horizontal", "mirror_vertical", -170.0),
+        ("normal", "mirror_horizontal", 10.0),
+        ("rotate_180", "mirror_vertical", 10.0),
+    ],
+)
+def test_a_half_turn_rolls_the_pose_and_a_mirror_leaves_it(old: str, new: str, roll: float) -> None:
+    """A half turn of the picture is the camera rolled half a turn; a mirror is no pose at all."""
+    cfg = _oriented_station(old)
+    cfg.camera.roll = 10.0
+    assert apply_section_data(cfg, "video_source", {"rtsp_orientation": new})
+    assert cfg.camera.roll == pytest.approx(roll)
+    assert (cfg.camera.pitch, cfg.camera.yaw, cfg.camera.fov) == (
+        _oriented_station(old).camera.pitch,
+        _oriented_station(old).camera.yaw,
+        _oriented_station(old).camera.fov,
+    )
+
+
+def test_a_half_turn_of_the_pose_draws_the_turned_picture() -> None:
+    import numpy as np
+
+    from openfollow.scene.solver import project_points
+
+    cfg = AppConfig(video_source_type="rtsp")
+    cfg.camera.pos_x, cfg.camera.pos_y, cfg.camera.pos_z = 1.0, -6.0, 5.0
+    cfg.camera.pitch, cfg.camera.yaw, cfg.camera.roll = -25.0, 12.0, 4.0
+    before = [getattr(cfg.camera, k) for k in ("pos_x", "pos_y", "pos_z", "pitch", "yaw", "roll", "fov")]
+    apply_section_data(cfg, "video_source", {"rtsp_orientation": "rotate_180"})
+    after = [getattr(cfg.camera, k) for k in ("pos_x", "pos_y", "pos_z", "pitch", "yaw", "roll", "fov")]
+    stage = np.array([[0.0, 4.0, 0.0], [3.0, 8.0, 1.0], [-4.0, 10.0, 0.0]])
+    was = project_points(np.array(before), stage, 1920, 1080)
+    now = project_points(np.array(after), stage, 1920, 1080)
+    assert now == pytest.approx(np.array([1920, 1080]) - was, abs=1e-6)
+
+
+def test_an_import_stores_only_one_of_the_four_for_every_input() -> None:
+    from openfollow.web.routes import _apply_import_data
+
+    data = _config_dict_redacted(_oriented_station("normal"))
+    data["srt_orientation"] = "ROTATE_180"
+    data["v4l2_orientation"] = 180
+    imported = _apply_import_data(_oriented_station("normal"), json.loads(json.dumps(data)))
+    assert (imported.srt_orientation, imported.v4l2_orientation) == ("normal", "normal")
+
+
+def test_an_import_with_an_orientation_that_is_none_of_them_keeps_the_stations() -> None:
+    """Neither the section apply nor the every-input pass reads it as Normal under turned masks."""
+    from openfollow.web.routes import _apply_import_data
+
+    data = _config_dict_redacted(_oriented_station("rotate_180"))
+    data["rtsp_orientation"] = "ROTATE_180"
+    data["srt_orientation"] = None
+    station = _oriented_station("rotate_180")
+    station.srt_orientation = "mirror_vertical"
+    imported = _apply_import_data(station, json.loads(json.dumps(data)))
+    assert (imported.rtsp_orientation, imported.srt_orientation) == ("rotate_180", "mirror_vertical")
+    assert _flat(imported.detection.masks[0].vertices) == pytest.approx(_flat(_MASK))
+
+
+def test_an_input_whose_orientation_the_config_does_not_hold_reads_as_normal(monkeypatch) -> None:  # noqa: ANN001
+    import openfollow.video.inputs as inputs
+
+    class _Plugin:
+        @staticmethod
+        def orientation_field_name() -> str:
+            return "added_orientation"
+
+    monkeypatch.setattr(inputs, "get_input_class", lambda _type: _Plugin)
+    cfg = _oriented_station("normal")
+    assert apply_section_data(cfg, "grid", {"width": 12})
+    assert _calibration(cfg.camera) == _CALIBRATED
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"rtsp_orientation": "rotate_180", "rtsp_url": "rtsp://192.0.2.21/stream"},
+        {"rtsp_orientation": "bogus-but-normal-before"},
+        {"srt_orientation": "mirror_horizontal"},
+        {"stall_timeout": "4"},
+    ],
+)
+def test_a_save_that_keeps_the_active_inputs_orientation_keeps_the_calibration(data: dict) -> None:
+    before = "rotate_180" if data.get("rtsp_orientation") == "rotate_180" else "normal"
+    cfg = _oriented_station(before)
+    assert apply_section_data(cfg, "video_source", data)
+    assert _calibration(cfg.camera) == _CALIBRATED
+    assert (cfg.camera.lens_cx, cfg.camera.lens_cy) == pytest.approx((0.04, -0.02))
+    assert _flat(cfg.detection.masks[0].vertices) == pytest.approx(_flat(_MASK))
+
+
+@pytest.mark.parametrize("posted", ["rotate-180", None, 180])
+def test_an_orientation_that_is_none_of_them_keeps_the_calibration(posted: object) -> None:
+    cfg = _oriented_station("rotate_180")
+    assert apply_section_data(cfg, "video_source", {"rtsp_orientation": posted})
+    assert cfg.rtsp_orientation == "rotate_180"
+    assert _calibration(cfg.camera) == _CALIBRATED
+    assert _flat(cfg.detection.masks[0].vertices) == pytest.approx(_flat(_MASK))
+
+
+def test_another_input_with_another_orientation_is_not_an_orientation_change() -> None:
+    """The picture is a different camera's; what was stored is for the source type, not turned."""
+    cfg = _oriented_station("normal")
+    cfg.srt_orientation = "rotate_180"
+    assert apply_section_data(cfg, "video_source", {"video_source_type": "srt"})
+    assert cfg.video_source_type == "srt"
+    assert _flat(cfg.detection.masks[0].vertices) == pytest.approx(_flat(_MASK))
+    assert (cfg.camera.lens_cx, cfg.camera.lens_cy) == pytest.approx((0.04, -0.02))
+
+
+@pytest.mark.parametrize(
+    ("held", "posted", "flipped"), [("rotate_180", "normal", True), ("normal", "mirror_vertical", False)]
+)
+def test_switching_to_an_input_with_a_new_orientation_turns_what_is_stored(
+    held: str, posted: str, flipped: bool
+) -> None:
+    """The input switched to is judged against what it held: its picture turns over in the same save."""
+    cfg = _oriented_station("normal")
+    cfg.srt_orientation = held
+    assert apply_section_data(cfg, "video_source", {"video_source_type": "srt", "srt_orientation": posted})
+    assert _calibration(cfg.camera) == _UNCALIBRATED
+    turned_x = [1.0 - x if flipped else x for x, _y in _MASK]
+    assert _flat(cfg.detection.masks[0].vertices) == pytest.approx(
+        _flat([[x, 1.0 - y] for x, (_x, y) in zip(turned_x, _MASK, strict=True)])
+    )
+    assert (cfg.camera.lens_cx, cfg.camera.lens_cy) == pytest.approx((-0.04 if flipped else 0.04, 0.02))
+
+
+def test_an_import_keeps_the_files_calibration_and_masks_under_a_new_orientation() -> None:
+    """The file's calibration was solved on its own corrected picture."""
+    from openfollow.web.routes import _apply_import_data
+
+    exported = _config_dict_redacted(_oriented_station("rotate_180"))
+    imported = _apply_import_data(_oriented_station("normal"), json.loads(json.dumps(exported)))
+    assert imported.rtsp_orientation == "rotate_180"
+    assert _calibration(imported.camera) == _CALIBRATED
+    assert (imported.camera.lens_cx, imported.camera.lens_cy) == pytest.approx((0.04, -0.02))
+    assert _flat(imported.detection.masks[0].vertices) == pytest.approx(_flat(_MASK))

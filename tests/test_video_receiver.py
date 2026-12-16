@@ -144,6 +144,7 @@ class FakeElement:
         self.properties: dict[str, Any] = {}
         self._parent: Any = None
         self._static_pads: dict[str, FakePad] = {}
+        self.links: list[Any] = []
 
     def get_name(self) -> str:
         return self._name
@@ -159,6 +160,10 @@ class FakeElement:
 
     def get_static_pad(self, name: str) -> FakePad:
         return self._static_pads.setdefault(name, FakePad(name))
+
+    def link(self, other: Any) -> bool:
+        self.links.append(other)
+        return True
 
 
 class FakePad:
@@ -267,6 +272,10 @@ class FakeGst:
     def init(self, _args: Any) -> None:
         self.init_calls += 1
 
+    @staticmethod
+    def util_set_object_arg(element: Any, key: str, value: str) -> None:
+        element.set_property(key, value)
+
 
 class FakeGLib:
     """Records ``timeout_add`` / ``source_remove`` calls – no real timers."""
@@ -309,6 +318,15 @@ class FakeInput:
     display_name = "Fake"
     source_element_name: str | None = None
     source_kind = SourceKind.REMOTE
+
+    @classmethod
+    def flip_method(cls, config: dict[str, Any]) -> str | None:
+        return config.get("flip")
+
+    @classmethod
+    def orientation_field_name(cls) -> str | None:
+        return None
+
     frame_meter_element_name: str | None = None
 
     # Defaults – override per-test via subclass.
@@ -2784,6 +2802,64 @@ class TestTheLastPicture:
         r.stop()
         assert r.showing_last_frame is False
 
+    def test_a_pin_outage_ends_a_live_feed_at_once(self, fake_gst, fake_glib, fake_input_cls) -> None:
+        """The interface's row appears at once; the card with it, not at the stall timeout."""
+        r = self._live()
+        pipeline = r._pipeline
+        r.mark_pin_down("eth1 has no address")
+        assert r.showing_last_frame is True
+        assert FakeState.NULL in pipeline.state_changes
+        assert r._pipeline is None
+        assert r.status_marker.failure is VideoFailure.INTERFACE_DOWN
+        assert r.status_marker.error_message == "eth1 has no address"
+        assert r._state.reconnect_source_id in fake_glib.timers
+
+    def test_a_last_buffer_as_a_pin_outage_ends_the_feed_does_not_end_the_loss(
+        self, fake_gst, fake_glib, fake_input_cls
+    ) -> None:
+        r = self._live()
+        pipeline = r._pipeline
+        set_state = pipeline.set_state
+
+        def last_buffer_on_teardown(state: str) -> str:
+            if state == FakeState.NULL:
+                r._state.mark_frame_received()
+            return set_state(state)
+
+        pipeline.set_state = last_buffer_on_teardown
+        r.mark_pin_down("eth1 has no address")
+        assert r.showing_last_frame is True
+
+    def test_the_reconnect_a_pin_outage_schedules_is_refused_on_the_held_picture(
+        self, fake_gst, fake_glib, fake_input_cls, monkeypatch
+    ) -> None:
+        r = self._live()
+        r.mark_pin_down("eth1 has no address")
+        monkeypatch.setattr(FakeInput, "_refusal", PinRefusal(VideoFailure.INTERFACE_DOWN, "eth1 has no address"))
+        _, reconnect = fake_glib.timers[r._state.reconnect_source_id]
+        reconnect()
+        assert r._pipeline is None
+        assert r.status_marker.failure is VideoFailure.INTERFACE_DOWN
+        assert r.showing_last_frame is True
+
+    def test_a_pin_outage_leaves_a_feed_not_yet_live_to_its_attempt(self, fake_gst, fake_glib, fake_input_cls) -> None:
+        r = self._live(ConnectionPhase.DATA_ARRIVING)
+        r._state.connected = False
+        pipeline = r._pipeline
+        r.mark_pin_down("eth1 has no address")
+        assert r._pipeline is pipeline
+        assert FakeState.NULL not in pipeline.state_changes
+        assert r.showing_last_frame is False
+
+    def test_a_pin_outage_keeps_a_held_picture_held(self, fake_gst, fake_glib, fake_input_cls) -> None:
+        r = self._live()
+        r._schedule_reconnect("Stream stalled (no frames received)")
+        r._create_placeholder_pipeline()
+        hold = r._pipeline
+        r.mark_pin_down("eth1 has no address")
+        assert r._pipeline is hold
+        assert r.showing_last_frame is True
+
     def test_a_picker_opened_while_live_restores_no_connection_after_the_feed_dropped(
         self, fake_gst, fake_glib, fake_input_cls, monkeypatch
     ) -> None:
@@ -4015,11 +4091,11 @@ class TestBuildOverlayTailDelegation:
         fake_glib,
         fake_input_cls,
     ) -> None:
-        r = _make_receiver()
-        calls: list[tuple[Any, Any, Any]] = []
+        r = _make_receiver(input_config={"flip": "rotate-180"})
+        calls: list[tuple[Any, Any, Any, Any]] = []
 
-        def _record(pipeline, convert, sink):  # noqa: ANN001
-            calls.append((pipeline, convert, sink))
+        def _record(pipeline, convert, sink, flip=None):  # noqa: ANN001
+            calls.append((pipeline, convert, sink, flip))
 
         r._pipeline_assembler.build_overlay_tail = _record  # type: ignore[assignment]
 
@@ -4028,7 +4104,7 @@ class TestBuildOverlayTailDelegation:
         sentinel_sink = object()
         r._build_overlay_tail(sentinel_pipeline, sentinel_convert, sentinel_sink)
 
-        assert calls == [(sentinel_pipeline, sentinel_convert, sentinel_sink)]
+        assert calls == [(sentinel_pipeline, sentinel_convert, sentinel_sink, "rotate-180")]
 
 
 class TestPadEventCapsAndStructureNoneBranches:
@@ -4423,6 +4499,31 @@ class TestSwapInput:
 
         assert snap._jpeg_bytes is None
         assert prev._jpeg_bytes is None
+
+    def test_the_snapshot_is_told_each_pipelines_orientation(
+        self,
+        fake_gst,
+        fake_glib,
+        fake_input_pair,
+        monkeypatch,
+    ) -> None:
+        from openfollow.video.preview import SnapshotProvider
+
+        monkeypatch.setattr(FakeInput, "orientation_field_name", classmethod(lambda cls: "fake_orientation"))
+        snap = SnapshotProvider()
+        r = receiver_mod.GstNativeSinkReceiver(
+            source_type="fake",
+            input_config={"fake_source": "cam-1", "fake_orientation": "rotate_180"},
+            reconnect_delay=0.2,
+            snapshot_provider=snap,
+        )
+        assert snap.get_oriented_snapshot() == (None, "rotate_180")
+        FakeInput.create_pipeline_result = FakePipeline()
+        monkeypatch.setattr(threading, "Thread", _SyncSwapThread)
+
+        r.swap_input("fake", {"fake_source": "cam-1", "fake_orientation": "mirror_vertical"})
+
+        assert snap.get_oriented_snapshot() == (None, "mirror_vertical")
 
     def test_swap_tolerates_old_pipeline_with_no_bus(
         self,
@@ -7543,3 +7644,45 @@ class TestCapsDimensions:
     )
     def test_it_reads_both_sides_or_nothing(self, caps: str, expected: tuple[int, int] | None) -> None:
         assert receiver_mod._caps_dimensions(caps) == expected
+
+
+class TestThePictureIsCorrectedBehindTheRealInput:
+    """The real RTSP input's orientation reaches the pipeline it builds, and a saved change rebuilds it."""
+
+    @pytest.fixture
+    def receiver(self, fake_gst, fake_glib, monkeypatch: pytest.MonkeyPatch) -> receiver_mod.GstNativeSinkReceiver:
+        from gi.repository import Gst  # noqa: F401 - loads the attribute patched below
+
+        plugin_gst = shared_fake_gst.make_fake_gst()
+        plugin_gst.Pipeline = SimpleNamespace(new=_PlayablePipeline)
+        monkeypatch.setattr("gi.repository.Gst", plugin_gst)
+        monkeypatch.setattr(receiver_mod, "get_input_class", lambda input_id: RtspInput if input_id == "rtsp" else None)
+        return receiver_mod.GstNativeSinkReceiver(
+            source_type="rtsp",
+            input_config={"rtsp_url": "rtsp://192.0.2.20:554/stream1", "rtsp_orientation": "rotate_180"},
+            reconnect_delay=0.2,
+        )
+
+    def test_the_inputs_orientation_flips_the_picture(self, receiver) -> None:
+        receiver.play()
+        flip = receiver._pipeline.get_by_name("orientation_flip")
+        assert flip is not None
+        assert flip.properties["method"] == "rotate-180"
+
+    def test_it_reports_the_orientation_it_is_built_with(self, receiver) -> None:
+        assert receiver.picture_orientation == "rotate_180"
+        receiver.swap_input("rtsp", {"rtsp_url": "rtsp://192.0.2.20:554/stream1"})
+        assert receiver.picture_orientation == "normal"
+        receiver.swap_input(
+            "rtsp", {"rtsp_url": "rtsp://192.0.2.20:554/stream1", "rtsp_orientation": "mirror_vertical"}
+        )
+        assert receiver.picture_orientation == "mirror_vertical"
+
+    def test_an_input_without_an_orientation_reports_normal(self, fake_gst, fake_glib, fake_input_cls) -> None:
+        assert _make_receiver(input_config={"fake_orientation": "rotate_180"}).picture_orientation == "normal"
+
+    def test_a_saved_normal_orientation_takes_the_flip_out(self, receiver) -> None:
+        receiver.play()
+        receiver.swap_input("rtsp", {"rtsp_url": "rtsp://192.0.2.20:554/stream1", "rtsp_orientation": "normal"})
+        assert receiver._pipeline.get_by_name("rtspsrc") is not None
+        assert receiver._pipeline.get_by_name("orientation_flip") is None

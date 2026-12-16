@@ -136,6 +136,7 @@ class TestAvfConfig:
             "avf_width",
             "avf_height",
             "avf_framerate",
+            "avf_orientation",
         }
 
     def test_the_unique_id_stays_the_stored_key(self) -> None:

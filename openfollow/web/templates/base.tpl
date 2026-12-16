@@ -1306,11 +1306,8 @@
  white-space: nowrap;
  border: 0;
  }
- /* On-device footer (loopback requests only): hint operators that
- a gamepad button can dismiss the embedded WebView overlay.
- Hidden by default – only ``index`` / ``login`` pass
- ``on_device=True`` when the request came from 127.0.0.1, which
- is how the WebKitGTK overlay loads the page. */
+ /* On-device footer: how to close the Operator Screen's embedded
+ browser, shown only to that browser (``on_device``). */
  .on-device-footer {
  margin-top: 18px;
  padding: 10px 14px;

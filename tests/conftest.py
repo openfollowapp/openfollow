@@ -10,6 +10,7 @@ any test collected without a suite marker to ``unit`` so it can't silently
 vanish from both ``-m unit`` and ``-m "integration or smoke"`` selections.
 """
 
+import importlib.metadata
 import os
 import socket
 import sys
@@ -305,6 +306,33 @@ def _no_real_midi_backend(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pyt
 @pytest.fixture
 def temp_config_path(tmp_path: Path) -> Path:
     return tmp_path / "config.toml"
+
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_LOCK_PATH = _REPO_ROOT / "poetry.lock"
+
+
+def pytest_sessionstart(session: pytest.Session) -> None:
+    """Refuse to test another checkout's code, or versions ``poetry.lock`` does not list.
+
+    See tests/_lock_check.py.
+    """
+    # A copy of the suite without the lock has nothing to compare.
+    if hasattr(session.config, "workerinput") or not _LOCK_PATH.exists():
+        return
+    # By name from this directory, never through another checkout's ``tests`` package.
+    import _lock_check as lock_check
+
+    import openfollow
+
+    report = lock_check.foreign_code_report(Path(openfollow.__file__), _REPO_ROOT)
+    if report is None and os.environ.get(lock_check.SKIP_ENV) != "1":
+        mismatches = lock_check.lock_mismatches(
+            _LOCK_PATH.read_text(encoding="utf-8"), importlib.metadata.distributions(), Path(sys.prefix)
+        )
+        report = lock_check.mismatch_report(mismatches, _LOCK_PATH) if mismatches else None
+    if report:
+        pytest.exit(report, returncode=pytest.ExitCode.USAGE_ERROR)
 
 
 def pytest_configure(config: pytest.Config) -> None:

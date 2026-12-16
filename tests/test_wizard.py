@@ -24,6 +24,7 @@ import pytest
 import openfollow.web.discovery as discovery_module
 from openfollow.configuration import CalibrationMarkConfig, CameraConfig, GridConfig, load_config
 from openfollow.lens_model import C_BOUND
+from openfollow.picture_orientation import ORIENTATION_FLIPS
 from openfollow.scene.solver import apply_overlay_distortion, project_points
 from openfollow.web.server import ConfigWebServer
 from tests._ports import live_on_free_port
@@ -273,6 +274,22 @@ class TestWizardPage:
         _status, body = _get(base, "/wizard")
         assert 'id="video-source-failure"' in body
         assert "video-source-latency-key" not in body
+
+    def test_the_video_step_offers_each_inputs_picture_orientation(self, live_server) -> None:
+        from openfollow.configuration import load_config, save_config
+
+        server, base = live_server
+        cfg = load_config(server.config_path)
+        cfg.srt_orientation = "mirror_horizontal"
+        save_config(cfg, server.config_path)
+
+        _status, body = _get(base, "/wizard")
+        step = _wizard_step(body, "video")
+        assert '<label for="video-srt-orientation">Picture orientation</label>' in step
+        dropdown = re.search(r'<select id="video-srt-orientation" name="srt_orientation">(.*?)</select>', step, re.S)
+        assert dropdown is not None
+        assert '<option value="mirror_horizontal" selected>' in dropdown.group(1)
+        assert dropdown.group(1).count(" selected") == 1
 
     def test_wizard_page_renders(self, live_server) -> None:
         _, base = live_server
@@ -1113,7 +1130,17 @@ def test_a_settings_file_the_station_exports_loads_its_lens(live_server_lens) ->
     assert status == 200
     out = run_wizard_js(
         "lensFromSettings(text)",
-        functions=("wizLensRoot", "wizLensLimitRadius", "wizLensIsValid", "lensFromSettings"),
+        functions=(
+            "wizLensRoot",
+            "wizLensLimitRadius",
+            "wizLensIsValid",
+            "wizFlipsBetween",
+            "wizTurnedCentre",
+            "wizHeldOrientation",
+            "lensFromSettings",
+        ),
+        prelude=f"var SAVED = {{ orientation_flips: {json.dumps(ORIENTATION_FLIPS)} }};"
+        " var heldField = '', heldOrientations = {};",
         LENS_C_BOUND=C_BOUND,
         text=text,
     )

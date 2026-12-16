@@ -291,6 +291,58 @@ class TestConfigRoundTrip:
             )
 
 
+def test_the_config_holds_every_inputs_orientation_and_no_other() -> None:
+    """What a save compares, an import coerces and the Setup Wizard turns from is the inputs' own fields."""
+    from openfollow.configuration import ORIENTATION_FIELDS
+
+    declared = {cls.orientation_field_name() for cls in get_registry().values()} - {None}
+    assert set(ORIENTATION_FIELDS) == declared
+    assert len(ORIENTATION_FIELDS) == len(declared)
+
+
+@pytest.mark.parametrize("plugin", _plugin_params())
+class TestPictureOrientation:
+    """Every camera input carries its own correction; the Media Gallery plays its own media as it is."""
+
+    def test_an_input_declares_its_orientation_field_unless_it_is_the_gallery(
+        self, plugin: type[VideoInputBase]
+    ) -> None:
+        fields = {f.name: f for f in plugin.config_fields()}
+        name = f"{plugin.input_id}_orientation"
+        if plugin.input_id == "testpattern":
+            assert (name in fields, plugin.orientation_field_name()) == (False, None)
+        else:
+            self._assert_the_four_choices(plugin, fields[name])
+
+    @staticmethod
+    def _assert_the_four_choices(plugin: type[VideoInputBase], field: ConfigField) -> None:
+        name = field.name
+        assert plugin.orientation_field_name() == name
+        assert (field.type, field.default, field.label) == (str, "normal", "Picture orientation")
+        assert [value for value, _label in field.choices] == [
+            "normal",
+            "rotate_180",
+            "mirror_horizontal",
+            "mirror_vertical",
+        ]
+        assert field.device_editable is False
+
+    @pytest.mark.parametrize(
+        ("orientation", "method"),
+        [("normal", None), ("rotate_180", "rotate-180"), ("mirror_horizontal", "horizontal-flip"), ("bogus", None)],
+    )
+    def test_the_flip_follows_the_inputs_own_orientation(
+        self, plugin: type[VideoInputBase], orientation: str, method: str | None
+    ) -> None:
+        config = {f"{plugin.input_id}_orientation": orientation}
+        expected = None if plugin.input_id == "testpattern" else method
+        assert plugin.flip_method(config) == expected
+
+    def test_another_inputs_orientation_is_not_this_ones(self, plugin: type[VideoInputBase]) -> None:
+        other = "srt" if plugin.input_id != "srt" else "rtsp"
+        assert plugin.flip_method({f"{other}_orientation": "rotate_180"}) is None
+
+
 # --------------------------------------------------------------------------- #
 # Source-label + lifecycle hooks
 # --------------------------------------------------------------------------- #

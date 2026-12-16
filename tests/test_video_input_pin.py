@@ -632,11 +632,6 @@ def test_a_name_that_failed_while_the_pin_was_down_is_looked_up_again(net: Simpl
     assert check_video_pin("eth1", "camera.example", 554) is None
 
 
-def test_forgetting_no_name_looks_nothing_up(net: SimpleNamespace) -> None:
-    _pin.forget_failure("")
-    assert net.lookups == []
-
-
 # --------------------------------------------------------------------------- #
 # Whether a destination is this station
 # --------------------------------------------------------------------------- #

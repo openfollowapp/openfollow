@@ -63,8 +63,7 @@ def prefetch(host: str) -> None:
 
 def forget_failure(host: str) -> None:
     """Look *host* up afresh at the next check rather than refuse it on an earlier failure."""
-    if host:
-        _resolver.forget_failure(host)
+    _resolver.forget_failure(host)
 
 
 def _known(host: str) -> HostLookup:

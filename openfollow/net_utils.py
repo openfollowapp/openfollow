@@ -684,7 +684,7 @@ class BoundedResolver:
 
     ``getaddrinfo`` takes no timeout, so on a LAN with no resolver a bare call
     blocks for as long as the OS keeps retrying. Each lookup runs on a daemon
-    thread instead, and one name never has two at once. A caller waits at most
+    thread instead, and one name has one lookup stored at a time. A caller waits at most
     its own budget counted from when the lookup started, so one older than that
     answers "pending" at once, and a short wait elsewhere shortens no one
     else's. A lookup keeps running past every wait, and its answer serves the
@@ -716,9 +716,9 @@ class BoundedResolver:
         # host -> (when, addresses, error) from the last lookup that finished.
         self._answers: dict[str, tuple[float, tuple[str, ...], str]] = {}
         self._pending: dict[str, _Lookup] = {}
-        # Lookup threads still running, including any ``clear()`` forgot.
+        # Lookup threads still running, including any ``clear()`` or ``forget_failure()`` dropped.
         self._alive = 0
-        # Bumped by ``clear()``; a lookup started before it stores nothing.
+        # Bumped by ``clear()``, so a caller waiting on a lookup started before it gets no answer.
         self._generation = 0
 
     def __len__(self) -> int:

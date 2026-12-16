@@ -576,10 +576,7 @@ class GstNativeSinkReceiver:
         self._state.mark_video_lost()
 
     def mark_pin_down(self, detail: str) -> None:
-        """The pinned interface lost its address: a live feed ends now, as a stall would.
-
-        Torn down before it is marked lost, so a frame still in the pipeline cannot end the loss.
-        """
+        """The pinned interface lost its address: a live feed ends now, as a stall would."""
         if self._state.connected:
             self._schedule_reconnect(detail, failure=VideoFailure.INTERFACE_DOWN)
 

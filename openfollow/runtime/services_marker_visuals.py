@@ -525,10 +525,11 @@ def build_marker_visual_state(
         velocity = estimate_marker_velocity(vstate, (lx, ly, lz), dt)
         dx, dy = prediction_offset(vstate, horizons.get(marker_id, 0), dt, return_ms)
         target = (lx + dx, ly + dy, lz)
-        smoothed = smoothed_sent_point(vstate, target, smoothing_ms, dt)
-        marker.set_speed(*(velocity if smoothed is None else smoothed[1]))
-        marker.set_prediction(dx, dy)
-        marker.set_smoothed(None if smoothed is None else smoothed[0])
+        smoothed = smoothed_sent_point(vstate, target, smoothing_ms, dt, velocity)
+        if smoothed is None:
+            marker.set_motion(velocity, (dx, dy), None)
+        else:
+            marker.set_motion(smoothed[1], (dx, dy), smoothed[0])
 
     # Fetch controller info once and build a reverse map so the per-marker
     # loop can stamp each marker card with its bound controller without an
@@ -736,9 +737,10 @@ def build_marker_visual_state(
         # A zone's lift: the floor and Z are drawn where they are sent.
         lift = marker.lift
 
-        # Prediction and smoothing; zero for a received marker, with both off, or while not shown.
+        # Prediction and smoothing; zero with both off or while not shown. A received marker has neither,
+        # and its position can move between two reads.
         dx, dy, dz = (0.0, 0.0, 0.0)
-        if show_sent:
+        if show_sent and is_controlled:
             sx, sy, sz = marker.sent_pos
             dx, dy, dz = sx - px, sy - py, sz - pz - lift
 

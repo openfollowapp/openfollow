@@ -88,8 +88,15 @@ class _FakeMarker:
     def set_prediction(self, dx: float, dy: float) -> None:
         self.prediction = (dx, dy)
 
-    def set_smoothed(self, point: tuple[float, float, float] | None) -> None:
-        self.smoothed = point
+    def set_motion(
+        self,
+        speed: tuple[float, float, float],
+        prediction: tuple[float, float],
+        smoothed: tuple[float, float, float] | None,
+    ) -> None:
+        self.set_speed(*speed)
+        self.prediction = prediction
+        self.smoothed = smoothed
 
     def set_pos(self, x: float, y: float, z: float) -> None:
         self.pos = (x, y, z)
@@ -2267,7 +2274,29 @@ class TestOutputSmoothing:
         marker.set_pos(-6.0, 4.0, 1.0)
         _build(app)
         assert marker.sent_pos == pytest.approx(marker.pos)
-        assert marker.speed == (0.0, 0.0, 0.0)
+        # The jump's speed is not carried on: the point stays where the marker landed.
+        for _ in range(60):
+            _build(app)
+            assert math.dist(marker.sent_pos, marker.pos) < 1e-9
+
+    def test_a_reset_reports_the_speed_it_would_without_smoothing(self) -> None:
+        smoothed_app, smoothed = self._app(1000)
+        plain_app, plain = self._app(0)
+        for app, marker in ((smoothed_app, smoothed), (plain_app, plain)):
+            TestOutputPrediction._walk(app, marker, vx=1.0)
+            marker.set_pos(-6.0, 4.0, 1.0)
+            _build(app)
+        assert smoothed.speed == pytest.approx(plain.speed)
+
+    def test_a_fast_drag_is_never_reported_as_standing_still(self) -> None:
+        app, marker = self._app(500)
+        speeds = []
+        for _ in range(30):
+            x, y, z = marker.pos
+            marker.set_pos(x + 15.0 * _FRAME_DT, y, z)
+            _build(app)
+            speeds.append(math.hypot(*marker.speed))
+        assert min(speeds[5:]) > 10.0
 
     def test_a_reset_from_rest_is_sent_in_one_frame(self) -> None:
         app, marker = self._app(1000)
@@ -2342,6 +2371,14 @@ class TestSentPositionGhost:
         (ghost,) = [m for m in state.markers if m.is_ghost]
         assert (ghost.z, ghost.lift) == pytest.approx((marker.sent_pos[2], 0.25))
         assert ghost.z < marker.pos[2] + 0.25 - 0.5
+
+    def test_a_received_marker_never_has_a_ghost(self) -> None:
+        """Its position can move between the two reads; a ghost would flicker a packet ahead."""
+        received = _FakeMarker(2, pos=(1.0, 2.0, 0.0))
+        received.smoothed = (1.5, 2.0, 0.0)
+        app = _build_app(viewer=[2], receiver_markers={2: received}, online={2: True})
+        app._config.marker.predicted_position_visible = True
+        assert [m for m in _build(app).markers if m.is_ghost] == []
 
     def test_no_ghost_while_the_setting_is_off(self) -> None:
         app, marker = TestOutputSmoothing._app(500)

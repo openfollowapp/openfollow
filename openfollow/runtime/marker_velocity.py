@@ -47,6 +47,8 @@ _MAX_SAMPLE_GAP_S = 0.25
 # A sample whose X/Y rate passes this is a repositioning (reset, OSC snap), not
 # motion: twice the fastest speed a prediction is built from.
 REPOSITION_SPEED_MPS = 10.0
+# From rest a step has no interval to judge its speed by: the reposition speed over the gap ceiling.
+REPOSITION_FROM_REST_M = REPOSITION_SPEED_MPS * _MAX_SAMPLE_GAP_S
 _ZERO: Vec3 = (0.0, 0.0, 0.0)
 
 
@@ -144,6 +146,12 @@ def _clamped(rate: tuple[float, ...]) -> tuple[float, ...]:
     return tuple(r * _MAX_REPORTED_SPEED_MPS / magnitude for r in rate)
 
 
+def clamped_speed(velocity: Vec3) -> Vec3:
+    """*velocity* with its magnitude capped at the ceiling a rate on the wire is held to."""
+    vx, vy, vz = _clamped(velocity)
+    return (vx, vy, vz)
+
+
 def _smoothed(current: tuple[float, ...], sample: _Sample | None, dt: float) -> tuple[float, ...]:
     if sample is None:
         return current
@@ -166,16 +174,13 @@ def estimate_marker_velocity(state: MarkerVelocityState, pos: Vec3, dt: float) -
     seconds = max(dt, _MIN_SAMPLE_DT)
     state.since_jump_s += seconds
     state.since_reposition_s += seconds
-    prev, gap = state.xy.prev, state.xy.since_sample_s + seconds
+    prev = state.xy.prev
     xy, step_speed, restarted = _sample(state.xy, pos[:2], seconds)
     z, _, _ = _sample(state.z, pos[2:], seconds)
     # From rest a restart leaves no velocity to throw the point, so only a moving marker's jump holds it.
     if step_speed > REPOSITION_SPEED_MPS and (not restarted or any(state.velocity[:2])):
         state.since_jump_s = state.since_reposition_s = 0.0
-    elif (
-        restarted and prev is not None and math.dist(pos[:2], prev) > REPOSITION_SPEED_MPS * min(gap, _MAX_SAMPLE_GAP_S)
-    ):
-        # A restart's pause counts for at most the gap ceiling, as it does towards the writer's pace.
+    elif restarted and prev is not None and math.dist(pos[:2], prev) > REPOSITION_FROM_REST_M:
         state.since_reposition_s = 0.0
     vx, vy = _smoothed(state.velocity[:2], xy, dt)
     (vz,) = _smoothed(state.velocity[2:], z, dt)

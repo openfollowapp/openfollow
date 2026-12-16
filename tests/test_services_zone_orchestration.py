@@ -431,8 +431,7 @@ class TestCollectMarkerPositions:
 
         marker = Marker(1, "T1")
         marker.set_pos(1.0, 2.0, 0.0)
-        marker.set_prediction(0.5, 0.5)
-        marker.set_smoothed((-3.0, -4.0, 0.0))
+        marker.set_motion((0.0, 0.0, 0.0), (0.5, 0.5), (-3.0, -4.0, 0.0))
         services._app = _make_app(controlled=[1], viewer=[1], psn_markers={1: marker})  # type: ignore[dict-item]
         assert services._collect_marker_positions() == [(("marker", 1), 1.0, 2.0)]
 

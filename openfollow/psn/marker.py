@@ -223,10 +223,16 @@ class Marker:
         with self._lock:
             self._prediction = (float(dx), float(dy))
 
-    def set_smoothed(self, point: Vec3 | None) -> None:
-        """Set the point sent in place of the position, or ``None`` to send the position; no stamp either."""
+    def set_motion(self, speed: Vec3, prediction: tuple[float, float], smoothed: Vec3 | None) -> None:
+        """Write a frame's speed, prediction and smoothed point (``None``: send the position) in one stamp.
+
+        One write, so no packet pairs one frame's speed with another frame's point.
+        """
         with self._lock:
-            self._smoothed = None if point is None else (float(point[0]), float(point[1]), float(point[2]))
+            self._speed = (float(speed[0]), float(speed[1]), float(speed[2]))
+            self._prediction = (float(prediction[0]), float(prediction[1]))
+            self._smoothed = None if smoothed is None else (float(smoothed[0]), float(smoothed[1]), float(smoothed[2]))
+            self._stamp_locked()
 
     def set_name(self, name: str) -> None:
         """Update the marker name (used by live catalog rename)."""

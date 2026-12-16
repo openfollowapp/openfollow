@@ -1,6 +1,6 @@
 # Marker Movement
 
-Speed limits, the home position for a reset, the direction relative controllers steer in, how output prediction returns, and output smoothing. Speeds apply to every input method.
+Speed limits, reset position, control direction, output prediction and smoothing. Speeds apply to every input.
 
 ## Speed
 
@@ -27,9 +27,9 @@ X and Y default to `0.0`, Z to `1.6`.
 **Control frame** – which way the gamepad, keyboard and 3D Mouse move a marker:
 
 - **Stage axes** (default) – stick up moves upstage, stick right moves stage left, whatever the camera sees.
-- **Fixed heading** – stage axes turned to the bearing in **Heading (°)**, measured like the camera's **Yaw**: `0` looks upstage, `180` looks back at the audience, `90` / `270` look across the stage. Set by hand; needs no calibration.
+- **Fixed heading** – stage axes turned to the bearing in **Heading (°)**, measured like the camera's **Yaw**: `0` looks upstage, `180` at the audience, `90` / `270` across the stage. Set by hand; needs no calibration.
 - **Camera heading** – stick up moves away from the camera, stick right to its right, along the floor. Follows the calibrated camera, so it follows a recalibration.
-- **Screen** – stick up moves the marker up the picture, at its current height. Where the picture gives no answer (marker off the picture, behind the camera, at the horizon, or higher than the camera), that move uses Camera heading.
+- **Screen** – stick up moves the marker up the picture, at its current height. Where the picture gives no answer (marker off it, behind the camera, at the horizon or above the camera), Camera heading is used.
 
 Each controller keeps the direction it started with until its stick returns to centre. The setting picks only the direction: speed and height are not affected. Mouse control and OSC position messages are not affected either.
 
@@ -37,7 +37,9 @@ Each controller keeps the direction it started with until its stick returns to c
 
 Shown while **Output prediction** is on under Features.
 
-**Return time (ms)** – how long the sent point takes to come back onto a marker that stops or clearly slows down, `0` to `2000`. Default `400`. OSC sets it too: `/prediction/return <ms>`.
+**Prediction (ms)** – how far ahead a controlled marker is sent while its own **Prediction (ms)** under Markers & Zones is empty, `0` to `1000`. Default `0` (off); a marker's own `0` still wins. Never pushed. OSC: `/output/prediction <ms>`.
+
+**Return time (ms)** – how long the sent point takes to come back onto a marker that stops or clearly slows down, `0` to `2000`. Default `400`. OSC: `/prediction/return <ms>`.
 
 ### How the return eases
 
@@ -47,7 +49,7 @@ After a stop the sent point halts where it is and eases back, starting slowly, s
 
 ## Smoothing
 
-**Output smoothing (ms)** – how long the position every output sends takes to come within a tenth of a move, `0` to `1000`. Default `0` sends the position as it is. OSC sets it too: `/output/smoothing <ms>`.
+**Output smoothing (ms)** – how long the position every output sends takes to come within a tenth of a move, `0` to `1000`. Default `0` sends the position as it is. OSC: `/output/smoothing <ms>`.
 
 ### How the sent point moves
 

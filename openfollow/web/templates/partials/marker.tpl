@@ -534,7 +534,7 @@
     // ---- Output prediction: this station's prediction per controlled marker, saved on change.
     function predictionInput(markerId) {
         return '<input type="number" class="prediction-input" data-prediction min="0" max="1000" ' +
-            'placeholder="0" id="prediction-ms-' + markerId + '" aria-label="Prediction (ms)" disabled>';
+            'id="prediction-ms-' + markerId + '" aria-label="Prediction (ms)" disabled>';
     }
 
     function holdRefusedPrediction(tr) {
@@ -543,13 +543,13 @@
     }
 
     function savePrediction(tr, id, input) {
-        // Text a number field can't read has an empty value; sent, it would clear the prediction.
+        // Text a number field can't read has an empty value; sent, it would follow the station's prediction.
         // A refused entry stays in the field beside its error until the next change, here or on the station.
         // A later change outranks the answer to an earlier save.
         const save = tr._predictionSave = (tr._predictionSave || 0) + 1;
         if (input.validity && input.validity.badInput) {
             holdRefusedPrediction(tr);
-            writeFailed(input, {error: 'Prediction must be a whole number from 0 to 1000 ms.', action: '', href: ''});
+            writeFailed(input, {error: 'Prediction must be empty or a whole number from 0 to 1000 ms.', action: '', href: ''});
             flashRow(tr, false);
             return;
         }
@@ -560,7 +560,7 @@
         fetch('/api/markers/prediction/' + id, {
             method: 'PUT',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({horizon_ms: raw === '' ? 0 : Number(raw)})
+            body: JSON.stringify({horizon_ms: raw === '' ? null : Number(raw)})
         }).then(function(resp) {
             if (save !== tr._predictionSave) return;
             return writeResult(input)(resp).then(function(ok) {
@@ -688,7 +688,11 @@
         tr.dataset.synced = 'true';
         const prediction = tr.querySelector('input[data-prediction]');
         if (prediction.disabled !== (state !== 'control')) prediction.disabled = state !== 'control';
-        const stationPrediction = String((thisStation.prediction_ms || {})[String(entry.id)] || 0);
+        const own = (thisStation.prediction_ms || {})[String(entry.id)];
+        const stationPrediction = own === undefined ? '' : String(own);
+        // An empty field follows the station's prediction, which it shows greyed.
+        const stationDefault = String(thisStation.prediction_default_ms || 0);
+        if (prediction.placeholder !== stationDefault) prediction.placeholder = stationDefault;
         tr._predictionStation = stationPrediction;
         if (state !== 'control' || (tr._predictionRefusedAt != null && stationPrediction !== tr._predictionRefusedAt)) {
             tr._predictionUntil = 0;

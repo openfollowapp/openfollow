@@ -8164,6 +8164,44 @@ def test_marker_movement_renders_the_prediction_return_time(live_server) -> None
     assert 'name="prediction_return_ms"' not in _get(base, "/section/marker")[1]
 
 
+def test_marker_movement_renders_the_station_prediction_with_the_feature(live_server) -> None:
+    server, base = live_server
+    cfg = load_config(server.config_path)
+    cfg.marker.prediction_ms = 180
+    save_config(cfg, server.config_path)
+
+    status, body = _get(base, "/section/movement")
+
+    assert status == 200
+    field = re.search(r'data-feature="output_prediction">.*?(<input[^>]*name="prediction_ms"[^>]*>)', body, re.S)
+    assert field is not None
+    assert 'value="180"' in field.group(1)
+
+
+@pytest.mark.parametrize(("raw", "want"), [("150", 150), ("0", 0), ("-20", 0), ("99999", 1000)])
+def test_movement_save_sets_the_station_prediction(live_server, raw: str, want: int) -> None:
+    server, base = live_server
+    cfg = load_config(server.config_path)
+    cfg.marker.prediction_ms = 400
+    save_config(cfg, server.config_path)
+
+    status, _ = _post_form(base, "/section/movement", {"prediction_ms": raw})
+
+    assert status == 200
+    assert load_config(server.config_path).marker.prediction_ms == want
+
+
+def test_movement_save_keeps_the_station_prediction_on_a_bad_value(live_server) -> None:
+    server, base = live_server
+    cfg = load_config(server.config_path)
+    cfg.marker.prediction_ms = 250
+    save_config(cfg, server.config_path)
+
+    _post_form(base, "/section/movement", {"prediction_ms": "soon"})
+
+    assert load_config(server.config_path).marker.prediction_ms == 250
+
+
 @pytest.mark.parametrize(("raw", "want"), [("300", 300), ("0", 0), ("-20", 0), ("99999", 1000)])
 def test_movement_save_sets_the_output_smoothing(live_server, raw: str, want: int) -> None:
     server, base = live_server

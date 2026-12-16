@@ -190,9 +190,9 @@ class TestTransfer:
     @pytest.mark.parametrize(
         ("body", "expected"),
         [
-            ({"rttrpm": True, "zones": False}, ["midi", "psn_input", "otp", "rttrpm"]),
-            ({"detection": "on", "midi": "off"}, ["zones", "psn_input", "otp", "detection"]),
-            ({"lens_suggestions": True}, ["zones", "midi", "psn_input", "otp", "lens_suggestions"]),
+            ({"rttrpm": True, "zones": False}, ["midi", "psn_input", "otp", "rttrpm", "output_prediction"]),
+            ({"detection": "on", "midi": "off"}, ["zones", "psn_input", "otp", "detection", "output_prediction"]),
+            ({"lens_suggestions": True}, ["zones", "midi", "psn_input", "otp", "lens_suggestions", "output_prediction"]),
             ({"warp_drive": True}, list(DEFAULT_SHOWN_FEATURES)),
         ],
     )
@@ -223,7 +223,7 @@ class TestPage:
         form = form[: form.index("</table>")]
         assert re.search(r'name="detection"[^>]*\s+checked', form)
         assert not re.search(r'name="zones"[^>]*\s+checked', form)
-        assert form.count('class="badge-experimental"') == len(EXPERIMENTAL_FEATURES & set(OFFERED_FEATURES)) == 6
+        assert form.count('class="badge-experimental"') == len(EXPERIMENTAL_FEATURES & set(OFFERED_FEATURES)) == 5
 
     def test_the_table_has_one_row_per_feature_with_its_title_and_description(self, live_server) -> None:
         _, base = live_server

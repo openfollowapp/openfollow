@@ -15,7 +15,7 @@ Synced to all stations within a few seconds of saving.
   - **View** – the card shows on the Operator Screen and the marker counts in the trigger zones, whichever station controls it.
   - **Hide** – this station neither drives nor shows the marker.
   - **P** (park) – only on a View & Control row. A parked marker stays on every output at its position and keeps counting in the trigger zones, but keyboard, gamepads and 3D mice skip it. The 2D mouse, OSC and the touch remote still move it; person detection leaves it where it is. Its card carries a blue **P**. Setting the row to View or Hide unparks it. It stays parked after a restart.
-- **Prediction (ms)** – experimental, shown while **Output prediction** is on under Features. Only on a View & Control row; a change saves at once. See *Output prediction* below.
+- **Prediction (ms)** – shown while **Output prediction** is on under Features. Only on a View & Control row; a change saves at once. See *Output prediction* below.
 - **Save** / **Delete** (per row) – commit a row's name and colour, or remove the marker from all stations after a confirmation. A changed name or colour is outlined in blue, with an **Unsaved** chip, until Save; the catalog's synced values never replace it.
 
 Add a marker in the bottom row (**ID**, **Name**, **Color**, **This Station**, **Add**). The ID pre-fills with the next free integer; This Station starts at Hide.
@@ -30,7 +30,7 @@ How the prediction moves what every output sends.
 
 Each controlled marker can be sent ahead of where it is: **Prediction (ms)**, `0` to `1000`. The station sends the position that far ahead along the marker's current speed, so a moving light with slow pan / tilt or a long fade lands on the performer instead of behind them. Pick the prediction per marker, a little less than the time its lights need to catch up: often 100 to 200 ms. A value at or above that makes the light overshoot every stop.
 
-- `0` (or an empty field) sends the real position. The prediction is this station's setting, like its marker selection: it travels with export and import, not with a push to other stations, and a marker that leaves View & Control loses its prediction. OSC sets it too: `/marker/{id}/prediction <ms>`.
+- An empty field follows **Prediction (ms)** under Marker Movement, shown greyed in the field; `0` sends this marker's real position whatever that says. The prediction is this station's setting, like its marker selection: it travels with export and import, not with a push to other stations, and a marker that leaves View & Control loses its own value. OSC sets it too: `/marker/{id}/prediction <ms>`.
 - Only X and Y are predicted; Z is sent as it is.
 - Every output carries the predicted position: PSN, OTP, RTTrPM and OSC. Other OpenFollow stations that receive this station's PSN see it too. The PSN speed field stays the real speed, unless Output smoothing under Marker Movement is on.
 - On this station the Operator Screen, zones, paths and person detection keep working on the real position. **Sent position** under Marker Visuals draws where it is sent. Another OpenFollow station only has the predicted position it receives, so its Operator Screen and its zones use that.

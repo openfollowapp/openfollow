@@ -1630,7 +1630,8 @@ class TestBoundedResolver:
         assert resolver.cached("cam.example") == ("192.0.2.20",)
         assert len(dns.calls) == 1
 
-    def test_forgetting_a_failure_drops_a_lookup_still_running(self, dns) -> None:
+    @pytest.mark.parametrize("stale_first", [True, False], ids=["stale-ends-first", "fresh-ends-first"])
+    def test_forgetting_a_failure_drops_a_lookup_still_running(self, dns, stale_first: bool) -> None:
         """One started without a route may fail after the route is back: its failure must not stick."""
         waiting: list = []
 
@@ -1648,8 +1649,8 @@ class TestBoundedResolver:
         dns.answers["cam.example"] = ["192.0.2.20"]
         assert resolver.lookup("cam.example", 0.0).outcome == "pending"
         stale, fresh = waiting
-        fresh()
-        stale()
+        for finish in (stale, fresh) if stale_first else (fresh, stale):
+            finish()
         assert resolver.lookup("cam.example", 0.0) == HostLookup("resolved", ("192.0.2.20",))
         assert len(dns.calls) == 2
 

@@ -50,6 +50,8 @@ REPOSITION_SPEED_MPS = 10.0
 # A step this long, from rest (no interval to judge its speed by) or as a jump, is a repositioning to output
 # smoothing: the reposition speed over the gap ceiling. A shorter jump is a fast drag, which it smooths.
 REPOSITION_STEP_M = REPOSITION_SPEED_MPS * _MAX_SAMPLE_GAP_S
+# The step after a restart this soon is the rest of one snap (an OSC sender's ``/x`` then ``/y``).
+_SNAP_SPLIT_S = 0.1
 _ZERO: Vec3 = (0.0, 0.0, 0.0)
 
 
@@ -63,7 +65,7 @@ class SampleClock:
     intervals: tuple[tuple[float, bool], ...] = ()
     # Each measured step since the last restart: the value it started from and its interval.
     window: tuple[tuple[tuple[float, ...], float], ...] = ()
-    # Where the last restart started from: a snap split over it and the step after it is one move.
+    # Where the last restart started from, while the step after it may still be the rest of one snap.
     snap_from: tuple[float, ...] | None = None
 
 
@@ -132,6 +134,8 @@ def _sample(clock: SampleClock, value: tuple[float, ...], seconds: float) -> tup
     if clock.intervals and not clock.intervals[-1][1]:
         # The step after a restart may be the rest of one snap (``/x`` then ``/y``): its pace counts, its rate not.
         clock.intervals = (*clock.intervals, (elapsed, True))[-_PACE_SAMPLES:]
+        if elapsed > _SNAP_SPLIT_S:
+            clock.snap_from = None
         return None, step / max(elapsed, pace), True
     clock.intervals = (*clock.intervals, (elapsed, True))[-_PACE_SAMPLES:]
     clock.window = (*clock.window, (prev, elapsed))[-_PACE_SAMPLES:]
@@ -188,10 +192,11 @@ def estimate_marker_velocity(state: MarkerVelocityState, pos: Vec3, dt: float) -
     # From rest a restart leaves no velocity to throw the point, so only a moving marker's jump holds it.
     if step_speed > REPOSITION_SPEED_MPS and (not restarted or any(state.velocity[:2])):
         state.since_jump_s = 0.0
-    # A restart's step, and the one after it, are measured from where the restart started.
-    origin = state.xy.snap_from if restarted else prev
+    # A restart's step, and the rest of its snap, are measured from where the restart started.
+    snapped = restarted and state.xy.snap_from is not None
+    origin = state.xy.snap_from if snapped else prev
     if (
-        (restarted or step_speed > REPOSITION_SPEED_MPS)
+        (snapped or step_speed > REPOSITION_SPEED_MPS)
         and origin is not None
         and math.dist(pos[:2], origin) > REPOSITION_STEP_M
     ):

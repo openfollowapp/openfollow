@@ -4128,17 +4128,20 @@ def save_prediction_changes(config: AppConfig, path: str, changes: Mapping[int, 
 _prediction_return_files: dict[str, tuple[tuple[int, int, int] | None, int]] = {}
 
 
-def save_prediction_return(config: AppConfig, path: str, return_ms: int) -> bool:
+def save_prediction_return(config: AppConfig, path: str, return_ms: int, *, over: int | None = None) -> bool:
     """Write *return_ms* as the prediction return time of the file at *path*, as :func:`save_prediction_changes` does.
 
     The rest of the file is its own, and a file unchanged since it last held this return time is not read
-    again. Returns whether the file was written.
+    again. With *over*, a file holding neither it nor *return_ms* was set by someone else and is left alone.
+    Returns whether the file was written.
     """
     with config_write_lock:
         signature = _file_signature(path)
         if signature is not None and _prediction_return_files.get(path) == (signature, return_ms):
             return False
         on_disk = read_config_whole(path)
+        if on_disk is not None and over is not None and on_disk.marker.prediction_return_ms not in (over, return_ms):
+            return False
         target = copy.deepcopy(config) if on_disk is None else on_disk
         written = on_disk is None or on_disk.marker.prediction_return_ms != return_ms
         if written:
@@ -4152,7 +4155,7 @@ def save_prediction_return(config: AppConfig, path: str, return_ms: int) -> bool
 _output_smoothing_files: dict[str, tuple[tuple[int, int, int] | None, int]] = {}
 
 
-def save_output_smoothing(config: AppConfig, path: str, smoothing_ms: int) -> bool:
+def save_output_smoothing(config: AppConfig, path: str, smoothing_ms: int, *, over: int | None = None) -> bool:
     """Write *smoothing_ms* as the output smoothing time of the file at *path*, as :func:`save_prediction_return` does.
 
     Returns whether the file was written.
@@ -4162,6 +4165,8 @@ def save_output_smoothing(config: AppConfig, path: str, smoothing_ms: int) -> bo
         if signature is not None and _output_smoothing_files.get(path) == (signature, smoothing_ms):
             return False
         on_disk = read_config_whole(path)
+        if on_disk is not None and over is not None and on_disk.marker.output_smoothing_ms not in (over, smoothing_ms):
+            return False
         target = copy.deepcopy(config) if on_disk is None else on_disk
         written = on_disk is None or on_disk.marker.output_smoothing_ms != smoothing_ms
         if written:

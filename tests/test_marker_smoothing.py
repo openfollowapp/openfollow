@@ -250,6 +250,25 @@ class TestReposition:
         estimate_marker_velocity(state, (2.0, 2.0, 0.0), _FRAME_DT)
         assert state.since_reposition_s == 0.0
 
+    def test_a_slow_writer_setting_off_is_not_one(self) -> None:
+        """At 2 Hz, two steps from rest add up past the reposition step without either being a snap."""
+        state = MarkerVelocityState()
+        self._rest(state, (0.0, 0.0, 0.0))
+        x = 0.0
+        for frame in range(120):
+            if frame % 30 == 0:
+                x += 1.3
+            estimate_marker_velocity(state, (x, 0.0, 0.0), _FRAME_DT)
+            assert state.since_reposition_s > 0.0
+
+    def test_a_long_step_long_after_a_restart_is_one_only_as_a_jump(self) -> None:
+        state = MarkerVelocityState()
+        self._rest(state, (0.0, 0.0, 0.0))
+        estimate_marker_velocity(state, (1.0, 0.0, 0.0), _FRAME_DT)
+        self._rest(state, (1.0, 0.0, 0.0), frames=8)
+        estimate_marker_velocity(state, (4.0, 0.0, 0.0), _FRAME_DT)
+        assert state.since_reposition_s == 0.0
+
     def test_a_short_snap_split_across_two_frames_is_not(self) -> None:
         state = MarkerVelocityState()
         self._rest(state, (0.0, 0.0, 0.0))

@@ -107,7 +107,11 @@ _PIN_RESULT_SHOWN_S = 10.0
 _OSC_STREAM_GAP_S = 5.0
 # An OSC setting is written to the file once it has held this long: a fader sweep is one write, not one a frame.
 _OSC_SAVE_SETTLE_S = 1.0
-_OSC_SETTING_NAMES = {"prediction_return": "prediction return time", "output_smoothing": "output smoothing"}
+# Each OSC setting's marker field and its name in a log line.
+_OSC_SETTINGS = {
+    "prediction_return": ("prediction_return_ms", "prediction return time"),
+    "output_smoothing": ("output_smoothing_ms", "output smoothing"),
+}
 
 
 def resolve_osc_multicast_iface(listen_iface: str, station_iface: str) -> str | None:
@@ -195,8 +199,9 @@ class InputManager:
         # Which slot each controller holds for the session; refreshed on the
         # main loop only, read from any thread via ``_controller_slots``.
         self._clock = time.monotonic
-        # OSC settings applied live and not yet in the file, with the clock time of their last change.
-        self._osc_saves_due: dict[str, float] = {}
+        # OSC settings applied live and not yet in the file: the clock time of their last change,
+        # the value they replaced and the value they hold.
+        self._osc_saves_due: dict[str, tuple[float, int, int]] = {}
         self._slot_table = ControllerSlotTable(pins=_table_pins(app._config.controller.slot_pins))
         self._usb_hosts = usb_host_paths()
         # (slot index, clock time it started) of the latest Identify.
@@ -627,15 +632,14 @@ class InputManager:
         self.mouse_handler.release()
 
     def _apply_osc_commands(self) -> None:
-        if self.osc_handler is None:
-            return
-        try:
-            self._apply_osc_parks(self.osc_handler.flush_parks())
-            self._apply_osc_predictions(self.osc_handler.flush_predictions())
-            self._apply_osc_prediction_return(self.osc_handler.flush_prediction_return())
-            self._apply_osc_output_smoothing(self.osc_handler.flush_output_smoothing())
-        except Exception:
-            self._osc_apply_err_log.log()
+        if self.osc_handler is not None:
+            try:
+                self._apply_osc_parks(self.osc_handler.flush_parks())
+                self._apply_osc_predictions(self.osc_handler.flush_predictions())
+                self._apply_osc_prediction_return(self.osc_handler.flush_prediction_return())
+                self._apply_osc_output_smoothing(self.osc_handler.flush_output_smoothing())
+            except Exception:
+                self._osc_apply_err_log.log()
         self._save_osc_settings(settled_only=True)
 
     def forward_osc_surface(self) -> None:
@@ -699,35 +703,53 @@ class InputManager:
         """Set the prediction return time from OSC, live and, once it settles, in the file."""
         if return_ms is None:
             return
-        config = self.app._config
-        config.marker.prediction_return_ms = coerce_prediction_return_ms(return_ms, config.marker.prediction_return_ms)
-        self._osc_saves_due["prediction_return"] = self._clock()
+        marker = self.app._config.marker
+        before = marker.prediction_return_ms
+        marker.prediction_return_ms = coerce_prediction_return_ms(return_ms, before)
+        self._hold_osc_setting("prediction_return", before, marker.prediction_return_ms)
 
     def _apply_osc_output_smoothing(self, smoothing_ms: float | None) -> None:
         """Set the output smoothing from OSC, live and, once it settles, in the file."""
         if smoothing_ms is None:
             return
-        config = self.app._config
-        config.marker.output_smoothing_ms = coerce_output_smoothing_ms(smoothing_ms, config.marker.output_smoothing_ms)
-        self._osc_saves_due["output_smoothing"] = self._clock()
+        marker = self.app._config.marker
+        before = marker.output_smoothing_ms
+        marker.output_smoothing_ms = coerce_output_smoothing_ms(smoothing_ms, before)
+        self._hold_osc_setting("output_smoothing", before, marker.output_smoothing_ms)
+
+    def _hold_osc_setting(self, name: str, before: int, value: int) -> None:
+        held = self._osc_saves_due.get(name)
+        self._osc_saves_due[name] = (self._clock(), before if held is None else held[1], value)
 
     def _save_osc_settings(self, *, settled_only: bool) -> None:
-        """Write the OSC settings that have held ``_OSC_SAVE_SETTLE_S`` (every one, unless *settled_only*)."""
+        """Write the OSC settings that have held ``_OSC_SAVE_SETTLE_S`` (every one, unless *settled_only*).
+
+        Until then a setting is held live: a reload of another write to the file, which still holds the
+        value it replaced, does not take it back. One set since by the web UI or in the file is theirs,
+        live and on disk, and is never written over.
+        """
         if not self._osc_saves_due:
             return
         now = self._clock()
         config, path = self.app._config, self.app._config_path
-        for name, since in list(self._osc_saves_due.items()):
+        for name, (since, before, value) in list(self._osc_saves_due.items()):
+            field_name, label = _OSC_SETTINGS[name]
+            live = getattr(config.marker, field_name)
+            if live != value:
+                if live != before:
+                    del self._osc_saves_due[name]
+                    continue
+                setattr(config.marker, field_name, value)
             if settled_only and now - since < _OSC_SAVE_SETTLE_S:
                 continue
             del self._osc_saves_due[name]
             try:
                 if name == "prediction_return":
-                    save_prediction_return(config, path, config.marker.prediction_return_ms)
+                    save_prediction_return(config, path, value, over=before)
                 else:
-                    save_output_smoothing(config, path, config.marker.output_smoothing_ms)
+                    save_output_smoothing(config, path, value, over=before)
             except Exception:
-                logger.exception("Failed to save the %s.", _OSC_SETTING_NAMES[name])
+                logger.exception("Failed to save the %s.", label)
 
     def _apply_osc_position(self, marker_id: int, axes: dict[str, float], paths: PathEngine | None) -> None:
         if marker_id not in self.app._controlled_ids or holds(self.app, marker_id):

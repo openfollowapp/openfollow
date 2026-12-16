@@ -642,7 +642,7 @@ class TestOscOutputSmoothing:
         writes: list[int] = []
         original = input_manager_module.save_output_smoothing
         monkeypatch.setattr(
-            input_manager_module, "save_output_smoothing", lambda *a: writes.append(a[2]) or original(*a)
+            input_manager_module, "save_output_smoothing", lambda *a, **kw: writes.append(a[2]) or original(*a, **kw)
         )
         for value in range(100, 1000, 100):
             _FakeOscHandler.next_output_smoothing = float(value)
@@ -666,6 +666,55 @@ class TestOscOutputSmoothing:
         manager.stop()
         saved = load_config(app._config_path).marker
         assert (saved.output_smoothing_ms, saved.prediction_return_ms) == (400, 600)
+
+    def test_a_reload_of_another_write_does_not_take_a_setting_back(self, app: _DummyApp) -> None:
+        """A park saved while the smoothing settles: the reload reads the smoothing the file still holds."""
+        manager = _clocked(InputManager(app))
+        _FakeOscHandler.next_output_smoothing = 400.0
+        manager.update(0.016)
+        on_disk = load_config(app._config_path)
+        on_disk.marker.ball_size = 0.4
+        save_config(on_disk, app._config_path)
+        app._config.marker = load_config(app._config_path).marker
+        manager.update(0.016)
+        assert app._config.marker.output_smoothing_ms == 400
+        manager.now += 1.0  # type: ignore[attr-defined]
+        manager.update(0.016)
+        saved = load_config(app._config_path).marker
+        assert (saved.output_smoothing_ms, saved.ball_size) == (400, 0.4)
+
+    def test_a_smoothing_set_elsewhere_while_it_settles_is_theirs(self, app: _DummyApp) -> None:
+        manager = _clocked(InputManager(app))
+        _FakeOscHandler.next_output_smoothing = 400.0
+        manager.update(0.016)
+        on_disk = load_config(app._config_path)
+        on_disk.marker.output_smoothing_ms = 250
+        save_config(on_disk, app._config_path)
+        app._config.marker = load_config(app._config_path).marker
+        _settle(manager)
+        manager.stop()
+        assert app._config.marker.output_smoothing_ms == 250
+        assert load_config(app._config_path).marker.output_smoothing_ms == 250
+
+    def test_a_setting_is_saved_after_the_osc_listener_is_gone(self, app: _DummyApp) -> None:
+        manager = _clocked(InputManager(app))
+        _FakeOscHandler.next_prediction_return = 600.0
+        manager.update(0.016)
+        manager.osc_handler = None
+        manager.now += 1.0  # type: ignore[attr-defined]
+        manager.update(0.016)
+        assert load_config(app._config_path).marker.prediction_return_ms == 600
+
+    def test_stopping_leaves_a_file_rewritten_meanwhile_alone(self, app: _DummyApp) -> None:
+        """Restore defaults writes the file and restarts before the reload: the settling value is not put back."""
+        app._config.marker.output_smoothing_ms = 200
+        save_config(app._config, app._config_path)
+        manager = _clocked(InputManager(app))
+        _FakeOscHandler.next_output_smoothing = 400.0
+        manager.update(0.016)
+        save_config(AppConfig(), app._config_path)
+        manager.stop()
+        assert load_config(app._config_path).marker.output_smoothing_ms == 0
 
 
 class TestOscPrediction:

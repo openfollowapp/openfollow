@@ -53,6 +53,12 @@ class TestSmoothedSentPoint:
         assert state.sent is not None
         sent_x = state.sent[0]
         assert x - sent_x > 0.5
+        result = smoothed_sent_point(state, (x + speed * _FRAME_DT, 0.0, 0.0), 0, _FRAME_DT, (speed, 0.0, 0.0))
+        assert result is not None
+        # The frame it is switched off on still moves it, as the follower would have.
+        assert result[0][0] - sent_x > 0.5 * speed * _FRAME_DT
+        sent_x = result[0][0]
+        x += speed * _FRAME_DT
         frames = 0
         while True:
             x += speed * _FRAME_DT
@@ -126,12 +132,13 @@ class TestSmoothedSentPoint:
         )
         assert state.sent_rate == (1.5, 0.0, 0.0)
 
-    def test_a_reposition_reports_the_markers_speed_but_keeps_none(self) -> None:
+    def test_a_reposition_lands_still_whatever_the_estimate_says(self) -> None:
         state = _seeded()
         state.since_reposition_s = 0.0
-        sent, speed = smoothed_sent_point(state, (5.0, 0.0, 0.0), 500, _FRAME_DT, (30.0, 40.0, 0.0))  # type: ignore[misc]
-        assert sent == (5.0, 0.0, 0.0)
-        assert speed == pytest.approx((12.0, 16.0, 0.0))
+        assert smoothed_sent_point(state, (5.0, 0.0, 0.0), 500, _FRAME_DT, (30.0, 40.0, 0.0)) == (
+            (5.0, 0.0, 0.0),
+            (0.0, 0.0, 0.0),
+        )
         assert state.sent_rate == (0.0, 0.0, 0.0)
 
     def test_the_sent_speed_never_passes_the_wire_ceiling(self) -> None:
@@ -222,7 +229,7 @@ class TestReposition:
         assert state.since_reposition_s == pytest.approx(6 * _FRAME_DT)
 
     def test_a_sample_split_across_two_frames_is_not(self) -> None:
-        """An OSC sender's ``/x`` and ``/y`` landing a frame apart."""
+        """An OSC sender's ``/x`` and ``/y`` landing a frame apart, once its pace is known."""
         state = MarkerVelocityState()
         x = y = 0.0
         for frame in range(120):
@@ -231,7 +238,8 @@ class TestReposition:
             elif frame % 6 == 1:
                 y += 0.2
             estimate_marker_velocity(state, (x, y, 0.0), _FRAME_DT)
-            assert state.since_reposition_s > 0.0
+            if frame >= 30:
+                assert state.since_reposition_s > 0.0
 
     def test_a_fast_drag_is_a_jump_but_not_a_reposition(self) -> None:
         state = MarkerVelocityState()
@@ -243,18 +251,25 @@ class TestReposition:
                 assert state.since_jump_s == 0.0
             assert state.since_reposition_s > 0.0
 
-    def test_a_slow_writers_long_step_after_a_pause_is_a_reposition(self) -> None:
-        """Too soon after its last step to restart the measurement, and too slow to be a jump."""
+    def test_a_long_jump_while_moving_is_both(self) -> None:
         state = MarkerVelocityState()
         x = 0.0
-        for frame in range(60):
-            if frame % 12 == 0:
-                x += 0.1
+        for _ in range(60):
+            x += 2.0 * _FRAME_DT
             estimate_marker_velocity(state, (x, 0.0, 0.0), _FRAME_DT)
-        self._rest(state, (x, 0.0, 0.0), frames=18)
         estimate_marker_velocity(state, (x + 3.0, 0.0, 0.0), _FRAME_DT)
-        assert state.since_jump_s == math.inf
-        assert state.since_reposition_s == 0.0
+        assert state.since_reposition_s == state.since_jump_s == 0.0
+
+    def test_a_slow_writers_long_steps_are_not(self) -> None:
+        """An OSC sender at 2 Hz with a performer at 6 m/s: each step is 3 m, but slow."""
+        state = MarkerVelocityState()
+        x = 0.0
+        for frame in range(600):
+            if frame % 30 == 0:
+                x += 3.0
+            estimate_marker_velocity(state, (x, 0.0, 0.0), _FRAME_DT)
+            if frame >= 120:
+                assert state.since_reposition_s > 0.0
 
     @pytest.mark.parametrize(("hz", "speed"), [(60, 3.0), (10, 2.0)])
     def test_a_walk_from_rest_never_is(self, hz: int, speed: float) -> None:

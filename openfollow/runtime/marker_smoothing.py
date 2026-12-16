@@ -4,10 +4,10 @@
 """Output smoothing: the point every output sends eases into a move instead of stepping its speed.
 
 The sent point follows its target, the marker's position with its lift and prediction, critically
-damped and solved exactly per frame: its velocity never steps, starting or stopping, and it never runs
-past a target that stops. The setting is how long a move from rest takes to come within a tenth. At a
-steady speed the point trails by about twice the time constant times that speed, which a matching
-prediction makes up for. A reposition moves it at once.
+damped and solved exactly per frame: its velocity never steps, and once following it never runs past
+a target that stops. The setting is how long a move from rest takes to come within a tenth. At a
+steady speed the point trails by about twice the time constant times that speed, which a prediction
+of about half the setting makes up for. A reposition lands at once; switched off, the lag fades out.
 """
 
 from __future__ import annotations
@@ -58,10 +58,9 @@ def smoothed_sent_point(
         if smoothing_ms <= 0:
             state.sent, state.sent_rate = None, _ZERO
             return None
-        # After a jump the point has no speed of its own, while the frame still reports the marker's,
-        # as without smoothing.
+        # It lands still, as it stays: the jump's speed in the velocity estimate is no motion.
         state.sent, state.sent_rate, state.smoothing_ms = target, _ZERO, smoothing_ms
-        return target, clamped_speed(velocity)
+        return target, _ZERO
     if smoothing_ms <= 0:
         return _fade_out(state, target, seconds, velocity)
     if state.sent is None:
@@ -87,8 +86,9 @@ def _fade_out(state: MarkerVelocityState, target: Vec3, seconds: float, velocity
     """Switched off, ease the point's offset from the target out at the last smoothing, so it never steps."""
     moving = clamped_speed(velocity)
     if state.sent is not None:
-        # From here its offset from the target is carried with the target while it fades.
-        state.fade = (_minus(state.sent, target), _minus(state.sent_rate, moving))
+        # The follower's step for this frame, then its offset is carried with the target while it fades.
+        sent, sent_rate = _follow(state.sent, state.sent_rate, target, _omega(state.smoothing_ms), seconds)
+        state.fade = (_minus(sent, target), _minus(sent_rate, moving))
         state.sent, state.sent_rate = None, _ZERO
     elif state.fade is not None:
         state.fade = _follow(*state.fade, _ZERO, _omega(state.smoothing_ms), seconds)

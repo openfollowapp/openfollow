@@ -56,7 +56,7 @@ The sent point follows the marker critically damped: it starts moving without a 
 
 At a steady speed the sent point trails the marker by about half the setting's worth of travel: about 25 cm at 1 m/s and 500 ms. An output prediction of about half the smoothing (about 250 ms for 500 ms) makes that lag up while the marker moves; after a stop the prediction's own overshoot then shows, eased by the smoothing.
 
-A reset, a double-click reset or an OSC snap that moves the marker more than 2.5 m across the floor in one step is sent at once, whether the marker was moving or not; a shorter one is smoothed like any other move, however fast. The PSN speed of that frame is the one it would be without smoothing. Z is smoothed too, and a change of height alone is always smoothed, so a zone height easing in is sent smoothed.
+A reset, a double-click reset or an OSC snap that moves the marker more than 2.5 m across the floor in one step is sent at once, whether the marker was moving or not, and lands with no speed; a shorter one is smoothed like any other move, however fast. An OSC sender that moves a marker in long steps at its own steady pace is smoothed as well. Z is smoothed too, and a change of height alone is always smoothed, so a zone height easing in is sent smoothed.
 
 Switching smoothing off (`0`, from the form, OSC or a push) does not jump the sent point onto the marker: the lag it trailed by fades out at the last setting's pace while the marker keeps moving.
 

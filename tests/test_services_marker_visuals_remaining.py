@@ -2276,14 +2276,12 @@ class TestOutputSmoothing:
             _build(app)
             assert math.dist(marker.sent_pos, marker.pos) < 1e-9
 
-    def test_a_reset_reports_the_speed_it_would_without_smoothing(self) -> None:
-        smoothed_app, smoothed = self._app(1000)
-        plain_app, plain = self._app(0)
-        for app, marker in ((smoothed_app, smoothed), (plain_app, plain)):
-            TestOutputPrediction._walk(app, marker, vx=1.0)
-            marker.set_pos(-6.0, 4.0, 1.0)
-            _build(app)
-        assert smoothed.speed == pytest.approx(plain.speed)
+    def test_a_long_reset_lands_still(self) -> None:
+        app, marker = self._app(1000)
+        TestOutputPrediction._walk(app, marker, vx=1.0)
+        marker.set_pos(-6.0, 4.0, 1.0)
+        _build(app)
+        assert marker.speed == (0.0, 0.0, 0.0)
 
     def test_a_fast_drag_slowing_down_never_steps_its_speed(self) -> None:
         app, marker = self._app(500)

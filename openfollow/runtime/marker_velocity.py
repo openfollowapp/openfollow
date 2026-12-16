@@ -47,8 +47,8 @@ _MAX_SAMPLE_GAP_S = 0.25
 # A sample whose X/Y rate passes this is a repositioning (reset, OSC snap), not
 # motion: twice the fastest speed a prediction is built from.
 REPOSITION_SPEED_MPS = 10.0
-# An X/Y step this long is a repositioning, moving or not: the reposition speed over the gap ceiling,
-# so no writer that keeps the marker moving takes a step this long.
+# A step this long, from rest (no interval to judge its speed by) or as a jump, is a repositioning to output
+# smoothing: the reposition speed over the gap ceiling. A shorter jump is a fast drag, which it smooths.
 REPOSITION_STEP_M = REPOSITION_SPEED_MPS * _MAX_SAMPLE_GAP_S
 _ZERO: Vec3 = (0.0, 0.0, 0.0)
 
@@ -79,7 +79,7 @@ class MarkerVelocityState:
     # Seconds since an X/Y step faster than ``REPOSITION_SPEED_MPS``;
     # a restart, or the step after it, counts only while moving.
     since_jump_s: float = math.inf
-    # Seconds since an X/Y step longer than ``REPOSITION_STEP_M``, moving or not: output smoothing sends it at once.
+    # Seconds since a jump or a restart longer than ``REPOSITION_STEP_M``: output smoothing sends it at once.
     since_reposition_s: float = math.inf
     # The X/Y prediction last sent (``marker_prediction``), which follows its target from frame to frame.
     prediction: tuple[float, float] = (0.0, 0.0)
@@ -185,7 +185,11 @@ def estimate_marker_velocity(state: MarkerVelocityState, pos: Vec3, dt: float) -
     # From rest a restart leaves no velocity to throw the point, so only a moving marker's jump holds it.
     if step_speed > REPOSITION_SPEED_MPS and (not restarted or any(state.velocity[:2])):
         state.since_jump_s = 0.0
-    if prev is not None and math.dist(pos[:2], prev) > REPOSITION_STEP_M:
+    if (
+        (restarted or step_speed > REPOSITION_SPEED_MPS)
+        and prev is not None
+        and math.dist(pos[:2], prev) > REPOSITION_STEP_M
+    ):
         state.since_reposition_s = 0.0
     vx, vy = _smoothed(state.velocity[:2], xy, dt)
     (vz,) = _smoothed(state.velocity[2:], z, dt)

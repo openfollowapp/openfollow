@@ -2855,7 +2855,7 @@
     if (!numbers) return { error: 'This settings file has no lens calibration.' };
     // Its centre is of the picture as that station corrected it.
     var theirs = typeof cfg.video_source_type === 'string' ? cfg[cfg.video_source_type + '_orientation'] : null;
-    var c = wizTurnedCentre([cx, cy], wizFlipsBetween(SAVED.orientation_flips[theirs] ? theirs : 'normal', wizHeldOrientation()));
+    var c = wizTurnedCentre([cx, cy], wizFlipsBetween(theirs, wizHeldOrientation()));
     cx = c[0]; cy = c[1];
     if (!wizLensIsValid(k1, k2, cx, cy)) return { error: 'With the lens values of this file, the overlay cannot follow the picture out to its corners.' };
     return { k1: k1, k2: k2, cx: cx, cy: cy };
@@ -4254,7 +4254,7 @@
       // The station turns what it holds when the input in use gets a new orientation, whichever input it was before.
       var was = heldOrientations[orientation.field];
       heldField = orientation.field;
-      if (orientation.field && was !== undefined && orientation.value !== was) {
+      if (was !== undefined && orientation.value !== was) {
         heldOrientations[orientation.field] = orientation.value;
         wizTurnWithThePicture(was, orientation.value);
         awaitedOrientation = orientation.value;

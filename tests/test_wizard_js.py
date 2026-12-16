@@ -9734,14 +9734,15 @@ def test_the_video_step_turns_the_pins_for_a_saved_change_of_the_input_it_shows(
 ) -> None:
     """As the station: the input in use against what that input held. A turn has the next snapshot wait for it."""
     out = run_wizard_js(
-        "window.saveWizardVideoSource().then(function() { return [calls, awaitedOrientation]; },"
-        " function() { return [calls, awaitedOrientation]; })",
+        "window.saveWizardVideoSource().then(function() { return [calls, awaitedOrientation, heldField]; },"
+        " function() { return [calls, awaitedOrientation, heldField]; })",
         functions=("wizOrientation",),
         variables=("heldOrientations", "heldField"),
         prelude=f"var held = {json.dumps(_HELD)}, was = 'rtsp_orientation', chosen = {json.dumps(chosen)},"
         f" ok = {json.dumps(ok)};\n" + _VIDEO_PAGE + "\n" + wizard_window_function("saveWizardVideoSource"),
     )
-    assert out == [calls, awaited]
+    field = f"{chosen[0]}_orientation" if chosen[0] != "testpattern" else ""
+    assert out == [calls, awaited, field if ok else "rtsp_orientation"]
 
 
 def test_a_second_save_turns_from_what_the_first_saved() -> None:

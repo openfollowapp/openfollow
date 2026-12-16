@@ -298,6 +298,20 @@ class TestSnapshotOrientation:
         appsink.try_pull_sample.side_effect = lambda _t: None
         assert sp.get_snapshot() is None
 
+    def test_a_frame_that_does_not_extract_keeps_the_last_one(self) -> None:
+        _gst_or_skip()
+        sp = SnapshotProvider()
+        appsink = MagicMock()
+        appsink.try_pull_sample.side_effect = lambda _t: _sample(b"\xff\xd8good")
+        sp.set_appsink(appsink)
+        sp.get_snapshot()
+        unreadable = _sample(b"")
+        unreadable.get_buffer.return_value.map.return_value = (False, None)
+        appsink.try_pull_sample.side_effect = lambda _t: unreadable
+        assert sp.get_snapshot() is None
+        appsink.try_pull_sample.side_effect = lambda _t: None
+        assert sp.get_snapshot() == b"\xff\xd8good"
+
 
 class _FakeValve:
     """Records ``set_property('drop', ...)`` toggles in order."""

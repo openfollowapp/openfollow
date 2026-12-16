@@ -43,8 +43,8 @@ def _same_version(a: str, b: str) -> bool:
 def lock_mismatches(lock_text: str, distributions: Iterable[Distribution], prefix: Path) -> list[Mismatch]:
     """Packages installed under ``prefix`` at a version the lock does not list.
 
-    One outside ``prefix`` (the base interpreter's) was not installed from this
-    lock, and pip, setuptools and wheel are left alone. A locked package that is
+    One outside ``prefix`` (the base interpreter's, under an active venv) was
+    not installed from this lock, and pip, setuptools and wheel are left alone. A locked package that is
     not installed is left to the import that needs it.
     """
     locked: dict[str, tuple[list[str], set[str]]] = {}
@@ -77,8 +77,9 @@ def mismatch_report(mismatches: list[Mismatch], lock_path: Path) -> str:
     if len(mismatches) > _LISTED:
         lines.append(f"  and {len(mismatches) - _LISTED} more")
     lines += [
-        "Install the lock into this environment: poetry install -E detection, with --with <group> for an",
-        "optional group named above. In a git worktree, give it its own environment first: unset VIRTUAL_ENV.",
+        "Install the lock into this environment with every extra and group it uses, e.g.",
+        "poetry install -E detection (add -E export, --with mutation, ... as installed here).",
+        "In a git worktree, give it its own environment first: unset VIRTUAL_ENV.",
         f"To run against these packages anyway, set {SKIP_ENV}=1.",
     ]
     return "\n".join(lines)

@@ -233,7 +233,7 @@ def test_a_lock_that_will_not_install_fails_the_gate_before_it_runs(tmp_path: Pa
     result = station.run(FAKE_SYNC_STATUS="1")
 
     assert result.returncode == 1
-    assert "poetry.lock could not be installed on pi.invalid, so make ci did not run." in result.stderr
+    assert "poetry sync failed on pi.invalid (its output is above), so make ci did not run." in result.stderr
     assert "CI FAILED on pi.invalid (exit 1)" in result.stderr
     assert not station.make_ran()
     assert station.git("rev-parse", "HEAD") == station.orig_ref

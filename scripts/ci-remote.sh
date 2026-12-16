@@ -231,7 +231,7 @@ fi
 # branch. One run, so another gate cannot start on this Pi between the two steps.
 log "Installing the branch's poetry.lock and running 'make ci' on ${HOST} (real aarch64 / py3.13 target)"
 set +e
-remote_run "{ poetry sync --no-interaction -E detection || { echo 'poetry.lock could not be installed on ${HOST}, so make ci did not run.' >&2; exit 1; }; make ci; }"
+remote_run "{ poetry sync --no-interaction -E detection || { echo 'poetry sync failed on ${HOST} (its output is above), so make ci did not run.' >&2; exit 1; }; make ci; }"
 status=$?
 perf_status=0
 if [ "$status" -eq 0 ] && [ "$PERF" = 1 ]; then

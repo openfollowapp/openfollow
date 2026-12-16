@@ -514,6 +514,20 @@ class TestOscPark:
         assert "Failed to save the parked markers." in caplog.text
 
 
+def _clocked(manager: InputManager) -> InputManager:
+    """``manager`` on a clock that only moves when a test moves it, in ``manager.now``."""
+    manager.now = 0.0  # type: ignore[attr-defined]
+    manager._clock = lambda: manager.now  # type: ignore[attr-defined]
+    return manager
+
+
+def _settle(manager: InputManager) -> None:
+    """One frame, then one more once an OSC setting it applied has held long enough to be saved."""
+    manager.update(0.016)
+    manager.now += 1.0  # type: ignore[attr-defined]
+    manager.update(0.016)
+
+
 class TestOscPredictionReturn:
     @pytest.fixture
     def app(self, tmp_path) -> _DummyApp:  # noqa: ANN001
@@ -524,27 +538,27 @@ class TestOscPredictionReturn:
 
     @pytest.mark.parametrize(("sent", "want"), [(900.0, 900), (0.0, 0), (250.7, 250), (-40.0, 0), (5000.0, 2000)])
     def test_a_return_time_applies_live_and_in_the_file(self, app: _DummyApp, sent: float, want: int) -> None:
-        manager = InputManager(app)
+        manager = _clocked(InputManager(app))
         _FakeOscHandler.next_prediction_return = sent
-        manager.update(0.016)
+        _settle(manager)
         assert app._config.marker.prediction_return_ms == want
         assert load_config(app._config_path).marker.prediction_return_ms == want
 
     def test_no_message_leaves_the_return_time_alone(self, app: _DummyApp) -> None:
         app._config.marker.prediction_return_ms = 700
-        manager = InputManager(app)
+        manager = _clocked(InputManager(app))
         manager.update(0.016)
         assert app._config.marker.prediction_return_ms == 700
         assert load_config(app._config_path).marker.prediction_return_ms == 400
 
     def test_a_resent_return_time_leaves_the_file_alone(self, app: _DummyApp) -> None:
-        manager = InputManager(app)
+        manager = _clocked(InputManager(app))
         _FakeOscHandler.next_prediction_return = 650.0
-        manager.update(0.016)
+        _settle(manager)
         os.utime(app._config_path, ns=(1_000_000_000, 1_000_000_000))
         for _ in range(3):
             _FakeOscHandler.next_prediction_return = 650.0
-            manager.update(0.016)
+            _settle(manager)
         assert Path(app._config_path).stat().st_mtime_ns == 1_000_000_000
         assert load_config(app._config_path).marker.prediction_return_ms == 650
 
@@ -552,18 +566,18 @@ class TestOscPredictionReturn:
         on_disk = load_config(app._config_path)
         on_disk.marker.ball_size = 0.4
         save_config(on_disk, app._config_path)
-        manager = InputManager(app)
+        manager = _clocked(InputManager(app))
         _FakeOscHandler.next_prediction_return = 800.0
-        manager.update(0.016)
+        _settle(manager)
         saved = load_config(app._config_path)
         assert (saved.marker.prediction_return_ms, saved.marker.ball_size) == (800, 0.4)
 
     def test_an_unreadable_file_keeps_the_return_time_live_and_is_left_alone(self, app: _DummyApp, caplog) -> None:  # noqa: ANN001
         Path(app._config_path).write_text("not [[ toml", encoding="utf-8")
-        manager = InputManager(app)
+        manager = _clocked(InputManager(app))
         _FakeOscHandler.next_prediction_return = 900.0
         with caplog.at_level("ERROR"):
-            manager.update(0.016)
+            _settle(manager)
         assert app._config.marker.prediction_return_ms == 900
         assert Path(app._config_path).read_text(encoding="utf-8") == "not [[ toml"
         assert "Failed to save the prediction return time." in caplog.text
@@ -579,27 +593,27 @@ class TestOscOutputSmoothing:
 
     @pytest.mark.parametrize(("sent", "want"), [(300.0, 300), (0.0, 0), (250.7, 250), (-40.0, 0), (5000.0, 1000)])
     def test_a_smoothing_applies_live_and_in_the_file(self, app: _DummyApp, sent: float, want: int) -> None:
-        manager = InputManager(app)
+        manager = _clocked(InputManager(app))
         _FakeOscHandler.next_output_smoothing = sent
-        manager.update(0.016)
+        _settle(manager)
         assert app._config.marker.output_smoothing_ms == want
         assert load_config(app._config_path).marker.output_smoothing_ms == want
 
     def test_no_message_leaves_the_smoothing_alone(self, app: _DummyApp) -> None:
         app._config.marker.output_smoothing_ms = 700
-        manager = InputManager(app)
+        manager = _clocked(InputManager(app))
         manager.update(0.016)
         assert app._config.marker.output_smoothing_ms == 700
         assert load_config(app._config_path).marker.output_smoothing_ms == 0
 
     def test_a_resent_smoothing_leaves_the_file_alone(self, app: _DummyApp) -> None:
-        manager = InputManager(app)
+        manager = _clocked(InputManager(app))
         _FakeOscHandler.next_output_smoothing = 650.0
-        manager.update(0.016)
+        _settle(manager)
         os.utime(app._config_path, ns=(1_000_000_000, 1_000_000_000))
         for _ in range(3):
             _FakeOscHandler.next_output_smoothing = 650.0
-            manager.update(0.016)
+            _settle(manager)
         assert Path(app._config_path).stat().st_mtime_ns == 1_000_000_000
         assert load_config(app._config_path).marker.output_smoothing_ms == 650
 
@@ -607,21 +621,51 @@ class TestOscOutputSmoothing:
         on_disk = load_config(app._config_path)
         on_disk.marker.ball_size = 0.4
         save_config(on_disk, app._config_path)
-        manager = InputManager(app)
+        manager = _clocked(InputManager(app))
         _FakeOscHandler.next_output_smoothing = 800.0
-        manager.update(0.016)
+        _settle(manager)
         saved = load_config(app._config_path)
         assert (saved.marker.output_smoothing_ms, saved.marker.ball_size) == (800, 0.4)
 
     def test_an_unreadable_file_keeps_the_smoothing_live_and_is_left_alone(self, app: _DummyApp, caplog) -> None:  # noqa: ANN001
         Path(app._config_path).write_text("not [[ toml", encoding="utf-8")
-        manager = InputManager(app)
+        manager = _clocked(InputManager(app))
         _FakeOscHandler.next_output_smoothing = 900.0
         with caplog.at_level("ERROR"):
-            manager.update(0.016)
+            _settle(manager)
         assert app._config.marker.output_smoothing_ms == 900
         assert Path(app._config_path).read_text(encoding="utf-8") == "not [[ toml"
         assert "Failed to save the output smoothing." in caplog.text
+
+    def test_a_sweep_is_one_write_once_it_holds(self, app: _DummyApp, monkeypatch: pytest.MonkeyPatch) -> None:
+        manager = _clocked(InputManager(app))
+        writes: list[int] = []
+        original = input_manager_module.save_output_smoothing
+        monkeypatch.setattr(
+            input_manager_module, "save_output_smoothing", lambda *a: writes.append(a[2]) or original(*a)
+        )
+        for value in range(100, 1000, 100):
+            _FakeOscHandler.next_output_smoothing = float(value)
+            manager.update(0.016)
+            manager.now += 0.1  # type: ignore[attr-defined]
+            assert app._config.marker.output_smoothing_ms == value
+        assert writes == []
+        assert load_config(app._config_path).marker.output_smoothing_ms == 0
+        manager.now += 1.0  # type: ignore[attr-defined]
+        manager.update(0.016)
+        manager.update(0.016)
+        assert writes == [900]
+        assert load_config(app._config_path).marker.output_smoothing_ms == 900
+
+    def test_stopping_writes_a_setting_still_settling(self, app: _DummyApp) -> None:
+        manager = _clocked(InputManager(app))
+        _FakeOscHandler.next_output_smoothing = 400.0
+        _FakeOscHandler.next_prediction_return = 600.0
+        manager.update(0.016)
+        assert load_config(app._config_path).marker.output_smoothing_ms == 0
+        manager.stop()
+        saved = load_config(app._config_path).marker
+        assert (saved.output_smoothing_ms, saved.prediction_return_ms) == (400, 600)
 
 
 class TestOscPrediction:

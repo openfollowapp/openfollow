@@ -241,6 +241,22 @@ class TestReposition:
             if frame >= 30:
                 assert state.since_reposition_s > 0.0
 
+    def test_a_snap_split_across_two_frames_from_rest_is_one(self) -> None:
+        """``/x`` then ``/y`` a frame apart: two 2 m steps, one 2.8 m snap."""
+        state = MarkerVelocityState()
+        self._rest(state, (0.0, 0.0, 0.0))
+        estimate_marker_velocity(state, (2.0, 0.0, 0.0), _FRAME_DT)
+        assert state.since_reposition_s == math.inf
+        estimate_marker_velocity(state, (2.0, 2.0, 0.0), _FRAME_DT)
+        assert state.since_reposition_s == 0.0
+
+    def test_a_short_snap_split_across_two_frames_is_not(self) -> None:
+        state = MarkerVelocityState()
+        self._rest(state, (0.0, 0.0, 0.0))
+        estimate_marker_velocity(state, (1.5, 0.0, 0.0), _FRAME_DT)
+        estimate_marker_velocity(state, (1.5, 1.5, 0.0), _FRAME_DT)
+        assert state.since_reposition_s == math.inf
+
     def test_a_fast_drag_is_a_jump_but_not_a_reposition(self) -> None:
         state = MarkerVelocityState()
         x = 0.0

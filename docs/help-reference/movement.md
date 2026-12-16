@@ -52,7 +52,7 @@ Shown while **Output prediction** is on under Features.
 
 **Output smoothing (ms)** – how long the position every output sends (PSN, OTP, RTTrPM and the OSC transmitter) takes to come within a tenth of a move, `0` to `1000`. Default `0` sends the position as it is.
 
-The sent point follows the marker critically damped: it starts moving without a jump in speed, slows down onto a marker that stops without a jump either, and never runs past it. The PSN speed field carries the sent point's own speed, so a receiver dead-reckoning from it stays on the smoothed path.
+The sent point follows the marker critically damped: it starts moving without a jump in speed, slows down onto a marker that stops without a jump either, and never runs past it (switched on while the marker moves, a stop within the first moments can carry it a little past). The PSN speed field carries the sent point's own speed, so a receiver dead-reckoning from it stays on the smoothed path.
 
 At a steady speed the sent point trails the marker by about half the setting's worth of travel: about 25 cm at 1 m/s and 500 ms. An output prediction of about half the smoothing (about 250 ms for 500 ms) makes that lag up while the marker moves; after a stop the prediction's own overshoot then shows, eased by the smoothing.
 

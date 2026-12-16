@@ -63,6 +63,8 @@ class SampleClock:
     intervals: tuple[tuple[float, bool], ...] = ()
     # Each measured step since the last restart: the value it started from and its interval.
     window: tuple[tuple[tuple[float, ...], float], ...] = ()
+    # Where the last restart started from: a snap split over it and the step after it is one move.
+    snap_from: tuple[float, ...] | None = None
 
 
 @dataclass
@@ -125,6 +127,7 @@ def _sample(clock: SampleClock, value: tuple[float, ...], seconds: float) -> tup
         # and its pause, at most the gap ceiling, keeps the writer's next steps from restarting too.
         clock.intervals = (*clock.intervals, (min(elapsed, _MAX_SAMPLE_GAP_S), False))[-_PACE_SAMPLES:]
         clock.window = ()
+        clock.snap_from = prev
         return None, step / max(elapsed, pace), True
     if clock.intervals and not clock.intervals[-1][1]:
         # The step after a restart may be the rest of one snap (``/x`` then ``/y``): its pace counts, its rate not.
@@ -185,10 +188,12 @@ def estimate_marker_velocity(state: MarkerVelocityState, pos: Vec3, dt: float) -
     # From rest a restart leaves no velocity to throw the point, so only a moving marker's jump holds it.
     if step_speed > REPOSITION_SPEED_MPS and (not restarted or any(state.velocity[:2])):
         state.since_jump_s = 0.0
+    # A restart's step, and the one after it, are measured from where the restart started.
+    origin = state.xy.snap_from if restarted else prev
     if (
         (restarted or step_speed > REPOSITION_SPEED_MPS)
-        and prev is not None
-        and math.dist(pos[:2], prev) > REPOSITION_STEP_M
+        and origin is not None
+        and math.dist(pos[:2], origin) > REPOSITION_STEP_M
     ):
         state.since_reposition_s = 0.0
     vx, vy = _smoothed(state.velocity[:2], xy, dt)

@@ -105,6 +105,9 @@ _PIN_RESULT_SHOWN_S = 10.0
 
 # OSC writes to a marker this far apart count as a new stream, logged at INFO.
 _OSC_STREAM_GAP_S = 5.0
+# An OSC setting is written to the file once it has held this long: a fader sweep is one write, not one a frame.
+_OSC_SAVE_SETTLE_S = 1.0
+_OSC_SETTING_NAMES = {"prediction_return": "prediction return time", "output_smoothing": "output smoothing"}
 
 
 def resolve_osc_multicast_iface(listen_iface: str, station_iface: str) -> str | None:
@@ -192,6 +195,8 @@ class InputManager:
         # Which slot each controller holds for the session; refreshed on the
         # main loop only, read from any thread via ``_controller_slots``.
         self._clock = time.monotonic
+        # OSC settings applied live and not yet in the file, with the clock time of their last change.
+        self._osc_saves_due: dict[str, float] = {}
         self._slot_table = ControllerSlotTable(pins=_table_pins(app._config.controller.slot_pins))
         self._usb_hosts = usb_host_paths()
         # (slot index, clock time it started) of the latest Identify.
@@ -631,6 +636,7 @@ class InputManager:
             self._apply_osc_output_smoothing(self.osc_handler.flush_output_smoothing())
         except Exception:
             self._osc_apply_err_log.log()
+        self._save_osc_settings(settled_only=True)
 
     def forward_osc_surface(self) -> None:
         """Hand an OSC lock or unlock to the Surface Lock; read every frame, whatever screen is open."""
@@ -690,26 +696,38 @@ class InputManager:
             logger.exception("Failed to save the marker predictions.")
 
     def _apply_osc_prediction_return(self, return_ms: float | None) -> None:
-        """Set the prediction return time from OSC, live and in the file."""
+        """Set the prediction return time from OSC, live and, once it settles, in the file."""
         if return_ms is None:
             return
         config = self.app._config
         config.marker.prediction_return_ms = coerce_prediction_return_ms(return_ms, config.marker.prediction_return_ms)
-        try:
-            save_prediction_return(config, self.app._config_path, config.marker.prediction_return_ms)
-        except Exception:
-            logger.exception("Failed to save the prediction return time.")
+        self._osc_saves_due["prediction_return"] = self._clock()
 
     def _apply_osc_output_smoothing(self, smoothing_ms: float | None) -> None:
-        """Set the output smoothing from OSC, live and in the file."""
+        """Set the output smoothing from OSC, live and, once it settles, in the file."""
         if smoothing_ms is None:
             return
         config = self.app._config
         config.marker.output_smoothing_ms = coerce_output_smoothing_ms(smoothing_ms, config.marker.output_smoothing_ms)
-        try:
-            save_output_smoothing(config, self.app._config_path, config.marker.output_smoothing_ms)
-        except Exception:
-            logger.exception("Failed to save the output smoothing.")
+        self._osc_saves_due["output_smoothing"] = self._clock()
+
+    def _save_osc_settings(self, *, settled_only: bool) -> None:
+        """Write the OSC settings that have held ``_OSC_SAVE_SETTLE_S`` (every one, unless *settled_only*)."""
+        if not self._osc_saves_due:
+            return
+        now = self._clock()
+        config, path = self.app._config, self.app._config_path
+        for name, since in list(self._osc_saves_due.items()):
+            if settled_only and now - since < _OSC_SAVE_SETTLE_S:
+                continue
+            del self._osc_saves_due[name]
+            try:
+                if name == "prediction_return":
+                    save_prediction_return(config, path, config.marker.prediction_return_ms)
+                else:
+                    save_output_smoothing(config, path, config.marker.output_smoothing_ms)
+            except Exception:
+                logger.exception("Failed to save the %s.", _OSC_SETTING_NAMES[name])
 
     def _apply_osc_position(self, marker_id: int, axes: dict[str, float], paths: PathEngine | None) -> None:
         if marker_id not in self.app._controlled_ids or holds(self.app, marker_id):
@@ -1327,7 +1345,8 @@ class InputManager:
             self.path_osc_handler = None
 
     def stop(self) -> None:
-        """Stop input subsystems and release resources."""
+        """Stop input subsystems and release resources; an OSC setting still settling is written now."""
+        self._save_osc_settings(settled_only=False)
         self.gamepad_handler.stop()
         # Shutdown: join the worker so the device is released before teardown.
         # The live-disable path (restart_mouse3d) uses the non-blocking default.

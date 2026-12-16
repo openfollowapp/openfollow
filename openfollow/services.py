@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any, cast
 import numpy as np
 
 from openfollow import platform_support
+from openfollow.axes import psn_axes_row
 from openfollow.configuration import (
     ControllerButtonTrigger,
     HotkeyTrigger,
@@ -44,12 +45,13 @@ from openfollow.input.parking import set_parked
 from openfollow.marker_catalog.control_conflicts import ControlConflict, find_control_conflicts
 from openfollow.net_adapters import display_name
 from openfollow.net_egress import LOOPBACK_ONLY, Egress, is_loopback_host, resolve_egress, strands
-from openfollow.net_utils import ResolveStatus, interface_present, plane_source_iface
+from openfollow.net_utils import ResolveStatus, interface_present, multicast_ipv4, plane_source_iface
 from openfollow.network.adapter import format_lease_remaining
 from openfollow.osc.egress import OscEgressTable
 from openfollow.otp import OtpServer
 from openfollow.power_health import PowerState, system_power_monitor
 from openfollow.psn import MARKER_STALE_AFTER_S, PsnReceiver, PsnServer
+from openfollow.psn.receiver import RECEIVE_GROUP as PSN_RECEIVE_GROUP
 from openfollow.psn.server import _UNCHANGED, _Unchanged
 from openfollow.rttrpm import RttrpmServer
 from openfollow.runtime.frame_timing import NOMINAL_FRAME_DT
@@ -113,6 +115,16 @@ if TYPE_CHECKING:
 
 # The Operator Screen row for an RTTrPM output stranded on loopback.
 _RTTRPM_LOOPBACK_FLAG = "rttrpm_loopback"
+PSN_AXES_FLAG = "psn_axes"
+
+
+def _psn_streams_meet(own_group: str, peer_group: str) -> bool:
+    """Whether one station's PSN reaches the other or a receiver of both; an unknown group may."""
+    if not own_group or not peer_group or own_group == peer_group:
+        return True
+    return PSN_RECEIVE_GROUP in (own_group, peer_group)
+
+
 logger = logging.getLogger(__name__)
 
 
@@ -1467,6 +1479,10 @@ class AppRuntimeServices:
             # A source on this station kept running through the outage.
             if receiver is not None and receiver.pinned_to == address and _video_is_local():
                 return
+            from openfollow.video.inputs import _pin
+
+            # A lookup made while the interface had no address may have failed for want of a route.
+            _pin.forget_failure(_video_runtime()[1])
             self.swap_video(self._app._config)
 
         def _suspend_video() -> None:
@@ -1474,6 +1490,11 @@ class AppRuntimeServices:
             # Traffic to this station never leaves the box, so no outage stops it.
             if receiver is not None and not _video_is_local():
                 receiver.release_for_pin(f"{self._iface_display_name(_video_pin())} has no address")
+
+        def _video_outage() -> None:
+            receiver = self._app._video_receiver
+            if receiver is not None and not _video_is_local():
+                receiver.mark_pin_down(f"{self._iface_display_name(_video_pin())} has no address")
 
         def _rttrpm_pinned() -> bool:
             # Unpinned, the OS routes it: no interface to follow, and the
@@ -1583,6 +1604,7 @@ class AppRuntimeServices:
                 current=_current_video,
                 apply=_apply_video,
                 suspend=_suspend_video,
+                outage=_video_outage,
                 enabled=_video_pinned,
             ),
             *self._osc_output_planes(),
@@ -1866,6 +1888,7 @@ class AppRuntimeServices:
             source_ip=source_ip or "",
             source_iface=self._app._config.psn_source_iface,
             name_of=lambda marker_id: marker_name_for_runtime(self._app, marker_id),
+            axes=self._app._config.psn_axis_map,
         )
         if source_ip is None:
             # Down means silent, not absent. The server is built but never
@@ -1988,6 +2011,7 @@ class AppRuntimeServices:
             source_ip=source_ip,
             priority=cfg.priority,
             source_iface=plane_source_iface(cfg.source_iface, self._app._config.psn_source_iface),
+            axes=cfg.axis_map,
         )
         server = self._app._server
         # Share Marker objects with PsnServer – no duplicated state.
@@ -2054,6 +2078,7 @@ class AppRuntimeServices:
             fps=float(cfg.fps),
             context=cfg.context,
             egress=egress,
+            axes=cfg.axis_map,
         )
         server = self._app._server
         # Same lifecycle guarantee as ``init_otp``; ``init_psn`` runs first.
@@ -2079,6 +2104,7 @@ class AppRuntimeServices:
             source_iface=self._app._config.psn_source_iface,
             enabled=self._app._config.ui.feature_on("psn_input"),
             own_source=server.source_address if server is not None else lambda: None,
+            axes=self._app._config.psn_axis_map,
         )
         # Built either way, started only with an address, for the same reason
         # as the server: the recovery path can only rebind one that exists.
@@ -2650,13 +2676,14 @@ class AppRuntimeServices:
             station = self._app._config.psn_source_iface
             self._osc_service.set_multicast_iface(resolve_osc_multicast_iface("", station), station)
 
-    def suspend_psn_planes(self) -> None:
+    def suspend_psn_planes(self, *, mcast_ip: str | _Unchanged = _UNCHANGED) -> None:
         """Stop PSN output and input because the station interface has no address.
 
         The counterpart to ``init_psn`` declining to start: a live pin change to
         an interface that is currently down must leave PSN sending nowhere, not
         rebind it to whatever the OS routing table picks. Both sides stop so the
-        station cannot answer on one interface while advertising another.
+        station cannot answer on one interface while advertising another. A group
+        given with it is where output resumes once the interface returns.
         """
         logger.error(
             "Configured psn_source_iface %s has no address; PSN input and output are stopped "
@@ -2669,6 +2696,8 @@ class AppRuntimeServices:
         receiver = self._app._psn_receiver
         if receiver is not None:
             receiver.stop()
+        if server is not None and not isinstance(mcast_ip, _Unchanged):
+            server.set_mcast_ip(mcast_ip)
 
     def apply_psn_source_ip_change(
         self,
@@ -2779,10 +2808,15 @@ class AppRuntimeServices:
 
         Defensive on ``server is None``: live-apply that arrives during
         a brief teardown window must not ``AttributeError`` on
-        ``None.rebind_mcast_ip``.
+        ``None.rebind_mcast_ip``. A stopped server only takes the new
+        group and stays stopped.
         """
         server = self._app._server
         if server is None:
+            return
+        if server.bound_source_ip() is None:
+            # The network observer starts it on the right interface, with this group.
+            server.set_mcast_ip(new_mcast_ip)
             return
         old_mcast_ip = server._mcast_ip
         try:
@@ -2796,6 +2830,28 @@ class AppRuntimeServices:
                     old_mcast_ip,
                 )
             raise
+
+    def apply_psn_axes_change(self) -> None:
+        """Send and read PSN through the configured axes from the next packet on."""
+        axes = self._app._config.psn_axis_map
+        if self._app._server is not None:
+            self._app._server.set_axes(axes)
+        if self._app._psn_receiver is not None:
+            self._app._psn_receiver.set_axes(axes)
+        if self._app._web_server is not None:
+            self._app._web_server.update_psn_axes(axes.code)
+
+    def advertise_psn_group(self) -> None:
+        """Name the configured PSN group in the beacon, so peers on another group raise no axes caution."""
+        if self._app._web_server is not None:
+            self._app._web_server.update_psn_group(multicast_ipv4(self._app._config.psn_mcast_ip))
+
+    def apply_output_axes_change(self) -> None:
+        """Send OTP and RTTrPM through their configured axes from the next packet on."""
+        if self._app._otp_server is not None:
+            self._app._otp_server.set_axes(self._app._config.otp_output.axis_map)
+        if self._app._rttrpm_server is not None:
+            self._app._rttrpm_server.set_axes(self._app._config.rttrpm_output.axis_map)
 
     def apply_psn_system_name_change(self, new_name: str) -> None:
         """Propagate a ``psn_system_name`` change into running services.
@@ -3230,6 +3286,8 @@ class AppRuntimeServices:
             host=self._resolve_web_bind(),
             port=self._app._config.web_port,
             system_name=self._app._config.psn_system_name,
+            psn_axes=self._app._config.psn_axis_map.code,
+            psn_group=multicast_ipv4(self._app._config.psn_mcast_ip),
             command_queue=self._app._web_commands,
             # Resolved PSN bind IP for the web UI header so iface-pinned
             # boxes don't display empty/stale. The provider re-resolves it
@@ -3261,6 +3319,7 @@ class AppRuntimeServices:
                 self._app._config.update_include_prereleases,
             ),
             full_snapshot_provider=self._snapshot_provider.get_snapshot,
+            oriented_snapshot_provider=lambda: self._snapshot_provider.get_oriented_snapshot(),
             mouse3d_button_provider=self._mouse3d_latest_button,
             # Diagnostics + conflict-probe hooks. The web server may be built
             # before ``init_osc_transmitters``, so the manager can be ``None``
@@ -4120,7 +4179,7 @@ class AppRuntimeServices:
         """PSN-absolute XY positions of all viewable markers (controlled + remote).
 
         ``marker.pos`` is the single canonical frame for marker state:
-        PSN-absolute world coordinates, matching the frame PSN packets use,
+        PSN-absolute world coordinates, the frame PSN carries on its default axes,
         the frame the renderer projects from, and the frame zone vertices
         are stored in. No grid-offset translation here.
         """
@@ -4455,7 +4514,34 @@ class AppRuntimeServices:
             # Filled once the Operator Screen has drawn for a window (``HudMetrics``); None headless.
             "hud": None,
             "marker_conflicts": [],
+            "psn_axes": {
+                "code": self._app._config.psn_axis_map.code,
+                "group": multicast_ipv4(self._app._config.psn_mcast_ip),
+                "differing_peers": [],
+            },
             "latency": None,
+        }
+
+    def _psn_axes_stats(self) -> dict[str, Any]:
+        """This station's PSN axes, and every station whose PSN meets ours on other axes (one reads the other wrong)."""
+        own = self._app._config.psn_axis_map.code
+        own_group = multicast_ipv4(self._app._config.psn_mcast_ip)
+        web = getattr(self._app, "_web_server", None)
+        peers = web.get_peers() if web is not None else []
+        differing = sorted(
+            (
+                peer
+                for peer in peers
+                if peer.psn_axes and peer.psn_axes != own and _psn_streams_meet(own_group, peer.psn_group)
+            ),
+            key=lambda peer: (peer.name.lower(), peer.ip),
+        )
+        return {
+            "code": own,
+            "group": own_group,
+            "differing_peers": [
+                {"name": peer.name, "ip": peer.ip, "code": peer.psn_axes, "group": peer.psn_group} for peer in differing
+            ],
         }
 
     def _find_control_conflicts(self) -> tuple[ControlConflict, ...]:
@@ -4633,6 +4719,8 @@ class AppRuntimeServices:
 
         playback_snapshot = self._frame_metrics.snapshot()
         self._control_conflicts = self._find_control_conflicts()
+        psn_axes = self._psn_axes_stats()
+        self._status_flags[PSN_AXES_FLAG] = psn_axes_row(psn_axes["differing_peers"])
 
         detection_snapshot: dict[str, Any] = {
             "enabled": bool(self.detection_config().enabled),
@@ -4694,6 +4782,7 @@ class AppRuntimeServices:
             "tracking": detection_snapshot,
             "hud": self._hud_render.stats() if self._hud_render is not None else None,
             "marker_conflicts": [conflict.to_dict() for conflict in self._control_conflicts],
+            "psn_axes": psn_axes,
             # The last successful camera latency run; a failed run never replaces it.
             "latency": self.latency_last_success(),
         }

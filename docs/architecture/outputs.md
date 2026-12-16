@@ -1,6 +1,6 @@
 # Marker outputs
 
-Covers `psn/`, `otp/`, `rttrpm/`, the OSC transmitter, `packet_chunking.py`. The rules that apply everywhere are in [CLAUDE.md](../../CLAUDE.md).
+Covers `psn/`, `otp/`, `rttrpm/`, `axes.py`, the OSC transmitter, `packet_chunking.py`. The rules that apply everywhere are in [CLAUDE.md](../../CLAUDE.md).
 
 ## The one canonical frame
 
@@ -10,8 +10,8 @@ Covers `psn/`, `otp/`, `rttrpm/`, the OSC transmitter, `packet_chunking.py`. The
 
 | Site | Frame |
 |---|---|
-| `psn/receiver.py` (`apply_remote` from incoming PSN packet) | PSN-absolute (raw) |
-| `psn/server.py` (`marker.to_psn_marker()` outbound) | PSN-absolute (verbatim, plus a zone's lift on Z) |
+| `psn/receiver.py` (`apply_remote` from incoming PSN packet) | PSN-absolute (raw, read back through the PSN axes) |
+| `psn/server.py` (`marker.to_psn_marker()` outbound) | PSN-absolute (verbatim, plus a zone's lift on Z, then the PSN axes) |
 | `input/mouse.py` (`unproject_to_plane` → `set_pos`) | PSN-absolute (direct) |
 | `runtime/services_detection_pin.py` (pin target) | PSN-absolute (direct) |
 | `services._collect_marker_positions` (zone-engine input) | PSN-absolute (verbatim) |
@@ -23,6 +23,14 @@ Covers `psn/`, `otp/`, `rttrpm/`, the OSC transmitter, `packet_chunking.py`. The
 `grid.{x,y}_offset` is **display-positioning metadata** for the grid rectangle itself – used by the web setup wizard / `scene/solver.py` to build the four grid corners in world space, and by the web zone editor to centre its viewport on the grid origin. It is **never** added to or subtracted from `marker.pos`, a detection world-point, or a zone vertex.
 
 **Do not add offset arithmetic to any marker-position flow.** The shape to watch for is "subtract offset on write, add offset on read": a hidden convention that works only at zero offset. The regression suite in `tests/test_coordinate_system_invariants.py` parametrises nine invariants across three offset configurations (zero, positive, mixed-sign), so an offset at any of these sites fails across every non-zero case.
+
+The axis settings of PSN, OTP and RTTrPM (below) are not a frame of their own: they apply after `sent_pos`, at the wire edge only, and are the identity by default.
+
+## Output axes (`axes.py`)
+
+PSN, OTP and RTTrPM each carry five settings (`psn_axes_*` on `AppConfig`, `axes_*` on `OtpOutputConfig` / `RttrpmOutputConfig`): an up-axis preset (`z`, `y_toward_audience`, `y_upstage`), then an X/Y swap, then a flip per wire axis, in that order and all on the wire axes. `AxisMap.from_settings` turns them into one signed permutation; the defaults are the identity, which every sender passes through untouched, so a station on the defaults sends exactly the stage frame. Each sender maps `sent_pos` with `to_wire` as it encodes (PSN also maps speed, acceleration and target position, and orientation through `orientation_to_wire`, which multiplies by the determinant because an axis-angle vector is a pseudo-vector); the PSN receiver maps every received position and trusted speed back with `from_wire`, and forgets the positions it derives speed from when the axes change. The diagnostics bundle prints this station's PSN axes and each differing station in A3, and every known peer's code in B. Nothing inside the station ever sees wire axes: `marker.pos`, zones, paths, the HUD and the detection pin stay in the stage frame.
+
+A change of axes alone is live and moves no socket: the dispatcher assigns an axes-only OTP / RTTrPM change without restarting the sender, then calls `apply_output_axes_change` from what each output kept after its restart (a reverted change keeps its old axes too); PSN goes through `apply_psn_axes_change`, which also updates the discovery beacon. The beacon carries the code (`"X,Z,-Y"`); a beacon without one is a station sending the stage frame, an unreadable one is unknown and never compared. It also carries the group the station sends PSN to (`psn_group`, re-advertised by `advertise_psn_group` after every `psn_mcast_ip` change, a reverted one included; a change onto an interface with no address hands the group to the stopped server through `suspend_psn_planes(mcast_ip=)`, so PSN resumes on the group the beacon names). Two stations' PSN **meets** when they send to one group, or either sends to `RECEIVE_GROUP` (`psn/receiver.py`), the group every OpenFollow receiver joins whatever it sends on; an unknown or unreadable group meets every other. `/api/stats` publishes `psn_axes` (`code`, `group` and `differing_peers`, a wire interface), and a station whose PSN meets ours on other axes raises a caution on the HUD (`PSN_AXES_FLAG`) and in Live Statistics, since the two read each other's markers wrong (or a receiver of both reads one of them wrong).
 
 ## Zone lift (`Marker.sent_pos`)
 

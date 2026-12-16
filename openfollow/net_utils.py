@@ -257,6 +257,17 @@ def resolve_plane_source_ip(
     return "", "none"
 
 
+def multicast_ipv4(value: object) -> str:
+    """*value* as a dotted IPv4 multicast address, or ``""`` when it is not one."""
+    if not isinstance(value, str):
+        return ""
+    try:
+        address = ipaddress.IPv4Address(value.strip())
+    except ValueError:
+        return ""
+    return str(address) if address.is_multicast else ""
+
+
 def resolve_multicast_iface(pin: str, station_iface: str = "") -> tuple[str, ResolveStatus]:
     """Resolve the interface a receiver takes its multicast membership on.
 
@@ -684,7 +695,7 @@ class BoundedResolver:
 
     ``getaddrinfo`` takes no timeout, so on a LAN with no resolver a bare call
     blocks for as long as the OS keeps retrying. Each lookup runs on a daemon
-    thread instead, and one name never has two at once. A caller waits at most
+    thread instead, and one name has one lookup stored at a time. A caller waits at most
     its own budget counted from when the lookup started, so one older than that
     answers "pending" at once, and a short wait elsewhere shortens no one
     else's. A lookup keeps running past every wait, and its answer serves the
@@ -716,9 +727,9 @@ class BoundedResolver:
         # host -> (when, addresses, error) from the last lookup that finished.
         self._answers: dict[str, tuple[float, tuple[str, ...], str]] = {}
         self._pending: dict[str, _Lookup] = {}
-        # Lookup threads still running, including any ``clear()`` forgot.
+        # Lookup threads still running, including any ``clear()`` or ``forget_failure()`` dropped.
         self._alive = 0
-        # Bumped by ``clear()``; a lookup started before it stores nothing.
+        # Bumped by ``clear()``, so a caller waiting on a lookup started before it gets no answer.
         self._generation = 0
 
     def __len__(self) -> int:
@@ -760,6 +771,14 @@ class BoundedResolver:
         with self._lock:
             known = self._known(host)
         return known.addresses if known is not None else ()
+
+    def forget_failure(self, host: str) -> None:
+        """Drop *host*'s remembered failure and any lookup still running, which stores nothing; an answer stays."""
+        with self._lock:
+            self._pending.pop(host, None)
+            answer = self._answers.get(host)
+            if answer is not None and not answer[1]:
+                del self._answers[host]
 
     def clear(self) -> None:
         """Forget every answer and every running lookup; one still running stores nothing."""
@@ -840,7 +859,8 @@ class BoundedResolver:
                 now = self._clock()
                 running.answer = (now, addresses, error)
                 self._alive -= 1
-                if running.generation == self._generation:
+                # A lookup ``clear()`` or ``forget_failure()`` dropped stores nothing.
+                if self._pending.get(running.host) is running:
                     del self._pending[running.host]
                     # Expired answers serve no one; dropped here so the map stays bounded.
                     self._answers = {h: a for h, a in self._answers.items() if not self._expired(a, now)}

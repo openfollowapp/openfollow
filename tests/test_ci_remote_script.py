@@ -63,8 +63,16 @@ def _long_step(running: Path, stopped: Path) -> str:
     return " ".join(shlex.quote(a) for a in (sys.executable, "-I", "-c", _LONG_STEP, str(running), str(stopped)))
 
 
-# Stands in for hud_bench.py --compare: the bench's own exit code, which make would turn into 2.
+# Stands in for the lock sync, recording what it saw, and for hud_bench.py --compare: the
+# bench's own exit code, which make would turn into 2.
 _FAKE_POETRY = """#!/usr/bin/env bash
+if [ "$1" = sync ]; then
+  made=no; [ -e "$FAKE_MAKE_LOG" ] && made=yes
+  where="$(cat lock.txt 2>/dev/null || echo 'no tree')"
+  echo "poetry $* in $where, keyring: ${PYTHON_KEYRING_BACKEND:-default}, make ran: $made" >> "$FAKE_MAKE_LOG.sync"
+  if [ -n "${FAKE_SYNC_HOOK:-}" ]; then eval "$FAKE_SYNC_HOOK"; fi
+  exit "${FAKE_SYNC_STATUS:-0}"
+fi
 [ "$3 $4" = "scripts/hw_validation/hud_bench.py --compare" ] || exit 99
 if [ -n "${FAKE_PERF_HOOK:-}" ]; then eval "$FAKE_PERF_HOOK"; fi
 echo "bench against: $(cat "$5/openfollow/video/overlay.py")" >> "$FAKE_MAKE_LOG"
@@ -119,6 +127,10 @@ class _Station:
     def made(self) -> list[str]:
         return self.make_log.read_text(encoding="utf-8").splitlines() if self.make_log.exists() else []
 
+    def synced(self) -> list[str]:
+        sync_log = Path(f"{self.make_log}.sync")
+        return sync_log.read_text(encoding="utf-8").splitlines() if sync_log.exists() else []
+
     def perf_base(self) -> Path:
         return Path(Path(f"{self.make_log}.base").read_text(encoding="utf-8").strip())
 
@@ -166,6 +178,7 @@ def _station(tmp_path: Path, *, local_git: str = "directory") -> _Station:
     (local / "scripts").mkdir(parents=True)
     shutil.copy(_SCRIPT, local / "scripts" / "ci-remote.sh")
     (local / "branch_only.txt").write_text("branch\n", encoding="utf-8")
+    (local / "lock.txt").write_text("the branch's lock\n", encoding="utf-8")
     if local_git == "repo":
         # A real branch: the drawing code and a doc as on origin/main, then the branch's own commits.
         (local / "openfollow" / "video").mkdir(parents=True)
@@ -203,6 +216,32 @@ def test_the_gate_runs_on_the_synced_tree_and_the_pi_is_restored(tmp_path: Path,
     assert station.git("rev-parse", "HEAD") == station.orig_ref
     assert station.git("status", "--porcelain") == ""
     assert not (station.pi / "branch_only.txt").exists()
+
+
+def test_the_pi_env_is_synced_to_the_branch_s_lock_before_the_gate(tmp_path: Path) -> None:
+    station = _station(tmp_path)
+
+    result = station.run()
+
+    assert result.returncode == 0, result.stderr
+    assert station.synced() == [
+        "poetry sync --no-interaction -E detection in the branch's lock,"
+        " keyring: keyring.backends.null.Keyring, make ran: no"
+    ]
+    assert station.made() == ["make ci"]
+
+
+def test_a_lock_that_will_not_install_fails_the_gate_before_it_runs(tmp_path: Path) -> None:
+    station = _station(tmp_path)
+
+    result = station.run(FAKE_SYNC_STATUS="1")
+
+    assert result.returncode == 1
+    assert "poetry sync failed on pi.invalid (its output is above), so make ci did not run." in result.stderr
+    assert "CI FAILED on pi.invalid (exit 1)" in result.stderr
+    assert not station.make_ran()
+    assert station.git("rev-parse", "HEAD") == station.orig_ref
+    assert station.git("status", "--porcelain") == ""
 
 
 def _no_git(pi: Path) -> None:
@@ -246,6 +285,7 @@ def test_a_pi_checkout_with_no_head_is_refused_before_anything_is_synced(
     assert "no git checkout" in result.stderr
     assert "CI PASSED" not in result.stderr
     assert not station.make_ran()
+    assert station.synced() == []
     assert (station.pi / "tracked.txt").exists()
     assert not (station.pi / "branch_only.txt").exists()
 
@@ -260,6 +300,7 @@ def test_a_dirty_pi_checkout_is_refused_and_left_as_it_was(tmp_path: Path) -> No
     assert result.returncode == 2
     assert "has 2 uncommitted change(s)" in result.stderr
     assert not station.make_ran()
+    assert station.synced() == []
     assert (station.pi / "tracked.txt").read_text(encoding="utf-8") == "edited on the pi\n"
     assert (station.pi / "untracked.txt").exists()
 
@@ -326,7 +367,7 @@ def _end(proc: subprocess.Popen[str], step_pid: int, stopped: Path) -> None:
             os.kill(step_pid, signal.SIGKILL)
 
 
-@pytest.mark.parametrize("step", ["make ci", "drawing comparison"])
+@pytest.mark.parametrize("step", ["lock sync", "make ci", "drawing comparison"])
 @pytest.mark.parametrize("interrupt", ["ctrl-c", "sigterm", "dropped connection"])
 def test_an_interrupted_gate_is_stopped_on_the_pi_before_its_checkout_is_restored(
     tmp_path: Path, interrupt: str, step: str
@@ -343,7 +384,8 @@ def test_an_interrupted_gate_is_stopped_on_the_pi_before_its_checkout_is_restore
     other = subprocess.Popen(
         [sys.executable, "-I", "-c", "import time; time.sleep(60)", "make", "ci"], start_new_session=True
     )
-    proc = station.start(**{"FAKE_MAKE_HOOK" if step == "make ci" else "FAKE_PERF_HOOK": hook})
+    hook_env = {"lock sync": "FAKE_SYNC_HOOK", "make ci": "FAKE_MAKE_HOOK", "drawing comparison": "FAKE_PERF_HOOK"}
+    proc = station.start(**{hook_env[step]: hook})
     pid = 0
     try:
         pid = _await(running, proc)

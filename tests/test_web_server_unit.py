@@ -2078,3 +2078,23 @@ def test_the_beacons_pin_to_loopback_when_the_station_is_on_it(tmp_path, monkeyp
     srv._local_ip_refresh_ts -= 1000.0
     assert srv.refresh_local_ip() is True
     assert (srv._beacon_sender.iface_ip, srv._beacon_receiver.iface_ip) == ("127.0.0.1", "127.0.0.1")
+
+
+def test_configwebserver_advertises_its_psn_axes_and_follows_a_change(tmp_path, monkeypatch) -> None:
+    srv = _make_quiet_server(tmp_path, monkeypatch, psn_axes="X,Z,-Y")
+    assert srv.beacon_sender._packet.psn_axes == "X,Z,-Y"
+    assert srv.get_local_peer_info().psn_axes == "X,Z,-Y"
+
+    srv.update_psn_axes("-X,Y,Z")
+    assert srv.beacon_sender._packet.psn_axes == "-X,Y,Z"
+    assert srv.get_local_peer_info().psn_axes == "-X,Y,Z"
+
+
+def test_configwebserver_advertises_its_psn_group_and_follows_a_change(tmp_path, monkeypatch) -> None:
+    srv = _make_quiet_server(tmp_path, monkeypatch, psn_group="236.10.10.20")
+    assert srv.beacon_sender._packet.psn_group == "236.10.10.20"
+    assert srv.get_local_peer_info().psn_group == "236.10.10.20"
+
+    srv.update_psn_group("236.10.10.10")
+    assert srv.beacon_sender._packet.psn_group == "236.10.10.10"
+    assert srv.get_local_peer_info().psn_group == "236.10.10.10"

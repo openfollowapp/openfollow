@@ -11,10 +11,12 @@
 # gate catches arch- and version-specific failures the dev Mac masks (missing
 # cp313 wheels, mypy reexport rules, ...). See CLAUDE.md "Development".
 #
-# Mechanism: rsync the working tree onto the Pi's existing checkout, run
-# `make ci` in its already-installed poetry env (no fresh install – a fresh
-# trixie venv would recompile rtmidi/pycairo from source), then restore the Pi
-# to its exact pre-run commit. Device-local ignored files (config.toml, models)
+# Mechanism: rsync the working tree onto the Pi's existing checkout, sync its
+# poetry env to the branch's lock (in place, as GitHub CI's `test` job installs:
+# a fresh trixie venv would recompile rtmidi/pycairo from source), run `make ci`
+# there, then restore the Pi to its exact pre-run commit. The env keeps the
+# branch's packages, and holds the default groups and the detection extra only:
+# the sync removes any other group or extra installed there. Device-local ignored files (config.toml, models)
 # are excluded from the sync, so they are neither overwritten nor deleted. An
 # interrupted gate stops its own run on the Pi before that restore.
 #
@@ -225,9 +227,11 @@ if [ "$PERF" = 1 ]; then
   perf_archive | remote "tar -x -C '$perf_dir'"
 fi
 
-log "Running 'make ci' on ${HOST} (real aarch64 / py3.13 target)"
+# One run, so no other gate starts between the steps. Poetry's keyring probe hangs on a
+# locked SecretService, hence the null backend.
+log "Installing the branch's poetry.lock and running 'make ci' on ${HOST} (real aarch64 / py3.13 target)"
 set +e
-remote_run "make ci"
+remote_run "{ PYTHON_KEYRING_BACKEND=keyring.backends.null.Keyring poetry sync --no-interaction -E detection || { echo 'poetry sync failed on ${HOST} (its output is above), so make ci did not run.' >&2; exit 1; }; make ci; }"
 status=$?
 perf_status=0
 if [ "$status" -eq 0 ] && [ "$PERF" = 1 ]; then
@@ -239,7 +243,7 @@ set -e
 
 # The next gate runs on this checkout, so leaving it broken fails this one.
 if ! restore; then
-  log "CI FAILED on ${HOST}: make ci exited ${status}, but the Pi was left in an unknown state."
+  log "CI FAILED on ${HOST}: the gate exited ${status}, but the Pi was left in an unknown state."
   exit 3
 fi
 if [ "$status" -ne 0 ]; then

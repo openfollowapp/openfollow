@@ -19,7 +19,7 @@ import threading
 import time
 import tomllib
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 import tomli_w
 
 from openfollow import quiet_reads
+from openfollow.axes import AXES_UP_CHOICES, AXES_UP_Z, AxisMap
 from openfollow.binding_conflicts import BindingMove, settle_duplicates
 from openfollow.button_names import BUTTON_NAME_STYLES
 from openfollow.keyboard_layout import LAYOUT_RE as XKB_LAYOUT_RE
@@ -34,6 +35,7 @@ from openfollow.keyboard_layout import VARIANT_RE as XKB_VARIANT_RE
 from openfollow.lens_model import C_BOUND, pull_back_to_valid
 from openfollow.net_adapters import normalize_labels
 from openfollow.network.adapter import LOOPBACK_NAMES
+from openfollow.picture_orientation import DEFAULT_ORIENTATION, ORIENTATION_VALUES
 from openfollow.restore_hold import unless_held
 from openfollow.station_fqdn import normalize_fqdn
 from openfollow.surface_lock import SOURCE_CONFIG
@@ -420,6 +422,28 @@ def _coerce_bool(value: Any, default: bool) -> bool:
         if lowered in _FALSY_STRINGS:
             return False
     return default
+
+
+def _coerce_axes(cfg: Any, prefix: str) -> None:
+    """Normalise an output's five axis settings, named ``<prefix>up`` / ``swap_xy`` / ``flip_x|y|z``."""
+    setattr(cfg, f"{prefix}up", _coerce_choice(getattr(cfg, f"{prefix}up"), AXES_UP_CHOICES, AXES_UP_Z))
+    for name in ("swap_xy", "flip_x", "flip_y", "flip_z"):
+        setattr(cfg, prefix + name, _coerce_bool(getattr(cfg, prefix + name), False))
+
+
+_AXES_SETTINGS = ("up", "swap_xy", "flip_x", "flip_y", "flip_z")
+PSN_AXES_FIELDS = tuple(f"psn_axes_{name}" for name in _AXES_SETTINGS)
+OUTPUT_AXES_FIELDS = tuple(f"axes_{name}" for name in _AXES_SETTINGS)
+
+
+def _axis_map(cfg: Any, prefix: str) -> AxisMap:
+    return AxisMap.from_settings(
+        getattr(cfg, f"{prefix}up"),
+        getattr(cfg, f"{prefix}swap_xy"),
+        getattr(cfg, f"{prefix}flip_x"),
+        getattr(cfg, f"{prefix}flip_y"),
+        getattr(cfg, f"{prefix}flip_z"),
+    )
 
 
 # --- Config dataclasses --------------------------------------------------
@@ -1561,8 +1585,15 @@ class OtpOutputConfig:
     source_iface: str = ""
     system_number: int = 1
     priority: int = 100
+    # Which stage direction each OTP axis carries (``openfollow.axes``).
+    axes_up: str = AXES_UP_Z
+    axes_swap_xy: bool = False
+    axes_flip_x: bool = False
+    axes_flip_y: bool = False
+    axes_flip_z: bool = False
 
     def __post_init__(self) -> None:
+        _coerce_axes(self, "axes_")
         self.port = _coerce_int(self.port, 5568, lo=1, hi=65535)
         # E1.59 §8.3: 1-200. Also drives the multicast destination
         # (transform_mcast_ip), so the clamp matters for routing.
@@ -1572,6 +1603,10 @@ class OtpOutputConfig:
         if not isinstance(self.source_iface, str):
             self.source_iface = ""
         self.source_iface = self.source_iface.strip()
+
+    @property
+    def axis_map(self) -> AxisMap:
+        return _axis_map(self, "axes_")
 
     @property
     def transform_mcast_ip(self) -> str:
@@ -1593,8 +1628,15 @@ class RttrpmOutputConfig:
     context: int = 0
     # Interface to send from, by name; blank follows ``psn_source_iface``.
     source_iface: str = ""
+    # Which stage direction each RTTrPM axis carries (``openfollow.axes``).
+    axes_up: str = AXES_UP_Z
+    axes_swap_xy: bool = False
+    axes_flip_x: bool = False
+    axes_flip_y: bool = False
+    axes_flip_z: bool = False
 
     def __post_init__(self) -> None:
+        _coerce_axes(self, "axes_")
         # fps drives ``1.0 / fps`` in the send loop – clamp to >= 1 to avoid
         # ZeroDivisionError. Upper bound mirrors ``openfollow/web/validation.py``.
         if not isinstance(self.fps, int) or isinstance(self.fps, bool) or self.fps < 1:
@@ -1612,6 +1654,10 @@ class RttrpmOutputConfig:
         if not isinstance(self.source_iface, str):
             self.source_iface = ""
         self.source_iface = self.source_iface.strip()
+
+    @property
+    def axis_map(self) -> AxisMap:
+        return _axis_map(self, "axes_")
 
 
 # ---------------------------------------------------------------------------
@@ -3109,6 +3155,15 @@ def network_mode_unsaved(path: str) -> bool:
         return False
 
 
+ORIENTATION_FIELDS = tuple(f"{name}_orientation" for name in ("ndi", "srt", "rtp", "rtsp", "picam", "v4l2", "avf"))
+
+
+def coerce_orientations(cfg: Any) -> None:
+    """Every input's picture orientation one of ``ORIENTATION_VALUES``, else Normal."""
+    for name in ORIENTATION_FIELDS:
+        setattr(cfg, name, _coerce_choice(getattr(cfg, name), ORIENTATION_VALUES, DEFAULT_ORIENTATION))
+
+
 def is_simple_mode(cfg: Any) -> bool:
     """Whether ``cfg`` is in Simple network mode; anything without the field reads as Advanced."""
     return getattr(cfg, "network_mode", NETWORK_MODE_ADVANCED) == NETWORK_MODE_SIMPLE
@@ -3138,6 +3193,14 @@ class AppConfig:
     avf_width: int = 1920
     avf_height: int = 1080
     avf_framerate: int = 30
+    # Each input's picture orientation (``picture_orientation.py``), a correction of the source.
+    ndi_orientation: str = DEFAULT_ORIENTATION
+    srt_orientation: str = DEFAULT_ORIENTATION
+    rtp_orientation: str = DEFAULT_ORIENTATION
+    rtsp_orientation: str = DEFAULT_ORIENTATION
+    picam_orientation: str = DEFAULT_ORIENTATION
+    v4l2_orientation: str = DEFAULT_ORIENTATION
+    avf_orientation: str = DEFAULT_ORIENTATION
     # Media Gallery selection; see ``_DEFAULT_SELECTED_MEDIA`` above.
     testpattern_selected_media: str = _DEFAULT_SELECTED_MEDIA
 
@@ -3163,6 +3226,12 @@ class AppConfig:
     # across DHCP renewals and venue changes. Empty = auto-detect the primary
     # outbound IPv4 at startup.
     psn_source_iface: str = ""
+    # Which stage direction each PSN axis carries, out and back in (``openfollow.axes``).
+    psn_axes_up: str = AXES_UP_Z
+    psn_axes_swap_xy: bool = False
+    psn_axes_flip_x: bool = False
+    psn_axes_flip_y: bool = False
+    psn_axes_flip_z: bool = False
 
     # Web config UI
     web_port: int = 80
@@ -3258,6 +3327,7 @@ class AppConfig:
         # Video recovery timers: non-negative seconds, 0 disables.
         self.stall_timeout = _coerce_float(self.stall_timeout, 3.0, lo=0.0)
         self.heal_interval = _coerce_float(self.heal_interval, 5.0, lo=0.0)
+        coerce_orientations(self)
         self.web_port = _coerce_int(self.web_port, 80, lo=1, hi=65535)
         # Normalise web_pin on load so a hand-edited TOML matches the web-save
         # path; the digit/length contract is enforced where it's set.
@@ -3291,6 +3361,7 @@ class AppConfig:
         if not isinstance(self.psn_mcast_ip, str):
             self.psn_mcast_ip = _DEFAULT_PSN_MCAST_IP
         self.psn_mcast_ip = self.psn_mcast_ip.strip()
+        _coerce_axes(self, "psn_axes_")
         # Canonicalise ``psn_system_name`` here too (not just in live-apply) so
         # startup ``init_psn`` / ``init_otp`` broadcast the same value.
         if not isinstance(self.psn_system_name, str):
@@ -3358,6 +3429,10 @@ class AppConfig:
             coerced[key] = value
         self.marker_move_speeds = coerced
         self.marker_prediction_ms = coerce_marker_prediction_ms(self.marker_prediction_ms)
+
+    @property
+    def psn_axis_map(self) -> AxisMap:
+        return _axis_map(self, "psn_axes_")
 
     def normalise_startup_settings(self) -> None:
         """Coerce the update and time-sync settings read at startup, so a hand-edited TOML or an
@@ -4267,6 +4342,17 @@ def _inactive_video_field_names(running_type: str) -> set[str]:
     return names
 
 
+def _same_but_axes(a: OtpOutputConfig | RttrpmOutputConfig, b: OtpOutputConfig | RttrpmOutputConfig) -> bool:
+    """Whether two output configs differ in their axis settings alone."""
+
+    def blank(cfg: OtpOutputConfig | RttrpmOutputConfig) -> object:
+        return replace(
+            cfg, axes_up=AXES_UP_Z, axes_swap_xy=False, axes_flip_x=False, axes_flip_y=False, axes_flip_z=False
+        )
+
+    return blank(a) == blank(b)
+
+
 def apply_runtime_config_changes(app: OpenFollowApp, new_config: AppConfig) -> bool:
     """Apply hot-reload config changes to runtime objects.
 
@@ -4352,7 +4438,7 @@ def apply_runtime_config_changes(app: OpenFollowApp, new_config: AppConfig) -> b
         if not _apply(
             "psn_network",
             (
-                app._runtime_services.suspend_psn_planes
+                (lambda: app._runtime_services.suspend_psn_planes(mcast_ip=new_psn_mcast_ip))
                 if psn_iface_down
                 else lambda: app._runtime_services.apply_psn_source_ip_change(
                     new_resolved_source_ip,
@@ -4375,6 +4461,8 @@ def apply_runtime_config_changes(app: OpenFollowApp, new_config: AppConfig) -> b
             ),
         ):
             app._config.psn_mcast_ip = old_psn_mcast_ip
+    if psn_mcast_changed:
+        app._runtime_services.advertise_psn_group()
 
     # Window dimensions live-resize the GTK window. Normalise
     # (``max(1, int(...))``) before comparing/storing so a bad TOML value
@@ -4751,6 +4839,23 @@ def apply_runtime_config_changes(app: OpenFollowApp, new_config: AppConfig) -> b
     if new_config.touch_remote != app._config.touch_remote:
         app._config.touch_remote = new_config.touch_remote
 
+    # Axis settings only remap what is sent and read; no socket moves for them.
+    if any(getattr(new_config, name) != getattr(app._config, name) for name in PSN_AXES_FIELDS):
+        for name in PSN_AXES_FIELDS:
+            setattr(app._config, name, getattr(new_config, name))
+        app._runtime_services.apply_psn_axes_change()
+    output_axes = (app._config.otp_output.axis_map, app._config.rttrpm_output.axis_map)
+    if new_config.otp_output != app._config.otp_output and _same_but_axes(
+        new_config.otp_output, app._config.otp_output
+    ):
+        app._config.otp_output = new_config.otp_output
+    if (
+        new_config.rttrpm_output != app._config.rttrpm_output
+        and not _flipped("rttrpm")
+        and _same_but_axes(new_config.rttrpm_output, app._config.rttrpm_output)
+    ):
+        app._config.rttrpm_output = new_config.rttrpm_output
+
     if new_config.otp_output != app._config.otp_output:
         old_otp_output = app._config.otp_output
         app._config.otp_output = new_config.otp_output
@@ -4778,6 +4883,9 @@ def apply_runtime_config_changes(app: OpenFollowApp, new_config: AppConfig) -> b
             ),
         ):
             app._config.rttrpm_output = old_rttrpm_output
+    # After the restarts, from what each output kept: a reverted change keeps its axes too.
+    if (app._config.otp_output.axis_map, app._config.rttrpm_output.axis_map) != output_axes:
+        app._runtime_services.apply_output_axes_change()
 
     # OSC routing: transmitter rows reference a shared destination set, and the
     # zone engine resolves zone sends against the same set. A transmitter or

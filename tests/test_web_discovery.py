@@ -1625,3 +1625,67 @@ class TestPublicReopen:
         assert not receiver._reopen.is_set()
         receiver.reopen()
         assert receiver._reopen.is_set()
+
+
+def test_a_beacon_carries_the_psn_axes_it_was_given() -> None:
+    sender = BeaconSender(name="Node", web_port=80, psn_axes="X,Z,-Y")
+    packet = BeaconPacket.from_bytes(sender._packet.to_bytes())
+    assert packet is not None
+    assert packet.psn_axes == "X,Z,-Y"
+
+    sender.update_psn_axes("-Y,X,Z")
+    packet = BeaconPacket.from_bytes(sender._packet.to_bytes())
+    assert packet is not None
+    assert packet.psn_axes == "-Y,X,Z"
+
+
+def test_a_beacon_without_psn_axes_reads_as_the_stage_axes() -> None:
+    packet = BeaconPacket.from_bytes(_beacon_bytes())
+    assert packet is not None
+    assert packet.psn_axes == "X,Y,Z"
+
+
+@pytest.mark.parametrize("axes", ["X,X,Z", "up", "", None, 3, ["X", "Y", "Z"], "X,Y,Z" * 50])
+def test_a_beacon_with_unreadable_psn_axes_is_kept_with_none_known(axes: object) -> None:
+    packet = BeaconPacket.from_bytes(_beacon_bytes(psn_axes=axes))
+    assert packet is not None
+    assert packet.name == "Node"
+    assert packet.psn_axes == ""
+
+
+def test_a_peer_keeps_the_psn_axes_its_beacon_named() -> None:
+    receiver = BeaconReceiver()
+    receiver._handle_packet(_beacon_bytes(psn_axes="X,Z,Y"), "192.0.2.20")
+    receiver._handle_packet(_beacon_bytes(web_port=81), "192.0.2.21")
+    by_ip = {peer.ip: peer.psn_axes for peer in receiver.get_peers()}
+    assert by_ip == {"192.0.2.20": "X,Z,Y", "192.0.2.21": "X,Y,Z"}
+
+
+def test_a_beacon_carries_the_psn_group_it_was_given() -> None:
+    sender = BeaconSender(name="Node", web_port=80, psn_group="236.10.10.20")
+    packet = BeaconPacket.from_bytes(sender._packet.to_bytes())
+    assert packet is not None
+    assert packet.psn_group == "236.10.10.20"
+
+    sender.update_psn_group("236.10.10.10")
+    packet = BeaconPacket.from_bytes(sender._packet.to_bytes())
+    assert packet is not None
+    assert packet.psn_group == "236.10.10.10"
+
+
+@pytest.mark.parametrize(
+    "group", ["192.0.2.1", "236.10.10.256", "236.010.10.10", "ff02::1", "", None, 236, ["236.10.10.10"]]
+)
+def test_a_beacon_with_an_unreadable_psn_group_is_kept_with_none_known(group: object) -> None:
+    packet = BeaconPacket.from_bytes(_beacon_bytes(psn_group=group))
+    assert packet is not None
+    assert packet.name == "Node"
+    assert packet.psn_group == ""
+
+
+def test_a_peer_keeps_the_psn_group_its_beacon_named() -> None:
+    receiver = BeaconReceiver()
+    receiver._handle_packet(_beacon_bytes(psn_group=" 236.10.10.20 "), "192.0.2.20")
+    receiver._handle_packet(_beacon_bytes(web_port=81), "192.0.2.21")
+    by_ip = {peer.ip: peer.psn_group for peer in receiver.get_peers()}
+    assert by_ip == {"192.0.2.20": "236.10.10.20", "192.0.2.21": ""}

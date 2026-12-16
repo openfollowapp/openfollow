@@ -10,7 +10,17 @@ Sends live marker positions as a PosiStageNet (PSN) multicast stream to consoles
 
 On managed switches, PSN multicast needs IGMP snooping with a querier on the VLAN. If a console cannot see the stream, check that the switch is not dropping the group.
 
-**Save** applies the multicast IP immediately; no restart needed.
+**Save** applies the multicast IP and the axes immediately; no restart needed.
+
+## Axes (Advanced)
+
+The PSN specification describes X right, Y up and Z depth; receivers differ in the frame they expect.
+
+- **Up Axis** – which axis carries height. **Z up (default)** sends the stage frame unchanged: X stage left, Y upstage, Z up.
+- **Axis Swap**, **Axis Flip** – then change the order and direction of the axes.
+- **Sent As** – read-only: the stage direction each PSN axis carries.
+
+A receiver's own remap adds to this one. Received PSN is read back through these settings, so every station sharing a PSN group needs the same; one set differently raises a caution.
 
 ## Tracker Status
 

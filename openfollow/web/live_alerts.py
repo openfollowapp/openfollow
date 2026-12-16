@@ -16,6 +16,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from openfollow.axes import psn_axes_alert
 from openfollow.platform_support import STEP as PLATFORM_STEP
 from openfollow.platform_support import PlatformSupport
 
@@ -64,6 +65,8 @@ class DiagnosticsAlerts:
     video_limits: tuple[str, str] | None = None
     # The unsupported platform's title and its step.
     platform: tuple[str, str] | None = None
+    # Stations on other PSN axes, and the step.
+    psn_axes: tuple[str, str] | None = None
 
     def spoken(self) -> list[str]:
         """Every box's text in page order, as the announcer reads it."""
@@ -75,6 +78,8 @@ class DiagnosticsAlerts:
         out.extend(_read_out(*row) for row in self.network)
         out.extend(self.controllers)
         out.extend(" ".join(part for part in (alert.text, alert.step) if part) for alert in self.power)
+        if self.psn_axes is not None:
+            out.append(_read_out(*self.psn_axes))
         if self.detection is not None:
             out.append(f"{self.detection} {DETECTION_MISSING_STEP}")
         return out
@@ -130,6 +135,7 @@ def diagnostics_alerts(stats: Mapping[str, Any]) -> DiagnosticsAlerts:
         power=_power_alerts(power),
         video_limits=limits_alert,
         platform=_platform_alert(platform),
+        psn_axes=psn_axes_alert((stats.get("psn_axes") or {}).get("differing_peers") or []),
     )
 
 

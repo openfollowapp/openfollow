@@ -41,6 +41,8 @@ class _Recorder:
         self.bound: str | None = None
         self.applied: list[str] = []
         self.suspends = 0
+        self.outages = 0
+        self.outage_error: Exception | None = None
         self.is_enabled = True
         # False while part of the plane is not up beside what ``bound`` holds.
         self.whole = True
@@ -76,6 +78,11 @@ class _Recorder:
         self.suspends += 1
         self.bound = None
 
+    def outage(self) -> None:
+        self.outages += 1
+        if self.outage_error is not None:
+            raise self.outage_error
+
     def enabled(self) -> bool:
         return self.is_enabled
 
@@ -95,6 +102,7 @@ class _Recorder:
             current=self.current,
             apply=self.apply,
             suspend=self.suspend,
+            outage=self.outage,
             enabled=self.enabled,
             complete=self.complete,
         )
@@ -205,6 +213,71 @@ class TestDebouncedSuspension:
         rec.go_down()
         _poll_n(obs, clk, DOWN_POLLS_BEFORE_SUSPEND + 5)
         assert rec.suspends == 1
+
+
+class TestOutageNotice:
+    """What the plane drives learns of an outage when its row appears, not when it is stopped."""
+
+    def test_the_first_addressless_poll_reports_the_outage(self) -> None:
+        rec = _Recorder()
+        rec.bound = "192.168.1.5"
+        obs, clk = _observer(rec)
+        _poll_n(obs, clk, 1)
+        assert rec.outages == 0
+        rec.go_down()
+        _poll_n(obs, clk, 1)
+        assert rec.outages == 1
+        assert rec.suspends == 0
+
+    def test_one_outage_is_reported_once(self) -> None:
+        rec = _Recorder()
+        rec.bound = "192.168.1.5"
+        obs, clk = _observer(rec)
+        rec.go_down()
+        _poll_n(obs, clk, DOWN_POLLS_BEFORE_SUSPEND + 3)
+        assert rec.outages == 1
+
+    def test_each_outage_is_reported(self) -> None:
+        rec = _Recorder()
+        rec.bound = "192.168.1.5"
+        obs, clk = _observer(rec)
+        rec.go_down()
+        _poll_n(obs, clk, 2)
+        rec.come_back("192.168.1.5")
+        _poll_n(obs, clk, 1)
+        rec.go_down()
+        _poll_n(obs, clk, 1)
+        assert rec.outages == 2
+
+    def test_a_station_with_no_address_at_all_is_an_outage(self) -> None:
+        rec = _Recorder()
+        rec.bound = "192.168.1.5"
+        obs, clk = _observer(rec)
+        rec.address, rec.status = "", "none"
+        _poll_n(obs, clk, 1)
+        assert rec.outages == 1
+
+    def test_a_plane_not_followed_reports_nothing(self) -> None:
+        rec = _Recorder()
+        rec.is_enabled = False
+        obs, clk = _observer(rec)
+        rec.go_down()
+        _poll_n(obs, clk, 2)
+        assert rec.outages == 0
+
+    def test_a_failing_notice_costs_neither_the_row_nor_the_stop(self, caplog: pytest.LogCaptureFixture) -> None:
+        rec = _Recorder()
+        rec.bound = "192.168.1.5"
+        rec.outage_error = RuntimeError("boom")
+        obs, clk = _observer(rec)
+        rec.go_down()
+        with caplog.at_level(logging.ERROR):
+            _poll_n(obs, clk, 1)
+        assert obs.alerts() == ["plane0: eth0 is down"]
+        assert "boom" in caplog.text
+        _poll_n(obs, clk, DOWN_POLLS_BEFORE_SUSPEND - 1)
+        assert rec.suspends == 1
+        assert obs.alerts() == ["plane0: eth0 is down"]
 
 
 class TestRebuildAfterAnOutage:

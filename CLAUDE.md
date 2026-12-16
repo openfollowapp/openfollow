@@ -275,6 +275,8 @@ Each of these has broken before or would break silently. The guides hold the why
   write is the freshness stamp every output uses.
 - Marker age is measured on the marker's own clock (`Marker.clock_now_us`).
 - Position and status land in **one** `Marker.set_pos(..., status=)` write.
+- Output axis settings apply only at the wire edge (`AxisMap.to_wire` after
+  `sent_pos`, `from_wire` in the PSN receiver); `marker.pos` stays in the stage frame.
 - Datagrams are budgeted against **1472 B** through
   `packet_chunking.chunk_to_datagrams`; a PSN frame header is built once per frame.
 
@@ -381,7 +383,7 @@ Read the guide before changing code in its paths.
 | `configuration.py`, `config_restore.py`, `restore_hold.py`, config import / export / reset / push / restore, hot reload | [config](docs/architecture/config.md) |
 | `video/` (not detection), `video/inputs/`, `privilege/camera_config.py` | [video](docs/architecture/video.md) |
 | `video/overlay.py`, `video/hud_render.py`, `video/gl_*.py`, `runtime/overlay_*`, `window.py`, on-screen menus | [hud](docs/architecture/hud.md) |
-| `psn/`, `otp/`, `rttrpm/`, the OSC transmitter, `packet_chunking.py`, `send_health.py`, the stall watchdog | [outputs](docs/architecture/outputs.md) |
+| `psn/`, `otp/`, `rttrpm/`, `axes.py`, the OSC transmitter, `packet_chunking.py`, `send_health.py`, the stall watchdog | [outputs](docs/architecture/outputs.md) |
 | `net_utils.py`, `net_adapters.py`, `network/`, `station_fqdn.py`, `runtime/network_observer.py`, `web/discovery.py`, any `*_iface` field | [network](docs/architecture/network.md) |
 | `input/`, `binding_conflicts.py`, the OSC listener | [input](docs/architecture/input.md) |
 | `video/detection.py`, `video/tracking.py`, `runtime/services_detection_pin.py`, `model_seed.py` | [detection](docs/architecture/detection.md) |

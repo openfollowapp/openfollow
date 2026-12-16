@@ -30,7 +30,11 @@ def _make(tmp_path: Path, poetry_script: str, *args: str) -> tuple[subprocess.Co
     poetry.write_text(poetry_script, encoding="utf-8")
     poetry.chmod(0o755)
     log = tmp_path / "poetry.log"
-    env = {k: v for k, v in os.environ.items() if k not in {"MAKEFLAGS", "MFLAGS", "MAKELEVEL"}}
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in {"MAKEFLAGS", "MFLAGS", "MAKELEVEL", "OBJC_DISABLE_INITIALIZE_FORK_SAFETY"}
+    }
     env["PATH"] = os.pathsep.join([str(bin_dir), env.get("PATH", "")])
     env["POETRY_LOG"] = str(log)
     run = subprocess.run(
@@ -104,3 +108,18 @@ def test_mutation_targets_stop_before_mutmut_when_it_is_missing(tmp_path: Path, 
     assert run.returncode != 0, run.stdout + run.stderr
     assert "mutmut could not be imported" in run.stdout + run.stderr
     assert not [call for call in log.read_text(encoding="utf-8").splitlines() if call.startswith("run mutmut")]
+
+
+@pytest.mark.parametrize(
+    "target",
+    ["mutation", "MODULE=openfollow.zones.engine mutation-module"],
+    ids=["all", "module"],
+)
+def test_mutmut_run_starts_with_objc_fork_safety_off(tmp_path: Path, target: str) -> None:
+    """macOS aborts mutmut's forked children otherwise; the runtime reads the switch only at exec."""
+    recording = '#!/bin/sh\necho "${OBJC_DISABLE_INITIALIZE_FORK_SAFETY:-unset} $*" >> "$POETRY_LOG"\n'
+    run, log = _make(tmp_path, recording, *target.split())
+    assert run.returncode == 0, run.stdout + run.stderr
+    runs = [call for call in log.read_text(encoding="utf-8").splitlines() if " run mutmut run" in call]
+    assert runs, log.read_text(encoding="utf-8")
+    assert all(call.startswith("YES ") for call in runs), runs

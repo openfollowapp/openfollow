@@ -1614,6 +1614,52 @@ class TestBoundedResolver:
         _join_test_lookups()
         assert resolver.lookup("b.example", 1.0).addresses == ("192.0.2.2",)
 
+    def test_forgetting_a_failure_looks_the_name_up_again(self, dns) -> None:
+        resolver = _resolver(ttl_s=30.0, failure_ttl_s=10.0)
+        assert resolver.lookup("gone.example", 1.0).outcome == "failed"
+        resolver.forget_failure("gone.example")
+        dns.answers["gone.example"] = ["192.0.2.30"]
+        assert resolver.lookup("gone.example", 1.0) == HostLookup("resolved", ("192.0.2.30",))
+        assert len(dns.calls) == 2
+
+    def test_forgetting_a_failure_keeps_an_answer(self, dns) -> None:
+        resolver = _resolver(ttl_s=30.0, failure_ttl_s=10.0)
+        resolver.lookup("cam.example", 1.0)
+        resolver.forget_failure("cam.example")
+        resolver.forget_failure("never.example")
+        assert resolver.cached("cam.example") == ("192.0.2.20",)
+        assert len(dns.calls) == 1
+
+    @pytest.mark.parametrize("stale_first", [True, False], ids=["stale-ends-first", "fresh-ends-first"])
+    def test_forgetting_a_failure_drops_a_lookup_still_running(self, dns, stale_first: bool) -> None:
+        """One started without a route may fail after the route is back: its failure must not stick."""
+        waiting: list = []
+
+        class _Deferred:
+            def __init__(self, *, target, args, name, daemon) -> None:
+                self._run = lambda: target(*args)
+
+            def start(self) -> None:
+                waiting.append(self._run)
+
+        resolver = _resolver(ttl_s=30.0, failure_ttl_s=10.0, thread_factory=_Deferred)
+        dns.answers.pop("cam.example")
+        assert resolver.lookup("cam.example", 0.0).outcome == "pending"
+        resolver.forget_failure("cam.example")
+        dns.answers["cam.example"] = ["192.0.2.20"]
+        assert resolver.lookup("cam.example", 0.0).outcome == "pending"
+        stale, fresh = waiting
+
+        def fail_stale() -> None:
+            dns.answers.pop("cam.example")
+            stale()
+            dns.answers["cam.example"] = ["192.0.2.20"]
+
+        for finish in (fail_stale, fresh) if stale_first else (fresh, fail_stale):
+            finish()
+        assert resolver.lookup("cam.example", 0.0) == HostLookup("resolved", ("192.0.2.20",))
+        assert len(dns.calls) == 2
+
     def test_clear_forgets_every_answer(self, dns) -> None:
         resolver = _resolver(ttl_s=30.0)
         resolver.lookup("cam.example", 1.0)
@@ -1849,3 +1895,24 @@ class TestMulticastIfaceInfo:
         monkeypatch.setattr(_driver_alias, "INDEX", {**_driver_alias.INDEX, "en0.10": 5, "en0.20": 6})
         with pytest.raises(net_utils_module.InterfaceUnavailable, match=reason):
             net_utils_module.multicast_iface_info(**kwargs)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("236.10.10.10", "236.10.10.10"),
+        (" 239.255.50.50 ", "239.255.50.50"),
+        ("224.0.0.0", "224.0.0.0"),
+        ("192.0.2.1", ""),
+        ("240.0.0.1", ""),
+        ("236.10.10.256", ""),
+        ("236.010.10.10", ""),
+        ("ff02::1", ""),
+        ("", ""),
+        (None, ""),
+        (236, ""),
+        (True, ""),
+    ],
+)
+def test_multicast_ipv4_keeps_only_an_ipv4_multicast_address(value: object, expected: str) -> None:
+    assert net_utils_module.multicast_ipv4(value) == expected

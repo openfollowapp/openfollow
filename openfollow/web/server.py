@@ -32,6 +32,7 @@ from bottle import TEMPLATE_PATH, Bottle, HTTPError
 
 import openfollow
 from openfollow import net_utils
+from openfollow.axes import IDENTITY
 from openfollow.net_utils import get_local_ipv4_addresses, get_primary_local_ipv4, offered_loopback
 from openfollow.services import WebCommandQueue
 from openfollow.web.discovery import BeaconReceiver, BeaconSender, PeerInfo
@@ -361,6 +362,8 @@ class ConfigWebServer:
         host: str = "0.0.0.0",
         port: int = 80,
         system_name: str = "OpenFollow",
+        psn_axes: str = IDENTITY.code,
+        psn_group: str = "",
         command_queue: WebCommandQueue | None = None,
         local_ip: str = "",
         # Fail-closed station address for the beacons: an address pins them,
@@ -393,6 +396,7 @@ class ConfigWebServer:
         # ``(update_github_repo, update_include_prereleases)`` as the station started with them.
         update_source_provider: Callable[[], tuple[str, bool]] | None = None,
         full_snapshot_provider: Callable[[], bytes | None] | None = None,
+        oriented_snapshot_provider: Callable[[], tuple[bytes | None, str]] | None = None,
         mouse3d_button_provider: Callable[[], int | None] | None = None,
         osc_binding_status_provider: Callable[[str], dict[str, Any] | None] | None = None,
         osc_binding_preview_provider: Callable[[str], dict[str, Any] | None] | None = None,
@@ -481,6 +485,8 @@ class ConfigWebServer:
         self._host = host
         self._port = port
         self._system_name = system_name
+        self._psn_axes = psn_axes
+        self._psn_group = psn_group
         if local_ip and local_ip in get_local_ipv4_addresses():
             self._local_ip = local_ip
         else:
@@ -521,6 +527,7 @@ class ConfigWebServer:
         self._marker_move_speeds_provider = marker_move_speeds_provider
         self._update_source_provider = update_source_provider
         self._full_snapshot_provider = full_snapshot_provider
+        self._oriented_snapshot_provider = oriented_snapshot_provider
         self._mouse3d_button_provider = mouse3d_button_provider
         self._osc_binding_status_provider = osc_binding_status_provider
         self._osc_binding_preview_provider = osc_binding_preview_provider
@@ -612,6 +619,8 @@ class ConfigWebServer:
             version=openfollow.__version__,
             iface_ip=beacon_iface_ip,
             iface=beacon_iface,
+            psn_axes=psn_axes,
+            psn_group=psn_group,
         )
         self._beacon_receiver = BeaconReceiver(
             on_peer_discovered=self._on_peer_discovered,
@@ -679,6 +688,16 @@ class ConfigWebServer:
         """Update beacon name when config changes."""
         self._system_name = name
         self._beacon_sender.update_name(name)
+
+    def update_psn_axes(self, code: str) -> None:
+        """Advertise the PSN axes this station sends and reads by."""
+        self._psn_axes = code
+        self._beacon_sender.update_psn_axes(code)
+
+    def update_psn_group(self, group: str) -> None:
+        """Advertise the multicast group this station sends PSN to."""
+        self._psn_group = group
+        self._beacon_sender.update_psn_group(group)
 
     def get_peers(self) -> list[PeerInfo]:
         """Get list of discovered peers."""
@@ -1044,6 +1063,8 @@ class ConfigWebServer:
             web_port=self.display_port,
             version=openfollow.__version__,
             last_seen=time.time(),
+            psn_axes=self._psn_axes,
+            psn_group=self._psn_group,
         )
 
     def is_update_busy(self) -> bool:
@@ -1269,6 +1290,12 @@ class ConfigWebServer:
         if self._full_snapshot_provider is None:
             return None
         return self._full_snapshot_provider()
+
+    def get_oriented_snapshot(self) -> tuple[bytes | None, str | None]:
+        """A full-resolution JPEG snapshot and the picture orientation it was taken in, None where unknown."""
+        if self._oriented_snapshot_provider is None:
+            return self.get_full_snapshot(), None
+        return self._oriented_snapshot_provider()
 
     def latest_mouse3d_button(self) -> int | None:
         """Return the 3D Mouse button index currently held, or None."""

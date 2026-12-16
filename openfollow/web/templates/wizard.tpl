@@ -1561,6 +1561,7 @@
       if (attempt < (awaitedOrientation ? 20 : 6)) {
         setTimeout(function() { loadSnapshot(attempt + 1, notice, seq); }, 700);
       } else {
+        awaitedOrientation = null;
         showNoFeed();
       }
     });
@@ -4176,8 +4177,6 @@
   // ---------------------------------------------------------------
   // Video Source
   // ---------------------------------------------------------------
-  // The orientation the station holds. A new one for the same input turns the pins and the lens centre,
-  // as the station turns its masks, so a calibration in progress carries on over the corrected picture.
   // The orientations the station holds, by config field, and the field of the input in use.
   var heldOrientations = Object.assign({}, SAVED.orientations);
   var heldField = SAVED.orientation_field;
@@ -4193,18 +4192,21 @@
     return [a[0] !== b[0], a[1] !== b[1]];
   }
   function wizTurnedCentre(c, f) { return [f[0] ? -c[0] : c[0], f[1] ? -c[1] : c[1]]; }
-  // Pins are snapshot pixels, or fractions before it loaded; the lens centre this calibration uses follows them.
-  function wizTurnCalibration(f) {
+  // Pins are snapshot pixels, or fractions before it loaded.
+  function wizTurnPins(f) {
     var size = S.pinSize || [1, 1];
     var turn = function(p) { return p ? [f[0] ? size[0] - p[0] : p[0], f[1] ? size[1] - p[1] : p[1]] : p; };
     CORNERS.forEach(function(c) { if (S.cornerMoved[c]) S.cornerPins[c] = turn(S.cornerPins[c]); });
     S.points.forEach(function(p) { p.pin = turn(p.pin); });
+  }
+  function wizTurnLoadedLens(f) {
     if (S.lensLoaded) { var loaded = wizTurnedCentre([S.lensLoaded.cx, S.lensLoaded.cy], f); S.lensLoaded.cx = loaded[0]; S.lensLoaded.cy = loaded[1]; }
   }
   function wizTurnWithThePicture(from, to) {
     var f = wizFlipsBetween(from, to);
     if (!f[0] && !f[1]) return;
-    wizTurnCalibration(f);
+    wizTurnPins(f); wizTurnLoadedLens(f);
+    lensRejected = [];  // suggestions turned down where they were on the old picture
     // The station turned its own lens centre too; traced lines are of the old picture.
     var saved = wizTurnedCentre([SAVED.lens[2], SAVED.lens[3]], f);
     SAVED.lens[2] = saved[0]; SAVED.lens[3] = saved[1];
@@ -4254,6 +4256,7 @@
       // The station turns what it holds when the input in use gets a new orientation, whichever input it was before.
       var was = heldOrientations[orientation.field];
       heldField = orientation.field;
+      awaitedOrientation = null;
       if (was !== undefined && orientation.value !== was) {
         heldOrientations[orientation.field] = orientation.value;
         wizTurnWithThePicture(was, orientation.value);
@@ -4478,17 +4481,21 @@
       if (Array.isArray(raw.lensRejected)) lensRejected = raw.lensRejected.filter(function(r) { return Array.isArray(r) && r.length === 2 && lensRestoredPair(r[0]) && lensRestoredPair(r[1]); });
       if (raw.lensFit && typeof raw.lensFit.rating === 'string' && isFinite(raw.lensFit.k1) && isFinite(raw.lensFit.k2) && pairOk(raw.lensFit.centre)) lensFit = raw.lensFit;
       if (isFinite(raw.k1) && isFinite(raw.k2)) { wizWriteLensCoeff('wiz_lens_k1', raw.k1); wizWriteLensCoeff('wiz_lens_k2', raw.k2); }
-      if (pairOk(raw.lensCentre)) S.lensCentre = raw.lensCentre.slice();
+      // What comes from the session, not the station, is in the picture the session was saved under.
+      var mine = { centre: pairOk(raw.lensCentre), loaded: false, pins: false };
+      if (mine.centre) S.lensCentre = raw.lensCentre.slice();
       S.lensTouched = raw.lensTouched === true;
       if (['keep', 'clear', 'load'].indexOf(raw.lensChoice) >= 0 && lensHasCurrent()) S.lensChoice = raw.lensChoice;
       if (raw.lensLoaded && typeof raw.lensLoaded.name === 'string' && [raw.lensLoaded.k1, raw.lensLoaded.k2, raw.lensLoaded.cx, raw.lensLoaded.cy].every(isFinite)) {
         S.lensLoaded = raw.lensLoaded;
+        mine.loaded = true;
         var ld = S.lensLoaded;
         ld.fromFile = ld.fromFile === true;
         if (ld.kind === 'opencv' && !(typeof ld.rms_px === 'number' && isFinite(ld.rms_px) && typeof ld.coverage === 'number' && isFinite(ld.coverage) && (ld.corner_px === null || (typeof ld.corner_px === 'number' && isFinite(ld.corner_px))))) delete ld.kind;
       }
       if (sameUnits && (raw.mode === 'simple' || raw.mode === 'advanced')) {
         S.mode = raw.mode;
+        mine.pins = true;
         S.simpleLoc = CAM_PRESETS.some(function(p) { return p[0] === raw.simpleLoc; }) ? raw.simpleLoc : '';
         if (raw.rect && typeof raw.rect === 'object') ['w', 'd', 'cx', 'cy', 'z'].forEach(function(k) { if (typeof raw.rect[k] === 'string') S.rect[k] = raw.rect[k]; });
         if (raw.rect && (raw.rect.origin === '' || raw.rect.origin === 'dsc' || raw.rect.origin === 'custom')) S.rect.origin = raw.rect.origin;
@@ -4509,8 +4516,9 @@
       if (Array.isArray(then) && heldField && then[0] === heldField && typeof then[1] === 'string') {
         var f = wizFlipsBetween(then[1], wizHeldOrientation());
         if (f[0] || f[1]) {
-          wizTurnCalibration(f);
-          S.lensCentre = wizTurnedCentre(S.lensCentre, f);
+          if (mine.pins) wizTurnPins(f);
+          if (mine.loaded) wizTurnLoadedLens(f);
+          if (mine.centre) S.lensCentre = wizTurnedCentre(S.lensCentre, f);
           lensLines = []; lensLast = null; lensFit = null; lensRejected = [];
         }
       }

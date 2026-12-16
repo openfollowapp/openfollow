@@ -1985,7 +1985,7 @@ def test_a_restored_pin_must_lie_on_the_snapshot(pin: list, kept: bool) -> None:
     assert out == ([pin, pin, True] if kept else [None, None, False])
 
 
-_TURN_FUNCTIONS = ("wizFlipsBetween", "wizTurnedCentre", "wizTurnCalibration", "wizHeldOrientation")
+_TURN_FUNCTIONS = ("wizFlipsBetween", "wizTurnedCentre", "wizTurnPins", "wizTurnLoadedLens", "wizHeldOrientation")
 
 
 @pytest.mark.parametrize(
@@ -2029,6 +2029,28 @@ def test_a_restored_calibration_follows_a_picture_turned_since(then: list | None
         assert out == [pytest.approx([0.75, 0.9]), pytest.approx([-0.04, 0.02]), 0, True]
     else:
         assert out == [[0.25, 0.1], [0.04, -0.02], 1, True]
+
+
+def test_a_restore_turns_only_what_came_from_the_session() -> None:
+    """Pins of another unit system and a centre it did not keep are the station's, already in its picture."""
+    raw = {
+        "units": "imperial",
+        "mode": "advanced",
+        "points": [{"id": 1, "name": "P1", "kind": "known", "x": "0", "y": "0", "z": "0", "pin": [0.25, 0.1]}],
+        "lensCentre": "bad",
+        "orientation": ["rtsp_orientation", "normal"],
+    }
+    out = run_wizard_js(
+        "(function() { restoreFromSession(); return [S.points[0].pin, S.lensCentre]; })()",
+        functions=("pairOk", "fracPinOk", *_TURN_FUNCTIONS, "restoreFromSession"),
+        variables=("CORNERS",),
+        prelude=length_page("metric", {}) + _DOM + _SESSION_PAGE + f"var raw = {json.dumps(json.dumps(raw))};"
+        " var S = { mode: 'advanced', rect: {}, cornerPins: {}, cornerMoved: {}, nextId: 2, pinSize: null,"
+        " points: [{ id: 1, pin: [0.6, 0.3] }], lensCentre: [0.04, -0.02], lensLoaded: null };"
+        " heldField = 'rtsp_orientation'; heldOrientations = { rtsp_orientation: 'rotate_180' };"
+        f" var SAVED = {{ orientation_flips: {json.dumps(ORIENTATION_FLIPS)} }};",
+    )
+    assert out == [[0.6, 0.3], [0.04, -0.02]]
 
 
 def test_the_session_keeps_the_orientation_its_pins_were_placed_in() -> None:
@@ -9647,13 +9669,13 @@ def test_the_wizard_turns_its_pins_as_the_station_turns_the_picture(old: str, ne
     }
     result = run_wizard_js(
         "(wizTurnWithThePicture(old, now), { S: S, saved: SAVED.lens, lines: lensLines.length, notice: notice,"
-        " turned: pictureTurned })",
-        functions=("wizFlipsBetween", "wizTurnedCentre", "wizTurnCalibration", "wizTurnWithThePicture"),
+        " turned: pictureTurned, rejected: lensRejected.length })",
+        functions=("wizFlipsBetween", "wizTurnedCentre", "wizTurnPins", "wizTurnLoadedLens", "wizTurnWithThePicture"),
         variables=("CORNERS",),
         prelude="function wizSetLensCentre(c) { S.lensCentre = c; } function solveSoon() {} "
         "function saveToSession() {} var SAVED = { lens: [-0.2, 0.0, 0.05, -0.04], orientation_flips: "
         + json.dumps(ORIENTATION_FLIPS)
-        + " }; var lensLines = [{}];"
+        + " }; var lensLines = [{}], lensRejected = [[[0, 0], [1, 1]]];"
         " var notice = ''; function lensShowNotice(t) { notice = t; } var pictureTurned = false;"
         " var window = { lensClearLines: function() { lensLines = []; notice = ''; } };",
         S=state,
@@ -9672,6 +9694,7 @@ def test_the_wizard_turns_its_pins_as_the_station_turns_the_picture(old: str, ne
         "The picture orientation changed, so the lines on the picture were removed." if turned else ""
     )
     assert result["turned"] is turned
+    assert result["rejected"] == (0 if turned else 1)
 
     def turn(p: list[float]) -> list[float]:
         return [w - p[0] if fh else p[0], h - p[1] if fv else p[1]]
@@ -9757,6 +9780,19 @@ def test_a_second_save_turns_from_what_the_first_saved() -> None:
     assert out == [["normal", "rotate_180"], ["rotate_180", "mirror_horizontal"]]
 
 
+def test_a_save_that_turns_nothing_waits_for_no_orientation() -> None:
+    """A turn whose picture never came, then a switch to another input: its snapshots are not held back."""
+    out = run_wizard_js(
+        "window.saveWizardVideoSource().then(function() { var first = awaitedOrientation; chosen = ['ndi', 'normal'];"
+        " return window.saveWizardVideoSource().then(function() { return [first, awaitedOrientation]; }); })",
+        functions=("wizOrientation",),
+        variables=("heldOrientations", "heldField"),
+        prelude=f"var held = {json.dumps(_HELD)}, was = 'rtsp_orientation', chosen = ['rtsp', 'rotate_180'],"
+        " ok = true;\n" + _VIDEO_PAGE + "\n" + wizard_window_function("saveWizardVideoSource"),
+    )
+    assert out == ["rotate_180", None]
+
+
 _LOAD_SNAPSHOT_PAGE = """
 var window = {}, snapshotSeq = 0, snapshotUrl = null, imageWidth = 0, imageHeight = 0;
 var timers = [], blobs = 0, shown = 0, noFeed = 0;
@@ -9781,7 +9817,7 @@ function setTimeout(fn, ms) { timers.push(ms); }
         ("rotate_180", None, True, 0, [1, 1, 0, 0, None]),
         (None, "normal", True, 0, [1, 1, 0, 0, None]),
         ("rotate_180", "normal", True, 6, [0, 0, 1, 0, "rotate_180"]),
-        ("rotate_180", "normal", True, 20, [0, 0, 0, 1, "rotate_180"]),
+        ("rotate_180", "normal", True, 20, [0, 0, 0, 1, None]),
         (None, None, False, 6, [0, 0, 0, 1, None]),
     ],
     ids=["old picture", "turned picture", "no header", "nothing awaited", "waits longer", "gives up", "no feed"],

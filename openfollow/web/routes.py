@@ -148,7 +148,12 @@ from openfollow.network.validate import (
     vlan_interface_name,
 )
 from openfollow.palette import AUTO_PICK_ORDER
-from openfollow.picture_orientation import DEFAULT_ORIENTATION, PICTURE_ORIENTATIONS, flips_between
+from openfollow.picture_orientation import (
+    DEFAULT_ORIENTATION,
+    ORIENTATION_VALUES,
+    PICTURE_ORIENTATIONS,
+    flips_between,
+)
 from openfollow.privilege import settings_backup
 from openfollow.privilege.camera_config import AUTOMATIC
 from openfollow.runtime.diagnostics_export import WEB, ExportStatus, status_lines
@@ -1827,6 +1832,10 @@ def apply_section_data(cfg: AppConfig, section: str, data: Mapping[str, Any]) ->
     solved, lens = _solved_camera(cfg), effective_lens(cfg)
     orientations = {name: getattr(cfg, name) for name in ORIENTATION_FIELDS}
     applied = _apply_section(cfg, section, data)
+    for name, held in orientations.items():
+        posted = data.get(name)
+        if name in data and not (isinstance(posted, str) and posted.strip() in ORIENTATION_VALUES):
+            setattr(cfg, name, held)  # a value that is none of them changes nothing, rather than reading as Normal
     field = _orientation_field(cfg)
     was = orientations.get(field, DEFAULT_ORIENTATION) if field else DEFAULT_ORIENTATION
     if was != _active_orientation(cfg):

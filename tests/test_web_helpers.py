@@ -4665,14 +4665,17 @@ _UNCALIBRATED = ("simple", 0, None, dict.fromkeys(_RECORD, ""))
     [
         ("rotate_180", "rotate_180"),
         ("mirror_vertical", "mirror_vertical"),
-        ("sideways", "normal"),
-        ("", "normal"),
-        (None, "normal"),
-        (180, "normal"),
-        (True, "normal"),
+        (" rotate_180 ", "rotate_180"),
+        ("sideways", "mirror_horizontal"),
+        ("rotate-180", "mirror_horizontal"),
+        ("", "mirror_horizontal"),
+        (None, "mirror_horizontal"),
+        (180, "mirror_horizontal"),
+        (True, "mirror_horizontal"),
     ],
 )
 def test_a_saved_picture_orientation_is_one_of_the_four(posted: object, stored: str) -> None:
+    """A value that is none of them changes nothing: as Normal it would turn the picture and clear the calibration."""
     cfg = AppConfig(video_source_type="srt", srt_orientation="mirror_horizontal")
     assert apply_section_data(cfg, "video_source", {"srt_orientation": posted})
     assert cfg.srt_orientation == stored
@@ -4779,6 +4782,15 @@ def test_a_save_that_keeps_the_active_inputs_orientation_keeps_the_calibration(d
     assert apply_section_data(cfg, "video_source", data)
     assert _calibration(cfg.camera) == _CALIBRATED
     assert (cfg.camera.lens_cx, cfg.camera.lens_cy) == pytest.approx((0.04, -0.02))
+    assert _flat(cfg.detection.masks[0].vertices) == pytest.approx(_flat(_MASK))
+
+
+@pytest.mark.parametrize("posted", ["rotate-180", None, 180])
+def test_an_orientation_that_is_none_of_them_keeps_the_calibration(posted: object) -> None:
+    cfg = _oriented_station("rotate_180")
+    assert apply_section_data(cfg, "video_source", {"rtsp_orientation": posted})
+    assert cfg.rtsp_orientation == "rotate_180"
+    assert _calibration(cfg.camera) == _CALIBRATED
     assert _flat(cfg.detection.masks[0].vertices) == pytest.approx(_flat(_MASK))
 
 

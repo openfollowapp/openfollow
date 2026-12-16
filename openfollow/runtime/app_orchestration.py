@@ -305,10 +305,10 @@ def check_config_reload(app: OpenFollowApp) -> None:
 def settle_osc_settings(app: OpenFollowApp) -> None:
     """Hold the OSC settings not yet saved, and save those that have settled.
 
-    Right after the reload, so a reload of another write never reaches a frame with the setting taken back,
-    and while a menu, which stops the input frame, is open.
+    Right after the reload, so a reload of another write never reaches a frame with the setting taken back.
+    Not once a restart is requested: the restart decides what it keeps.
     """
-    if app._input_manager is not None:
+    if app._input_manager is not None and not app._web_commands.is_restart_pending():
         app._input_manager.settle_osc_settings()
 
 

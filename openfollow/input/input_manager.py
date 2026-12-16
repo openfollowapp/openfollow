@@ -11,12 +11,13 @@ import math
 import time
 from collections.abc import Sequence
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from openfollow.configuration import (
     SlotMarkerConfig,
     SlotPinConfig,
     _apply_with_fallback,
+    _file_signature,
     coerce_output_smoothing_ms,
     coerce_prediction_return_ms,
     feature_gated,
@@ -114,6 +115,15 @@ _OSC_SETTINGS = {
 }
 
 
+class _HeldOscSetting(NamedTuple):
+    """An OSC setting applied live and not yet in the file."""
+
+    since: float  # clock time of its last change
+    before: int  # the value it replaced
+    value: int
+    file: tuple[int, int, int] | None  # the config file's signature when it was first held
+
+
 def resolve_osc_multicast_iface(listen_iface: str, station_iface: str) -> str | None:
     """Interface the OSC listener should take its multicast membership on.
 
@@ -199,9 +209,11 @@ class InputManager:
         # Which slot each controller holds for the session; refreshed on the
         # main loop only, read from any thread via ``_controller_slots``.
         self._clock = time.monotonic
-        # OSC settings applied live and not yet in the file: the clock time of their last change,
-        # the value they replaced and the value they hold.
-        self._osc_saves_due: dict[str, tuple[float, int, int]] = {}
+        self._osc_saves_due: dict[str, _HeldOscSetting] = {}
+        self._osc_save_err_logs = {
+            name: ThrottledExceptionLogger(logger, f"Failed to save the {label}.")
+            for name, (_field, label) in _OSC_SETTINGS.items()
+        }
         self._slot_table = ControllerSlotTable(pins=_table_pins(app._config.controller.slot_pins))
         self._usb_hosts = usb_host_paths()
         # (slot index, clock time it started) of the latest Identify.
@@ -640,14 +652,20 @@ class InputManager:
                 self._apply_osc_output_smoothing(self.osc_handler.flush_output_smoothing())
             except Exception:
                 self._osc_apply_err_log.log()
-        self.settle_osc_settings()
 
-    def forget_osc_settings(self) -> None:
-        """Drop the OSC settings not yet saved, live as they are."""
-        self._osc_saves_due.clear()
+    def forget_osc_settings_written_over(self) -> None:
+        """Drop the OSC settings not yet saved whose file was written since, live as they are.
+
+        Before a restart: what asked for it (Restore defaults, an import) may have written the very value
+        a setting replaced, which only the file's own change tells apart.
+        """
+        file = _file_signature(self.app._config_path)
+        for name, held in list(self._osc_saves_due.items()):
+            if held.file != file:
+                del self._osc_saves_due[name]
 
     def settle_osc_settings(self) -> None:
-        """Hold the OSC settings not yet saved, and save those that have settled; every frame, menus included."""
+        """Hold the OSC settings not yet saved, and save those that have settled."""
         self._save_osc_settings(settled_only=True)
 
     def forward_osc_surface(self) -> None:
@@ -727,7 +745,12 @@ class InputManager:
 
     def _hold_osc_setting(self, name: str, before: int, value: int) -> None:
         held = self._osc_saves_due.get(name)
-        self._osc_saves_due[name] = (self._clock(), before if held is None else held[1], value)
+        if held is None:
+            self._osc_saves_due[name] = _HeldOscSetting(
+                self._clock(), before, value, _file_signature(self.app._config_path)
+            )
+        elif value != held.value:
+            self._osc_saves_due[name] = held._replace(since=self._clock(), value=value)
 
     def _save_osc_settings(self, *, settled_only: bool) -> None:
         """Write the OSC settings that have held ``_OSC_SAVE_SETTLE_S`` (every one, unless *settled_only*).
@@ -740,24 +763,25 @@ class InputManager:
             return
         now = self._clock()
         config, path = self.app._config, self.app._config_path
-        for name, (since, before, value) in list(self._osc_saves_due.items()):
-            field_name, label = _OSC_SETTINGS[name]
+        for name, held in list(self._osc_saves_due.items()):
+            field_name, _label = _OSC_SETTINGS[name]
             live = getattr(config.marker, field_name)
-            if live != value:
-                if live != before:
+            if live != held.value:
+                if live != held.before:
                     del self._osc_saves_due[name]
                     continue
-                setattr(config.marker, field_name, value)
-            if settled_only and now - since < _OSC_SAVE_SETTLE_S:
+                setattr(config.marker, field_name, held.value)
+            if settled_only and now - held.since < _OSC_SAVE_SETTLE_S:
+                continue
+            save = save_prediction_return if name == "prediction_return" else save_output_smoothing
+            try:
+                save(config, path, held.value, over=held.before)
+            except Exception:
+                # Tried again once it has held another settle time.
+                self._osc_saves_due[name] = held._replace(since=now)
+                self._osc_save_err_logs[name].log()
                 continue
             del self._osc_saves_due[name]
-            try:
-                if name == "prediction_return":
-                    save_prediction_return(config, path, value, over=before)
-                else:
-                    save_output_smoothing(config, path, value, over=before)
-            except Exception:
-                logger.exception("Failed to save the %s.", label)
 
     def _apply_osc_position(self, marker_id: int, axes: dict[str, float], paths: PathEngine | None) -> None:
         if marker_id not in self.app._controlled_ids or holds(self.app, marker_id):

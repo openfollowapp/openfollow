@@ -522,10 +522,11 @@ def _clocked(manager: InputManager) -> InputManager:
 
 
 def _settle(manager: InputManager) -> None:
-    """One frame, then one more once an OSC setting it applied has held long enough to be saved."""
+    """One frame, then a housekeeping pass once an OSC setting it applied has held long enough to be saved."""
     manager.update(0.016)
+    manager.settle_osc_settings()
     manager.now += 1.0  # type: ignore[attr-defined]
-    manager.update(0.016)
+    manager.settle_osc_settings()
 
 
 class TestOscPredictionReturn:
@@ -647,13 +648,14 @@ class TestOscOutputSmoothing:
         for value in range(100, 1000, 100):
             _FakeOscHandler.next_output_smoothing = float(value)
             manager.update(0.016)
-            manager.now += 0.1  # type: ignore[attr-defined]
+            manager.settle_osc_settings()
+            manager.now += 0.5  # type: ignore[attr-defined]
             assert app._config.marker.output_smoothing_ms == value
         assert writes == []
         assert load_config(app._config_path).marker.output_smoothing_ms == 0
-        manager.now += 1.0  # type: ignore[attr-defined]
-        manager.update(0.016)
-        manager.update(0.016)
+        manager.now += 0.5  # type: ignore[attr-defined]
+        manager.settle_osc_settings()
+        manager.settle_osc_settings()
         assert writes == [900]
         assert load_config(app._config_path).marker.output_smoothing_ms == 900
 
@@ -676,10 +678,10 @@ class TestOscOutputSmoothing:
         on_disk.marker.ball_size = 0.4
         save_config(on_disk, app._config_path)
         app._config.marker = load_config(app._config_path).marker
-        manager.update(0.016)
+        manager.settle_osc_settings()
         assert app._config.marker.output_smoothing_ms == 400
         manager.now += 1.0  # type: ignore[attr-defined]
-        manager.update(0.016)
+        manager.settle_osc_settings()
         saved = load_config(app._config_path).marker
         assert (saved.output_smoothing_ms, saved.ball_size) == (400, 0.4)
 
@@ -717,23 +719,70 @@ class TestOscOutputSmoothing:
         manager.settle_osc_settings()
         assert load_config(app._config_path).marker.output_smoothing_ms == 400
 
-    def test_a_forgotten_setting_is_not_written_at_stop(self, app: _DummyApp) -> None:
-        """A restart drops it: Restore defaults may have set the very value it replaced."""
+    def test_a_setting_whose_file_was_written_since_is_not_saved_by_a_restart(self, app: _DummyApp) -> None:
+        """Restore defaults wrote the very value it replaced: the file, not the value, tells it apart."""
         manager = _clocked(InputManager(app))
         _FakeOscHandler.next_output_smoothing = 300.0
         manager.update(0.016)
-        manager.forget_osc_settings()
+        save_config(AppConfig(), app._config_path)
+        manager.forget_osc_settings_written_over()
         manager.stop()
         assert app._config.marker.output_smoothing_ms == 300
         assert load_config(app._config_path).marker.output_smoothing_ms == 0
+
+    def test_a_plain_restart_saves_a_setting_still_settling(self, app: _DummyApp) -> None:
+        manager = _clocked(InputManager(app))
+        _FakeOscHandler.next_output_smoothing = 300.0
+        _FakeOscHandler.next_prediction_return = 600.0
+        manager.update(0.016)
+        manager.forget_osc_settings_written_over()
+        manager.stop()
+        saved = load_config(app._config_path).marker
+        assert (saved.output_smoothing_ms, saved.prediction_return_ms) == (300, 600)
+
+    def test_a_setting_changed_again_counts_the_file_from_its_first_change(self, app: _DummyApp) -> None:
+        """A sweep is one held setting: a write between its steps still drops it at a restart."""
+        manager = _clocked(InputManager(app))
+        _FakeOscHandler.next_output_smoothing = 300.0
+        manager.update(0.016)
+        save_config(AppConfig(), app._config_path)
+        _FakeOscHandler.next_output_smoothing = 350.0
+        manager.update(0.016)
+        manager.forget_osc_settings_written_over()
+        manager.stop()
+        assert load_config(app._config_path).marker.output_smoothing_ms == 0
+
+    def test_a_value_resent_unchanged_still_settles(self, app: _DummyApp) -> None:
+        """A controller echoing its fader position every frame does not keep the save waiting."""
+        manager = _clocked(InputManager(app))
+        for _ in range(12):
+            _FakeOscHandler.next_output_smoothing = 300.0
+            manager.update(0.016)
+            manager.settle_osc_settings()
+            manager.now += 0.1  # type: ignore[attr-defined]
+        assert load_config(app._config_path).marker.output_smoothing_ms == 300
+
+    def test_a_failed_save_is_tried_again(self, app: _DummyApp) -> None:
+        original = Path(app._config_path).read_text(encoding="utf-8")
+        Path(app._config_path).write_text("not [[ toml", encoding="utf-8")
+        manager = _clocked(InputManager(app))
+        _FakeOscHandler.next_output_smoothing = 300.0
+        _settle(manager)
+        Path(app._config_path).write_text(original, encoding="utf-8")
+        manager.settle_osc_settings()
+        assert load_config(app._config_path).marker.output_smoothing_ms == 0
+        manager.now += 1.0  # type: ignore[attr-defined]
+        manager.settle_osc_settings()
+        assert load_config(app._config_path).marker.output_smoothing_ms == 300
 
     def test_a_setting_is_saved_after_the_osc_listener_is_gone(self, app: _DummyApp) -> None:
         manager = _clocked(InputManager(app))
         _FakeOscHandler.next_prediction_return = 600.0
         manager.update(0.016)
         manager.osc_handler = None
-        manager.now += 1.0  # type: ignore[attr-defined]
         manager.update(0.016)
+        manager.now += 1.0  # type: ignore[attr-defined]
+        manager.settle_osc_settings()
         assert load_config(app._config_path).marker.prediction_return_ms == 600
 
     def test_stopping_leaves_a_file_rewritten_meanwhile_alone(self, app: _DummyApp) -> None:

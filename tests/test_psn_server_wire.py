@@ -914,6 +914,20 @@ class TestRebindMcastIp:
         assert new_kwargs["mcast_ips"] == ["239.0.0.1"]
         srv.stop()
 
+    def test_a_group_set_while_stopped_is_where_the_next_start_sends(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(server_module.threading, "Thread", _DummyThread)
+        srv = PsnServer(mcast_ip="236.10.10.10")
+        srv.start()
+        srv.stop()
+        opened = len(_FakeMcastSocket.instances)
+
+        srv.set_mcast_ip(" 236.10.10.20 ")
+        assert len(_FakeMcastSocket.instances) == opened
+
+        srv.rebind("192.0.2.10")
+        assert _FakeMcastSocket.instances[-1].kwargs["mcast_ips"] == ["236.10.10.20"]
+        srv.stop()
+
     def test_rebind_failure_tears_down_and_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """If the new multicast socket can't open synchronously,
         ``rebind_mcast_ip`` must raise so the dispatcher can revert –

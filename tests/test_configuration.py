@@ -78,6 +78,7 @@ class _DummyRuntimeServices:
         self.psn_mcast_ip_changes: list[str] = []
         self.psn_combined_changes: list[tuple[str, str]] = []
         self.psn_suspends = 0
+        self.psn_suspend_groups: list[object] = []
         self.station_iface_follow_calls = 0
         self.psn_system_name_changes: list[str] = []
         self.detection_changes: list[DetectionConfig] = []
@@ -133,8 +134,9 @@ class _DummyRuntimeServices:
                 (new_source_ip, str(new_mcast_ip)),
             )
 
-    def suspend_psn_planes(self) -> None:
+    def suspend_psn_planes(self, *, mcast_ip: object = None) -> None:
         self.psn_suspends += 1
+        self.psn_suspend_groups.append(mcast_ip)
 
     def apply_station_iface_change(self) -> None:
         self.station_iface_follow_calls += 1
@@ -2645,6 +2647,7 @@ def test_apply_runtime_combines_psn_mcast_and_iface_change(monkeypatch) -> None:
     # Single-field paths did NOT fire (would be a second rebind cycle).
     assert app._runtime_services.psn_source_ip_changes == []
     assert app._runtime_services.psn_group_adverts == 1
+    assert app._config.psn_mcast_ip == "239.0.0.1"
     assert app._runtime_services.psn_mcast_ip_changes == []
     # Both fields committed to stored config.
     assert app._config.psn_mcast_ip == "239.0.0.1"
@@ -6868,6 +6871,24 @@ def test_apply_runtime_down_iface_suspends_and_never_rebinds(monkeypatch) -> Non
     assert app._runtime_services.psn_combined_changes == []
     # The operator's choice is honoured and kept - the plane stops, the pin stays.
     assert app._config.psn_source_iface == "ghost0"
+
+
+def test_a_group_change_onto_a_down_iface_resumes_and_advertises_the_new_group(monkeypatch) -> None:
+    import openfollow.net_utils as net_utils_module
+
+    monkeypatch.setattr(net_utils_module.psutil, "net_if_addrs", dict)
+    advertised: list[str] = []
+
+    class _Recording(_DummyRuntimeServices):
+        def advertise_psn_group(self) -> None:
+            advertised.append(app._config.psn_mcast_ip)
+
+    app = _DummyApp(AppConfig(psn_mcast_ip="236.10.10.10", psn_source_iface=""))
+    app._runtime_services = _Recording()
+    apply_runtime_config_changes(app, AppConfig(psn_mcast_ip="236.10.10.20", psn_source_iface="ghost0"))
+
+    assert app._runtime_services.psn_suspend_groups == ["236.10.10.20"]
+    assert advertised == ["236.10.10.20"]
 
 
 def test_apply_runtime_suspend_failure_reverts_config(monkeypatch) -> None:

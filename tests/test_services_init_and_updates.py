@@ -5111,7 +5111,7 @@ class TestStationIfaceHotReloadFailsClosed:
             "apply_psn_source_ip_change",
             lambda ip, **_kw: rebinds.append(ip),
         )
-        monkeypatch.setattr(services, "suspend_psn_planes", lambda: suspends.append("suspended"))
+        monkeypatch.setattr(services, "suspend_psn_planes", lambda **_kw: suspends.append("suspended"))
         monkeypatch.setattr(services, "apply_station_iface_change", lambda: None)
 
         app = services._app
@@ -5163,7 +5163,7 @@ class TestStationIfaceHotReloadFailsClosed:
         rebinds: list[str] = []
         suspends: list[str] = []
         monkeypatch.setattr(services, "apply_psn_source_ip_change", lambda ip, **_kw: rebinds.append(ip))
-        monkeypatch.setattr(services, "suspend_psn_planes", lambda: suspends.append("suspended"))
+        monkeypatch.setattr(services, "suspend_psn_planes", lambda **_kw: suspends.append("suspended"))
         monkeypatch.setattr(services, "apply_station_iface_change", lambda: None)
         app = services._app
         app._runtime_services = services
@@ -5197,6 +5197,17 @@ class TestSuspendPsnPlanes:
         services._app._server = None
         services._app._psn_receiver = None
         services.suspend_psn_planes()  # must not raise
+        services.suspend_psn_planes(mcast_ip="236.10.10.20")
+
+    @pytest.mark.parametrize(("given", "expected"), [({}, []), ({"mcast_ip": "236.10.10.20"}, ["236.10.10.20"])])
+    def test_a_group_given_is_where_the_stopped_server_resumes(
+        self, services: AppRuntimeServices, given: dict[str, str], expected: list[str]
+    ) -> None:
+        groups: list[str] = []
+        services._app._server = SimpleNamespace(stop=lambda: None, set_mcast_ip=groups.append)  # type: ignore[assignment]
+        services._app._psn_receiver = None
+        services.suspend_psn_planes(**given)
+        assert groups == expected
 
     @pytest.mark.parametrize("mode", ["simple", "advanced"])
     def test_the_station_interface_is_named_by_its_label(self, services: AppRuntimeServices, caplog, mode) -> None:

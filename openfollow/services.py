@@ -2652,13 +2652,14 @@ class AppRuntimeServices:
             station = self._app._config.psn_source_iface
             self._osc_service.set_multicast_iface(resolve_osc_multicast_iface("", station), station)
 
-    def suspend_psn_planes(self) -> None:
+    def suspend_psn_planes(self, *, mcast_ip: str | _Unchanged = _UNCHANGED) -> None:
         """Stop PSN output and input because the station interface has no address.
 
         The counterpart to ``init_psn`` declining to start: a live pin change to
         an interface that is currently down must leave PSN sending nowhere, not
         rebind it to whatever the OS routing table picks. Both sides stop so the
-        station cannot answer on one interface while advertising another.
+        station cannot answer on one interface while advertising another. A group
+        given with it is where output resumes once the interface returns.
         """
         logger.error(
             "Configured psn_source_iface %s has no address; PSN input and output are stopped "
@@ -2668,6 +2669,8 @@ class AppRuntimeServices:
         server = self._app._server
         if server is not None:
             server.stop()
+            if not isinstance(mcast_ip, _Unchanged):
+                server.set_mcast_ip(mcast_ip)
         receiver = self._app._psn_receiver
         if receiver is not None:
             receiver.stop()

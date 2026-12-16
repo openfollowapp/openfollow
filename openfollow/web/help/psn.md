@@ -20,7 +20,7 @@ The PSN specification describes X right, Y up and Z depth; receivers differ in t
 - **Axis Swap**, **Axis Flip** – then change the order and direction of the axes.
 - **Sent As** – read-only: the stage direction each PSN axis carries.
 
-A receiver's own remap adds to this one. Received PSN is read back through these settings, so every station needs the same; one set differently raises a caution.
+A receiver's own remap adds to this one. Received PSN is read back through these settings, so every station sharing a PSN group needs the same; one set differently raises a caution.
 
 ## Tracker Status
 

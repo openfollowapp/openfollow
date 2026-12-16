@@ -4361,7 +4361,7 @@ def apply_runtime_config_changes(app: OpenFollowApp, new_config: AppConfig) -> b
         if not _apply(
             "psn_network",
             (
-                app._runtime_services.suspend_psn_planes
+                (lambda: app._runtime_services.suspend_psn_planes(mcast_ip=new_psn_mcast_ip))
                 if psn_iface_down
                 else lambda: app._runtime_services.apply_psn_source_ip_change(
                     new_resolved_source_ip,

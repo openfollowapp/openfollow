@@ -255,6 +255,10 @@ class PsnServer:
             self._mcast_ip = mcast_ip
         self.start(retry_open=False)
 
+    def set_mcast_ip(self, mcast_ip: str) -> None:
+        """Send to *mcast_ip* from the next start, without starting a stopped server."""
+        self._mcast_ip = mcast_ip.strip()
+
     def rebind_mcast_ip(self, mcast_ip: str | None) -> None:
         """Recreate multicast socket on new multicast group (preserves source_ip)."""
         self.rebind(self._source_ip, mcast_ip=mcast_ip)

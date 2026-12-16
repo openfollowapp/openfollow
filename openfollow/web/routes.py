@@ -72,6 +72,7 @@ from openfollow.configuration import (
     NETWORK_MODE_SIMPLE,
     NETWORK_MODES,
     OFFERED_FEATURES,
+    ORIENTATION_FIELDS,
     PLANE_PIN_FIELDS,
     PREDICTION_HORIZON_MAX_MS,
     PREDICTION_RETURN_MAX_MS,
@@ -90,6 +91,7 @@ from openfollow.configuration import (
     apply_renamed_marker_keys,
     calibration_mark_drops,
     coerce_marker_prediction_ms,
+    coerce_orientations,
     config_file_health,
     config_problem_kind,
     config_problem_words,
@@ -146,6 +148,12 @@ from openfollow.network.validate import (
     vlan_interface_name,
 )
 from openfollow.palette import AUTO_PICK_ORDER
+from openfollow.picture_orientation import (
+    DEFAULT_ORIENTATION,
+    ORIENTATION_VALUES,
+    PICTURE_ORIENTATIONS,
+    flips_between,
+)
 from openfollow.privilege import settings_backup
 from openfollow.privilege.camera_config import AUTOMATIC
 from openfollow.runtime.diagnostics_export import WEB, ExportStatus, status_lines
@@ -1011,12 +1019,31 @@ def _build_input_template_data(cfg: AppConfig, video_stats: Mapping[str, Any] | 
     input_html_fragments: dict[str, str] = {}
     for iid, cls in sorted(registry.items()):
         values = cls.get_config_field_values(cfg)
-        input_html_fragments[iid] = cls.web_ui_html(values)
+        input_html_fragments[iid] = cls.web_ui_html(values) + _orientation_row(cls, values)
     return {
         "available_inputs": available_inputs,
         "input_html_fragments": input_html_fragments,
         **_video_box_data(video_stats),
     }
+
+
+def _orientation_row(cls: type[VideoInputBase], values: Mapping[str, Any]) -> str:
+    """The input's Picture orientation dropdown, or nothing for an input without one."""
+    name = cls.orientation_field_name()
+    if name is None:
+        return ""
+    field_id = f"video-{cls.input_id}-orientation"
+    current = values.get(name, DEFAULT_ORIENTATION)
+    options = "".join(
+        f'<option value="{value}"{" selected" if value == current else ""}>{html_mod.escape(label)}</option>'
+        for value, label, _method in PICTURE_ORIENTATIONS
+    )
+    return (
+        '<div class="row"><div class="field">'
+        f'<label for="{field_id}">Picture orientation</label>'
+        f'<select id="{field_id}" name="{name}">{options}</select>'
+        "</div></div>"
+    )
 
 
 def _video_box_data(video_stats: Mapping[str, Any] | None) -> dict[str, str]:
@@ -1756,6 +1783,48 @@ def _solved_camera(cfg: AppConfig) -> tuple[float, ...]:
     return tuple(getattr(cfg.camera, name) for name in _SOLVED_CAMERA_FIELDS)
 
 
+def _orientation_field(cfg: AppConfig) -> str | None:
+    """The config field holding the picture orientation of the video input in use, when it has one."""
+    from openfollow.video.inputs import get_input_class
+
+    input_cls = get_input_class(cfg.video_source_type)
+    return input_cls.orientation_field_name() if input_cls is not None else None
+
+
+def _active_orientation(cfg: AppConfig) -> str:
+    """The picture orientation of the video input in use."""
+    name = _orientation_field(cfg)
+    return str(getattr(cfg, name, DEFAULT_ORIENTATION)) if name else DEFAULT_ORIENTATION
+
+
+def _turn_with_the_picture(cfg: AppConfig, old: str, new: str) -> None:
+    """Move what is stored in picture coordinates (detection masks, the lens centre) with a new orientation.
+
+    A half turn is the camera rolled half a turn, so the pose follows it; a mirror has no pose.
+    """
+    flip_h, flip_v = flips_between(old, new)
+    cam = cfg.camera
+    if flip_h and flip_v:
+        cam.roll = (cam.roll + 360.0) % 360.0 - 180.0
+    cam.lens_cx, cam.lens_cy = (-cam.lens_cx if flip_h else cam.lens_cx), (-cam.lens_cy if flip_v else cam.lens_cy)
+    for mask in cfg.detection.masks:
+        mask.vertices = [[1.0 - x if flip_h else x, 1.0 - y if flip_v else y] for x, y in mask.vertices]
+
+
+def _keep_held_orientations(cfg: AppConfig, data: Mapping[str, Any], held: Mapping[str, str]) -> None:
+    """A written orientation that is none of the four keeps the one held, rather than reading as Normal."""
+    for name, value in held.items():
+        posted = data.get(name)
+        if name in data and not (isinstance(posted, str) and posted.strip() in ORIENTATION_VALUES):
+            setattr(cfg, name, value)
+
+
+def _sensor_lens_centre(cfg: AppConfig, cx: float, cy: float) -> tuple[float, float]:
+    """A lens centre between the picture in use and the uncorrected one; the same flip both ways."""
+    flip_h, flip_v = flips_between(DEFAULT_ORIENTATION, _active_orientation(cfg))
+    return (-cx if flip_h else cx), (-cy if flip_v else cy)
+
+
 def apply_section_data(cfg: AppConfig, section: str, data: Mapping[str, Any]) -> bool:
     """Apply section updates in-place. Returns False for unknown sections.
 
@@ -1764,12 +1833,21 @@ def apply_section_data(cfg: AppConfig, section: str, data: Mapping[str, Any]) ->
     applies the grid first. A camera write that changes the pose or FOV without bringing calibration
     marks clears the calibration, so the next Setup Wizard run cannot solve the old pose back. One that
     brings marks clears what describes a calibration and it does not bring; a lens changed without its
-    rating clears the rating.
+    rating clears the rating. A write that changes the stored picture orientation of the input in use
+    after it (switching to that input or not) clears the calibration, and the detection masks and lens
+    centre turn with the picture.
     """
     solved, lens = _solved_camera(cfg), effective_lens(cfg)
+    orientations = {name: getattr(cfg, name) for name in ORIENTATION_FIELDS}
     applied = _apply_section(cfg, section, data)
-    if isinstance(data.get("calibration_marks"), list):
-        stale: Sequence[str] = [name for name in _CALIBRATION_RECORD if not isinstance(data.get(name), str)]
+    _keep_held_orientations(cfg, data, orientations)
+    field = _orientation_field(cfg)
+    was = orientations.get(field, DEFAULT_ORIENTATION) if field else DEFAULT_ORIENTATION
+    if was != _active_orientation(cfg):
+        _turn_with_the_picture(cfg, was, _active_orientation(cfg))
+        stale: Sequence[str] = _CALIBRATION_FIELDS
+    elif isinstance(data.get("calibration_marks"), list):
+        stale = [name for name in _CALIBRATION_RECORD if not isinstance(data.get(name), str)]
     elif _solved_camera(cfg) != solved:
         stale = _CALIBRATION_FIELDS
     elif effective_lens(cfg) != lens and not isinstance(data.get("calibration_lens_rating"), str):
@@ -1812,6 +1890,7 @@ def _apply_section(cfg: AppConfig, section: str, data: Mapping[str, Any]) -> boo
         input_cls = get_input_class(cfg.video_source_type)
         if input_cls is not None:
             input_cls.apply_config_fields(cfg, dict(data))
+        coerce_orientations(cfg)
         return True
 
     if section == "psn":
@@ -3581,8 +3660,11 @@ def _apply_file_import_data(cfg: AppConfig, data: dict[str, Any]) -> None:
     from openfollow.video.inputs import get_registry
 
     video_fields = strip_device_local_fields("video_source", data)
+    orientations = {name: getattr(cfg, name) for name in ORIENTATION_FIELDS}
     for input_cls in get_registry().values():
         input_cls.apply_config_fields(cfg, video_fields)
+    coerce_orientations(cfg)
+    _keep_held_orientations(cfg, video_fields, orientations)
 
     for section in ("mouse3d", "operator_messages"):
         if isinstance(data.get(section), dict):
@@ -3619,6 +3701,9 @@ def _apply_import_data(current_cfg: AppConfig, data: dict[str, Any], *, pushed: 
     # General section (top-level scalar fields)
     apply_section_data(cfg, "general", strip_device_local_fields("general", data))
 
+    # Before the camera and detection: a new picture orientation clears the calibration and turns the masks,
+    # and the file's own then land on top.
+    apply_section_data(cfg, "video_source", strip_device_local_fields("video_source", data))
     # Sections that are always live-reloadable. The grid goes before the camera, whose Simple pins it drops.
     for section in (
         "grid",
@@ -3632,7 +3717,6 @@ def _apply_import_data(current_cfg: AppConfig, data: dict[str, Any], *, pushed: 
     ):
         if section in data and isinstance(data[section], dict):
             apply_section_data(cfg, section, strip_device_local_fields(section, data[section]))
-    apply_section_data(cfg, "video_source", strip_device_local_fields("video_source", data))
 
     # OSC transmitters + destinations: rebuild the lists wholesale so the
     # references (a transmitter/zone ``destination_id``) and their targets
@@ -11191,10 +11275,12 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
 
     @app.get("/api/video/snapshot/full")
     def api_video_snapshot_full() -> Any:
-        """Return a full-resolution JPEG snapshot for the wizard."""
-        jpeg = server.get_full_snapshot()
+        """Return a full-resolution JPEG snapshot for the wizard, with the orientation it was taken in."""
+        jpeg, orientation = server.get_oriented_snapshot()
         if jpeg is None:
             abort(503, "No snapshot available")
+        if orientation:
+            response.set_header("X-Picture-Orientation", orientation)
         response.content_type = "image/jpeg"
         response.set_header("Cache-Control", "no-store")
         return jpeg
@@ -11405,10 +11491,21 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
 
     @app.get("/api/wizard/lens/calibrations")
     def api_wizard_lens_calibrations() -> Any:
-        """The lens calibrations saved on this station, newest first."""
+        """The lens calibrations saved on this station, newest first, centred on the picture in use.
+
+        They are kept with the centre of the uncorrected picture, so a new orientation turns them too.
+        """
         response.content_type = "application/json"
+        cfg = _request_config(server)
         directory = lens_calibrations.calibrations_dir(server.config_path)
-        return json.dumps({"calibrations": [asdict(c) for c in lens_calibrations.list_calibrations(directory)]})
+        return json.dumps(
+            {
+                "calibrations": [
+                    {**asdict(c), **dict(zip(("cx", "cy"), _sensor_lens_centre(cfg, c.cx, c.cy), strict=True))}
+                    for c in lens_calibrations.list_calibrations(directory)
+                ]
+            }
+        )
 
     @app.post("/api/wizard/lens/calibrations")
     def api_wizard_lens_save() -> Any:
@@ -11429,6 +11526,8 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         if problem:
             response.status = 400
             return json.dumps({"error": problem})
+        cfg = _request_config(server)
+        cx, cy = _sensor_lens_centre(cfg, float(data["cx"]), float(data["cy"]))
         directory = lens_calibrations.calibrations_dir(server.config_path)
         try:
             saved = lens_calibrations.save_calibration(
@@ -11436,8 +11535,8 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
                 data["name"],
                 data["k1"],
                 data["k2"],
-                data["cx"],
-                data["cy"],
+                cx,
+                cy,
                 openfollow.__version__,
                 datetime.now().date(),
                 width=width,
@@ -11449,7 +11548,8 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             logger.warning("saving lens calibration failed: %s", exc)
             response.status = 500
             return json.dumps({"error": "The station could not write the file."})
-        return json.dumps({"saved": asdict(saved)})
+        shown = dict(zip(("cx", "cy"), _sensor_lens_centre(cfg, saved.cx, saved.cy), strict=True))
+        return json.dumps({"saved": {**asdict(saved), **shown}})
 
     @app.post("/api/wizard/lens/snap")
     def api_wizard_lens_snap() -> Any:
@@ -11572,7 +11672,9 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             return json.dumps({"error": str(exc), "needs_size": True})
         except OpenCvLensError as exc:
             return _json_error(422, str(exc))
-        return json.dumps({**asdict(fit), "fisheye": cal.fisheye})
+        # The calibration describes the camera, so its centre is the uncorrected picture's.
+        cx, cy = _sensor_lens_centre(_request_config(server), fit.cx, fit.cy)
+        return json.dumps({**asdict(fit), "cx": cx, "cy": cy, "fisheye": cal.fisheye})
 
     # -- Marker catalog (shared id/name/color + per-station selection) ----
 

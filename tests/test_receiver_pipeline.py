@@ -123,6 +123,10 @@ def _make_fake_gst(
         class PadLinkReturn:
             OK = "ok"
 
+        @staticmethod
+        def util_set_object_arg(element: FakeElement, key: str, value: str) -> None:
+            element.properties[key] = value
+
     return FakeGst
 
 
@@ -232,6 +236,73 @@ class TestOverlayTailNoTee:
         sink = FakeElement("videosink")
         with pytest.raises(RuntimeError, match="head → videosink"):
             assembler.build_overlay_tail(pipeline, convert, sink)
+
+
+class TestOrientationFlip:
+    """The source's picture is corrected right after its convert, ahead of everything that reads it."""
+
+    def test_a_normal_picture_links_no_flip(self) -> None:
+        assembler = _make_assembler()
+        pipeline = FakePipeline()
+        convert, sink = _build_convert_sink()
+
+        assembler.build_overlay_tail(pipeline, convert, sink, flip=None)
+
+        assert pipeline.get_by_name("orientation_flip") is None
+        assert convert.links == [sink]
+
+    @pytest.mark.parametrize("method", ["rotate-180", "horizontal-flip", "vertical-flip"])
+    def test_the_flip_sits_between_convert_and_sink(self, method: str) -> None:
+        assembler = _make_assembler()
+        pipeline = FakePipeline()
+        convert, sink = _build_convert_sink()
+
+        assembler.build_overlay_tail(pipeline, convert, sink, flip=method)
+
+        flip, after = pipeline.get_by_name("orientation_flip"), pipeline.get_by_name("orientation_convert")
+        assert flip is not None
+        assert flip.properties["method"] == method
+        assert (convert.links, flip.links, after.links) == ([flip], [after], [sink])
+
+    def test_every_branch_reads_the_corrected_picture(self) -> None:
+        detector, preview, snapshot = FakeDetector(), FakePreviewProvider(), FakeSnapshotProvider()
+        assembler = _make_assembler(detector=detector, preview=preview, snapshot=snapshot)
+        pipeline = FakePipeline()
+        convert, sink = _build_convert_sink()
+
+        assembler.build_overlay_tail(pipeline, convert, sink, flip="rotate-180")
+
+        flip, after = pipeline.get_by_name("orientation_flip"), pipeline.get_by_name("orientation_convert")
+        tee = pipeline.get_by_name("detection_tee")
+        assert (convert.links, flip.links, after.links) == ([flip], [after], [tee])
+
+    @pytest.mark.parametrize("missing", ["orientation_flip", "orientation_convert"])
+    def test_a_missing_element_refuses_the_build(self, missing: str) -> None:
+        assembler = _make_assembler(gst=_make_fake_gst(element_factory_overrides={missing: None}))
+        convert, sink = _build_convert_sink()
+        with pytest.raises(RuntimeError, match="needed to correct the picture orientation"):
+            assembler.build_overlay_tail(FakePipeline(), convert, sink, flip="rotate-180")
+
+    def test_a_flip_that_will_not_link_refuses_the_build(self) -> None:
+        assembler = _make_assembler()
+        convert = FakeElement("videoconvert", link_ok=False)
+        with pytest.raises(RuntimeError, match="videoconvert → videoflip"):
+            assembler.build_overlay_tail(FakePipeline(), convert, FakeElement("videosink"), flip="rotate-180")
+
+    def test_a_convert_that_will_not_take_the_flip_refuses_the_build(self) -> None:
+        class Unlinkable(FakeElement):
+            def link(self, other: FakeElement) -> bool:
+                return False
+
+        gst = _make_fake_gst(element_factory_overrides={"orientation_flip": Unlinkable("orientation_flip")})
+        convert, sink = _build_convert_sink()
+        with pytest.raises(RuntimeError, match="videoflip → videoconvert"):
+            _make_assembler(gst=gst).build_overlay_tail(FakePipeline(), convert, sink, flip="rotate-180")
+
+    def test_the_placeholder_is_never_flipped(self) -> None:
+        pipeline = _make_assembler().create_placeholder_pipeline()
+        assert pipeline is not None
+        assert pipeline.get_by_name("orientation_flip") is None
 
 
 class TestOverlayTailDetection:

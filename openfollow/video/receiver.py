@@ -15,6 +15,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, cast
 
 from openfollow.net_utils import get_iface_ipv4
+from openfollow.picture_orientation import DEFAULT_ORIENTATION
 from openfollow.runtime.receiver_bus import BusError, ReceiverBusHandler
 from openfollow.runtime.receiver_pipeline import ReceiverPipelineAssembler
 from openfollow.runtime.receiver_state import ReceiverStateMachine
@@ -132,6 +133,8 @@ class GstNativeSinkReceiver:
         self._detector = detector
         self._preview_provider = preview_provider
         self._snapshot_provider = snapshot_provider
+        if snapshot_provider is not None:
+            snapshot_provider.clear_cache(self.picture_orientation)
 
         self._pipeline = None
         self._discovery_source_id: int | None = None
@@ -214,6 +217,12 @@ class GstNativeSinkReceiver:
         )
 
     # -- Plugin-driven properties ---------------------------------------------
+
+    @property
+    def picture_orientation(self) -> str:
+        """The picture orientation the input in use is built with."""
+        name = self._input.orientation_field_name()
+        return str(self._input_config.get(name) or DEFAULT_ORIENTATION) if name else DEFAULT_ORIENTATION
 
     @property
     def has_source_selection(self) -> bool:
@@ -630,7 +639,7 @@ class GstNativeSinkReceiver:
         # instead of the previous source's stale frame (e.g. the Setup Wizard
         # preview after switching the video source).
         if self._snapshot_provider is not None:
-            self._snapshot_provider.clear_cache()
+            self._snapshot_provider.clear_cache(self.picture_orientation)
         if self._preview_provider is not None:
             self._preview_provider.clear_cache()
 
@@ -1150,8 +1159,9 @@ class GstNativeSinkReceiver:
     # -- Overlay tail (shared) ------------------------------------------------
 
     def _build_overlay_tail(self, pipeline: Any, convert: Any, sink: Any) -> None:
-        """Link the display tail (with optional detection/preview tees)."""
-        self._pipeline_assembler.build_overlay_tail(pipeline, convert, sink)
+        """Link the display tail (with optional detection/preview tees), the input's picture corrected first."""
+        flip = self._input.flip_method(self._input_config)
+        self._pipeline_assembler.build_overlay_tail(pipeline, convert, sink, flip=flip)
 
     # -- Placeholder pipeline -------------------------------------------------
 

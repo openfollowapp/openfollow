@@ -50,8 +50,11 @@ class ReceiverPipelineAssembler:
         pipeline: Any,
         convert: Any,
         sink: Any,
+        flip: str | None = None,
     ) -> None:
-        """Link convert → optional tee branches → sink."""
+        """Link convert → the source's ``videoflip`` (``flip`` method, when set) → optional tee branches → sink."""
+        if flip is not None:
+            convert = self._link_flip(pipeline, convert, flip)
         need_detection = self._detector is not None and self._detector.available
         need_preview = self._preview_provider is not None
         need_snapshot = self._snapshot_provider is not None
@@ -90,6 +93,25 @@ class ReceiverPipelineAssembler:
 
         if not head.link(sink):
             raise RuntimeError("Failed to link head → videosink")
+
+    def _link_flip(self, pipeline: Any, convert: Any, method: str) -> Any:
+        """``videoflip`` → ``videoconvert`` after ``convert``, ahead of every branch, while the picture is corrected.
+
+        The second convert lets the input's own pass the decoder's format through, so the flip copies that
+        rather than the sink's larger RGB.
+        """
+        flip = self._gst.ElementFactory.make("videoflip", "orientation_flip")
+        after = self._gst.ElementFactory.make("videoconvert", "orientation_convert")
+        if flip is None or after is None:
+            raise RuntimeError("videoflip and videoconvert are needed to correct the picture orientation")
+        self._gst.util_set_object_arg(flip, "method", method)
+        pipeline.add(flip)
+        pipeline.add(after)
+        if not convert.link(flip):
+            raise RuntimeError("Failed to link videoconvert → videoflip")
+        if not flip.link(after):
+            raise RuntimeError("Failed to link videoflip → videoconvert")
+        return after
 
     def create_placeholder_pipeline(self) -> Any | None:
         """Build black-frame pipeline; returns None if no sink available."""

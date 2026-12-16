@@ -24,6 +24,7 @@ from openfollow.video.inputs._base import (
     ReconnectPolicy,
     VideoInputBase,
     coerce_positive_int,
+    orientation_field,
 )
 
 logger = logging.getLogger(__name__)
@@ -76,6 +77,7 @@ class PiCamInput(VideoInputBase):
             ConfigField("picam_width", int, 1920, "Width"),
             ConfigField("picam_height", int, 1080, "Height"),
             ConfigField("picam_framerate", int, 30, "Framerate"),
+            orientation_field(cls.input_id),
         ]
 
     @classmethod

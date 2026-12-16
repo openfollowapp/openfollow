@@ -33,8 +33,9 @@ make ci-remote   # Pi if reachable, else local
 ```
 
 It rsyncs the working tree onto the Pi, syncs the Pi's poetry env to the
-branch's `poetry.lock` (`poetry sync -E detection`, as GitHub CI does), runs
-`make ci` there, then restores the Pi to its pre-run commit. Device-local files (`config.toml`,
+branch's `poetry.lock` (`poetry sync -E detection`, as GitHub CI does, so any
+other group or extra installed there is removed), runs `make ci` there, then
+restores the Pi to its pre-run commit; the venv keeps the branch's packages. Device-local files (`config.toml`,
 detection `models/`) are excluded from the sync. An interrupted gate (Ctrl-C, a
 dropped connection) stops its own run on the Pi before restoring, and a gate
 refuses to start while an earlier one is still running there ("an earlier gate

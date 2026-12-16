@@ -20,6 +20,8 @@ from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
 SKIP_ENV = "OPENFOLLOW_SKIP_LOCK_CHECK"
+# Upgraded on pip's own prompt, and never imported by the code under test.
+_INSTALLERS = frozenset({"pip", "setuptools", "wheel"})
 _LISTED = 10
 
 
@@ -41,8 +43,8 @@ def lock_mismatches(lock_text: str, distributions: Iterable[Distribution], prefi
     """Packages installed under ``prefix`` at a version the lock does not list.
 
     One outside ``prefix`` (the base interpreter's) was not installed from this
-    lock. A locked package that is not installed is left to the import that
-    needs it.
+    lock, and pip, setuptools and wheel are left alone. A locked package that is
+    not installed is left to the import that needs it.
     """
     locked: dict[str, tuple[list[str], set[str]]] = {}
     for package in tomllib.loads(lock_text).get("package", []):
@@ -57,7 +59,7 @@ def lock_mismatches(lock_text: str, distributions: Iterable[Distribution], prefi
         if not raw_name:
             continue
         name = canonicalize_name(raw_name)
-        if name not in locked or prefix not in Path(str(dist.locate_file(""))).resolve().parents:
+        if name not in locked or name in _INSTALLERS or prefix not in Path(str(dist.locate_file(""))).resolve().parents:
             continue
         versions, groups = locked[name]
         if not any(_same_version(dist.version, v) for v in versions):

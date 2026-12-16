@@ -15,7 +15,8 @@
 # poetry env to the branch's lock (in place, as GitHub CI's `test` job installs:
 # a fresh trixie venv would recompile rtmidi/pycairo from source), run `make ci`
 # there, then restore the Pi to its exact pre-run commit. The env keeps the
-# branch's packages; the next gate syncs it to its own lock. Device-local ignored files (config.toml, models)
+# branch's packages, and holds the default groups and the detection extra only:
+# the sync removes any other group or extra installed there. Device-local ignored files (config.toml, models)
 # are excluded from the sync, so they are neither overwritten nor deleted. An
 # interrupted gate stops its own run on the Pi before that restore.
 #

@@ -45,7 +45,8 @@ lock; see [COVERAGE.md](COVERAGE.md) to add the group for mutation runs.
 **The suite runs only against the lock.** Before any test, pytest compares the
 packages installed in the venv with `poetry.lock` and stops, naming each
 package that differs, when one does (`tests/_lock_check.py`). Packages from
-outside the venv, and locked ones that are not installed, are not compared.
+outside the venv, locked ones that are not installed, and pip, setuptools and
+wheel are not compared.
 Set `OPENFOLLOW_SKIP_LOCK_CHECK=1` to run against other versions on purpose.
 A git worktree needs a venv of its own: a shell that has another checkout's
 venv active (`VIRTUAL_ENV`) makes poetry use that one, with that checkout's

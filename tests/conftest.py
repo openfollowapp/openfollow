@@ -269,6 +269,8 @@ def pytest_sessionstart(session: pytest.Session) -> None:
     if hasattr(session.config, "workerinput") or os.environ.get(lock_check.SKIP_ENV) == "1":
         return
     lock_path = Path(__file__).resolve().parent.parent / "poetry.lock"
+    if not lock_path.exists():  # a copy of the suite without the lock has nothing to compare
+        return
     mismatches = lock_check.lock_mismatches(
         lock_path.read_text(encoding="utf-8"), importlib.metadata.distributions(), Path(sys.prefix)
     )

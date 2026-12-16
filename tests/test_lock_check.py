@@ -42,6 +42,16 @@ version = "3.10.0"
 groups = ["mutation"]
 
 [[package]]
+name = "pip"
+version = "26.3"
+groups = ["dev"]
+
+[[package]]
+name = "setuptools"
+version = "80.0.0"
+groups = ["dev"]
+
+[[package]]
 name = "oddball"
 version = "build-7"
 groups = ["dev"]
@@ -112,6 +122,11 @@ def test_a_package_the_lock_does_not_name_is_left_alone(tmp_path: Path) -> None:
     assert _mismatches(tmp_path, ("openfollow", "0.5.0"), ("pyspacemouse", "2.2.0")) == []
 
 
+@pytest.mark.parametrize("installer", ["pip", "setuptools"])
+def test_an_upgraded_installer_is_left_alone(tmp_path: Path, installer: str) -> None:
+    assert _mismatches(tmp_path, (installer, "99.0")) == []
+
+
 def test_a_locked_package_that_is_not_installed_is_left_alone(tmp_path: Path) -> None:
     assert _mismatches(tmp_path) == []
 
@@ -162,10 +177,8 @@ def _conftest(config: pytest.Config) -> ModuleType:
 
 @pytest.fixture
 def stale_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    path = _env(tmp_path, ("pyspacemouse", "2.1.0"))
-    monkeypatch.setattr(
-        importlib.metadata, "distributions", lambda: importlib.metadata.Distribution.discover(path=path)
-    )
+    venv_site, _ = _env(tmp_path, ("pyspacemouse", "2.1.0"))
+    monkeypatch.syspath_prepend(str(venv_site))
     monkeypatch.setattr("sys.prefix", str(tmp_path / "venv"))
     monkeypatch.delenv(lock_check.SKIP_ENV, raising=False)
 

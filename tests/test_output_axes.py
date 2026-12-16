@@ -9,7 +9,9 @@ import struct
 
 import pypsn
 import pytest
+from conftest import psn_packet_clock
 
+import openfollow.psn.receiver as receiver_module
 from openfollow.axes import IDENTITY, AxisMap
 from openfollow.otp.server import _M_TO_UM, _build_position_module, encode_otp_transform_packet
 from openfollow.psn.receiver import PsnReceiver
@@ -104,6 +106,26 @@ class TestPsnReceive:
         marker = receiver.get_marker(7)
         assert marker is not None
         assert marker.pos == _STAGE
+
+    def test_an_axes_change_derives_no_speed_across_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A sender that sends no speed of its own, its marker standing still: the change moves no marker."""
+        server = PsnServer(mcast_ip=None)
+        server.add_marker(7, "T7").set_pos(*_STAGE)
+        sent: list[bytes] = []
+        monkeypatch.setattr(server, "_send", lambda data, stop_event=None: sent.append(data))
+        server._send_data_packet()
+        packet = pypsn.parse_psn_packet(sent[0])
+        monkeypatch.setattr(receiver_module.time, "monotonic", psn_packet_clock(10.0, 10.016))
+
+        receiver = PsnReceiver()
+        receiver._on_packet(packet, "192.0.2.10")
+        receiver.set_axes(_Y_UP_TOWARD_AUDIENCE)
+        receiver._on_packet(packet, "192.0.2.10")
+
+        marker = receiver.get_marker(7)
+        assert marker is not None
+        assert marker.pos == (1.0, -3.0, 2.0)
+        assert marker.speed == (0.0, 0.0, 0.0)
 
 
 def _otp_packet(axes: AxisMap | None) -> bytes:

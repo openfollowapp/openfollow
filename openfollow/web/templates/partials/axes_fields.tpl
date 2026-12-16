@@ -1,7 +1,7 @@
 %# One output's axis settings. ``owner`` holds the fields, named ``<prefix>up`` / ``swap_xy`` / ``flip_x|y|z``.
 % from openfollow.axes import AXES_UP_CHOICES, AXES_UP_LABELS
 % _up = getattr(owner, prefix + 'up')
-<details class="inline-advanced" id="{{id_prefix}}-advanced">
+<details class="inline-advanced" id="{{id_prefix}}-advanced" data-adv-key="{{id_prefix}}-axes">
     <summary>Advanced</summary>
     <div class="inline-advanced-content group" id="{{id_prefix}}-axes"
          hx-get="/section/{{section}}/axes-sent-as" hx-trigger="change" hx-include="#{{id_prefix}}-axes"

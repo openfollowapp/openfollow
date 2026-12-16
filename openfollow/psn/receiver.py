@@ -207,6 +207,8 @@ class PsnReceiver:
         """Read every tracker received from now on through these wire axes."""
         with self._lock:
             self._axes = axes
+            # A speed derived across the change would span two frames.
+            self._last_pos.clear()
 
     def set_enabled(self, enabled: bool) -> None:
         """Allow or forbid listening; forbidding stops it and forgets every received marker."""

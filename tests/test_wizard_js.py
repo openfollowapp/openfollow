@@ -2010,13 +2010,14 @@ def test_a_restored_calibration_follows_a_picture_turned_since(then: list | None
         "points": [{"id": 1, "name": "P1", "kind": "known", "x": "0", "y": "0", "z": "0", "pin": [0.25, 0.1]}],
         "lensCentre": [0.04, -0.02],
         "lensLines": [[[0, 0], [1, 1]]],
+        "lensLoaded": {"name": "Zoom", "k1": -0.2, "k2": 0.0, "cx": 0.03, "cy": 0.01},
         "turned": True,
     }
     if then is not None:
         raw["orientation"] = then
     out = run_wizard_js(
-        "(function() { restoreFromSession(); return [S.points[0].pin, S.lensCentre, lensLines.length, pictureTurned];"
-        " })()",
+        "(function() { restoreFromSession(); return [S.points[0].pin, S.lensCentre, lensLines.length, pictureTurned,"
+        " [S.lensLoaded.cx, S.lensLoaded.cy]]; })()",
         functions=("pairOk", "fracPinOk", *_TURN_FUNCTIONS, "restoreFromSession"),
         variables=("CORNERS",),
         prelude=length_page("metric", {}) + _DOM + _SESSION_PAGE + f"var raw = {json.dumps(json.dumps(raw))};"
@@ -2026,9 +2027,9 @@ def test_a_restored_calibration_follows_a_picture_turned_since(then: list | None
         f" var SAVED = {{ orientation_flips: {json.dumps(ORIENTATION_FLIPS)} }};",
     )
     if turns:
-        assert out == [pytest.approx([0.75, 0.9]), pytest.approx([-0.04, 0.02]), 0, True]
+        assert out == [pytest.approx([0.75, 0.9]), pytest.approx([-0.04, 0.02]), 0, True, pytest.approx([-0.03, -0.01])]
     else:
-        assert out == [[0.25, 0.1], [0.04, -0.02], 1, True]
+        assert out == [[0.25, 0.1], [0.04, -0.02], 1, True, [0.03, 0.01]]
 
 
 def test_a_restore_turns_only_what_came_from_the_session() -> None:

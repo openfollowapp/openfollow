@@ -227,9 +227,8 @@ if [ "$PERF" = 1 ]; then
   perf_archive | remote "tar -x -C '$perf_dir'"
 fi
 
-# The suite refuses packages at versions the lock does not list, so the env follows the
-# branch. One run, so another gate cannot start on this Pi between the two steps. The
-# null keyring keeps poetry's credential probe off a locked SecretService, where it hangs.
+# One run, so no other gate starts between the steps. Poetry's keyring probe hangs on a
+# locked SecretService, hence the null backend.
 log "Installing the branch's poetry.lock and running 'make ci' on ${HOST} (real aarch64 / py3.13 target)"
 set +e
 remote_run "{ PYTHON_KEYRING_BACKEND=keyring.backends.null.Keyring poetry sync --no-interaction -E detection || { echo 'poetry sync failed on ${HOST} (its output is above), so make ci did not run.' >&2; exit 1; }; make ci; }"

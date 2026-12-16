@@ -269,6 +269,15 @@ class TestReposition:
         estimate_marker_velocity(state, (4.0, 0.0, 0.0), _FRAME_DT)
         assert state.since_reposition_s == 0.0
 
+    def test_a_long_slow_step_long_after_a_restart_is_not_one(self) -> None:
+        """3 m over half a second is a 6 m/s move, not the rest of the snap before it."""
+        state = MarkerVelocityState()
+        self._rest(state, (0.0, 0.0, 0.0))
+        estimate_marker_velocity(state, (1.0, 0.0, 0.0), _FRAME_DT)
+        self._rest(state, (1.0, 0.0, 0.0), frames=29)
+        estimate_marker_velocity(state, (4.0, 0.0, 0.0), _FRAME_DT)
+        assert state.since_reposition_s == math.inf
+
     def test_a_short_snap_split_across_two_frames_is_not(self) -> None:
         state = MarkerVelocityState()
         self._rest(state, (0.0, 0.0, 0.0))

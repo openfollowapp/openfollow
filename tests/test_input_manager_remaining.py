@@ -683,18 +683,27 @@ class TestOscOutputSmoothing:
         saved = load_config(app._config_path).marker
         assert (saved.output_smoothing_ms, saved.ball_size) == (400, 0.4)
 
-    def test_a_smoothing_set_elsewhere_while_it_settles_is_theirs(self, app: _DummyApp) -> None:
+    @pytest.mark.parametrize(
+        ("message", "field"),
+        [("next_output_smoothing", "output_smoothing_ms"), ("next_prediction_return", "prediction_return_ms")],
+    )
+    @pytest.mark.parametrize("reloaded", [True, False])
+    def test_a_setting_set_elsewhere_while_it_settles_is_theirs(
+        self, app: _DummyApp, message: str, field: str, reloaded: bool
+    ) -> None:
+        """Saved through the web UI meanwhile: theirs live once reloaded, and on disk either way."""
         manager = _clocked(InputManager(app))
-        _FakeOscHandler.next_output_smoothing = 400.0
+        setattr(_FakeOscHandler, message, 400.0)
         manager.update(0.016)
         on_disk = load_config(app._config_path)
-        on_disk.marker.output_smoothing_ms = 250
+        setattr(on_disk.marker, field, 250)
         save_config(on_disk, app._config_path)
-        app._config.marker = load_config(app._config_path).marker
+        if reloaded:
+            app._config.marker = load_config(app._config_path).marker
         _settle(manager)
         manager.stop()
-        assert app._config.marker.output_smoothing_ms == 250
-        assert load_config(app._config_path).marker.output_smoothing_ms == 250
+        assert getattr(load_config(app._config_path).marker, field) == 250
+        assert getattr(app._config.marker, field) == (250 if reloaded else 400)
 
     def test_a_setting_is_saved_after_the_osc_listener_is_gone(self, app: _DummyApp) -> None:
         manager = _clocked(InputManager(app))

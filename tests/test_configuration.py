@@ -10894,9 +10894,20 @@ def test_an_unchanged_config_applies_no_axes() -> None:
     assert app._runtime_services.output_axes_changes == 0
 
 
-def test_an_otp_axes_change_alone_does_not_restart_the_sender() -> None:
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"axes_up": "y_toward_audience"},
+        {"axes_swap_xy": True},
+        {"axes_flip_x": True},
+        {"axes_flip_y": True},
+        {"axes_flip_z": True},
+    ],
+    ids=lambda change: next(iter(change)),
+)
+def test_an_otp_axes_change_alone_does_not_restart_the_sender(change: dict[str, object]) -> None:
     app = _app_with()
-    new_otp = OtpOutputConfig(axes_up="y_toward_audience")
+    new_otp = OtpOutputConfig(**change)
     apply_runtime_config_changes(app, AppConfig(otp_output=new_otp))
 
     assert app._config.otp_output == new_otp

@@ -226,6 +226,123 @@ class TestSnapshotProviderConcurrency:
         assert sp._jpeg_bytes is None
 
 
+def _gst_or_skip() -> None:
+    try:
+        import gi
+
+        gi.require_version("Gst", "1.0")
+        from gi.repository import Gst  # noqa: F401
+    except (ImportError, ValueError):
+        pytest.skip("GStreamer introspection not available in this environment")
+
+
+def _sample(jpeg: bytes) -> MagicMock:
+    mapinfo = MagicMock()
+    mapinfo.data = jpeg
+    buf = MagicMock()
+    buf.map.return_value = (True, mapinfo)
+    sample = MagicMock()
+    sample.get_buffer.return_value = buf
+    return sample
+
+
+class TestSnapshotOrientation:
+    """A frame is handed out with the orientation of the pipeline it came from, never another's."""
+
+    def test_a_frame_carries_the_orientation_of_its_pipeline(self) -> None:
+        _gst_or_skip()
+        sp = SnapshotProvider()
+        appsink = MagicMock()
+        appsink.try_pull_sample.side_effect = lambda _t: _sample(b"\xff\xd8a")
+        sp.set_appsink(appsink)
+        assert sp.get_oriented_snapshot() == (b"\xff\xd8a", "normal")
+        sp.clear_cache("rotate_180")
+        assert sp.get_oriented_snapshot() == (b"\xff\xd8a", "rotate_180")
+        sp.clear_cache()
+        assert sp.get_oriented_snapshot()[1] == "rotate_180"
+
+    def test_a_frame_pulled_across_a_new_pipeline_is_dropped(self) -> None:
+        _gst_or_skip()
+        sp = SnapshotProvider()
+        appsink = MagicMock()
+
+        def _pull(_timeout: int) -> MagicMock:
+            sp.clear_cache("mirror_vertical")  # the swap lands while this pull is in flight
+            return _sample(b"\xff\xd8old")
+
+        appsink.try_pull_sample.side_effect = _pull
+        sp.set_appsink(appsink)
+        assert sp.get_oriented_snapshot() == (None, "normal")
+        appsink.try_pull_sample.side_effect = lambda _t: None
+        assert sp.get_oriented_snapshot() == (None, "mirror_vertical")
+
+    def test_a_pull_queued_behind_one_across_a_new_pipeline_keeps_its_frame(self) -> None:
+        _gst_or_skip()
+        import threading
+
+        sp = SnapshotProvider()
+        appsink = MagicMock()
+        first_pulling, release = threading.Event(), threading.Event()
+        pulls = iter([b"\xff\xd8old", b"\xff\xd8new"])
+
+        def _pull(_timeout: int) -> MagicMock:
+            jpeg = next(pulls)
+            if jpeg == b"\xff\xd8old":
+                first_pulling.set()
+                release.wait(5)
+            return _sample(jpeg)
+
+        appsink.try_pull_sample.side_effect = _pull
+        sp.set_appsink(appsink)
+        got: dict[str, object] = {}
+        first = threading.Thread(target=lambda: got.update(first=sp.get_oriented_snapshot()))
+        first.start()
+        assert first_pulling.wait(5)
+        second = threading.Thread(target=lambda: got.update(second=sp.get_oriented_snapshot()))
+        second.start()
+        sp.clear_cache("rotate_180")
+        release.set()
+        first.join(5)
+        second.join(5)
+        assert got == {"first": (None, "normal"), "second": (b"\xff\xd8new", "rotate_180")}
+
+    def test_no_sample_hands_out_the_cached_frame(self) -> None:
+        _gst_or_skip()
+        sp = SnapshotProvider()
+        appsink = MagicMock()
+        appsink.try_pull_sample.side_effect = lambda _t: _sample(b"\xff\xd8cached")
+        sp.set_appsink(appsink)
+        sp.get_snapshot()
+        appsink.try_pull_sample.side_effect = lambda _t: None
+        assert sp.get_snapshot() == b"\xff\xd8cached"
+
+    def test_a_frame_that_does_not_extract_keeps_no_frame(self) -> None:
+        _gst_or_skip()
+        sp = SnapshotProvider()
+        appsink = MagicMock()
+        unreadable = _sample(b"")
+        unreadable.get_buffer.return_value.map.return_value = (False, None)
+        appsink.try_pull_sample.side_effect = lambda _t: unreadable
+        sp.set_appsink(appsink)
+        assert sp.get_oriented_snapshot() == (None, "normal")
+        appsink.try_pull_sample.side_effect = lambda _t: None
+        assert sp.get_snapshot() is None
+
+    def test_a_frame_that_does_not_extract_keeps_the_last_one(self) -> None:
+        _gst_or_skip()
+        sp = SnapshotProvider()
+        appsink = MagicMock()
+        appsink.try_pull_sample.side_effect = lambda _t: _sample(b"\xff\xd8good")
+        sp.set_appsink(appsink)
+        sp.get_snapshot()
+        unreadable = _sample(b"")
+        unreadable.get_buffer.return_value.map.return_value = (False, None)
+        appsink.try_pull_sample.side_effect = lambda _t: unreadable
+        assert sp.get_snapshot() is None
+        appsink.try_pull_sample.side_effect = lambda _t: None
+        assert sp.get_snapshot() == b"\xff\xd8good"
+
+
 class _FakeValve:
     """Records ``set_property('drop', ...)`` toggles in order."""
 

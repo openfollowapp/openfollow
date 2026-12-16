@@ -26,6 +26,7 @@ from openfollow.video.inputs._base import (
     ReconnectPolicy,
     VideoInputBase,
     WebRoute,
+    orientation_field,
 )
 
 logger = logging.getLogger(__name__)
@@ -102,6 +103,7 @@ class NdiInput(VideoInputBase):
     def config_fields(cls) -> list[ConfigField]:
         return [
             ConfigField("ndi_source_name", str, "", "NDI Source"),
+            orientation_field(cls.input_id),
         ]
 
     @classmethod

@@ -5170,7 +5170,19 @@ _RESTORED_BY_A_FILE_ONLY = (
     "auto_time_sync",
     "time_sync_server",
 )
-_CHANGED_STRINGS = ("Cam 2", "192.0.2.10", "#336699", "imperial", "replace", "bottom", "nm", "H265", "720p", "x")
+_CHANGED_STRINGS = (
+    "Cam 2",
+    "192.0.2.10",
+    "#336699",
+    "imperial",
+    "replace",
+    "bottom",
+    "nm",
+    "H265",
+    "720p",
+    "rotate_180",
+    "x",
+)
 # Settings the web UI checks harder than a config.toml load does.
 _CHANGED_VALUES = {
     "update_github_repo": "stage-crew/openfollow",
@@ -8008,6 +8020,29 @@ def test_get_section_video_source_partial_includes_input_fragments(live_server) 
     assert "rtsp" in body.lower() or "video" in body.lower()
 
 
+def test_a_saved_picture_orientation_is_the_one_the_dropdown_shows(live_server) -> None:
+    server, base = live_server
+    status, _body = _post_form(
+        base,
+        "/section/video_source",
+        {"video_source_type": "rtsp", "rtsp_url": "rtsp://192.0.2.20:554/stream1", "rtsp_orientation": "rotate_180"},
+    )
+    assert status == 200
+    assert load_config(server.config_path).rtsp_orientation == "rotate_180"
+
+    _, body = _get(base, "/section/video_source")
+    dropdown = re.search(r'<select id="video-rtsp-orientation" name="rtsp_orientation">(.*?)</select>', body, re.S)
+    assert dropdown is not None
+    assert '<label for="video-rtsp-orientation">Picture orientation</label>' in body
+    assert re.findall(r'<option value="(\w+)"( selected)?>([^<]+)</option>', dropdown.group(1)) == [
+        ("normal", "", "Normal"),
+        ("rotate_180", " selected", "Rotate 180°"),
+        ("mirror_horizontal", "", "Mirror horizontally"),
+        ("mirror_vertical", "", "Mirror vertically"),
+    ]
+    assert 'name="testpattern_orientation"' not in body
+
+
 def test_update_grid_post_persists_and_renders_partial(live_server) -> None:
     server, base = live_server
     status, body = _post_form(
@@ -9820,6 +9855,24 @@ def test_an_upload_that_stops_arriving_is_answered_408_and_leaves_nothing_staged
     assert answer.startswith(b"HTTP/1.0 408 ")
     assert glob.glob(f"/tmp/*{token}*") == []  # nosec B108 - where the routes stage uploads
     assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
+
+
+@pytest.mark.parametrize(("orientation", "header"), [("mirror_horizontal", "mirror_horizontal"), (None, None)])
+def test_a_snapshot_names_the_orientation_it_was_taken_in(live_server, monkeypatch, orientation, header) -> None:
+    server, base = live_server
+    monkeypatch.setattr(server, "_oriented_snapshot_provider", lambda: (b"\xff\xd8jpeg", orientation))
+    with urllib.request.urlopen(f"{base}/api/video/snapshot/full", timeout=5) as r:
+        assert r.headers.get("X-Picture-Orientation") == header
+        assert r.read() == b"\xff\xd8jpeg"
+
+
+def test_a_station_without_an_oriented_snapshot_sends_no_orientation(live_server, monkeypatch) -> None:
+    server, base = live_server
+    monkeypatch.setattr(server, "_full_snapshot_provider", lambda: b"\xff\xd8jpeg")
+    monkeypatch.setattr(server, "_oriented_snapshot_provider", None)
+    with urllib.request.urlopen(f"{base}/api/video/snapshot/full", timeout=5) as r:
+        assert r.headers.get("X-Picture-Orientation") is None
+        assert r.read() == b"\xff\xd8jpeg"
 
 
 def test_a_large_answer_reaches_a_client_that_reads_late(live_server, monkeypatch) -> None:

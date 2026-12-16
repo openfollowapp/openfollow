@@ -21,6 +21,7 @@ from openfollow.video.inputs._base import (
     ReconnectPolicy,
     VideoInputBase,
     configure_pre_decode_queue,
+    orientation_field,
     video_input_pin_field,
 )
 from openfollow.video.inputs._hevc_guard import guard_hevc_decoder
@@ -134,6 +135,7 @@ class RtpInput(VideoInputBase):
             ConfigField("rtp_url", str, "rtp://0.0.0.0:5004", "RTP URL"),
             ConfigField("rtp_encoding", str, "H264", "RTP Encoding"),
             video_input_pin_field(),
+            orientation_field(cls.input_id),
         ]
 
     @classmethod

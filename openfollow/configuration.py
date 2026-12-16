@@ -35,6 +35,7 @@ from openfollow.keyboard_layout import VARIANT_RE as XKB_VARIANT_RE
 from openfollow.lens_model import C_BOUND, pull_back_to_valid
 from openfollow.net_adapters import normalize_labels
 from openfollow.network.adapter import LOOPBACK_NAMES
+from openfollow.picture_orientation import DEFAULT_ORIENTATION, ORIENTATION_VALUES
 from openfollow.restore_hold import unless_held
 from openfollow.station_fqdn import normalize_fqdn
 from openfollow.surface_lock import SOURCE_CONFIG
@@ -3143,6 +3144,15 @@ def network_mode_unsaved(path: str) -> bool:
         return False
 
 
+ORIENTATION_FIELDS = tuple(f"{name}_orientation" for name in ("ndi", "srt", "rtp", "rtsp", "picam", "v4l2", "avf"))
+
+
+def coerce_orientations(cfg: Any) -> None:
+    """Every input's picture orientation one of ``ORIENTATION_VALUES``, else Normal."""
+    for name in ORIENTATION_FIELDS:
+        setattr(cfg, name, _coerce_choice(getattr(cfg, name), ORIENTATION_VALUES, DEFAULT_ORIENTATION))
+
+
 def is_simple_mode(cfg: Any) -> bool:
     """Whether ``cfg`` is in Simple network mode; anything without the field reads as Advanced."""
     return getattr(cfg, "network_mode", NETWORK_MODE_ADVANCED) == NETWORK_MODE_SIMPLE
@@ -3172,6 +3182,14 @@ class AppConfig:
     avf_width: int = 1920
     avf_height: int = 1080
     avf_framerate: int = 30
+    # Each input's picture orientation (``picture_orientation.py``), a correction of the source.
+    ndi_orientation: str = DEFAULT_ORIENTATION
+    srt_orientation: str = DEFAULT_ORIENTATION
+    rtp_orientation: str = DEFAULT_ORIENTATION
+    rtsp_orientation: str = DEFAULT_ORIENTATION
+    picam_orientation: str = DEFAULT_ORIENTATION
+    v4l2_orientation: str = DEFAULT_ORIENTATION
+    avf_orientation: str = DEFAULT_ORIENTATION
     # Media Gallery selection; see ``_DEFAULT_SELECTED_MEDIA`` above.
     testpattern_selected_media: str = _DEFAULT_SELECTED_MEDIA
 
@@ -3298,6 +3316,7 @@ class AppConfig:
         # Video recovery timers: non-negative seconds, 0 disables.
         self.stall_timeout = _coerce_float(self.stall_timeout, 3.0, lo=0.0)
         self.heal_interval = _coerce_float(self.heal_interval, 5.0, lo=0.0)
+        coerce_orientations(self)
         self.web_port = _coerce_int(self.web_port, 80, lo=1, hi=65535)
         # Normalise web_pin on load so a hand-edited TOML matches the web-save
         # path; the digit/length contract is enforced where it's set.

@@ -61,6 +61,11 @@ def prefetch(host: str) -> None:
         _resolver.prefetch(host)
 
 
+def forget_failure(host: str) -> None:
+    """Look *host* up afresh at the next check rather than refuse it on an earlier failure."""
+    _resolver.forget_failure(host)
+
+
 def _known(host: str) -> HostLookup:
     """*host*'s answer as known now; one not yet known starts its lookup and reads as pending."""
     return _resolver.lookup(host, 0.0)

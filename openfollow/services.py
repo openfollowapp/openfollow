@@ -1465,6 +1465,10 @@ class AppRuntimeServices:
             # A source on this station kept running through the outage.
             if receiver is not None and receiver.pinned_to == address and _video_is_local():
                 return
+            from openfollow.video.inputs import _pin
+
+            # A lookup made while the interface had no address may have failed for want of a route.
+            _pin.forget_failure(_video_runtime()[1])
             self.swap_video(self._app._config)
 
         def _suspend_video() -> None:
@@ -1472,6 +1476,11 @@ class AppRuntimeServices:
             # Traffic to this station never leaves the box, so no outage stops it.
             if receiver is not None and not _video_is_local():
                 receiver.release_for_pin(f"{self._iface_display_name(_video_pin())} has no address")
+
+        def _video_outage() -> None:
+            receiver = self._app._video_receiver
+            if receiver is not None and not _video_is_local():
+                receiver.mark_pin_down(f"{self._iface_display_name(_video_pin())} has no address")
 
         def _rttrpm_pinned() -> bool:
             # Unpinned, the OS routes it: no interface to follow, and the
@@ -1581,6 +1590,7 @@ class AppRuntimeServices:
                 current=_current_video,
                 apply=_apply_video,
                 suspend=_suspend_video,
+                outage=_video_outage,
                 enabled=_video_pinned,
             ),
             *self._osc_output_planes(),
@@ -3295,6 +3305,7 @@ class AppRuntimeServices:
                 self._app._config.update_include_prereleases,
             ),
             full_snapshot_provider=self._snapshot_provider.get_snapshot,
+            oriented_snapshot_provider=lambda: self._snapshot_provider.get_oriented_snapshot(),
             mouse3d_button_provider=self._mouse3d_latest_button,
             # Diagnostics + conflict-probe hooks. The web server may be built
             # before ``init_osc_transmitters``, so the manager can be ``None``

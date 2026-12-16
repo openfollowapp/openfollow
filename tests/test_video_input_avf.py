@@ -113,6 +113,7 @@ class TestAvfConfig:
             "avf_width",
             "avf_height",
             "avf_framerate",
+            "avf_orientation",
         }
 
     def test_config_defaults(self) -> None:

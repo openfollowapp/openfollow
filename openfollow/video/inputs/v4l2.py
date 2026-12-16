@@ -26,6 +26,7 @@ from openfollow.video.inputs._base import (
     VideoInputBase,
     WebRoute,
     coerce_positive_int,
+    orientation_field,
 )
 
 logger = logging.getLogger(__name__)
@@ -364,6 +365,7 @@ class V4l2Input(VideoInputBase):
                 30,
                 "Framerate",
             ),
+            orientation_field(cls.input_id),
         ]
 
     @classmethod

@@ -620,6 +620,23 @@ def test_a_local_name_whose_answer_expired_is_rechecked_not_refused_for_a_down_p
     assert check_video_pin("eth9", "relay.example", 9000) is None
 
 
+def test_a_name_that_failed_while_the_pin_was_down_is_looked_up_again(
+    net: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lookup during an outage can fail for want of a route to the resolver;
+    remembered, it would refuse the camera for that long after the address returned."""
+    del net.answers["camera.example"]
+    monkeypatch.setattr(net_egress, "get_iface_ipv4", lambda iface: "")
+    refusal = check_video_pin("eth1", "camera.example", 554)
+    assert refusal is not None and refusal.failure is VideoFailure.INTERFACE_DOWN
+    assert net.lookups == ["camera.example"]
+    monkeypatch.setattr(net_egress, "get_iface_ipv4", lambda iface: _V4.get(iface, ""))
+    net.answers["camera.example"] = ["198.51.100.20"]
+    net.local[socket.AF_INET] = _V4["eth1"]
+    _pin.forget_failure("camera.example")
+    assert check_video_pin("eth1", "camera.example", 554) is None
+
+
 # --------------------------------------------------------------------------- #
 # Whether a destination is this station
 # --------------------------------------------------------------------------- #

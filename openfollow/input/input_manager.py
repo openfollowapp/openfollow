@@ -18,6 +18,7 @@ from openfollow.configuration import (
     SlotPinConfig,
     _apply_with_fallback,
     coerce_output_smoothing_ms,
+    coerce_prediction_ms,
     coerce_prediction_return_ms,
     feature_gated,
     feature_on,
@@ -25,10 +26,9 @@ from openfollow.configuration import (
     parked_within,
     predictions_applied,
     save_config_fields,
-    save_output_smoothing,
+    save_marker_setting,
     save_park_changes,
     save_prediction_changes,
-    save_prediction_return,
 )
 from openfollow.input.control_frame import ControlFrame
 from openfollow.input.controller_identity import port_label, usb_host_paths
@@ -111,6 +111,7 @@ _OSC_SAVE_SETTLE_S = 1.0
 _OSC_SETTINGS = {
     "prediction_return": ("prediction_return_ms", "prediction return time"),
     "output_smoothing": ("output_smoothing_ms", "output smoothing"),
+    "output_prediction": ("prediction_ms", "output prediction"),
 }
 
 
@@ -650,6 +651,7 @@ class InputManager:
                 self._apply_osc_predictions(self.osc_handler.flush_predictions())
                 self._apply_osc_prediction_return(self.osc_handler.flush_prediction_return())
                 self._apply_osc_output_smoothing(self.osc_handler.flush_output_smoothing())
+                self._apply_osc_output_prediction(self.osc_handler.flush_output_prediction())
             except Exception:
                 self._osc_apply_err_log.log()
 
@@ -732,6 +734,15 @@ class InputManager:
         marker.output_smoothing_ms = coerce_output_smoothing_ms(smoothing_ms, before)
         self._hold_osc_setting("output_smoothing", before, marker.output_smoothing_ms)
 
+    def _apply_osc_output_prediction(self, prediction_ms: float | None) -> None:
+        """Set the station-wide output prediction from OSC, live and, once it settles, in the file."""
+        if prediction_ms is None:
+            return
+        marker = self.app._config.marker
+        before = marker.prediction_ms
+        marker.prediction_ms = coerce_prediction_ms(prediction_ms, before)
+        self._hold_osc_setting("output_prediction", before, marker.prediction_ms)
+
     def _hold_osc_setting(self, name: str, before: int, value: int) -> None:
         held = self._osc_saves_due.get(name)
         if held is None:
@@ -764,9 +775,10 @@ class InputManager:
                 setattr(config.marker, field_name, held.value)
             if settled_only and now - held.since < _OSC_SAVE_SETTLE_S:
                 continue
-            save = save_prediction_return if name == "prediction_return" else save_output_smoothing
             try:
-                save(config, path, held.value, over=held.before, unless=self.settings_replaced)
+                save_marker_setting(
+                    config, path, field_name, held.value, over=held.before, unless=self.settings_replaced
+                )
             except Exception:
                 # Tried again once it has held another settle time.
                 self._osc_saves_due[name] = held._replace(since=now)

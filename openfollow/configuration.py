@@ -867,6 +867,8 @@ class MarkerConfig:
     z_display_from_stage: bool = True
     # Draws a ghost where the outputs send each controlled marker while output prediction is on.
     predicted_position_visible: bool = False
+    # Output prediction for every controlled marker without its own (``marker_prediction_ms``); 0 is off.
+    prediction_ms: int = 0
     # How long output prediction takes to come back onto a marker that slowed down; 0 is at once.
     prediction_return_ms: int = 400
     # How long the sent point takes to come within a tenth of a move; 0 sends the position as it is.
@@ -902,6 +904,7 @@ class MarkerConfig:
         self.ground_circle_filled = _coerce_bool(self.ground_circle_filled, False)
         self.z_display_from_stage = _coerce_bool(self.z_display_from_stage, True)
         self.predicted_position_visible = _coerce_bool(self.predicted_position_visible, False)
+        self.prediction_ms = coerce_prediction_ms(self.prediction_ms)
         self.prediction_return_ms = coerce_prediction_return_ms(self.prediction_return_ms)
         self.output_smoothing_ms = coerce_output_smoothing_ms(self.output_smoothing_ms)
         self.ball_size = _coerce_float(self.ball_size, 0.15, lo=0.0)
@@ -2942,7 +2945,7 @@ FEATURE_KEYS: tuple[str, ...] = (
     "output_prediction",
 )
 EXPERIMENTAL_FEATURES: frozenset[str] = frozenset(
-    {"lens_suggestions", "detection", "rttrpm", "paths", "touch_remote", "zone_heights", "output_prediction"}
+    {"lens_suggestions", "detection", "rttrpm", "paths", "touch_remote", "zone_heights"}
 )
 DEFAULT_SHOWN_FEATURES: tuple[str, ...] = tuple(key for key in FEATURE_KEYS if key not in EXPERIMENTAL_FEATURES)
 # Gated like any feature but not offered: no Features row, no web route turns one on.
@@ -3011,6 +3014,11 @@ PREDICTION_HORIZON_MAX_MS = 1000
 PREDICTION_RETURN_MAX_MS = 2000
 
 
+def coerce_prediction_ms(raw: object, default: int = MarkerConfig.prediction_ms) -> int:
+    """A prediction horizon in whole ms, clamped to ``0..PREDICTION_HORIZON_MAX_MS``; *default* when no number."""
+    return _coerce_int(raw, default, lo=0, hi=PREDICTION_HORIZON_MAX_MS)
+
+
 def coerce_prediction_return_ms(raw: object, default: int = MarkerConfig.prediction_return_ms) -> int:
     """A prediction return time in whole ms, clamped to ``0..PREDICTION_RETURN_MAX_MS``; *default* when no number."""
     return _coerce_int(raw, default, lo=0, hi=PREDICTION_RETURN_MAX_MS)
@@ -3026,7 +3034,8 @@ def coerce_output_smoothing_ms(raw: object, default: int = MarkerConfig.output_s
 
 def coerce_marker_prediction_ms(raw: object) -> dict[int, int]:
     """``{marker_id: horizon_ms}`` from TOML, JSON or a form: ids >= 1, horizons clamped to
-    ``0..PREDICTION_HORIZON_MAX_MS``; a bad pair or a zero horizon is dropped."""
+    ``0..PREDICTION_HORIZON_MAX_MS``; a bad pair or a negative horizon is dropped, so its marker follows
+    ``MarkerConfig.prediction_ms``."""
     if not isinstance(raw, dict):
         return {}
     coerced: dict[int, int] = {}
@@ -3038,8 +3047,11 @@ def coerce_marker_prediction_ms(raw: object) -> dict[int, int]:
             key = int(raw_key)
         except (TypeError, ValueError):
             continue
-        horizon = _coerce_int(raw_value, 0, lo=0, hi=PREDICTION_HORIZON_MAX_MS)
-        if key >= 1 and horizon > 0:
+        # The sign first: truncation would turn -0.5 into an own 0.
+        if isinstance(raw_value, float) and raw_value < 0:
+            continue
+        horizon = _coerce_int(raw_value, -1, lo=-1, hi=PREDICTION_HORIZON_MAX_MS)
+        if key >= 1 and horizon >= 0:
             coerced[key] = horizon
     return coerced
 
@@ -3310,7 +3322,7 @@ class AppConfig:
     # Per-marker move-speed overrides; ``MarkerConfig.move_speed`` is the
     # fallback for a marker with no entry.
     marker_move_speeds: dict[int, float] = field(default_factory=dict)
-    # Output prediction horizon per marker, in ms; a marker with no entry sends no prediction.
+    # Output prediction horizon per marker, in ms; a marker with no entry follows ``MarkerConfig.prediction_ms``.
     marker_prediction_ms: dict[int, int] = field(default_factory=dict)
 
     # Shared marker catalog persisted in a separate file so the
@@ -4187,8 +4199,8 @@ def save_park_changes(config: AppConfig, path: str, changes: Mapping[int, bool])
         return True
 
 
-def predictions_applied(predictions: Mapping[int, int], changes: Mapping[int, float]) -> dict[int, int]:
-    """*predictions* with *changes* in ms applied; ``0`` removes one."""
+def predictions_applied(predictions: Mapping[int, int], changes: Mapping[int, float | None]) -> dict[int, int]:
+    """*predictions* with *changes* in ms applied; ``None`` or a negative removes one."""
     return coerce_marker_prediction_ms({**predictions, **changes})
 
 
@@ -4228,22 +4240,23 @@ def save_prediction_changes(config: AppConfig, path: str, changes: Mapping[int, 
         return written
 
 
-# Per file: its stat signature when last read or written here, and the return time it then held.
-_prediction_return_files: dict[str, tuple[tuple[int, int, int] | None, int]] = {}
+# Per file and ``MarkerConfig`` field: the file's stat signature when last read or written here, and the value.
+_marker_setting_files: dict[tuple[str, str], tuple[tuple[int, int, int] | None, int]] = {}
 
 
-def save_prediction_return(
+def save_marker_setting(
     config: AppConfig,
     path: str,
-    return_ms: int,
+    field_name: str,
+    value: int,
     *,
     over: int | None = None,
     unless: Callable[[], bool] | None = None,
 ) -> bool:
-    """Write *return_ms* as the prediction return time of the file at *path*, as :func:`save_prediction_changes` does.
+    """Write *value* as ``marker.<field_name>`` of the file at *path*, as :func:`save_prediction_changes` does.
 
-    The rest of the file is its own, and a file unchanged since it last held this return time is not read
-    again. With *over*, a file holding neither it nor *return_ms* was set by someone else and is left alone,
+    The rest of the file is its own, and a file unchanged since it last held this value is not read
+    again. With *over*, a file holding neither it nor *value* was set by someone else and is left alone,
     and the file is left alone too when *unless*, asked under the write lock, is true.
     Returns whether the file was written.
     """
@@ -4251,51 +4264,18 @@ def save_prediction_return(
         if unless is not None and unless():
             return False
         signature = _file_signature(path)
-        if signature is not None and _prediction_return_files.get(path) == (signature, return_ms):
+        if signature is not None and _marker_setting_files.get((path, field_name)) == (signature, value):
             return False
         on_disk = read_config_whole(path)
-        if on_disk is not None and over is not None and on_disk.marker.prediction_return_ms not in (over, return_ms):
+        held = None if on_disk is None else getattr(on_disk.marker, field_name)
+        if held is not None and over is not None and held not in (over, value):
             return False
         target = copy.deepcopy(config) if on_disk is None else on_disk
-        written = on_disk is None or on_disk.marker.prediction_return_ms != return_ms
+        written = held != value
         if written:
-            target.marker.prediction_return_ms = return_ms
+            setattr(target.marker, field_name, value)
             save_config(target, path)
-        _prediction_return_files[path] = (_file_signature(path), return_ms)
-        return written
-
-
-# Per file: its stat signature when last read or written here, and the smoothing time it then held.
-_output_smoothing_files: dict[str, tuple[tuple[int, int, int] | None, int]] = {}
-
-
-def save_output_smoothing(
-    config: AppConfig,
-    path: str,
-    smoothing_ms: int,
-    *,
-    over: int | None = None,
-    unless: Callable[[], bool] | None = None,
-) -> bool:
-    """Write *smoothing_ms* as the output smoothing time of the file at *path*, as :func:`save_prediction_return` does.
-
-    Returns whether the file was written.
-    """
-    with config_write_lock:
-        if unless is not None and unless():
-            return False
-        signature = _file_signature(path)
-        if signature is not None and _output_smoothing_files.get(path) == (signature, smoothing_ms):
-            return False
-        on_disk = read_config_whole(path)
-        if on_disk is not None and over is not None and on_disk.marker.output_smoothing_ms not in (over, smoothing_ms):
-            return False
-        target = copy.deepcopy(config) if on_disk is None else on_disk
-        written = on_disk is None or on_disk.marker.output_smoothing_ms != smoothing_ms
-        if written:
-            target.marker.output_smoothing_ms = smoothing_ms
-            save_config(target, path)
-        _output_smoothing_files[path] = (_file_signature(path), smoothing_ms)
+        _marker_setting_files[(path, field_name)] = (_file_signature(path), value)
         return written
 
 

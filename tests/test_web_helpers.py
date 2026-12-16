@@ -175,6 +175,12 @@ def test_a_push_never_carries_the_prediction_return_time(section: str) -> None:
 
 
 @pytest.mark.parametrize("section", ["marker", "movement"])
+def test_a_push_never_carries_the_station_prediction(section: str) -> None:
+    scrubbed = strip_device_local_fields(section, {"prediction_ms": 150, "ball_size": 0.2})
+    assert scrubbed == {"ball_size": 0.2}
+
+
+@pytest.mark.parametrize("section", ["marker", "movement"])
 def test_a_push_carries_the_output_smoothing(section: str) -> None:
     scrubbed = strip_device_local_fields(section, {"output_smoothing_ms": 300, "ball_size": 0.2})
     assert scrubbed == {"output_smoothing_ms": 300, "ball_size": 0.2}
@@ -1881,7 +1887,7 @@ def test_apply_import_data_ui_section_absent_field_preserves_current() -> None:
     assert new.ui.shown_features == ["paths"]
 
     new = _apply_import_data(_current(), {"ui": {"shown_features": [], "known_features": ["otp"]}})
-    assert new.ui.shown_features == ["zones", "midi", "psn_input"]
+    assert new.ui.shown_features == ["zones", "midi", "psn_input", "output_prediction"]
     assert new.ui.unit_system == "imperial"
 
 
@@ -4650,6 +4656,20 @@ def test_a_peer_push_keeps_the_receivers_own_predictions() -> None:
     receiver = AppConfig(controlled_marker_ids=[2], marker_prediction_ms={2: 400})
 
     assert _apply_import_data(receiver, payload, pushed=True).marker_prediction_ms == {2: 400}
+
+
+def test_the_station_prediction_travels_with_a_file_and_never_with_a_push() -> None:
+    from openfollow.web.routes import _apply_import_data
+
+    source = AppConfig(controlled_marker_ids=[1], marker_prediction_ms={1: 0})
+    source.marker.prediction_ms = 180
+    payload = json.loads(json.dumps(_config_dict_redacted(source)))
+    receiver = AppConfig()
+    receiver.marker.prediction_ms = 60
+
+    imported = _apply_import_data(receiver, payload)
+    assert (imported.marker.prediction_ms, imported.marker_prediction_ms) == (180, {1: 0})
+    assert _apply_import_data(receiver, payload, pushed=True).marker.prediction_ms == 60
 
 
 def test_an_import_without_prediction_horizons_keeps_the_current_ones() -> None:

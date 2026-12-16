@@ -27,6 +27,7 @@ from openfollow.configuration import (
     NETWORK_MODES,
     OFFERED_FEATURES,
     OUTPUT_SMOOTHING_MAX_MS,
+    PREDICTION_HORIZON_MAX_MS,
     PREDICTION_RETURN_MAX_MS,
     RESERVED_MOVEMENT_KEYS,
     VALID_BUTTON_NAMES,
@@ -487,6 +488,12 @@ FIELD_RULES: dict[str, dict[str, FieldRule]] = {
             human_error="Control frame must be 'stage', 'heading', 'camera' or 'screen'.",
         ),
         "control_heading": FieldRule(_as_heading, human_error="Heading must be a number of degrees."),
+        "prediction_ms": FieldRule(
+            _as_int,
+            lo=0,
+            hi=PREDICTION_HORIZON_MAX_MS,
+            human_error=f"Prediction must be a whole number of ms between 0 and {PREDICTION_HORIZON_MAX_MS}.",
+        ),
         "prediction_return_ms": FieldRule(
             _as_int,
             lo=0,

@@ -585,6 +585,34 @@ def test_a_malformed_output_smoothing_is_dropped(address: str, args: tuple[Any, 
     assert a.flush_output_smoothing() is None
 
 
+@pytest.mark.parametrize(("arg", "expected"), [(150, 150.0), (99.5, 99.5), ("300", 300.0), (0, 0.0)])
+def test_the_latest_output_prediction_is_queued(arg: Any, expected: float) -> None:
+    a = _adapter()
+    a._handle_output_prediction("/output/prediction", 10)
+    a._handle_output_prediction("/output/prediction", arg)
+    assert a.flush_output_prediction() == expected
+    assert a.flush_output_prediction() is None
+
+
+@pytest.mark.parametrize(
+    ("address", "args"),
+    [
+        ("/output/prediction/now", (100,)),
+        ("/output/prediction", ()),
+        ("/output/prediction", (100, 200)),
+        ("/output/prediction", ("abc",)),
+        ("/output/prediction", (None,)),
+        ("/output/prediction", (float("nan"),)),
+        ("/output/prediction", (float("inf"),)),
+        ("/output/prediction", (True,)),
+    ],
+)
+def test_a_malformed_output_prediction_is_dropped(address: str, args: tuple[Any, ...]) -> None:
+    a = _adapter()
+    a._handle_output_prediction(address, *args)
+    assert a.flush_output_prediction() is None
+
+
 # ---------------------------------------------------------------------------
 # Surface Lock
 # ---------------------------------------------------------------------------

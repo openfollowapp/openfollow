@@ -1237,9 +1237,10 @@ _DEVICE_LOCAL_FIELDS_BY_SECTION: dict[str, frozenset[str]] = {
         for section, attr in _SECTION_CONFIG_ATTRS.items()
         if attr == "controller"
     },
-    # The ghost and the return time belong with this station's own predictions, which a push leaves alone too.
+    # The ghost, the default prediction and the return time belong with this station's own predictions,
+    # which a push leaves alone too.
     **{
-        section: frozenset({"predicted_position_visible", "prediction_return_ms"})
+        section: frozenset({"predicted_position_visible", "prediction_ms", "prediction_return_ms"})
         for section, attr in _SECTION_CONFIG_ATTRS.items()
         if attr == "marker"
     },
@@ -2439,6 +2440,7 @@ _SECTION_FIELD_PARSERS: dict[str, dict[str, _FieldParser]] = {
         "default_pos_z": _as_float,
         "control_frame": _as_str,
         "control_heading": _as_heading,
+        "prediction_ms": _as_int,
         "prediction_return_ms": _as_int,
         "output_smoothing_ms": _as_int,
     },
@@ -3660,7 +3662,7 @@ _FILE_IMPORT_FIELDS: dict[str, tuple[str, ...]] = {
     "ui": ("developer_mode",),
     "paths": ("show_paths",),
     "network": ("backend",),
-    "marker": ("predicted_position_visible", "prediction_return_ms"),
+    "marker": ("predicted_position_visible", "prediction_ms", "prediction_return_ms"),
 }
 # Read once at startup: the reload never applies them, so an import takes effect at the next start.
 _STARTUP_ONLY_FIELDS = ("update_include_prereleases", "auto_update_check", "auto_time_sync", "time_sync_server")
@@ -3672,7 +3674,7 @@ def _apply_file_import_data(cfg: AppConfig, data: dict[str, Any]) -> None:
     That is this station's own setup: its marker selection and predictions, detection masks, the
     fields of every video input rather than only the running one's, its 3D Mouse,
     operator messages, MIDI patches, virtual faders, gamepad mapping, whether it
-    draws paths and the predicted position, its prediction return time, and the settings read at startup
+    draws paths and the predicted position, its default prediction and return time, and the settings read at startup
     (network backend, update and time sync).
     """
     for name in ("controlled_marker_ids", "viewer_marker_ids", "parked_marker_ids"):
@@ -5033,6 +5035,7 @@ def _register_marker_catalog_routes(
                         "viewer_ids": list(cfg.viewer_marker_ids),
                         "parked_ids": list(cfg.parked_marker_ids),
                         "prediction_ms": {str(mid): ms for mid, ms in cfg.marker_prediction_ms.items()},
+                        "prediction_default_ms": cfg.marker.prediction_ms,
                     },
                 }
             )
@@ -5062,6 +5065,7 @@ def _register_marker_catalog_routes(
                     "viewer_ids": list(cfg.viewer_marker_ids),
                     "parked_ids": list(cfg.parked_marker_ids),
                     "prediction_ms": {str(mid): ms for mid, ms in cfg.marker_prediction_ms.items()},
+                    "prediction_default_ms": cfg.marker.prediction_ms,
                 },
                 "next_free_id": catalog.next_free_id(),
             }
@@ -5221,19 +5225,43 @@ def _register_marker_catalog_routes(
 
     @app.put("/api/markers/prediction/<marker_id:int>")
     def api_put_marker_prediction(marker_id: int) -> Any:
-        """Set one controlled marker's output prediction horizon; ``0`` removes it."""
+        """Set one controlled marker's output prediction horizon; ``null`` has it follow the station's."""
         response.content_type = "application/json"
         data = _load_json_body()
-        horizon = data.get("horizon_ms") if isinstance(data, dict) else None
-        if isinstance(horizon, bool) or not isinstance(horizon, int) or not 0 <= horizon <= PREDICTION_HORIZON_MAX_MS:
+        # A missing key is refused, not taken as ``null``.
+        horizon = data.get("horizon_ms", -1) if isinstance(data, dict) else -1
+        if horizon is not None and (
+            isinstance(horizon, bool) or not isinstance(horizon, int) or not 0 <= horizon <= PREDICTION_HORIZON_MAX_MS
+        ):
             response.status = 400
-            return json.dumps({"error": f"Prediction must be a whole number from 0 to {PREDICTION_HORIZON_MAX_MS} ms."})
+            return json.dumps(
+                {"error": f"Prediction must be empty or a whole number from 0 to {PREDICTION_HORIZON_MAX_MS} ms."}
+            )
         with _config_write_lock:
             cfg = _config_for_save(server)
             if marker_id not in cfg.controlled_marker_ids:
                 response.status = 409
                 return json.dumps({"error": "This station does not control that marker."})
             cfg.marker_prediction_ms = predictions_applied(cfg.marker_prediction_ms, {marker_id: horizon})
+            save_config(cfg, server.config_path)
+        return json.dumps({"success": True})
+
+    @app.put("/api/markers/output-prediction")
+    def api_put_output_prediction() -> Any:
+        """Set the output prediction of every controlled marker without its own."""
+        response.content_type = "application/json"
+        data = _load_json_body()
+        prediction_ms = data.get("prediction_ms") if isinstance(data, dict) else None
+        if (
+            isinstance(prediction_ms, bool)
+            or not isinstance(prediction_ms, int)
+            or not 0 <= prediction_ms <= PREDICTION_HORIZON_MAX_MS
+        ):
+            response.status = 400
+            return json.dumps({"error": f"Prediction must be a whole number from 0 to {PREDICTION_HORIZON_MAX_MS} ms."})
+        with _config_write_lock:
+            cfg = _config_for_save(server)
+            cfg.marker.prediction_ms = prediction_ms
             save_config(cfg, server.config_path)
         return json.dumps({"success": True})
 

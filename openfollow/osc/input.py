@@ -58,6 +58,7 @@ class OscMarkerAdapter:
     _PREDICTION_PATTERN = "/marker/*/prediction"
     _PREDICTION_RETURN_ADDRESS = "/prediction/return"
     _OUTPUT_SMOOTHING_ADDRESS = "/output/smoothing"
+    _OUTPUT_PREDICTION_ADDRESS = "/output/prediction"
     # Surface Lock per address; arguments are ignored like the park addresses'.
     _SURFACE_PATTERNS: dict[str, bool] = {"/surface/lock": True, "/surface/unlock": False}
 
@@ -97,6 +98,7 @@ class OscMarkerAdapter:
         self._pending_predictions: dict[int, float] = {}
         self._pending_prediction_return: float | None = None
         self._pending_output_smoothing: float | None = None
+        self._pending_output_prediction: float | None = None
         self._pending_surface: bool | None = None
         self._started = False
 
@@ -108,6 +110,7 @@ class OscMarkerAdapter:
             self._PREDICTION_PATTERN,
             self._PREDICTION_RETURN_ADDRESS,
             self._OUTPUT_SMOOTHING_ADDRESS,
+            self._OUTPUT_PREDICTION_ADDRESS,
             *self._SURFACE_PATTERNS,
         )
 
@@ -129,6 +132,7 @@ class OscMarkerAdapter:
         self._service.subscribe(self._PREDICTION_PATTERN, self._handle_prediction)
         self._service.subscribe(self._PREDICTION_RETURN_ADDRESS, self._handle_prediction_return)
         self._service.subscribe(self._OUTPUT_SMOOTHING_ADDRESS, self._handle_output_smoothing)
+        self._service.subscribe(self._OUTPUT_PREDICTION_ADDRESS, self._handle_output_prediction)
         for pattern, locked in self._SURFACE_PATTERNS.items():
             self._service.subscribe(pattern, functools.partial(self._handle_surface, locked))
         try:
@@ -249,6 +253,12 @@ class OscMarkerAdapter:
         with self._lock:
             smoothing_ms, self._pending_output_smoothing = self._pending_output_smoothing, None
         return smoothing_ms
+
+    def flush_output_prediction(self) -> float | None:
+        """Return the latest station-wide output prediction in ms asked for (``None`` when none) and clear it."""
+        with self._lock:
+            prediction_ms, self._pending_output_prediction = self._pending_output_prediction, None
+        return prediction_ms
 
     @property
     def port(self) -> int:
@@ -379,3 +389,16 @@ class OscMarkerAdapter:
         with self._lock:
             self._pending_output_smoothing = value
         logger.debug("OSC → output smoothing=%.0f ms", value)
+
+    def _handle_output_prediction(self, address: str, *args: Any) -> None:
+        if address != self._OUTPUT_PREDICTION_ADDRESS or len(args) != 1:
+            return
+        try:
+            value = _number(args[0])
+        except (TypeError, ValueError):
+            return
+        if not math.isfinite(value):
+            return
+        with self._lock:
+            self._pending_output_prediction = value
+        logger.debug("OSC → output prediction=%.0f ms", value)

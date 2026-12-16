@@ -276,6 +276,36 @@ class TestSnapshotOrientation:
         appsink.try_pull_sample.side_effect = lambda _t: None
         assert sp.get_oriented_snapshot() == (None, "mirror_vertical")
 
+    def test_a_pull_queued_behind_one_across_a_new_pipeline_keeps_its_frame(self) -> None:
+        _gst_or_skip()
+        import threading
+
+        sp = SnapshotProvider()
+        appsink = MagicMock()
+        first_pulling, release = threading.Event(), threading.Event()
+        pulls = iter([b"\xff\xd8old", b"\xff\xd8new"])
+
+        def _pull(_timeout: int) -> MagicMock:
+            jpeg = next(pulls)
+            if jpeg == b"\xff\xd8old":
+                first_pulling.set()
+                release.wait(5)
+            return _sample(jpeg)
+
+        appsink.try_pull_sample.side_effect = _pull
+        sp.set_appsink(appsink)
+        got: dict[str, object] = {}
+        first = threading.Thread(target=lambda: got.update(first=sp.get_oriented_snapshot()))
+        first.start()
+        assert first_pulling.wait(5)
+        second = threading.Thread(target=lambda: got.update(second=sp.get_oriented_snapshot()))
+        second.start()
+        sp.clear_cache("rotate_180")
+        release.set()
+        first.join(5)
+        second.join(5)
+        assert got == {"first": (None, "normal"), "second": (b"\xff\xd8new", "rotate_180")}
+
     def test_no_sample_hands_out_the_cached_frame(self) -> None:
         _gst_or_skip()
         sp = SnapshotProvider()

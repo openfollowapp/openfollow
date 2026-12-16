@@ -254,9 +254,12 @@ class SnapshotProvider:
 
     def get_oriented_snapshot(self) -> tuple[bytes | None, str]:
         """A frame as :meth:`get_snapshot` gives it, and the picture orientation it was taken in."""
-        with self._state_lock:
-            generation, orientation = self._generation, self._orientation
-        sampled, jpeg = self._pull()
+        # One pull at a time, and the generation read once it is this one's turn, not while it queued.
+        # Not under _state_lock, which would otherwise block set_valve for the pull.
+        with self._pull_lock:
+            with self._state_lock:
+                generation, orientation = self._generation, self._orientation
+            sampled, jpeg = self._pull()
         with self._state_lock:
             if self._generation != generation:
                 return None, orientation
@@ -267,7 +270,7 @@ class SnapshotProvider:
             return jpeg, orientation
 
     def _pull(self) -> tuple[bool, bytes | None]:
-        """Whether the appsink gave a sample, and its JPEG."""
+        """Whether the appsink gave a sample, and its JPEG; under ``_pull_lock``."""
         if self._appsink is None:
             return True, None
         try:
@@ -278,30 +281,27 @@ class SnapshotProvider:
         except (ImportError, ValueError):
             return True, None
 
-        # Serialise the pull (one in-flight encode at a time) but do NOT hold
-        # _state_lock across it – that's what would otherwise block set_valve.
-        with self._pull_lock:
-            with self._state_lock:
-                valve = self._valve
-            opened = False
-            if valve is not None:
+        with self._state_lock:
+            valve = self._valve
+        opened = False
+        if valve is not None:
+            try:
+                valve.set_property("drop", False)
+                opened = True
+            except Exception:
+                self._clear_valve(valve)
+                valve = None
+        try:
+            if opened:
+                self._appsink.try_pull_sample(0)  # discard ≤1 stale buffer
+            sample = self._appsink.try_pull_sample(500_000_000)
+        finally:
+            if opened:
                 try:
-                    valve.set_property("drop", False)
-                    opened = True
+                    valve.set_property("drop", True)
                 except Exception:
                     self._clear_valve(valve)
-                    valve = None
-            try:
-                if opened:
-                    self._appsink.try_pull_sample(0)  # discard ≤1 stale buffer
-                sample = self._appsink.try_pull_sample(500_000_000)
-            finally:
-                if opened:
-                    try:
-                        valve.set_property("drop", True)
-                    except Exception:
-                        self._clear_valve(valve)
 
-            if sample is None:
-                return False, None
-            return True, PreviewProvider._extract_jpeg(sample, Gst)
+        if sample is None:
+            return False, None
+        return True, PreviewProvider._extract_jpeg(sample, Gst)

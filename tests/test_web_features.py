@@ -146,10 +146,10 @@ class TestTransfer:
     @pytest.mark.parametrize(
         ("ui", "expected"),
         [
-            ({"shown_features": ["paths", "zones", "nope"]}, ["zones", "paths"]),
+            ({"shown_features": ["paths", "zones", "nope"]}, ["zones", "otp", "paths"]),
             ({"show_experimental_features": True}, list(OFFERED_FEATURES)),
             ({"show_experimental_features": False}, None),
-            ({"show_experimental_features": True, "shown_features": ["midi"]}, ["midi"]),
+            ({"show_experimental_features": True, "shown_features": ["midi"]}, ["midi", "otp"]),
             ({"shown_features": "zones"}, list(DEFAULT_SHOWN_FEATURES)),
         ],
     )
@@ -162,6 +162,20 @@ class TestTransfer:
         out = load_config(server.config_path).ui.shown_features
         # A false old flag says nothing about the list: the station keeps its own.
         assert out == (["paths"] if expected is None else expected)
+
+    @pytest.mark.parametrize(
+        ("ui", "expected"),
+        [
+            # A file from a release without the OTP row: it reads as on.
+            ({"shown_features": ["zones"]}, ["zones", "otp"]),
+            # A file that knew of it keeps it off.
+            ({"shown_features": ["zones"], "known_features": list(FEATURE_KEYS)}, ["zones"]),
+        ],
+    )
+    def test_an_imported_list_starts_a_feature_it_never_knew_at_its_default(self, live_server, ui, expected) -> None:  # noqa: ANN001
+        server, base = live_server
+        assert _post_json(base, "/api/config/import", {"ui": ui}) == 200
+        assert load_config(server.config_path).ui.shown_features == expected
 
     def test_an_import_writes_nothing_the_list_gates(self, live_server) -> None:
         server, base = live_server
@@ -176,9 +190,9 @@ class TestTransfer:
     @pytest.mark.parametrize(
         ("body", "expected"),
         [
-            ({"rttrpm": True, "zones": False}, ["midi", "psn_input", "rttrpm"]),
-            ({"detection": "on", "midi": "off"}, ["zones", "psn_input", "detection"]),
-            ({"lens_suggestions": True}, ["zones", "midi", "psn_input", "lens_suggestions"]),
+            ({"rttrpm": True, "zones": False}, ["midi", "psn_input", "otp", "rttrpm"]),
+            ({"detection": "on", "midi": "off"}, ["zones", "psn_input", "otp", "detection"]),
+            ({"lens_suggestions": True}, ["zones", "midi", "psn_input", "otp", "lens_suggestions"]),
             ({"warp_drive": True}, list(DEFAULT_SHOWN_FEATURES)),
         ],
     )

@@ -1139,6 +1139,7 @@ class TestFeatureGates:
     @pytest.mark.parametrize(
         ("section", "key", "getter"),
         [
+            ("otp_output", "otp", "otp_config"),
             ("rttrpm_output", "rttrpm", "rttrpm_config"),
             ("trigger_zones", "zones", "zones_config"),
             ("detection", "detection", "detection_config"),
@@ -1153,6 +1154,21 @@ class TestFeatureGates:
         _with_features(services, *([key] if on else []))
         assert getattr(services, getter)().enabled is on
         assert getattr(services._app._config, section).enabled is True
+
+    @pytest.mark.parametrize("on", [True, False])
+    def test_otp_sends_only_with_its_feature(
+        self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch, on: bool
+    ) -> None:
+        from openfollow import net_utils
+
+        monkeypatch.setattr(net_utils, "resolve_plane_source_ip", lambda pin, station="": ("", "none"))
+        monkeypatch.setattr(services_module, "OtpServer", _FakeOtpServer)
+        services._app._config = replace(services._app._config, otp_output=OtpOutputConfig(enabled=True))
+        _with_features(services, *(["otp"] if on else []))
+        services.init_otp()
+        assert (services._app._otp_server is not None) is on
+        planes = {plane.label: plane for plane in services._build_network_planes()}
+        assert planes["OTP output"].enabled() is on
 
     def test_zones_are_not_evaluated_while_their_feature_is_off(self, services: AppRuntimeServices) -> None:
         from openfollow.configuration import TriggerZonesConfig

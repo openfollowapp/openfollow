@@ -1755,10 +1755,13 @@ def test_apply_import_data_window_dims_and_pin_pass_through() -> None:
 
 def test_apply_import_data_applies_ui_section() -> None:
     """The exported ``[ui]`` block (unit_system + shown_features) round-trips on import."""
+    from openfollow.configuration import FEATURE_KEYS
     from openfollow.web.routes import _apply_import_data
 
     current = AppConfig()
-    imported = {"ui": {"shown_features": ["paths", "zones"], "unit_system": "imperial"}}
+    imported = {
+        "ui": {"shown_features": ["paths", "zones"], "known_features": list(FEATURE_KEYS), "unit_system": "imperial"}
+    }
     new = _apply_import_data(current, imported)
 
     assert new.ui.shown_features == ["zones", "paths"]
@@ -1776,7 +1779,8 @@ def test_apply_import_data_drops_an_unknown_feature_key_and_applies_the_lens() -
     }
     new = _apply_import_data(AppConfig(), imported)
 
-    assert new.ui.shown_features == ["zones", "psn_input"]
+    # Written before the OTP row, so OTP reads as on.
+    assert new.ui.shown_features == ["zones", "psn_input", "otp"]
     assert effective_lens(new) == pytest.approx((-0.2, 0.05, 0.03, -0.01))
 
 
@@ -1855,8 +1859,8 @@ def test_apply_import_data_ui_section_absent_field_preserves_current() -> None:
     assert new.ui.unit_system == "metric"
     assert new.ui.shown_features == ["paths"]
 
-    new = _apply_import_data(_current(), {"ui": {"shown_features": []}})
-    assert new.ui.shown_features == []
+    new = _apply_import_data(_current(), {"ui": {"shown_features": [], "known_features": ["otp"]}})
+    assert new.ui.shown_features == ["zones", "midi", "psn_input"]
     assert new.ui.unit_system == "imperial"
 
 
@@ -1866,7 +1870,7 @@ def test_apply_import_data_ui_section_absent_field_preserves_current() -> None:
         ({"show_experimental_features": True}, "all"),
         ({"show_experimental_features": "on"}, "all"),
         ({"show_experimental_features": False}, ["paths"]),
-        ({"show_experimental_features": True, "shown_features": ["midi"]}, ["midi"]),
+        ({"show_experimental_features": True, "shown_features": ["midi"]}, ["midi", "otp"]),
     ],
 )
 def test_apply_import_data_migrates_an_older_station_s_experimental_flag(ui_payload, expected) -> None:  # noqa: ANN001

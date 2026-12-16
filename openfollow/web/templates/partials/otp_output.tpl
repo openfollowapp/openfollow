@@ -1,4 +1,4 @@
-<form id="otp-output-section" class="section {{'saved' if defined('saved') and saved else ''}}" data-fold-key="otp_output" data-help="otp_output"
+<form id="otp-output-section" data-feature="otp" class="section {{'saved' if defined('saved') and saved else ''}}" data-fold-key="otp_output" data-help="otp_output"
       hx-post="/section/otp_output" hx-target="#otp-output-section" hx-swap="outerHTML" hx-trigger="submit">
     <div class="section-head">
         <h2>OTP Output</h2>

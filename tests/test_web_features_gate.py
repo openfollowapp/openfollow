@@ -39,6 +39,7 @@ _GATED_ROOTS = [
     ("index.tpl", 'id="tab-detection"', "detection"),
     # The detection partial gates itself so it hides even outside its tab.
     ("partials/detection.tpl", 'id="detection-section"', "detection"),
+    ("partials/otp_output.tpl", 'id="otp-output-section"', "otp"),
     ("partials/rttrpm_output.tpl", 'id="rttrpm-output-section"', "rttrpm"),
     ("partials/trigger_zones.tpl", 'id="trigger-zones-section"', "zones"),
     ("partials/zone_editor.tpl", 'id="zone-editor-section"', "zones"),

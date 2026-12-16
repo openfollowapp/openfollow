@@ -2088,3 +2088,13 @@ def test_configwebserver_advertises_its_psn_axes_and_follows_a_change(tmp_path, 
     srv.update_psn_axes("-X,Y,Z")
     assert srv.beacon_sender._packet.psn_axes == "-X,Y,Z"
     assert srv.get_local_peer_info().psn_axes == "-X,Y,Z"
+
+
+def test_configwebserver_advertises_its_psn_group_and_follows_a_change(tmp_path, monkeypatch) -> None:
+    srv = _make_quiet_server(tmp_path, monkeypatch, psn_group="236.10.10.20")
+    assert srv.beacon_sender._packet.psn_group == "236.10.10.20"
+    assert srv.get_local_peer_info().psn_group == "236.10.10.20"
+
+    srv.update_psn_group("236.10.10.10")
+    assert srv.beacon_sender._packet.psn_group == "236.10.10.10"
+    assert srv.get_local_peer_info().psn_group == "236.10.10.10"

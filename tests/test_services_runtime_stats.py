@@ -1063,8 +1063,8 @@ class _FakeWebServer:
         return list(self.peers)
 
 
-def _peer(name: str, ip: str, axes: str) -> PeerInfo:
-    return PeerInfo(name=name, ip=ip, web_port=80, version="0.0.0", last_seen=0.0, psn_axes=axes)
+def _peer(name: str, ip: str, axes: str, group: str = "236.10.10.10") -> PeerInfo:
+    return PeerInfo(name=name, ip=ip, web_port=80, version="0.0.0", last_seen=0.0, psn_axes=axes, psn_group=group)
 
 
 class TestPsnAxes:
@@ -1082,7 +1082,12 @@ class TestPsnAxes:
 
     def test_the_default_payload_names_this_stations_axes(self, services: AppRuntimeServices) -> None:
         services._app._config.psn_axes_up = "y_upstage"
-        assert services._default_runtime_stats_snapshot()["psn_axes"] == {"code": "X,Z,Y", "differing_peers": []}
+        services._app._config.psn_mcast_ip = "236.10.10.20"
+        assert services._default_runtime_stats_snapshot()["psn_axes"] == {
+            "code": "X,Z,Y",
+            "group": "236.10.10.20",
+            "differing_peers": [],
+        }
 
     def test_stations_on_other_axes_are_published_and_raise_a_caution(self, services: AppRuntimeServices) -> None:
         peers = [
@@ -1095,10 +1100,11 @@ class TestPsnAxes:
 
         assert published == {
             "code": "X,Y,-Z",
+            "group": "236.10.10.10",
             "differing_peers": [
-                {"name": "balcony", "ip": "192.0.2.6", "code": "-X,Y,Z"},
-                {"name": "Balcony", "ip": "192.0.2.7", "code": "X,Y,Z"},
-                {"name": "Truss", "ip": "192.0.2.9", "code": "X,Z,-Y"},
+                {"name": "balcony", "ip": "192.0.2.6", "code": "-X,Y,Z", "group": "236.10.10.10"},
+                {"name": "Balcony", "ip": "192.0.2.7", "code": "X,Y,Z", "group": "236.10.10.10"},
+                {"name": "Truss", "ip": "192.0.2.9", "code": "X,Z,-Y", "group": "236.10.10.10"},
             ],
         }
         assert services._status_flags[services_module.PSN_AXES_FLAG] == (
@@ -1119,6 +1125,30 @@ class TestPsnAxes:
         self, services: AppRuntimeServices, peers: list[PeerInfo] | None
     ) -> None:
         assert self._publish(services, peers)["differing_peers"] == []
+        assert services._status_flags[services_module.PSN_AXES_FLAG] is None
+
+    @pytest.mark.parametrize(
+        ("own_group", "peer_group"),
+        [
+            pytest.param("236.10.10.20", "236.10.10.20", id="both-on-one-group"),
+            pytest.param("236.10.10.20", "236.10.10.10", id="peer-on-the-group-this-station-reads"),
+            pytest.param("236.10.10.10", "236.10.10.20", id="this-station-on-the-group-the-peer-reads"),
+            pytest.param("236.10.10.20", "", id="peer-names-no-group"),
+            pytest.param("not a group", "236.10.10.30", id="own-group-unreadable"),
+        ],
+    )
+    def test_stations_whose_psn_meets_raise_a_caution(
+        self, services: AppRuntimeServices, own_group: str, peer_group: str
+    ) -> None:
+        services._app._config.psn_mcast_ip = own_group
+        published = self._publish(services, [_peer("Truss", "192.0.2.9", "X,Z,-Y", peer_group)])
+        assert [peer["name"] for peer in published["differing_peers"]] == ["Truss"]
+        assert services._status_flags[services_module.PSN_AXES_FLAG] is not None
+
+    def test_a_station_on_another_group_neither_reads_raises_nothing(self, services: AppRuntimeServices) -> None:
+        services._app._config.psn_mcast_ip = "236.10.10.20"
+        published = self._publish(services, [_peer("Truss", "192.0.2.9", "X,Z,-Y", "236.10.10.30")])
+        assert published["differing_peers"] == []
         assert services._status_flags[services_module.PSN_AXES_FLAG] is None
 
     def test_a_caution_clears_once_the_stations_agree(self, services: AppRuntimeServices) -> None:

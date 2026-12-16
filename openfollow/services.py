@@ -45,12 +45,13 @@ from openfollow.input.parking import set_parked
 from openfollow.marker_catalog.control_conflicts import ControlConflict, find_control_conflicts
 from openfollow.net_adapters import display_name
 from openfollow.net_egress import LOOPBACK_ONLY, Egress, is_loopback_host, resolve_egress, strands
-from openfollow.net_utils import ResolveStatus, interface_present, plane_source_iface
+from openfollow.net_utils import ResolveStatus, interface_present, multicast_ipv4, plane_source_iface
 from openfollow.network.adapter import format_lease_remaining
 from openfollow.osc.egress import OscEgressTable
 from openfollow.otp import OtpServer
 from openfollow.power_health import PowerState, system_power_monitor
 from openfollow.psn import MARKER_STALE_AFTER_S, PsnReceiver, PsnServer
+from openfollow.psn.receiver import RECEIVE_GROUP as PSN_RECEIVE_GROUP
 from openfollow.psn.server import _UNCHANGED, _Unchanged
 from openfollow.rttrpm import RttrpmServer
 from openfollow.runtime.frame_timing import NOMINAL_FRAME_DT
@@ -115,6 +116,15 @@ if TYPE_CHECKING:
 # The Operator Screen row for an RTTrPM output stranded on loopback.
 _RTTRPM_LOOPBACK_FLAG = "rttrpm_loopback"
 PSN_AXES_FLAG = "psn_axes"
+
+
+def _psn_streams_meet(own_group: str, peer_group: str) -> bool:
+    """Whether one station's PSN reaches the other or a receiver of both; an unknown group may."""
+    if not own_group or not peer_group or own_group == peer_group:
+        return True
+    return PSN_RECEIVE_GROUP in (own_group, peer_group)
+
+
 logger = logging.getLogger(__name__)
 
 
@@ -2799,6 +2809,11 @@ class AppRuntimeServices:
         if self._app._web_server is not None:
             self._app._web_server.update_psn_axes(axes.code)
 
+    def advertise_psn_group(self) -> None:
+        """Name the configured PSN group in the beacon, so peers on another group raise no axes caution."""
+        if self._app._web_server is not None:
+            self._app._web_server.update_psn_group(multicast_ipv4(self._app._config.psn_mcast_ip))
+
     def apply_output_axes_change(self) -> None:
         """Send OTP and RTTrPM through their configured axes from the next packet on."""
         if self._app._otp_server is not None:
@@ -3240,6 +3255,7 @@ class AppRuntimeServices:
             port=self._app._config.web_port,
             system_name=self._app._config.psn_system_name,
             psn_axes=self._app._config.psn_axis_map.code,
+            psn_group=multicast_ipv4(self._app._config.psn_mcast_ip),
             command_queue=self._app._web_commands,
             # Resolved PSN bind IP for the web UI header so iface-pinned
             # boxes don't display empty/stale. The provider re-resolves it
@@ -4464,22 +4480,34 @@ class AppRuntimeServices:
             # Filled once the Operator Screen has drawn for a window (``HudMetrics``); None headless.
             "hud": None,
             "marker_conflicts": [],
-            "psn_axes": {"code": self._app._config.psn_axis_map.code, "differing_peers": []},
+            "psn_axes": {
+                "code": self._app._config.psn_axis_map.code,
+                "group": multicast_ipv4(self._app._config.psn_mcast_ip),
+                "differing_peers": [],
+            },
             "latency": None,
         }
 
     def _psn_axes_stats(self) -> dict[str, Any]:
-        """This station's PSN axes, and every station whose beacon names others (each reads the other wrong)."""
+        """This station's PSN axes, and every station whose PSN meets ours on other axes (one reads the other wrong)."""
         own = self._app._config.psn_axis_map.code
+        own_group = multicast_ipv4(self._app._config.psn_mcast_ip)
         web = getattr(self._app, "_web_server", None)
         peers = web.get_peers() if web is not None else []
         differing = sorted(
-            (peer for peer in peers if peer.psn_axes and peer.psn_axes != own),
+            (
+                peer
+                for peer in peers
+                if peer.psn_axes and peer.psn_axes != own and _psn_streams_meet(own_group, peer.psn_group)
+            ),
             key=lambda peer: (peer.name.lower(), peer.ip),
         )
         return {
             "code": own,
-            "differing_peers": [{"name": peer.name, "ip": peer.ip, "code": peer.psn_axes} for peer in differing],
+            "group": own_group,
+            "differing_peers": [
+                {"name": peer.name, "ip": peer.ip, "code": peer.psn_axes, "group": peer.psn_group} for peer in differing
+            ],
         }
 
     def _find_control_conflicts(self) -> tuple[ControlConflict, ...]:

@@ -257,6 +257,17 @@ def resolve_plane_source_ip(
     return "", "none"
 
 
+def multicast_ipv4(value: object) -> str:
+    """*value* as a dotted IPv4 multicast address, or ``""`` when it is not one."""
+    if not isinstance(value, str):
+        return ""
+    try:
+        address = ipaddress.IPv4Address(value.strip())
+    except ValueError:
+        return ""
+    return str(address) if address.is_multicast else ""
+
+
 def resolve_multicast_iface(pin: str, station_iface: str = "") -> tuple[str, ResolveStatus]:
     """Resolve the interface a receiver takes its multicast membership on.
 

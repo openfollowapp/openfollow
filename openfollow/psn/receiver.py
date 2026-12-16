@@ -126,8 +126,8 @@ class _RobustReceiver(pypsn.Receiver):  # type: ignore[misc]
 
 
 DEFAULT_PORT = 56565
-# The group pypsn's own receiver joins.
-_PSN_GROUP = "236.10.10.10"
+# The group pypsn's own receiver joins, whatever group this station sends on.
+RECEIVE_GROUP = "236.10.10.10"
 
 
 def _pinned_socket(ip_addr: str, port: int, iface: str) -> socket.socket:
@@ -135,8 +135,8 @@ def _pinned_socket(ip_addr: str, port: int, iface: str) -> socket.socket:
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
     try:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind((_PSN_GROUP, port))
-        join_multicast_group_on_iface(sock, _PSN_GROUP, ip_addr, iface)
+        sock.bind((RECEIVE_GROUP, port))
+        join_multicast_group_on_iface(sock, RECEIVE_GROUP, ip_addr, iface)
     except OSError:
         sock.close()
         raise

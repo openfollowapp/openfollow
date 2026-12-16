@@ -4384,6 +4384,8 @@ def apply_runtime_config_changes(app: OpenFollowApp, new_config: AppConfig) -> b
             ),
         ):
             app._config.psn_mcast_ip = old_psn_mcast_ip
+    if psn_mcast_changed:
+        app._runtime_services.advertise_psn_group()
 
     # Window dimensions live-resize the GTK window. Normalise
     # (``max(1, int(...))``) before comparing/storing so a bad TOML value

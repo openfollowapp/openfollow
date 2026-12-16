@@ -5423,10 +5423,26 @@ class TestOutputAxes:
         monkeypatch.setattr(web, "ConfigWebServer", _FakeWebServer)
         services._preview_provider = SimpleNamespace(get_snapshot=lambda: None)
         services._snapshot_provider = SimpleNamespace(get_snapshot=lambda: None)
-        services._app._config = replace(services._app._config, psn_axes_flip_y=True)
+        services._app._config = replace(services._app._config, psn_axes_flip_y=True, psn_mcast_ip="236.10.10.20")
 
         services.init_web_server()
         assert services._app._web_server.kwargs["psn_axes"] == "X,-Y,Z"
+        assert services._app._web_server.kwargs["psn_group"] == "236.10.10.20"
+
+    @pytest.mark.parametrize(
+        ("configured", "advertised"),
+        [("236.10.10.20", "236.10.10.20"), ("192.0.2.1", ""), ("", "")],
+    )
+    def test_the_beacon_names_the_configured_psn_group(
+        self, services: AppRuntimeServices, configured: str, advertised: str
+    ) -> None:
+        groups: list[str] = []
+        services._app._web_server = SimpleNamespace(update_psn_group=groups.append)
+        services._app._config = replace(services._app._config, psn_mcast_ip=configured)
+
+        services.advertise_psn_group()
+
+        assert groups == [advertised]
 
     def test_a_psn_axes_change_reaches_the_sender_the_receiver_and_the_beacon(
         self, services: AppRuntimeServices
@@ -5461,3 +5477,4 @@ class TestOutputAxes:
             setattr(services._app, name, None)
         services.apply_psn_axes_change()
         services.apply_output_axes_change()
+        services.advertise_psn_group()

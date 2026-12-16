@@ -90,6 +90,10 @@ class _DummyRuntimeServices:
         self.osc_record_sweeps = 0
         self.psn_axes_changes = 0
         self.output_axes_changes = 0
+        self.psn_group_adverts = 0
+
+    def advertise_psn_group(self) -> None:
+        self.psn_group_adverts += 1
 
     def apply_psn_axes_change(self) -> None:
         self.psn_axes_changes += 1
@@ -2588,6 +2592,7 @@ def test_apply_runtime_rebinds_psn_mcast_ip_without_restart() -> None:
 
     assert app._config.psn_mcast_ip == "236.20.20.20"
     assert app._runtime_services.psn_mcast_ip_changes == ["236.20.20.20"]
+    assert app._runtime_services.psn_group_adverts == 1
     assert app._web_commands.restart_requested is False
 
 
@@ -2600,6 +2605,7 @@ def test_apply_runtime_strips_whitespace_from_psn_mcast_ip() -> None:
 
     # No rebind triggered because stored + new strip to the same value.
     assert app._runtime_services.psn_mcast_ip_changes == []
+    assert app._runtime_services.psn_group_adverts == 0
     assert app._web_commands.restart_requested is False
 
 
@@ -2638,6 +2644,7 @@ def test_apply_runtime_combines_psn_mcast_and_iface_change(monkeypatch) -> None:
     ]
     # Single-field paths did NOT fire (would be a second rebind cycle).
     assert app._runtime_services.psn_source_ip_changes == []
+    assert app._runtime_services.psn_group_adverts == 1
     assert app._runtime_services.psn_mcast_ip_changes == []
     # Both fields committed to stored config.
     assert app._config.psn_mcast_ip == "239.0.0.1"
@@ -2691,9 +2698,14 @@ def test_apply_runtime_combined_psn_failure_reverts_both_fields(monkeypatch) -> 
 
 def test_apply_runtime_psn_mcast_ip_failure_reverts_config() -> None:
 
+    advertised: list[str] = []
+
     class _FailingRuntimeServices(_DummyRuntimeServices):
         def apply_psn_mcast_ip_change(self, new_mcast_ip: str) -> None:
             raise OSError(f"failed to bind to {new_mcast_ip!r}")
+
+        def advertise_psn_group(self) -> None:
+            advertised.append(app._config.psn_mcast_ip)
 
     app = _DummyApp(AppConfig(psn_mcast_ip="236.10.10.10"))
     app._runtime_services = _FailingRuntimeServices()
@@ -2701,8 +2713,9 @@ def test_apply_runtime_psn_mcast_ip_failure_reverts_config() -> None:
 
     apply_runtime_config_changes(app, new_config)
 
-    # Stored config reverted so a subsequent reload retries.
+    # Stored config reverted so a subsequent reload retries, and the beacon names the group still in use.
     assert app._config.psn_mcast_ip == "236.10.10.10"
+    assert advertised == ["236.10.10.10"]
     assert app._web_commands.restart_requested is False
 
 

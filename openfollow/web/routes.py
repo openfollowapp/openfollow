@@ -4283,6 +4283,7 @@ def _build_diagnostics_providers(
                 "ip": p.ip,
                 "web_port": p.web_port,
                 "last_seen_age_s": f"{max(0.0, time.time() - p.last_seen):.1f}",
+                "psn_axes": p.psn_axes,
             }
             for p in server.get_peers()
         ],

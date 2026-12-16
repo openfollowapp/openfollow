@@ -6741,3 +6741,27 @@ def test_keyboard_layout_row_stays_one_row_whatever_the_values_hold(
 def test_collect_os_carries_the_keyboard_layout_of_the_bundles_config(xkb_station: Path) -> None:
     bundle = diag.collect_bundle(config_path=xkb_station)
     assert any("configured de (nodeadkeys)" in row for row in bundle.e3_os)
+
+
+def test_collect_runtime_state_names_the_psn_axes_and_each_station_on_others() -> None:
+    stats = _stats()
+    stats["psn_axes"] = {
+        "code": "X,Z,-Y",
+        "differing_peers": [{"name": "Truss", "ip": "192.0.2.9", "code": "X,Y,Z"}],
+    }
+    rows = diag.collect_runtime_state(diag.DiagnosticsProviders(runtime_stats=lambda: stats))
+    first = rows.index("  PSN axes:               X,Z,-Y")
+    assert rows[first + 1] == "    differs at Truss (192.0.2.9): X,Y,Z"
+
+
+def test_collect_discovery_names_each_peers_psn_axes() -> None:
+    p = diag.DiagnosticsProviders(
+        beacon_receiver_health=dict,
+        known_peers=lambda: [
+            {"name": "Truss", "ip": "192.0.2.9", "web_port": 80, "last_seen_age_s": "0.4", "psn_axes": "X,Z,Y"},
+            {"name": "Old", "ip": "192.0.2.8", "web_port": 80, "last_seen_age_s": "0.4", "psn_axes": ""},
+        ],
+    )
+    rows = diag.collect_discovery(p)
+    assert any(row.startswith("    Truss") and row.endswith("psn_axes=X,Z,Y") for row in rows)
+    assert any(row.startswith("    Old") and row.endswith("psn_axes=?") for row in rows)

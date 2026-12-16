@@ -112,11 +112,6 @@ class AxisMap:
         det = self.determinant
         return (det * x, det * y, det * z) if det < 0 else (x, y, z)
 
-    def orientation_from_wire(self, v: Vec3) -> Vec3:
-        x, y, z = self.from_wire(v)
-        det = self.determinant
-        return (det * x, det * y, det * z) if det < 0 else (x, y, z)
-
     def sent_as(self) -> tuple[tuple[str, str], ...]:
         """Each wire axis and the stage direction it carries: ``("Y", "Up")``."""
         return tuple((_WIRE[i], _STAGE_NAMES[axis][0 if sign > 0 else 1]) for i, (axis, sign) in enumerate(self.rows))
@@ -124,6 +119,8 @@ class AxisMap:
 
 IDENTITY = AxisMap()
 
+# The status badge holds about this many characters per row.
+PSN_AXES_ROW_MAX_CHARS = 42
 PSN_AXES_STEP = "Set the same axes under PSN Output → Advanced on every station."
 
 
@@ -136,7 +133,11 @@ def psn_axes_row(peers: Sequence[Mapping[str, str]]) -> tuple[str, str] | None:
     if not peers:
         return None
     more = f" and {len(peers) - 1} more" if len(peers) > 1 else ""
-    return "caution", f"PSN axes differ: {_peer_label(peers[0])}{more}"
+    name = _peer_label(peers[0])
+    room = PSN_AXES_ROW_MAX_CHARS - len("PSN axes differ: ") - len(more)
+    if len(name) > room:
+        name = name[: max(room - 1, 1)].rstrip() + "…"
+    return "caution", f"PSN axes differ: {name}{more}"
 
 
 def psn_axes_alert(peers: Sequence[Mapping[str, str]]) -> tuple[str, str] | None:

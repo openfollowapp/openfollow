@@ -4129,7 +4129,7 @@ class AppRuntimeServices:
         """PSN-absolute XY positions of all viewable markers (controlled + remote).
 
         ``marker.pos`` is the single canonical frame for marker state:
-        PSN-absolute world coordinates, matching the frame PSN packets use,
+        PSN-absolute world coordinates, the frame PSN carries on its default axes,
         the frame the renderer projects from, and the frame zone vertices
         are stored in. No grid-offset translation here.
         """

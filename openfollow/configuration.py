@@ -4267,8 +4267,13 @@ def _inactive_video_field_names(running_type: str) -> set[str]:
 
 def _same_but_axes(a: OtpOutputConfig | RttrpmOutputConfig, b: OtpOutputConfig | RttrpmOutputConfig) -> bool:
     """Whether two output configs differ in their axis settings alone."""
-    blank = dict.fromkeys(OUTPUT_AXES_FIELDS[1:], False)
-    return replace(a, axes_up=AXES_UP_Z, **blank) == replace(b, axes_up=AXES_UP_Z, **blank)
+
+    def blank(cfg: OtpOutputConfig | RttrpmOutputConfig) -> object:
+        return replace(
+            cfg, axes_up=AXES_UP_Z, axes_swap_xy=False, axes_flip_x=False, axes_flip_y=False, axes_flip_z=False
+        )
+
+    return blank(a) == blank(b)
 
 
 def apply_runtime_config_changes(app: OpenFollowApp, new_config: AppConfig) -> bool:

@@ -83,7 +83,6 @@ def test_an_unknown_up_axis_keeps_z_up(up: str) -> None:
 @pytest.mark.parametrize("axes", _every_signed_permutation(), ids=lambda a: a.code)
 def test_every_signed_permutation_reads_back_what_it_sent(axes: AxisMap) -> None:
     assert axes.from_wire(axes.to_wire(_STAGE)) == _STAGE
-    assert axes.orientation_from_wire(axes.orientation_to_wire(_STAGE)) == _STAGE
     assert AxisMap.from_code(axes.code) == axes
 
 
@@ -156,3 +155,10 @@ def test_several_differing_stations_are_counted_on_the_badge_and_named_in_the_no
     ]
     assert psn_axes_row(peers) == ("caution", "PSN axes differ: Balcony and 2 more")
     assert psn_axes_alert(peers) == ("PSN axes differ from Balcony, 192.0.2.8, Truss.", PSN_AXES_STEP)
+
+
+def test_a_long_station_name_is_cut_so_the_badge_row_keeps_its_count() -> None:
+    peers = [{"name": "Downstage Centre Follow Spot Station", "ip": "192.0.2.7"}, {"name": "B"}, {"name": "C"}]
+    _level, row = psn_axes_row(peers)  # type: ignore[misc]
+    assert row == "PSN axes differ: Downstage Cen… and 2 more"
+    assert len(row) == 42

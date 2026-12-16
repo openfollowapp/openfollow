@@ -4,7 +4,7 @@ This station's name, web access and display units, plus the settings you set onc
 
 **Station name displayed on the network** – up to 64 characters, shown in the web UI header and the Station Network list, and sent as the PSN system name. A cleared field reverts to `OpenFollow`.
 
-**Web access PIN (leave empty to disable)** – a numeric PIN (1–32 digits) that protects the web UI. While unset, anyone on the network can open it. Stations also use it to authenticate configuration exchanges with each other.
+**Web access PIN (leave empty to disable)** – a numeric PIN (1–32 digits) that protects the web UI. While unset, anyone on the network can open it. Stations also sign the settings they send each other with it.
 
 **Displayed unit system** – Metric (m, m/s) or Imperial (ft / in, ft/s) in the user interface. Output protocols and stored values always stay metric.
 
@@ -12,11 +12,11 @@ This station's name, web access and display units, plus the settings you set onc
 
 **mDNS address** – the station's `.local` name, which computers on the same network open it by. Read only. On a Raspberry Pi it follows the station name.
 
-**Custom domain name (FQDN)** – this station's name on a venue network with its own DNS, such as `of-1.stage.example.com`. It has to resolve to this station in the venue's DNS. The Operator Screen then shows it in place of the `.local` name, which keeps working. On Linux, **saving a changed name reconnects every network interface** (each link drops for a few seconds), and **Remove FQDN** on the Operator Screen's Network screen clears it. On a Mac it is read only.
+**Custom domain name (FQDN)** – this station's name on a venue network with its own DNS, such as `of-1.stage.example.com`. The venue's DNS has to point it at this station. The Operator Screen then shows it in place of the `.local` name, which keeps working. On Linux, **saving a changed name reconnects every network interface** (each link drops for a few seconds), and **Remove FQDN** on the Operator Screen's Network screen clears it. On a Mac it is read only.
 
-**Autostart** – whether OpenFollow starts when the station powers on. Switching it off leaves the running station untouched, but this web UI is gone after the next reboot, and switching it back on takes SSH or a keyboard on the station. Absent on macOS.
+**Autostart** – whether OpenFollow starts when the station powers on. Off, the running station is untouched, but this web UI is gone after the next reboot, and only SSH or a keyboard on the station turns it back on. Absent on macOS.
 
-**Save** – saves the station name, PIN, custom domain name and features. No restart is needed.
+**Save** – saves the station name, PIN, custom domain name and features, without a restart.
 
 ### On a Mac
 
@@ -47,7 +47,7 @@ The lock belongs to this station: it stays on through a restart, is left out of 
 
 ## Features
 
-The table at the end of **Advanced Settings** has one row per feature. A change applies on **Save**. A Save that switches a feature off first lists what stops: **Turn off** saves, **Cancel** saves nothing. A feature that is off is hidden in the web UI and does not run, but its settings are kept. *Experimental* features are off on a new station.
+The table at the end of **Advanced Settings** has one row per feature. A change applies on **Save**. A Save that switches a feature off first lists what stops: **Turn off** saves, **Cancel** saves nothing. A feature that is off is hidden and does not run; its settings are kept. *Experimental* features are off on a new station.
 
 - **Trigger zones** – the Trigger Zones and Zone Editor sections and the Toggle Zones bindings. Off, zones neither fire nor show.
 - **MIDI** – the MIDI patches and each virtual fader's MIDI source. Off, no MIDI device is opened.

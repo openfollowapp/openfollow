@@ -56,7 +56,9 @@ The sent point follows the marker critically damped: it starts moving without a 
 
 At a steady speed the sent point trails the marker by about half the setting's worth of travel: about 25 cm at 1 m/s and 500 ms. An output prediction of about half the smoothing (about 250 ms for 500 ms) makes that lag up while the marker moves; after a stop the prediction's own overshoot then shows, eased by the smoothing.
 
-A reset, a double-click reset or an OSC snap is sent at once when the marker was moving, or when it moves a marker at rest by more than 2.5 m across the floor; a shorter move from rest is smoothed like any other move. The PSN speed of that frame is the one it would be without smoothing. Z is smoothed too, and a change of height alone is always smoothed, so a zone height easing in is sent smoothed. A move faster than 10 m/s counts as a series of jumps and is sent unsmoothed.
+A reset, a double-click reset or an OSC snap that moves the marker more than 2.5 m across the floor in one step is sent at once, whether the marker was moving or not; a shorter one is smoothed like any other move, however fast. The PSN speed of that frame is the one it would be without smoothing. Z is smoothed too, and a change of height alone is always smoothed, so a zone height easing in is sent smoothed.
+
+Switching smoothing off (`0`, from the form, OSC or a push) does not jump the sent point onto the marker: the lag it trailed by fades out at the last setting's pace while the marker keeps moving.
 
 Zones, paths and this station's Operator Screen use the real position; **Sent position** under Marker Visuals draws the point that is sent. Another OpenFollow station only has the smoothed position it receives. Applies to every marker this station controls, and travels with export, import and a push to other stations. OSC sets it too: `/output/smoothing <ms>`; a value outside `0` to `1000` is moved to the nearer end.
 

@@ -85,9 +85,6 @@ class _FakeMarker:
         x, y, z = self.lifted_pos
         return (x + self.prediction[0], y + self.prediction[1], z)
 
-    def set_prediction(self, dx: float, dy: float) -> None:
-        self.prediction = (dx, dy)
-
     def set_motion(
         self,
         speed: tuple[float, float, float],
@@ -2288,15 +2285,16 @@ class TestOutputSmoothing:
             _build(app)
         assert smoothed.speed == pytest.approx(plain.speed)
 
-    def test_a_fast_drag_is_never_reported_as_standing_still(self) -> None:
+    def test_a_fast_drag_slowing_down_never_steps_its_speed(self) -> None:
         app, marker = self._app(500)
         speeds = []
-        for _ in range(30):
+        for frame in range(90):
             x, y, z = marker.pos
-            marker.set_pos(x + 15.0 * _FRAME_DT, y, z)
+            marker.set_pos(x + (15.0 if frame < 60 else 9.0) * _FRAME_DT, y, z)
             _build(app)
             speeds.append(math.hypot(*marker.speed))
-        assert min(speeds[5:]) > 10.0
+        assert min(speeds[30:]) > 5.0
+        assert max(abs(b - a) for a, b in zip(speeds, speeds[1:], strict=False)) < 1.5
 
     def test_a_reset_from_rest_is_sent_in_one_frame(self) -> None:
         app, marker = self._app(1000)
@@ -2314,12 +2312,16 @@ class TestOutputSmoothing:
         marker.set_pos(x + 1.0, y, z)
         assert marker.sent_pos == before
 
-    def test_switching_it_off_sends_the_position_from_the_next_frame(self) -> None:
+    def test_switching_it_off_fades_the_lag_out_instead_of_stepping(self) -> None:
         app, marker = self._app(500)
         TestOutputPrediction._walk(app, marker, vx=1.0)
         assert _sent_x(marker) < marker.pos[0] - 0.1
         app._config.marker.output_smoothing_ms = 0
+        previous = _sent_x(marker)
         _build(app)
+        assert _sent_x(marker) - previous < 0.1
+        for _ in range(120):
+            _build(app)
         assert marker.sent_pos == marker.pos
 
     def test_switching_it_on_starts_from_where_the_marker_is(self) -> None:

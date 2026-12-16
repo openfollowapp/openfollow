@@ -24,33 +24,84 @@ _SETTLED_M = 1e-4
 _SETTLED_MPS = 0.005
 
 
+def _follow(at: Vec3, rate: Vec3, towards: Vec3, omega: float, seconds: float) -> tuple[Vec3, Vec3]:
+    """One exact step of the critically damped follower: where it is after *seconds*, and its velocity."""
+    decay = math.exp(-omega * seconds)
+    moved, moving = [], []
+    for position, goal, speed in zip(at, towards, rate, strict=True):
+        offset = position - goal
+        push = speed + omega * offset
+        moved.append(goal + (offset + push * seconds) * decay)
+        moving.append((speed - omega * push * seconds) * decay)
+    return (moved[0], moved[1], moved[2]), (moving[0], moving[1], moving[2])
+
+
+def _settled(offset: Vec3, rate: Vec3) -> bool:
+    return math.hypot(*offset) < _SETTLED_M and math.hypot(*rate) < _SETTLED_MPS
+
+
+def _omega(smoothing_ms: int) -> float:
+    return RETURN_TIME_CONSTANTS / (smoothing_ms / 1000.0)
+
+
 def smoothed_sent_point(
     state: MarkerVelocityState, target: Vec3, smoothing_ms: int, dt: float, velocity: Vec3
 ) -> tuple[Vec3, Vec3] | None:
     """Advance the sent point towards *target*, *dt* seconds after the last call; return it and the speed to send.
 
-    *velocity* is the marker's own estimate. ``None`` while *smoothing_ms* is ``0``: the target is sent as it is.
+    *velocity* is the marker's own estimate. ``None`` once the target is sent as it is: smoothing off, and
+    what it left behind faded out.
     """
-    if smoothing_ms <= 0:
-        state.sent, state.sent_rate = None, _ZERO
-        return None
-    if state.sent is None or state.since_reposition_s == 0.0:
-        # Switched on, the point carries on at the marker's speed; after a jump it has no speed of its own,
-        # while the frame still reports the marker's, as without smoothing.
-        state.sent = target
-        state.sent_rate = _ZERO if state.since_reposition_s == 0.0 else clamped_speed(velocity)
-        return target, clamped_speed(velocity)
-    omega = RETURN_TIME_CONSTANTS / (smoothing_ms / 1000.0)
     seconds = max(dt, 0.0)
-    decay = math.exp(-omega * seconds)
-    moved, rate = [], []
-    for at, towards, moving in zip(state.sent, target, state.sent_rate, strict=True):
-        offset = at - towards
-        push = moving + omega * offset
-        moved.append(towards + (offset + push * seconds) * decay)
-        rate.append((moving - omega * push * seconds) * decay)
-    sent, sent_rate = (moved[0], moved[1], moved[2]), (rate[0], rate[1], rate[2])
-    if math.dist(sent, target) < _SETTLED_M and math.hypot(*sent_rate) < _SETTLED_MPS:
+    if state.since_reposition_s == 0.0:
+        state.fade = None
+        if smoothing_ms <= 0:
+            state.sent, state.sent_rate = None, _ZERO
+            return None
+        # After a jump the point has no speed of its own, while the frame still reports the marker's,
+        # as without smoothing.
+        state.sent, state.sent_rate, state.smoothing_ms = target, _ZERO, smoothing_ms
+        return target, clamped_speed(velocity)
+    if smoothing_ms <= 0:
+        return _fade_out(state, target, seconds, velocity)
+    if state.sent is None:
+        if state.fade is None:
+            # Switched on, the point carries on at the marker's speed.
+            state.sent, state.sent_rate = target, clamped_speed(velocity)
+        else:
+            # Switched back on while fading out, it carries on from where the fade had it.
+            offset, offset_rate = state.fade
+            state.fade = None
+            state.sent, state.sent_rate = _plus(target, offset), _plus(clamped_speed(velocity), offset_rate)
+        state.smoothing_ms = smoothing_ms
+        return state.sent, clamped_speed(state.sent_rate)
+    state.smoothing_ms = smoothing_ms
+    sent, sent_rate = _follow(state.sent, state.sent_rate, target, _omega(smoothing_ms), seconds)
+    if _settled(_minus(sent, target), sent_rate):
         sent, sent_rate = target, _ZERO
     state.sent, state.sent_rate = sent, sent_rate
     return sent, clamped_speed(sent_rate)
+
+
+def _fade_out(state: MarkerVelocityState, target: Vec3, seconds: float, velocity: Vec3) -> tuple[Vec3, Vec3] | None:
+    """Switched off, ease the point's offset from the target out at the last smoothing, so it never steps."""
+    moving = clamped_speed(velocity)
+    if state.sent is not None:
+        # From here its offset from the target is carried with the target while it fades.
+        state.fade = (_minus(state.sent, target), _minus(state.sent_rate, moving))
+        state.sent, state.sent_rate = None, _ZERO
+    elif state.fade is not None:
+        state.fade = _follow(*state.fade, _ZERO, _omega(state.smoothing_ms), seconds)
+    if state.fade is None or _settled(*state.fade):
+        state.fade = None
+        return None
+    offset, offset_rate = state.fade
+    return _plus(target, offset), clamped_speed(_plus(moving, offset_rate))
+
+
+def _plus(a: Vec3, b: Vec3) -> Vec3:
+    return (a[0] + b[0], a[1] + b[1], a[2] + b[2])
+
+
+def _minus(a: Vec3, b: Vec3) -> Vec3:
+    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])

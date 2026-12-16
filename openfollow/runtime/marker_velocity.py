@@ -47,8 +47,9 @@ _MAX_SAMPLE_GAP_S = 0.25
 # A sample whose X/Y rate passes this is a repositioning (reset, OSC snap), not
 # motion: twice the fastest speed a prediction is built from.
 REPOSITION_SPEED_MPS = 10.0
-# From rest a step has no interval to judge its speed by: the reposition speed over the gap ceiling.
-REPOSITION_FROM_REST_M = REPOSITION_SPEED_MPS * _MAX_SAMPLE_GAP_S
+# An X/Y step this long is a repositioning, moving or not: the reposition speed over the gap ceiling,
+# so no writer that keeps the marker moving takes a step this long.
+REPOSITION_STEP_M = REPOSITION_SPEED_MPS * _MAX_SAMPLE_GAP_S
 _ZERO: Vec3 = (0.0, 0.0, 0.0)
 
 
@@ -78,7 +79,7 @@ class MarkerVelocityState:
     # Seconds since an X/Y step faster than ``REPOSITION_SPEED_MPS``;
     # a restart, or the step after it, counts only while moving.
     since_jump_s: float = math.inf
-    # The same, from rest too: output smoothing has no velocity to throw, but would ease a reset in.
+    # Seconds since an X/Y step longer than ``REPOSITION_STEP_M``, moving or not: output smoothing sends it at once.
     since_reposition_s: float = math.inf
     # The X/Y prediction last sent (``marker_prediction``), which follows its target from frame to frame.
     prediction: tuple[float, float] = (0.0, 0.0)
@@ -90,6 +91,10 @@ class MarkerVelocityState:
     # The output-smoothed sent point (``marker_smoothing``) and its velocity; ``None`` while smoothing is off.
     sent: Vec3 | None = None
     sent_rate: Vec3 = _ZERO
+    # The smoothing it last followed with, and, once switched off, its offset from the target and the
+    # offset's velocity while that fades out.
+    smoothing_ms: int = 0
+    fade: tuple[Vec3, Vec3] | None = None
 
 
 _Sample = tuple[tuple[float, ...], float]
@@ -179,8 +184,8 @@ def estimate_marker_velocity(state: MarkerVelocityState, pos: Vec3, dt: float) -
     z, _, _ = _sample(state.z, pos[2:], seconds)
     # From rest a restart leaves no velocity to throw the point, so only a moving marker's jump holds it.
     if step_speed > REPOSITION_SPEED_MPS and (not restarted or any(state.velocity[:2])):
-        state.since_jump_s = state.since_reposition_s = 0.0
-    elif restarted and prev is not None and math.dist(pos[:2], prev) > REPOSITION_FROM_REST_M:
+        state.since_jump_s = 0.0
+    if prev is not None and math.dist(pos[:2], prev) > REPOSITION_STEP_M:
         state.since_reposition_s = 0.0
     vx, vy = _smoothed(state.velocity[:2], xy, dt)
     (vz,) = _smoothed(state.velocity[2:], z, dt)

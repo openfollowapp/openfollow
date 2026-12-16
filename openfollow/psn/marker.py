@@ -142,7 +142,7 @@ class Marker:
 
     @property
     def lifted_pos(self) -> Vec3:
-        """``pos`` with ``lift`` added to Z and no ``prediction``: where the marker really is, as sent."""
+        """``pos`` with ``lift`` added to Z, unpredicted and unsmoothed: where the marker really is."""
         with self._lock:
             x, y, z = self._pos
             return (x, y, z + self._lift)
@@ -217,11 +217,6 @@ class Marker:
         """Set the Z added to what is sent; no stamp, so it never makes a stale marker look fresh."""
         with self._lock:
             self._lift = float(lift)
-
-    def set_prediction(self, dx: float, dy: float) -> None:
-        """Set the X/Y shift added to what is sent; no stamp, like :meth:`set_lift`."""
-        with self._lock:
-            self._prediction = (float(dx), float(dy))
 
     def set_motion(self, speed: Vec3, prediction: tuple[float, float], smoothed: Vec3 | None) -> None:
         """Write a frame's speed, prediction and smoothed point (``None``: send the position) in one stamp.

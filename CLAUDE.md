@@ -271,7 +271,7 @@ Each of these has broken before or would break silently. The guides hold the why
 - A push from another station never carries `psn_system_name`.
 
 **Outputs**
-- Never gate the per-frame `set_speed` of a controlled marker on movement: the
+- Never gate the per-frame `set_motion` of a controlled marker on movement: the
   write is the freshness stamp every output uses.
 - Marker age is measured on the marker's own clock (`Marker.clock_now_us`).
 - Position and status land in **one** `Marker.set_pos(..., status=)` write.

@@ -30,11 +30,72 @@ def _seeded(at: tuple[float, float, float] = (0.0, 0.0, 0.0)) -> MarkerVelocityS
 
 class TestSmoothedSentPoint:
     @pytest.mark.parametrize("smoothing_ms", [0, -10])
-    def test_no_smoothing_sends_the_target_and_forgets_the_point(self, smoothing_ms: int) -> None:
+    def test_no_smoothing_with_nothing_to_fade_sends_the_target_and_forgets_the_point(self, smoothing_ms: int) -> None:
         state = _seeded()
-        state.sent_rate = (1.0, 0.0, 0.0)
-        assert smoothed_sent_point(state, (3.0, 0.0, 0.0), smoothing_ms, _FRAME_DT, _STILL) is None
-        assert (state.sent, state.sent_rate) == (None, (0.0, 0.0, 0.0))
+        assert smoothed_sent_point(state, (0.0, 0.0, 0.0), smoothing_ms, _FRAME_DT, _STILL) is None
+        assert (state.sent, state.sent_rate, state.fade) == (None, (0.0, 0.0, 0.0), None)
+
+    def test_never_switched_on_it_sends_the_target(self) -> None:
+        assert smoothed_sent_point(MarkerVelocityState(), (3.0, 0.0, 0.0), 0, _FRAME_DT, _STILL) is None
+
+    @staticmethod
+    def _walk_lagging(state: MarkerVelocityState, speed: float = 2.0, frames: int = 120) -> float:
+        x = 0.0
+        for _ in range(frames):
+            x += speed * _FRAME_DT
+            smoothed_sent_point(state, (x, 0.0, 0.0), 1000, _FRAME_DT, (speed, 0.0, 0.0))
+        return x
+
+    def test_switched_off_while_moving_the_lag_fades_out_without_a_step(self) -> None:
+        state = _seeded()
+        speed = 2.0
+        x = self._walk_lagging(state, speed)
+        assert state.sent is not None
+        sent_x = state.sent[0]
+        assert x - sent_x > 0.5
+        frames = 0
+        while True:
+            x += speed * _FRAME_DT
+            result = smoothed_sent_point(state, (x, 0.0, 0.0), 0, _FRAME_DT, (speed, 0.0, 0.0))
+            frames += 1
+            if result is None:
+                break
+            # Never faster than the marker plus the follower's own catching up: no step to the target.
+            assert result[0][0] - sent_x < 0.1
+            sent_x = result[0][0]
+            assert frames < 300
+        assert x - sent_x < 0.1
+        assert state.fade is None
+
+    def test_switched_off_the_sent_speed_runs_on_from_the_followers(self) -> None:
+        """Switched off while still gathering speed, it keeps the follower's speed, not the marker's."""
+        state = _seeded()
+        x = self._walk_lagging(state, frames=10)
+        before = state.sent_rate[0]
+        assert before < 1.0
+        result = smoothed_sent_point(state, (x + 2.0 * _FRAME_DT, 0.0, 0.0), 0, _FRAME_DT, (2.0, 0.0, 0.0))
+        assert result is not None
+        assert result[1][0] == pytest.approx(before, abs=0.2)
+
+    def test_switched_back_on_while_fading_it_carries_on_from_the_fade(self) -> None:
+        state = _seeded()
+        x = self._walk_lagging(state)
+        x += 2.0 * _FRAME_DT
+        faded = smoothed_sent_point(state, (x, 0.0, 0.0), 0, _FRAME_DT, (2.0, 0.0, 0.0))
+        x += 2.0 * _FRAME_DT
+        resumed = smoothed_sent_point(state, (x, 0.0, 0.0), 1000, _FRAME_DT, (2.0, 0.0, 0.0))
+        assert faded is not None and resumed is not None
+        assert resumed[0][0] - faded[0][0] < 0.1
+        assert x - resumed[0][0] > 0.4
+        assert state.fade is None
+
+    def test_a_reposition_ends_the_fade(self) -> None:
+        state = _seeded()
+        x = self._walk_lagging(state)
+        smoothed_sent_point(state, (x, 0.0, 0.0), 0, _FRAME_DT, (2.0, 0.0, 0.0))
+        state.since_reposition_s = 0.0
+        assert smoothed_sent_point(state, (x + 5.0, 0.0, 0.0), 0, _FRAME_DT, _STILL) is None
+        assert state.fade is None
 
     def test_the_first_frame_starts_on_the_target(self) -> None:
         state = MarkerVelocityState()
@@ -161,7 +222,7 @@ class TestReposition:
         assert state.since_reposition_s == pytest.approx(6 * _FRAME_DT)
 
     def test_a_sample_split_across_two_frames_is_not(self) -> None:
-        """An OSC sender's ``/x`` and ``/y`` landing a frame apart, once its pace is known."""
+        """An OSC sender's ``/x`` and ``/y`` landing a frame apart."""
         state = MarkerVelocityState()
         x = y = 0.0
         for frame in range(120):
@@ -170,8 +231,30 @@ class TestReposition:
             elif frame % 6 == 1:
                 y += 0.2
             estimate_marker_velocity(state, (x, y, 0.0), _FRAME_DT)
-            if frame >= 30:
-                assert state.since_reposition_s > 0.0
+            assert state.since_reposition_s > 0.0
+
+    def test_a_fast_drag_is_a_jump_but_not_a_reposition(self) -> None:
+        state = MarkerVelocityState()
+        x = 0.0
+        for frame in range(60):
+            x += 15.0 * _FRAME_DT
+            estimate_marker_velocity(state, (x, 0.0, 0.0), _FRAME_DT)
+            if frame >= 5:
+                assert state.since_jump_s == 0.0
+            assert state.since_reposition_s > 0.0
+
+    def test_a_slow_writers_long_step_after_a_pause_is_a_reposition(self) -> None:
+        """Too soon after its last step to restart the measurement, and too slow to be a jump."""
+        state = MarkerVelocityState()
+        x = 0.0
+        for frame in range(60):
+            if frame % 12 == 0:
+                x += 0.1
+            estimate_marker_velocity(state, (x, 0.0, 0.0), _FRAME_DT)
+        self._rest(state, (x, 0.0, 0.0), frames=18)
+        estimate_marker_velocity(state, (x + 3.0, 0.0, 0.0), _FRAME_DT)
+        assert state.since_jump_s == math.inf
+        assert state.since_reposition_s == 0.0
 
     @pytest.mark.parametrize(("hz", "speed"), [(60, 3.0), (10, 2.0)])
     def test_a_walk_from_rest_never_is(self, hz: int, speed: float) -> None:

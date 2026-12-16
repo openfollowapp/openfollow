@@ -53,7 +53,7 @@ After a stop the sent point halts where it is and eases back, starting slowly, s
 
 Lag, resets, and what keeps the real position.
 
-The sent point starts and stops without a jump in speed and never runs past a marker that stops. At a steady speed it trails by about half the setting's worth of travel (about 25 cm at 1 m/s and 500 ms); a prediction of about half the smoothing makes that up. A reset or snap is sent at once, unless it moves a marker at rest by less than 2.5 m across the floor. Z is smoothed too, and a change of height alone always is. Zones and this station's Operator Screen use the real position. Applies to every marker, and travels with export, import and push.
+The sent point starts and stops without a jump in speed and never runs past a marker that stops. At a steady speed it trails by about half the setting's worth of travel (about 25 cm at 1 m/s and 500 ms); a prediction of about half the smoothing makes that up. A reset or snap of more than 2.5 m across the floor is sent at once; a shorter one is smoothed. Z is smoothed too, and a change of height alone always is. Switched off, the lag fades out instead of jumping. Zones and this station's Operator Screen use the real position. Applies to every marker, and travels with export, import and push.
 
 ## Saving
 

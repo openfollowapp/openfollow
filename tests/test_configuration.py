@@ -11154,3 +11154,15 @@ def test_a_reverted_otp_change_keeps_its_axes() -> None:
 
     assert app._config.otp_output.axis_map.is_identity
     assert app._runtime_services.output_axes_changes == 0
+
+
+def test_an_axes_change_that_comes_with_switching_otp_on_reverts_with_it() -> None:
+    class _FailingRuntimeServices(_DummyRuntimeServices):
+        def apply_otp_output_change(self, new_cfg: OtpOutputConfig) -> None:
+            raise OSError("simulated mcast bind failure")
+
+    app = _DummyApp(_with_features(AppConfig()))
+    app._runtime_services = _FailingRuntimeServices()
+    apply_runtime_config_changes(app, _with_features(AppConfig(otp_output=OtpOutputConfig(axes_flip_x=True)), "otp"))
+
+    assert app._config.otp_output.axis_map.is_identity

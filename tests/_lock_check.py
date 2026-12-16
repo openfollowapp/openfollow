@@ -3,10 +3,7 @@
 # Copyright (C) 2026 Michel Honold and Paul Hermann
 """Compare the versions installed in the running environment with ``poetry.lock``.
 
-A suite run against versions the lock does not list tests code nobody ships: a
-test then fails for a reason that has nothing to do with the change, or passes
-against an API the locked version no longer has. A package the lock does not
-name at all is not this check's concern.
+Only packages the lock names are compared; one it does not name is left alone.
 """
 
 from __future__ import annotations

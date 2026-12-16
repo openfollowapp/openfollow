@@ -42,9 +42,9 @@ such as the optional `mutation` group (mutmut and setproctitle). `poetry sync`
 with the extras you use (e.g. `poetry sync -E detection`) brings it back to the
 lock; see [COVERAGE.md](COVERAGE.md) to add the group for mutation runs.
 
-**The suite runs only against the lock.** Before any test, pytest compares the
-packages installed in the venv with `poetry.lock` and stops, naming each
-package that differs, when one does (`tests/_lock_check.py`). Packages from
+**The suite runs only against the locked versions.** Before any test, pytest
+compares the versions installed in the venv with `poetry.lock` and stops,
+naming each package that differs, when one does (`tests/_lock_check.py`). Packages from
 outside the venv, locked ones that are not installed, and pip, setuptools and
 wheel are not compared.
 Set `OPENFOLLOW_SKIP_LOCK_CHECK=1` to run against other versions on purpose.

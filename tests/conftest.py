@@ -21,8 +21,6 @@ from pathlib import Path
 import pytest
 from hypothesis import settings
 
-from tests import _lock_check as lock_check
-
 # Hypothesis profiles. Registered at import time so they exist before any
 # ``@given`` test is collected. ``deadline=None`` disables the per-example
 # timing check – it flakes on shared CI runners under GC /
@@ -269,10 +267,13 @@ _LOCK_PATH = Path(__file__).resolve().parent.parent / "poetry.lock"
 
 def pytest_sessionstart(session: pytest.Session) -> None:
     """Refuse to run against versions ``poetry.lock`` does not list (see tests/_lock_check.py)."""
-    if hasattr(session.config, "workerinput") or os.environ.get(lock_check.SKIP_ENV) == "1":
+    if hasattr(session.config, "workerinput") or os.environ.get("OPENFOLLOW_SKIP_LOCK_CHECK") == "1":
         return
     if not _LOCK_PATH.exists():  # a copy of the suite without the lock has nothing to compare
         return
+    # By name from this directory, never through another checkout's ``tests`` package.
+    import _lock_check as lock_check
+
     mismatches = lock_check.lock_mismatches(
         _LOCK_PATH.read_text(encoding="utf-8"), importlib.metadata.distributions(), Path(sys.prefix)
     )

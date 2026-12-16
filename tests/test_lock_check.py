@@ -215,3 +215,9 @@ def test_an_xdist_worker_leaves_the_check_to_the_controller(request: pytest.Fixt
 def test_a_copy_of_the_suite_without_the_lock_runs(request: pytest.FixtureRequest, tmp_path: Path) -> None:
     (tmp_path / "poetry.lock").unlink()
     _conftest(request.config).pytest_sessionstart(SimpleNamespace(config=SimpleNamespace()))
+
+
+def test_the_hook_reads_the_repository_s_lock(request: pytest.FixtureRequest) -> None:
+    lock_path = _conftest(request.config)._LOCK_PATH
+    assert lock_path == Path(__file__).resolve().parent.parent / "poetry.lock"
+    assert lock_path.is_file()

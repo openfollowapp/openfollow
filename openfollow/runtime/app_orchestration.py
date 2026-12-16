@@ -305,7 +305,8 @@ def check_config_reload(app: OpenFollowApp) -> None:
 def settle_osc_settings(app: OpenFollowApp) -> None:
     """Hold the OSC settings not yet saved, and save those that have settled.
 
-    Right after the reload, so a reload of another write never reaches a frame with the setting taken back.
+    Right after every reload (housekeeping's, and the Operator Screen's own), so a reload of another write
+    never reaches a frame with the setting taken back.
     """
     if app._input_manager is not None:
         app._input_manager.settle_osc_settings()

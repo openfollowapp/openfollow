@@ -3,13 +3,15 @@
 # Copyright (C) 2026 Paul Hermann, Michel Honold, and Vinzenz Schultz
 # Copyright (C) 2026 Paul Hermann and Michel Honold
 """Tests for the inline help system: ``render_help_markdown`` renderer with
-raw-HTML escaping, ``data-help`` section markup with a backing-doc packaging
-guard, and the ``/help/<id>.html`` route (slug allow-list, 404s, content type).
+raw-HTML escaping, the per-platform text of ``render_help_doc``, ``data-help``
+section markup with a backing-doc packaging guard, and the ``/help/<id>.html``
+route (slug allow-list, 404s, content type, platform).
 """
 
 from __future__ import annotations
 
 import re
+import sys
 import urllib.error
 import urllib.request
 
@@ -19,13 +21,22 @@ from bottle import template
 import openfollow.web.discovery as discovery_module
 from openfollow.button_names import STYLE_TITLES, SYMBOL_SHAPES, ButtonNameStyle, button_label, button_symbol
 from openfollow.configuration import AppConfig, ControllerConfig
+from openfollow.web import _md
+from openfollow.web import routes as _routes_module
 from openfollow.web import server as _server_module  # noqa: F401 – registers tpl path
-from openfollow.web._md import render_help_markdown
+from openfollow.web._md import PLATFORMS, platform_variants, render_help_doc, render_help_markdown, station_platform
 from openfollow.web.routes import _WEB_HELP_DIR
 from openfollow.web.server import ConfigWebServer
 from tests._ports import live_on_free_port
 
 _TEMPLATES_DIR = _WEB_HELP_DIR.parent / "templates"
+_HELP_DOCS = sorted(_WEB_HELP_DIR.glob("*.md"))
+
+
+def _doc_variants(doc) -> dict[str, str]:
+    """What each platform reads of ``doc``: one shared text when it has no platform block."""
+    text = doc.read_text(encoding="utf-8")
+    return platform_variants(text) or {"all": text}
 
 
 # ---------------------------------------------------------------------------
@@ -136,17 +147,107 @@ class TestHelpSections:
         assert "<summary><b>1. &lt;Lens&gt;</b>" in render_help_markdown("### 1. <Lens>\n\n- a")
 
 
-class TestHelpDocLength:
-    """A drawer is read only while it is short: what shows with every section closed stays under 3000 characters."""
+class TestPlatformBlocks:
+    """``::: linux`` / ``::: macos`` blocks: each platform reads the shared text plus its own."""
 
     pytestmark = pytest.mark.unit
 
-    @pytest.mark.parametrize("doc", sorted(_WEB_HELP_DIR.glob("*.md")), ids=lambda p: p.stem)
+    _DOC = "# Station\n\nShared.\n\n::: linux\nOn a Pi.\n:::\n\n::: macos\nOn a Mac.\n:::\n\nAfter."
+
+    def test_each_platform_reads_the_shared_text_and_its_own(self) -> None:
+        variants = platform_variants(self._DOC)
+        assert variants is not None
+        assert "Shared." in variants["linux"] and "After." in variants["linux"]
+        assert "On a Pi." in variants["linux"] and "On a Mac." not in variants["linux"]
+        assert "On a Mac." in variants["macos"] and "On a Pi." not in variants["macos"]
+        assert ":::" not in variants["linux"] + variants["macos"]
+
+    def test_a_doc_without_blocks_renders_as_before(self) -> None:
+        text = "# Grid\n\nOne text for both.\n\n### More\n\nx"
+        assert platform_variants(text) is None
+        assert render_help_doc(text, "macos") == render_help_markdown(text)
+
+    @pytest.mark.parametrize("platform", PLATFORMS)
+    def test_the_named_platform_shows_and_the_other_is_hidden(self, platform) -> None:
+        html = render_help_doc(self._DOC, platform)
+        for name in PLATFORMS:
+            hidden = "" if name == platform else " hidden"
+            assert f'<div class="help-variant" data-platform="{name}"{hidden}>' in html
+        shown = html.split(f'data-platform="{platform}">', 1)[1].split("</div>", 1)[0]
+        assert ("On a Pi." if platform == "linux" else "On a Mac.") in shown
+
+    @pytest.mark.parametrize(("switch", "marked"), [(False, False), (True, True)])
+    def test_the_fragment_offers_the_switch_only_while_it_is_on(self, monkeypatch, switch, marked) -> None:
+        monkeypatch.setattr(_md, "PLATFORM_SWITCH", switch)
+        html = render_help_doc(self._DOC, "linux")
+        assert html.startswith('<div class="help-variants" data-platform-switch>') is marked
+        assert html.startswith('<div class="help-variants">') is not marked
+
+    def test_a_block_inside_a_section_stays_in_that_section(self) -> None:
+        html = render_help_doc("### On the station\n\nSummary.\n\n::: macos\nIts own name.\n:::\n", "macos")
+        linux, mac = html.split('data-platform="macos"', 1)
+        assert '<div class="help-more-content"><p>Its own name.</p>' in mac
+        assert "Its own name." not in linux
+
+    def test_raw_html_in_a_block_stays_inert(self) -> None:
+        html = render_help_doc("::: linux\n<script>alert(1)</script>\n:::\n", "linux")
+        assert "<script>" not in html
+        assert "&lt;script&gt;" in html
+
+    def test_a_block_line_inside_a_code_fence_is_text(self) -> None:
+        text = "```\n::: windows\n```\n"
+        assert platform_variants(text) is None
+
+    @pytest.mark.parametrize(
+        ("text", "message"),
+        [
+            ("::: windows\nx\n:::\n", "unknown platform 'windows'"),
+            ("::: macOS\nx\n:::\n", "unknown platform 'macOS'"),
+            ("::: linux extra\nx\n:::\n", "unknown platform 'linux extra'"),
+            ("::: linux\nx\n", "never closed"),
+            ("::: linux\n::: macos\nx\n:::\n:::\n", "opens inside the block"),
+            ("text\n:::\n", "closes no platform block"),
+            ("::: macos\n\n:::\n", "is empty"),
+        ],
+        ids=["unknown", "wrong-case", "trailing-word", "unclosed", "nested", "stray-close", "empty"],
+    )
+    def test_a_malformed_block_is_refused(self, text, message) -> None:
+        with pytest.raises(ValueError, match=re.escape(message)):
+            platform_variants(text)
+
+    @pytest.mark.parametrize(("sys_platform", "expected"), [("darwin", "macos"), ("linux", "linux")])
+    def test_the_station_platform_follows_the_os(self, monkeypatch, sys_platform, expected) -> None:
+        monkeypatch.setattr(sys, "platform", sys_platform)
+        assert station_platform() == expected
+
+
+class TestHelpDocPlatforms:
+    """Every drawer parses and gives each platform some text."""
+
+    pytestmark = pytest.mark.unit
+
+    @pytest.mark.parametrize("platform", PLATFORMS)
+    @pytest.mark.parametrize("doc", _HELP_DOCS, ids=lambda p: p.stem)
+    def test_every_drawer_renders_for_each_platform(self, doc, platform) -> None:
+        text = doc.read_text(encoding="utf-8")
+        render_help_doc(text, platform)
+        shown = (platform_variants(text) or {platform: text})[platform]
+        assert re.sub(r"<[^>]+>", "", render_help_markdown(shown)).strip()
+
+
+class TestHelpDocLength:
+    """A drawer is read only while it is short: what each platform sees with every section closed stays under
+    3000 characters."""
+
+    pytestmark = pytest.mark.unit
+
+    @pytest.mark.parametrize("doc", _HELP_DOCS, ids=lambda p: p.stem)
     def test_the_closed_drawer_is_under_3000_characters(self, doc) -> None:
-        html = render_help_markdown(doc.read_text(encoding="utf-8"))
-        closed = re.sub(r'<div class="help-more-content">.*?</div></details>', "</details>", html, flags=re.S)
-        text = re.sub(r"<[^>]+>", "", closed)
-        assert len(text) < 3000, len(text)
+        for platform, text in _doc_variants(doc).items():
+            html = render_help_markdown(text)
+            closed = re.sub(r'<div class="help-more-content">.*?</div></details>', "</details>", html, flags=re.S)
+            length = len(re.sub(r"<[^>]+>", "", closed))
+            assert length < 3000, (platform, length)
 
 
 # ---------------------------------------------------------------------------
@@ -395,6 +496,32 @@ class TestHelpRoute:
         assert status == 200
         for name in ("RTSP", "SRT", "RTP", "USB Camera", "Pi Camera", "Media Gallery"):
             assert f'<details class="help-more"><summary><b>{name}</b><span>' in body
+
+    @pytest.mark.parametrize(
+        ("query", "shown"), [("", "macos"), ("?platform=linux", "linux"), ("?platform=macos", "macos")]
+    )
+    def test_a_doc_opens_on_the_station_platform_unless_another_is_asked(
+        self, live_server, tmp_path, monkeypatch, query, shown
+    ) -> None:
+        help_dir = tmp_path / "help"
+        help_dir.mkdir()
+        (help_dir / "station.md").write_text("Shared.\n\n::: linux\nPi.\n:::\n\n::: macos\nMac.\n:::\n", "utf-8")
+        monkeypatch.setattr(_routes_module, "_WEB_HELP_DIR", help_dir)
+        monkeypatch.setattr(_routes_module, "station_platform", lambda: "macos")
+        status, body, _ = _get(live_server, f"/help/station.html{query}")
+        assert status == 200
+        for name in PLATFORMS:
+            hidden = "" if name == shown else " hidden"
+            assert f'<div class="help-variant" data-platform="{name}"{hidden}>' in body
+
+    @pytest.mark.parametrize("value", ["windows", "", "Linux"])
+    def test_an_unknown_platform_is_refused(self, live_server, value) -> None:
+        status, _, _ = _get(live_server, f"/help/camera.html?platform={value}")
+        assert status == 400
+
+    def test_a_missing_doc_is_404_whatever_the_platform(self, live_server) -> None:
+        status, _, _ = _get(live_server, "/help/doesnotexist.html?platform=windows")
+        assert status == 404
 
     def test_missing_doc_404(self, live_server) -> None:
         status, _, _ = _get(live_server, "/help/doesnotexist.html")

@@ -2,7 +2,11 @@
 
 > **Experimental** – do not rely on detection for show-critical paths.
 
-YOLO-based person detection finds people in the camera frame and can steer your markers. It does not run efficiently on a Raspberry Pi 5 today and works best tracking one actor, not crowds.
+YOLO-based person detection finds people in the camera frame and can steer your markers. It works best tracking one actor, not crowds.
+
+::: linux
+It does not run efficiently on a Raspberry Pi 5 today.
+:::
 
 ## Tracking
 
@@ -28,7 +32,11 @@ YOLO-based person detection finds people in the camera frame and can steer your 
 
 ## Detection Model
 
-**Quality** tiers: **Fastest** (right for a Raspberry Pi), **Fast**, **Balanced** (workstation default), **Accurate**, **Most Accurate**. Higher tiers need more compute. Accurate and Most Accurate are grayed out on a Pi until fetched.
+**Quality** tiers: **Fastest**, **Fast**, **Balanced** (workstation default), **Accurate**, **Most Accurate**. Higher tiers need more compute.
+
+::: linux
+On a Raspberry Pi, **Fastest** is the right tier, and Accurate and Most Accurate are grayed out until fetched.
+:::
 
 **Advanced models** downloads other models, selects your own, deletes models and shows free storage space.
 

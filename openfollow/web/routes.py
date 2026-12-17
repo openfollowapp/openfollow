@@ -193,7 +193,7 @@ from openfollow.templates.writer import (
 )
 from openfollow.units import UnitSystem, parse_length, parse_speed
 from openfollow.web import diagnostics, lens_calibrations, peer_auth, storage_devices
-from openfollow.web._md import render_help_markdown
+from openfollow.web._md import PLATFORMS, render_help_doc, render_help_markdown, station_platform
 from openfollow.web.bindings import CONTROLLER_SECTIONS, check_binding, osc_row_overlap, osc_trigger_overlap
 from openfollow.web.button_icons import button_html
 from openfollow.web.config_cache import ParsedConfigCache
@@ -6587,15 +6587,19 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         ``doc_id`` maps 1:1 to ``openfollow/web/help/<doc_id>.md`` and is
         the ``data-help`` value the section "?" button carries. Guarded by
         a slug allow-list and a resolved-path containment check so a regex
-        slip can't read a file outside the help directory.
+        slip can't read a file outside the help directory. It shows the
+        station's platform's text unless ``?platform=`` names another.
         """
         if not _HELP_ID_RE.fullmatch(doc_id):
             abort(404)
         md_path = (_WEB_HELP_DIR / f"{doc_id}.md").resolve()
         if _WEB_HELP_DIR.resolve() not in md_path.parents or not md_path.is_file():
             abort(404)
+        platform = request.query.get("platform", station_platform())
+        if platform not in PLATFORMS:
+            abort(400, f"platform must be one of {', '.join(PLATFORMS)}")
         response.content_type = "text/html; charset=utf-8"
-        return render_help_markdown(md_path.read_text(encoding="utf-8"))
+        return render_help_doc(md_path.read_text(encoding="utf-8"), platform)
 
     @app.get("/about")
     def about_page() -> Any:

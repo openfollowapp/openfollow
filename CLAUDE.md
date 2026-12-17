@@ -201,6 +201,10 @@ hot reload and live-apply are in the [config guide](docs/architecture/config.md)
   is a review blocker. Update the help `.md` when a control changes.
   The one exception: the Features table (Station Settings › Advanced Settings)
   gives each feature a one-line description beside its title.
+- **Platform text in help:** a sentence that holds on Linux or macOS only goes in
+  a `::: linux` … `:::` or `::: macos` … `:::` block; the drawer opens on the
+  station's platform. A doc whose blocks would leave one platform with nothing
+  says so there in one line. `tests/test_web_help.py` checks every block.
 - **Status language:** every state surface (web and HUD) uses the four levels,
   tokens and components in [`docs/STATUS_LANGUAGE.md`](docs/STATUS_LANGUAGE.md).
   No literal colours, alphas, radii or icons; extend the document if nothing

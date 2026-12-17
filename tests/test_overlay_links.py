@@ -24,6 +24,7 @@ import pytest
 from openfollow.runtime.overlay_links import (
     DISCORD,
     DOCS,
+    INSTAGRAM,
     INSTALL_PACKAGES,
     LINKS,
     QUIET_MODULES,
@@ -35,8 +36,8 @@ from tests._fake_cairo import FakeCairo
 
 pytestmark = pytest.mark.unit
 
-# Every stored symbol: the Settings screen's links and the web UI's install article.
-_CODES = (*LINKS, INSTALL_PACKAGES)
+# Every stored symbol: the Settings screen's links, the web UI's install article and its Welcome step's Instagram.
+_CODES = (*LINKS, INSTALL_PACKAGES, INSTAGRAM)
 
 _FINDER = (
     "#######",
@@ -96,6 +97,11 @@ class TestPayloads:
     def test_the_install_article_is_not_a_settings_screen_link(self) -> None:
         assert INSTALL_PACKAGES not in LINKS
         assert not INSTALL_PACKAGES.contribution
+
+    def test_instagram_is_the_project_account_and_not_on_the_settings_screen(self) -> None:
+        assert INSTAGRAM.url == "https://www.instagram.com/openfollowapp"
+        assert INSTAGRAM not in LINKS
+        assert not INSTAGRAM.contribution
 
 
 def test_the_install_article_is_a_fixed_address() -> None:

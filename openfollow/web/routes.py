@@ -10602,7 +10602,8 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
 
     @app.get("/api/whats-new")
     def api_whats_new() -> Any:
-        """The installed release's What's new; ``html`` is empty when the bundled notes describe another."""
+        """The Welcome step and the installed release's What's new; ``html`` is empty when the bundled
+        notes describe another release."""
         notes = load_whats_new(openfollow.__version__)
         backup = load_backup_note(openfollow.__version__)
         response.content_type = "application/json"
@@ -10611,8 +10612,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
                 "version": notes.version,
                 "matches": notes.matches,
                 "html": notes.html,
-                "backup": None if backup is None else {"level": backup.level, "text": backup.text, "step": backup.step},
-                "support_html": template("partials/support_card", compact=True),
+                "welcome_html": template("partials/welcome", backup=backup),
             }
         )
 

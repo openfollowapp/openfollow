@@ -7749,10 +7749,12 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
     def get_diagnostics_storage() -> Any:
         """The Storage box, apart from the 1 s boxes: a USB listing or a stale mount can take seconds."""
         stores = storage_devices.openfollow_stores(_request_scoped_config().detection.storage_path)
-        return template(
-            "partials/diagnostics_storage",
-            report=storage_devices.read_storage(stores, server.media_scan_provider),
-        )
+        report = storage_devices.read_storage(stores, server.media_scan_provider)
+        body = template("partials/diagnostics_storage", report=report)
+        key = report.alerts_key()
+        if request.query.get("key") != key:
+            body += template("partials/diagnostics_storage_alerts", alerts=report.alerts, key=key, oob=True)
+        return body
 
     @app.get("/section/diagnostics/alerts")
     def get_diagnostics_alerts() -> Any:

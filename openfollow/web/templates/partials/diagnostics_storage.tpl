@@ -1,6 +1,7 @@
 % # Status & Diagnostics' Storage box, polled every 10 s on its own (see partials/diagnostics.tpl).
 % # ``report`` is a ``web.storage_devices.StorageReport``, or ``None`` before the first read.
-% # The error box carries no role: the poll swaps it in again every time.
+% # The error box carries no role: the poll swaps it in again every time, and
+% # partials/diagnostics_storage_alerts speaks it instead.
 <section class="stat-panel storage-box">
     <div class="stat-panel-head">
         <h3 class="stat-panel-title">Storage</h3>

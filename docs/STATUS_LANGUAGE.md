@@ -114,7 +114,8 @@ it again, and a screen reader announces it again. `hx-preserve` does not help,
 because htmx moves the preserved node out of the page and back in. Either the
 poll answers 204 while what it shows is unchanged (the 3D Mouse section), or
 the box has no role and an announcer outside the swap speaks it (Status &
-Diagnostics, `web/live_alerts.py`).
+Diagnostics, `web/live_alerts.py`). The Storage box's own poll carries its
+announcer out of band, only when the text changed since the key the page sent.
 
 ### Status chips
 

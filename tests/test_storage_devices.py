@@ -20,6 +20,15 @@ pytestmark = pytest.mark.unit
 GB = 10**9
 
 
+def _settle(key: str) -> None:
+    """Wait for a released probe to finish, so the next read of *key* starts its own."""
+    for _ in range(500):
+        if key not in sd._running:
+            return
+        threading.Event().wait(0.01)
+    raise AssertionError(f"probe {key} still running")
+
+
 def _media(ident: str, name: str, size: int, mountpoint: str | None) -> Media:
     return Media(ident, f"/dev/{ident}", name, name, mountpoint, True, size=size)
 
@@ -90,7 +99,7 @@ class TestFigures:
     @pytest.mark.parametrize(
         ("device", "text"),
         [
-            (StorageDevice(SYSTEM, "System disk", 32 * GB, int(18.4 * GB)), "18.4 GB free of 32.0 GB (58 %)"),
+            (StorageDevice(SYSTEM, "System disk", 32 * GB, 18_400_000_000), "18.4 GB free of 32.0 GB (57 %)"),
             (StorageDevice(NVME, "NVMe", int(500.1 * GB), 31 * GB), "31.0 GB free of 500.1 GB (6 %)"),
             (StorageDevice(USB, "Stick", 32 * GB, None, "not mounted"), "32.0 GB, not mounted"),
             (StorageDevice(SYSTEM, "System disk", 0, None, "could not be read"), "could not be read"),
@@ -100,6 +109,20 @@ class TestFigures:
     )
     def test_reads_free_of_total_in_gb_and_percent(self, device: StorageDevice, text: str) -> None:
         assert device.figures == text
+
+    @pytest.mark.parametrize(
+        ("free", "total", "text", "level"),
+        [
+            (1_960_000_000, 32 * GB, "1.9 GB free of 32.0 GB (6 %)", "error"),
+            (99_700_000_000, 1000 * GB, "99.7 GB free of 1000.0 GB (9 %)", "caution"),
+        ],
+        ids=["under-2gb", "under-10pc"],
+    )
+    def test_free_space_rounds_down_so_it_never_reads_clear_of_its_mark(
+        self, free: int, total: int, text: str, level: str
+    ) -> None:
+        device = StorageDevice(SYSTEM, "System disk", total, free)
+        assert (device.figures, device.level) == (text, level)
 
 
 class TestReadStorage:
@@ -115,7 +138,7 @@ class TestReadStorage:
         assert [(d.name, d.figures) for d in report.devices] == [
             ("System disk (SD card)", "18.0 GB free of 32.0 GB (56 %)"),
             ("NVMe", "300.0 GB free of 500.0 GB (60 %)"),
-            ("SanDisk Ultra", "60.0 GB free of 64.0 GB (94 %)"),
+            ("SanDisk Ultra", "60.0 GB free of 64.0 GB (93 %)"),
             ("Kingston DataTraveler", "32.0 GB, not mounted"),
         ]
         assert report.alerts == []
@@ -188,6 +211,32 @@ class TestReadStorage:
             stores=[("Media Gallery", "/mnt/nvme/openfollow/media")],
         )
         assert report.alerts == [("The NVMe has 1.0 GB free.", "Delete Media Gallery files you no longer need.")]
+
+    def test_an_nvme_that_cannot_be_read_keeps_its_row(self) -> None:
+        report = _read(usage={"/": (32 * GB, 18 * GB), "/mnt/nvme": None}, nvme=True)
+        assert [(d.name, d.figures) for d in report.devices] == [
+            ("System disk (SD card)", "18.0 GB free of 32.0 GB (56 %)"),
+            ("NVMe", "could not be read"),
+        ]
+
+    def test_an_almost_full_unnamed_usb_storage_device_takes_an_article(self) -> None:
+        report = _read(
+            usage={"/": (32 * GB, 18 * GB), "/media/stick": (32 * GB, GB)},
+            media=[_media("sda1", "USB storage device", 32 * GB, "/media/stick")],
+            stores=[("detection models", "/media/stick/yolo")],
+        )
+        assert report.alerts[0][0] == "The USB storage device has 1.0 GB free."
+
+    def test_the_alerts_key_changes_with_the_alert_text_only(self) -> None:
+        def key(free: int, stick_free: int) -> str:
+            return _read(
+                usage={"/": (32 * GB, free), "/media/stick": (64 * GB, stick_free)},
+                media=[_media("sda1", "Stick", 64 * GB, "/media/stick")],
+            ).alerts_key()
+
+        assert key(18 * GB, 60 * GB) == key(17 * GB, 50 * GB)
+        assert key(int(1.4 * GB), 60 * GB) == key(int(1.4 * GB), 50 * GB)
+        assert len({key(18 * GB, GB), key(int(1.4 * GB), GB), key(int(1.2 * GB), GB)}) == 3
 
     def test_a_mount_that_cannot_be_read_says_so_and_keeps_its_listed_size(self) -> None:
         report = _read(
@@ -273,12 +322,92 @@ class TestBoundedReads:
             assert sd.bounded_usage("/") is None
         finally:
             release.set()
+            _settle("usage:/")
 
-    def test_ismount(self, tmp_path: Path) -> None:
-        assert (sd.bounded_ismount("/"), sd.bounded_ismount(str(tmp_path))) == (True, False)
+    def test_the_mount_table_answers_whether_something_is_mounted(self, tmp_path: Path) -> None:
+        assert (sd.mount_listed("/"), sd.mount_listed(str(tmp_path))) == (True, False)
+
+    def test_a_mount_table_that_cannot_be_read_lists_nothing(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import psutil
+
+        def fail(all: bool = False) -> list:  # noqa: A002
+            raise OSError("no mount table")
+
+        monkeypatch.setattr(psutil, "disk_partitions", fail)
+        assert sd.mount_listed("/") is False
+
+    def test_a_hung_path_holds_one_probe_however_often_it_is_read(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        release = threading.Event()
+        calls: list[str] = []
+
+        def hang(path: str) -> tuple[int, int]:
+            calls.append(path)
+            release.wait(5)
+            return (GB, GB)
+
+        monkeypatch.setattr(sd, "_usage", hang)
+        monkeypatch.setattr(sd, "_STAT_PROBE_TIMEOUT_S", 0.05)
+        try:
+            assert [sd.bounded_usage("/stale") for _ in range(3)] == [None, None, None]
+            assert calls == ["/stale"]
+        finally:
+            release.set()
+        _settle("usage:/stale")
+        monkeypatch.setattr(sd, "_usage", lambda _path: (2 * GB, GB))
+        assert sd.bounded_usage("/stale") == (2 * GB, GB)
+
+    def test_a_full_pool_reads_nothing_and_leaves_the_path_free(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        pool = threading.BoundedSemaphore(1)
+        monkeypatch.setattr(sd, "_pool", pool)
+        monkeypatch.setattr(sd, "_usage", lambda _path: (2 * GB, GB))
+        pool.acquire()
+        try:
+            assert sd.bounded_usage("/") is None
+        finally:
+            pool.release()
+        assert sd.bounded_usage("/") == (2 * GB, GB)
+
+    def test_a_usb_listing_that_hangs_reads_as_not_listed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        release = threading.Event()
+        monkeypatch.setattr(sd, "_SCAN_TIMEOUT_S", 0.05)
+
+        def scan() -> list[Media]:
+            release.wait(5)
+            return []
+
+        try:
+            report = read_storage([], scan, usage=lambda _p: (GB, GB), is_mount=lambda _p: False, system_kind=str)
+        finally:
+            release.set()
+            _settle("usb")
+        assert report.usb_error == "USB storage devices did not answer in time."
 
 
 class TestOpenfollowStores:
+    def test_blank_storage_lands_on_a_mounted_nvme(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(os.path, "ismount", lambda path: path == "/mnt/nvme")
+        assert sd.openfollow_stores("") == [
+            ("Media Gallery", "/mnt/nvme/openfollow/media"),
+            ("detection models", "/mnt/nvme/openfollow/yolo"),
+        ]
+
+    def test_a_resolver_that_hangs_names_no_store(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import openfollow.video.media_store as media_store
+
+        release = threading.Event()
+
+        def hang() -> Path:
+            release.wait(5)
+            return Path("/x")
+
+        monkeypatch.setattr(media_store, "resolve_media_storage_path", hang)
+        monkeypatch.setattr(sd, "_STAT_PROBE_TIMEOUT_S", 0.05)
+        try:
+            assert sd.openfollow_stores("") == []
+        finally:
+            release.set()
+            _settle("stores")
+
     def test_names_where_the_media_gallery_and_the_models_are_kept(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

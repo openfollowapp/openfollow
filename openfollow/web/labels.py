@@ -74,6 +74,11 @@ FEATURE_LABELS: dict[str, FeatureLabel] = {
         "Sends each marker's position ahead of it by its speed, so slow lights keep up.",
         "every output sends each marker's real position again.",
     ),
+    "recording": FeatureLabel(
+        "Recording",
+        "Records the camera's stream as received, with the marker positions, for download.",
+        "a running recording stops; the recordings stay on the station.",
+    ),
 }
 
 # Tokens that must keep their canonical casing rather than Title-case.

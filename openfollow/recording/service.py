@@ -7,9 +7,10 @@ the per-frame callback the branch makes from a streaming thread.
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -47,6 +48,30 @@ class RecordingStatus:
     last_end_detail: str = ""
 
 
+class _Download:
+    """A download's chunks; ``close``, which the server calls when the response ends, releases the recording."""
+
+    def __init__(self, chunks: Iterator[bytes], release: Callable[[], None]) -> None:
+        self._chunks = chunks
+        self._release: Callable[[], None] | None = release
+
+    def __iter__(self) -> Iterator[bytes]:
+        return self
+
+    def __next__(self) -> bytes:
+        try:
+            return next(self._chunks)
+        except BaseException:
+            # Its end, or a read that failed: the recording is free either way.
+            self.close()
+            raise
+
+    def close(self) -> None:
+        release, self._release = self._release, None
+        if release is not None:
+            release()
+
+
 class RecordingRefused(Exception):
     """A start that cannot go ahead; the message is the reason an operator reads."""
 
@@ -74,12 +99,18 @@ class RecordingService:
         self._tap: tuple[Any, Any] | None = None
         self._first_frame_s: list[float | None] = [None]
         self._recent: deque[RecordBranch] = deque(maxlen=_RECENT_BRANCHES)
+        self._recent_tracks: deque[TrackWriter] = deque(maxlen=_RECENT_BRANCHES)
         self._track: TrackWriter | None = None
         self._file_index = 0
         self._snapshot: MarkerSnapshot = EMPTY_SNAPSHOT
         self._next_space_check = 0.0
         self._free: int | None = None
         self._status = RecordingStatus()
+        # The folder of the recording in progress, from the moment it is created.
+        self._claimed = ""
+        # Downloads in progress, by folder name in any case.
+        self._downloads_lock = threading.Lock()
+        self._downloads: dict[str, int] = {}
 
     @property
     def root(self) -> Path:
@@ -96,6 +127,53 @@ class RecordingService:
 
     def status(self) -> RecordingStatus:
         return self._status
+
+    # -- Web thread: recordings on disk ---------------------------------------
+    # These never touch the recording in progress.
+
+    def recordings(self) -> list[store.RecordingEntry]:
+        """The finished recordings on disk, newest first: not the one running, nor one still being closed."""
+        return store.list_recordings(self._root, skip=[self._claimed, *self._closing_names()])
+
+    def _closing_names(self) -> list[str]:
+        branches = [b.path for b in list(self._recent) if b.closing]
+        tracks = [t.path for t in list(self._recent_tracks) if t.closing]
+        return [path.parent.name for path in (*branches, *tracks)]
+
+    def download(self, name: str) -> Iterator[bytes] | None:
+        """Recording *name* as a ZIP, held from deletion until the download ends; ``None`` when there is none."""
+        self._refuse_if_busy(name, "downloaded")
+        # Looked up under the lock a delete holds, so a folder found here is not removed before it is counted.
+        with self._downloads_lock:
+            folder = store.recording_folder(self._root, name)
+            if folder is None:
+                return None
+            key = folder.name.casefold()
+            self._downloads[key] = self._downloads.get(key, 0) + 1
+
+        def release() -> None:
+            with self._downloads_lock:
+                self._downloads[key] -= 1
+                if not self._downloads[key]:
+                    del self._downloads[key]
+
+        return _Download(store.iter_zip(folder), release)
+
+    def _refuse_if_busy(self, name: str, verb: str) -> None:
+        # Folder names are compared as a case-insensitive file system (macOS) would resolve them.
+        key = name.casefold()
+        if self._claimed and key == self._claimed.casefold():
+            raise RecordingRefused(f"A recording that is running cannot be {verb}.")
+        if any(closing.casefold() == key for closing in self._closing_names()):
+            raise RecordingRefused("This recording is still being written to the disk.")
+
+    def delete(self, name: str) -> bool:
+        """Remove a finished recording; ``False`` when there is none of that name."""
+        self._refuse_if_busy(name, "deleted")
+        with self._downloads_lock:
+            if self._downloads.get(name.casefold()):
+                raise RecordingRefused("This recording is being downloaded.")
+            return store.delete_recording(self._root, name)
 
     def mark_interrupted(self) -> list[str]:
         """At start: recordings a previous run never ended were cut short."""
@@ -135,13 +213,19 @@ class RecordingService:
             raise RecordingRefused("The start time sent by the browser is not readable.") from None
         free = self._free_bytes(self._root)
         if free < store.RESERVE_BYTES:
-            raise RecordingRefused(f"Less than {store.RESERVE_BYTES // 1024**3} GB free on the recording disk.")
+            raise RecordingRefused(f"Less than {store.RESERVE_GB} GB free on the recording disk.")
         folder = store.create_recording_dir(self._root, station, started_at)
+        # Claimed before its metadata exists, so the web never lists or deletes it.
+        self._claimed = folder.name
         meta = store.RecordingMeta(
             name=folder.name, station=station, started_at=started_at, source_type=source_type, source=source
         )
-        store.write_config_snapshot(folder, config)
-        store.write_meta(folder, meta)
+        try:
+            store.write_config_snapshot(folder, config)
+            store.write_meta(folder, meta)
+        except OSError:
+            self._claimed = ""
+            raise
         self._folder, self._meta = folder, meta
         self._started_mono, self._started_at = self._clock(), started
         self._file_index = 0
@@ -174,6 +258,7 @@ class RecordingService:
         self._status = RecordingStatus(
             free_bytes=self._free, last_name=meta.name, last_end_reason=reason, last_end_detail=detail
         )
+        self._claimed = ""
 
     def poll(self) -> None:
         """Housekeeping: stop before the disk runs out, and refresh the status."""
@@ -202,7 +287,7 @@ class RecordingService:
                 self.stop(store.END_WRITE_ERROR, f"the recording disk cannot be read: {exc}")
                 return
             if self._free < store.RESERVE_BYTES:
-                self.stop(store.END_DISK_FULL, f"less than {store.RESERVE_BYTES // 1024**3} GB free")
+                self.stop(store.END_DISK_FULL, f"less than {store.RESERVE_GB} GB free")
                 return
         self._publish()
 
@@ -268,6 +353,7 @@ class RecordingService:
         self._branch, self._track = branch, track
         self._tap, self._first_frame_s = (pipeline, tee), first
         self._recent.append(branch)
+        self._recent_tracks.append(track)
         recorded = store.RecordedFile(video.name, track_path.name, None)
         self._meta = self._meta.with_file(recorded)
         self._write_meta()

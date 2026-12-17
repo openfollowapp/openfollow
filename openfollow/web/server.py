@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from openfollow.runtime.latency_warning import LatencyWarning
     from openfollow.runtime.removable_media import Media
     from openfollow.surface_lock import SurfaceLock
+    from openfollow.web.recording_view import RecordingControl
 
 from bottle import TEMPLATE_PATH, Bottle, HTTPError
 
@@ -387,6 +388,8 @@ class ConfigWebServer:
         path_renamer: Callable[[str, str], None] | None = None,
         # The touch remote's sessions and holds; the routes answer 403 without it.
         touch_remote: TouchRemote | None = None,
+        # Starts, stops and lists recordings; the routes answer 403 without it.
+        recording: RecordingControl | None = None,
         # This station's Surface Lock; the routes answer 503 without it.
         surface_lock: SurfaceLock | None = None,
         # Live per-marker move speeds (R/T + gamepad bumpers). Device-local and
@@ -523,6 +526,7 @@ class ConfigWebServer:
         self._path_recorder = path_recorder
         self._path_renamer = path_renamer
         self.touch_remote = touch_remote
+        self.recording = recording
         self.surface_lock = surface_lock
         self._marker_move_speeds_provider = marker_move_speeds_provider
         self._update_source_provider = update_source_provider

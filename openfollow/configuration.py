@@ -2943,9 +2943,10 @@ FEATURE_KEYS: tuple[str, ...] = (
     "touch_remote",
     "zone_heights",
     "output_prediction",
+    "recording",
 )
 EXPERIMENTAL_FEATURES: frozenset[str] = frozenset(
-    {"lens_suggestions", "detection", "rttrpm", "paths", "touch_remote", "zone_heights"}
+    {"lens_suggestions", "detection", "rttrpm", "paths", "touch_remote", "zone_heights", "recording"}
 )
 DEFAULT_SHOWN_FEATURES: tuple[str, ...] = tuple(key for key in FEATURE_KEYS if key not in EXPERIMENTAL_FEATURES)
 # Gated like any feature but not offered: no Features row, no web route turns one on.

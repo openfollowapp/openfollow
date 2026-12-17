@@ -4,10 +4,13 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import threading
 import time
+import zipfile
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -276,12 +279,17 @@ class TestRecordBranch:
             branch.attach(live_jpeg.pipeline, live_jpeg.tee)
             # The reader never reads: once the pipe is full every write blocks.
             _Live.wait_for(lambda: branch.frames >= 20)
+            assert not branch.closing
             started = time.monotonic()
             assert branch.detach(timeout_s=0.3) is False
             assert time.monotonic() - started < 1.5
+            # The end of the file is still on its way.
+            assert branch.closing
             before = live_jpeg.live_buffers
             _Live.wait_for(lambda: live_jpeg.live_buffers > before + 5)
             assert not live_jpeg.errors()
+        # Once the disk takes it, it is done.
+        _Live.wait_for(lambda: not branch.closing)
 
 
 class TestWhatTheDiskCannotTake:
@@ -1068,3 +1076,211 @@ class TestRecordingService:
         service.poll()
         service.pipeline_closing()
         assert service.status() == service.status().__class__()
+
+
+class TestFinishedRecordings:
+    def test_the_running_recording_is_neither_listed_downloaded_nor_deleted(self, tmp_path: Path) -> None:
+        clock = _Clock()
+        service = _service(tmp_path, clock=clock)
+        first = _start(service)
+        service.stop()
+        clock.now += 60
+        running = service.start(
+            "2026-12-17T20:30:05+01:00",
+            station="Stage Left",
+            source_type="rtsp",
+            source="",
+            config={},
+            tap=None,
+            recordable=True,
+        )
+        assert [e.meta.name for e in service.recordings()] == [first]
+        with pytest.raises(RecordingRefused, match="running cannot be downloaded"):
+            service.download(running)
+        with pytest.raises(RecordingRefused, match="running cannot be deleted"):
+            service.delete(running)
+        assert (service.root / running).is_dir()
+        assert _zipped(service, first)
+
+        service.stop()
+        assert [e.meta.name for e in service.recordings()] == [running, first]
+        assert service.delete(first)
+        assert service.download(first) is None
+        assert not service.delete(first)
+
+    def test_no_name_is_no_recording(self, tmp_path: Path) -> None:
+        service = _service(tmp_path)
+        assert service.recordings() == []
+        assert service.download("") is None
+        assert not service.delete("")
+
+
+def test_a_recording_being_started_is_never_listed_or_deleted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    service = _service(tmp_path)
+    seen: list[Any] = []
+    written = store.write_meta
+
+    def write_meta(folder: Path, meta: store.RecordingMeta) -> None:
+        written(folder, meta)
+        # Its metadata is on disk and the start has not finished.
+        if meta.state == store.STATE_RECORDING and not seen:
+            with pytest.raises(RecordingRefused, match="running cannot be deleted"):
+                service.delete(folder.name)
+            with pytest.raises(RecordingRefused, match="running cannot be downloaded"):
+                service.download(folder.name)
+            seen.append(service.recordings())
+
+    monkeypatch.setattr(store, "write_meta", write_meta)
+    name = _start(service)
+    assert seen == [[]]
+    assert (service.root / name).is_dir()
+
+
+def test_a_start_that_cannot_write_its_folder_claims_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    service = _service(tmp_path)
+    _start(service)
+    service.stop()
+
+    def refuse(_folder: Path, _config: Any) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(store, "write_config_snapshot", refuse)
+    with pytest.raises(OSError):
+        service.start(
+            "2026-12-17T20:00:00+01:00",
+            station="Stage Left",
+            source_type="rtsp",
+            source="",
+            config={},
+            tap=None,
+            recordable=True,
+        )
+    assert not service.active
+    assert service.download("Stage-Left-20261217-200000") is None
+    # Not running, so not refused as running: there is just no recording of that name.
+    assert service.delete("Stage-Left-20261217-200000") is False
+    assert [e.meta.name for e in service.recordings()] == ["Stage-Left-20261217-193005"]
+
+
+class TestARecordingInUse:
+    def test_a_name_in_another_case_is_the_same_running_recording(self, tmp_path: Path) -> None:
+        service = _service(tmp_path)
+        name = _start(service)
+        for other in (name, name.lower(), name.upper()):
+            with pytest.raises(RecordingRefused, match="running cannot be downloaded"):
+                service.download(other)
+            with pytest.raises(RecordingRefused, match="running cannot be deleted"):
+                service.delete(other)
+        assert (service.root / name).is_dir()
+
+    @pytest.mark.parametrize(("recent", "suffix"), [("_recent", ".mkv"), ("_recent_tracks", ".jsonl")])
+    def test_a_recording_whose_file_is_still_closing_is_held(self, tmp_path: Path, recent: str, suffix: str) -> None:
+        service = _service(tmp_path)
+        name = _start(service)
+        service.stop()
+        closing = SimpleNamespace(closing=True, path=service.root / name / f"{name}-01{suffix}")
+        getattr(service, recent).append(closing)
+        for other in (name, name.lower()):
+            with pytest.raises(RecordingRefused, match="still being written"):
+                service.download(other)
+            with pytest.raises(RecordingRefused, match="still being written"):
+                service.delete(other)
+        # Not listed until its file is finished.
+        assert service.recordings() == []
+        closing.closing = False
+        assert [e.meta.name for e in service.recordings()] == [name]
+        assert _zipped(service, name)
+        assert service.delete(name)
+
+    def test_a_track_a_slow_disk_is_still_finishing_holds_its_recording(
+        self, live_jpeg: _Live, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        lagging = [True]
+
+        class LaggingTrack(service_module.TrackWriter):
+            @property
+            def closing(self) -> bool:
+                return lagging[0]
+
+        monkeypatch.setattr(service_module, "TrackWriter", LaggingTrack)
+        service = _service(tmp_path)
+        name = _start(service, (live_jpeg.pipeline, live_jpeg.tee))
+        _Live.wait_for(lambda: (service.poll(), service.status().frames)[1] >= 5)
+        service.stop()
+        assert service.recordings() == []
+        with pytest.raises(RecordingRefused, match="still being written"):
+            service.delete(name)
+        lagging[0] = False
+        assert [e.meta.name for e in service.recordings()] == [name]
+
+    def test_a_recording_being_downloaded_is_not_deleted(self, tmp_path: Path) -> None:
+        service = _service(tmp_path)
+        name = _start(service)
+        service.stop()
+        first = service.download(name)
+        second = service.download(name)
+        assert first is not None and second is not None
+        next(first)
+        with pytest.raises(RecordingRefused, match="being downloaded"):
+            service.delete(name)
+        first.close()
+        first.close()
+        with pytest.raises(RecordingRefused, match="being downloaded"):
+            service.delete(name.lower())
+        # Read to its end, a download lets go by itself.
+        assert b"".join(second)
+        assert service.delete(name)
+
+    def test_a_delete_waits_for_a_download_being_looked_up(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        service = _service(tmp_path)
+        name = _start(service)
+        service.stop()
+        outcome: list[object] = []
+
+        def delete() -> None:
+            try:
+                outcome.append(service.delete(name))
+            except RecordingRefused as exc:
+                outcome.append(exc)
+
+        found = store.recording_folder
+
+        def lookup(root: Path, wanted: str) -> Path | None:
+            # A delete that lands while the download finds its folder.
+            racer = threading.Thread(target=delete)
+            racer.start()
+            racer.join(timeout=0.2)
+            return found(root, wanted)
+
+        monkeypatch.setattr(store, "recording_folder", lookup)
+        chunks = service.download(name)
+        assert chunks is not None
+        monkeypatch.setattr(store, "recording_folder", found)
+        _Live.wait_for(lambda: bool(outcome))
+        assert isinstance(outcome[0], RecordingRefused)
+        assert b"".join(chunks)
+
+    def test_a_download_that_fails_lets_go(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        service = _service(tmp_path)
+        name = _start(service)
+        service.stop()
+
+        def broken(_folder: Path) -> Iterator[bytes]:
+            raise OSError(5, "I/O error")
+            yield b""
+
+        monkeypatch.setattr(store, "iter_zip", broken)
+        chunks = service.download(name)
+        assert chunks is not None
+        with pytest.raises(OSError):
+            next(chunks)
+        assert service.delete(name)
+
+
+def _zipped(service: RecordingService, name: str) -> bool:
+    chunks = service.download(name)
+    assert chunks is not None
+    with zipfile.ZipFile(io.BytesIO(b"".join(chunks))) as archive:
+        return f"{name}/{store.META_NAME}" in archive.namelist()

@@ -23,7 +23,7 @@ import json
 import logging
 import socket
 import threading
-from dataclasses import replace
+from dataclasses import asdict, replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -43,6 +43,7 @@ from openfollow.input.touch_remote import TouchRemote
 from openfollow.net_egress import Egress
 from openfollow.net_utils import resolve_plane_source_ip as _REAL_RESOLVE_PLANE_SOURCE_IP
 from openfollow.psn.server import _UNCHANGED as _UNCHANGED_SENTINEL
+from openfollow.recording.service import RecordingRefused
 from openfollow.runtime.services_marker_visuals import _resolve_marker_color
 from openfollow.services import AppRuntimeServices
 from openfollow.surface_lock import SurfaceLock
@@ -1794,10 +1795,19 @@ class TestInitOnlineSync:
 
 
 class _FakeRecording:
-    def __init__(self, order: list[str] | None = None, *, writing: bool = False) -> None:
+    def __init__(self, order: list[str] | None = None, *, writing: bool = False, active: bool = False) -> None:
         self.order = order if order is not None else []
         self.writing = writing
+        self.active = active
         self.snapshots: list[Any] = []
+        self.started: list[tuple[str, dict[str, Any]]] = []
+        self.start_error: Exception | None = None
+
+    def start(self, started_at: str, **kwargs: Any) -> str:
+        if self.start_error is not None:
+            raise self.start_error
+        self.started.append((started_at, kwargs))
+        return "Stage-20261217-193005"
 
     def stop(self, reason: str = "operator", detail: str = "") -> None:
         self.order.append(f"recording:{reason}")
@@ -1810,6 +1820,10 @@ class _FakeRecording:
 
 
 class TestRecordingWiring:
+    @pytest.fixture(autouse=True)
+    def _recording_switched_on(self, services: AppRuntimeServices) -> None:
+        services._app._config.ui.shown_features = ["recording"]
+
     @pytest.mark.parametrize("writing", [True, False])
     def test_markers_are_noted_each_frame_only_while_a_file_is_written(
         self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch, writing: bool
@@ -1822,11 +1836,148 @@ class TestRecordingWiring:
         services.update_marker_visuals(1 / 60)
         assert recording.snapshots == ([snapshot] if writing else [])
 
-    def test_housekeeping_polls_the_recording(self, services: AppRuntimeServices) -> None:
+    @pytest.mark.parametrize(
+        ("active", "feature", "order"),
+        [
+            (True, True, ["poll"]),
+            (True, False, ["recording:operator", "poll"]),
+            (False, False, ["poll"]),
+        ],
+    )
+    def test_housekeeping_polls_the_recording_and_ends_it_once_the_feature_is_off(
+        self, services: AppRuntimeServices, active: bool, feature: bool, order: list[str]
+    ) -> None:
+        recording = _FakeRecording(active=active)
+        services._recording = recording  # type: ignore[assignment]
+        services._app._config.ui.shown_features = ["recording"] if feature else []
+        services.poll_recording()
+        assert recording.order == order
+
+    def test_housekeeping_without_a_recording_does_nothing(self, services: AppRuntimeServices) -> None:
+        services._recording = None
+        services.poll_recording()
+
+    def _receiver(self) -> SimpleNamespace:
+        return SimpleNamespace(source_name="rtsp://198.51.100.7/s", record_tap=lambda: ("pipe", "tee"), recordable=True)
+
+    def test_a_start_from_the_web_runs_on_the_main_loop_with_this_station(self, services: AppRuntimeServices) -> None:
+        main_loop: list[Any] = []
+        services._on_main_thread = lambda work: (main_loop.append(work), work())  # type: ignore[assignment,func-returns-value]
         recording = _FakeRecording()
         services._recording = recording  # type: ignore[assignment]
-        services.poll_recording()
-        assert recording.order == ["poll"]
+        services._app._video_receiver = self._receiver()
+        cfg = services._app._config
+        cfg.psn_system_name, cfg.video_source_type = "Stage", "rtsp"
+
+        assert services.start_recording("2026-12-17T19:30:05+01:00") == "Stage-20261217-193005"
+
+        assert len(main_loop) == 1
+        started_at, kwargs = recording.started[0]
+        assert started_at == "2026-12-17T19:30:05+01:00"
+        assert kwargs == {
+            "station": "Stage",
+            "source_type": "rtsp",
+            "source": "rtsp://198.51.100.7/s",
+            "config": asdict(cfg),
+            "tap": ("pipe", "tee"),
+            "recordable": True,
+        }
+
+    @pytest.mark.parametrize(
+        ("error", "message"),
+        [
+            (RecordingRefused("A recording is already running."), "already running"),
+            (OSError(28, "No space left on device"), "folder could not be written"),
+        ],
+    )
+    def test_a_refused_start_reaches_the_web(
+        self, services: AppRuntimeServices, error: Exception, message: str
+    ) -> None:
+        services._on_main_thread = lambda work: work()  # type: ignore[assignment]
+        recording = _FakeRecording()
+        recording.start_error = error
+        services._recording = recording  # type: ignore[assignment]
+        services._app._video_receiver = self._receiver()
+        with pytest.raises(RecordingRefused, match=message):
+            services.start_recording("2026-12-17T19:30:05+01:00")
+
+    def test_a_start_the_running_config_has_not_switched_on_is_refused(self, services: AppRuntimeServices) -> None:
+        services._on_main_thread = lambda work: work()  # type: ignore[assignment]
+        recording = _FakeRecording()
+        services._recording = recording  # type: ignore[assignment]
+        services._app._video_receiver = self._receiver()
+        services._app._config.ui.shown_features = []
+        with pytest.raises(RecordingRefused, match="still being switched on"):
+            services.start_recording("2026-12-17T19:30:05+01:00")
+        assert recording.started == []
+
+    @pytest.mark.parametrize("missing", ["recording", "receiver"])
+    def test_a_start_without_a_pipeline_is_refused(self, services: AppRuntimeServices, missing: str) -> None:
+        services._on_main_thread = lambda work: work()  # type: ignore[assignment]
+        services._recording = None if missing == "recording" else _FakeRecording()  # type: ignore[assignment]
+        services._app._video_receiver = None if missing == "receiver" else self._receiver()
+        with pytest.raises(RecordingRefused, match="no video pipeline"):
+            services.start_recording("2026-12-17T19:30:05+01:00")
+
+    def test_a_main_loop_that_does_not_answer_refuses_the_start(
+        self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(services_module, "_RECORDING_ANSWER_S", 0.01)
+        pending: list[Any] = []
+        services._on_main_thread = pending.append  # type: ignore[assignment]
+        services._recording = _FakeRecording()  # type: ignore[assignment]
+        with pytest.raises(RecordingRefused, match="did not answer in time"):
+            services.start_recording("2026-12-17T19:30:05+01:00")
+        assert len(pending) == 1
+
+    def test_work_the_web_gave_up_on_never_happens(
+        self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(services_module, "_RECORDING_ANSWER_S", 0.01)
+        pending: list[Any] = []
+        services._on_main_thread = pending.append  # type: ignore[assignment]
+        recording = _FakeRecording()
+        services._recording = recording  # type: ignore[assignment]
+        services._app._video_receiver = self._receiver()
+        with pytest.raises(RecordingRefused, match="nothing was changed"):
+            services.start_recording("2026-12-17T19:30:05+01:00")
+        pending[0]()
+        assert recording.started == []
+
+    def test_work_already_running_when_the_wait_ends_is_waited_for(
+        self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(services_module, "_RECORDING_ANSWER_S", 0.05)
+        started = threading.Event()
+        release = threading.Event()
+
+        def slow_stop(reason: str = "operator", detail: str = "") -> None:
+            started.set()
+            release.wait(5)
+
+        recording = _FakeRecording()
+        recording.stop = slow_stop  # type: ignore[method-assign]
+        services._recording = recording  # type: ignore[assignment]
+
+        def on_main_thread(work: Any) -> None:
+            # The main loop has taken the work before the web's wait runs out.
+            threading.Thread(target=work).start()
+            assert started.wait(5)
+
+        services._on_main_thread = on_main_thread  # type: ignore[assignment]
+        threading.Timer(0.2, release.set).start()
+        services.stop_recording()
+        assert started.is_set() and release.is_set()
+
+    def test_a_stop_from_the_web_runs_on_the_main_loop(self, services: AppRuntimeServices) -> None:
+        main_loop: list[Any] = []
+        services._on_main_thread = lambda work: (main_loop.append(work), work())  # type: ignore[assignment,func-returns-value]
+        recording = _FakeRecording()
+        services._recording = recording  # type: ignore[assignment]
+        services.stop_recording()
+        assert (len(main_loop), recording.order) == (1, ["recording:operator"])
+        services._recording = None
+        services.stop_recording()
 
     def test_shutdown_ends_the_recording_with_its_reason_before_the_video_stops(
         self, services: AppRuntimeServices

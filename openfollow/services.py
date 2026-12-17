@@ -54,7 +54,7 @@ from openfollow.psn import MARKER_STALE_AFTER_S, PsnReceiver, PsnServer
 from openfollow.psn.receiver import RECEIVE_GROUP as PSN_RECEIVE_GROUP
 from openfollow.psn.server import _UNCHANGED, _Unchanged
 from openfollow.recording import store as recording_store
-from openfollow.recording.service import RecordingService
+from openfollow.recording.service import RecordingRefused, RecordingService
 from openfollow.recording.track import marker_snapshot
 from openfollow.rttrpm import RttrpmServer
 from openfollow.runtime.frame_timing import NOMINAL_FRAME_DT
@@ -793,6 +793,10 @@ class WebCommandQueue:
 
 def _start_daemon(work: Callable[[], None]) -> None:
     threading.Thread(target=work, daemon=True, name="PersonDetector-Build").start()
+
+
+# How long a web request waits for the main loop to start or stop a recording.
+_RECORDING_ANSWER_S = 5.0
 
 
 def _idle_add_once(work: Callable[[], None]) -> None:
@@ -1625,9 +1629,75 @@ class AppRuntimeServices:
         return self._recording
 
     def poll_recording(self) -> None:
-        """Housekeeping: a recording stops before its disk fills."""
+        """Housekeeping: a recording stops before its disk fills, and when the feature is switched off."""
+        recording = self._recording
+        if recording is None:
+            return
+        if recording.active and not self._app._config.ui.feature_on("recording"):
+            recording.stop()
+        recording.poll()
+
+    def start_recording(self, started_at: str) -> str:
+        """Web thread: start a recording on the main loop; its name, or ``RecordingRefused`` with the reason."""
+        return cast(str, self._answer_from_main_loop(lambda: self._start_recording_now(started_at)))
+
+    def stop_recording(self) -> None:
+        """Web thread: stop the running recording on the main loop."""
+        self._answer_from_main_loop(self._stop_recording_now)
+
+    def _start_recording_now(self, started_at: str) -> str:
+        recording, receiver = self._recording, self._app._video_receiver
+        if recording is None or receiver is None:
+            raise RecordingRefused("This station has no video pipeline to record from.")
+        cfg = self._app._config
+        # Housekeeping would stop a recording the running config does not have switched on yet.
+        if not cfg.ui.feature_on("recording"):
+            raise RecordingRefused("Recording is still being switched on. Start again in a moment.")
+        try:
+            return recording.start(
+                started_at,
+                station=cfg.psn_system_name,
+                source_type=cfg.video_source_type,
+                source=receiver.source_name,
+                config=asdict(cfg),
+                tap=receiver.record_tap(),
+                recordable=receiver.recordable,
+            )
+        except OSError as exc:
+            logger.warning("Recording not started: %s", exc)
+            raise RecordingRefused("The recording folder could not be written.") from None
+
+    def _stop_recording_now(self) -> None:
         if self._recording is not None:
-            self._recording.poll()
+            self._recording.stop()
+
+    def _answer_from_main_loop(self, work: Callable[[], Any]) -> Any:
+        done = threading.Event()
+        lock = threading.Lock()
+        outcome: list[tuple[bool, Any]] = []
+        abandoned = [False]
+
+        def run() -> None:
+            # Work the web has given up on must not happen after it was reported as not done.
+            with lock:
+                if abandoned[0]:
+                    return
+                try:
+                    outcome.append((True, work()))
+                except Exception as exc:
+                    outcome.append((False, exc))
+                done.set()
+
+        self._on_main_thread(run)
+        if not done.wait(_RECORDING_ANSWER_S):
+            with lock:
+                if not outcome:
+                    abandoned[0] = True
+                    raise RecordingRefused("The station did not answer in time, so nothing was changed.")
+        ok, value = outcome[0]
+        if not ok:
+            raise value
+        return value
 
     def _iface_display_name(self, iface: str) -> str:
         return display_name(iface, self._app._config.interface_labels)
@@ -3333,6 +3403,7 @@ class AppRuntimeServices:
             path_recorder=self._record_path,
             path_renamer=self._stage_path_rename,
             touch_remote=self._app._touch_remote,
+            recording=self,
             surface_lock=self._app._surface_lock,
             # Live per-marker move speeds; the ``dict(...)`` copy is the
             # mutation-isolation boundary so the web thread never holds the live dict.

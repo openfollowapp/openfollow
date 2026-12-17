@@ -46,6 +46,14 @@
     </div>
     % include('partials/diagnostics_alerts.tpl', stats=stats)
 
+    %# Its own 10 s poll: listing USB storage devices and reading a mount can take seconds.
+    <div id="diagnostics-storage"
+         hx-get="/section/diagnostics/storage"
+         hx-trigger="load, every 10s [pollShown(this)], poll-shown[pollShown(this)] from:body"
+         hx-swap="innerHTML">
+        % include('partials/diagnostics_storage.tpl', report=None)
+    </div>
+
     <div class="group" style="margin-top: 1.5rem;">
         <h3 class="group-title">Bundle &amp; tools</h3>
         <div class="row">

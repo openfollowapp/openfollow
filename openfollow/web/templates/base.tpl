@@ -542,6 +542,10 @@
  .diag-station { grid-area: station; }
  .diag-network { grid-area: network; }
  .diag-detection { grid-area: detection; }
+ .storage-box { margin-top: 0.78rem; }
+ .storage-row dt { text-align: left; }
+ .storage-stores { margin-top: 0.15rem; font-size: 0.78rem; font-weight: 400; letter-spacing: 0; text-transform: none; }
+ .metric-value.storage-unread { color: var(--muted); font-weight: 400; }
  @media (min-width: 681px) {
  body.feature-detection .diag-bento .diag-network .metric-list {
  display: grid;

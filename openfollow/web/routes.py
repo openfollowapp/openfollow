@@ -192,7 +192,7 @@ from openfollow.templates.writer import (
     write_user_template,
 )
 from openfollow.units import UnitSystem, parse_length, parse_speed
-from openfollow.web import diagnostics, lens_calibrations, peer_auth
+from openfollow.web import diagnostics, lens_calibrations, peer_auth, storage_devices
 from openfollow.web._md import render_help_markdown
 from openfollow.web.bindings import CONTROLLER_SECTIONS, check_binding, osc_row_overlap, osc_trigger_overlap
 from openfollow.web.button_icons import button_html
@@ -7743,6 +7743,15 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             "partials/diagnostics_cards",
             stats=server.get_runtime_stats(),
             cards=_build_diagnostics_cards(server),
+        )
+
+    @app.get("/section/diagnostics/storage")
+    def get_diagnostics_storage() -> Any:
+        """The Storage box, apart from the 1 s boxes: a USB listing or a stale mount can take seconds."""
+        stores = storage_devices.openfollow_stores(_request_scoped_config().detection.storage_path)
+        return template(
+            "partials/diagnostics_storage",
+            report=storage_devices.read_storage(stores, server.media_scan_provider),
         )
 
     @app.get("/section/diagnostics/alerts")

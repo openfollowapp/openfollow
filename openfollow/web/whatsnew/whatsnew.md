@@ -13,5 +13,4 @@ v0.6.0
 
 ## Before the next show
 
-- **Output prediction** is off on an updated station. Switch it on under **General → Station Settings → Advanced Settings → Features** to set a prediction.
 - A zone's **Use this zone** switch is now **Send OSC**. A zone that was off sends no OSC and adds no Z offset, so check your zones.

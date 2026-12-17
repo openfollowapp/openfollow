@@ -7,10 +7,16 @@ uninterrupted stretch of video. Device-local: nothing here is exported.
 
 from __future__ import annotations
 
+import io
 import json
 import logging
+import math
 import os
 import re
+import shutil
+import stat
+import zipfile
+from collections.abc import Collection, Iterator
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
@@ -27,7 +33,8 @@ _NVME_RECORDINGS = "/mnt/nvme/openfollow/recordings"
 _LOCAL_DIRNAME = "recordings"
 
 # Free space a recording never eats into: models, media, backups and updates share the disk.
-RESERVE_BYTES = 2 * 1024**3
+RESERVE_GB = 2
+RESERVE_BYTES = RESERVE_GB * 1000**3
 
 META_NAME = "recording.json"
 CONFIG_NAME = "config.json"
@@ -53,13 +60,57 @@ def resolve_recordings_path() -> Path:
     return Path.cwd() / _LOCAL_DIRNAME
 
 
+def _existing(path: Path) -> Path:
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    return path
+
+
 def free_bytes(path: Path) -> int:
     """Free bytes available to this user on *path*'s filesystem, or its nearest existing parent."""
-    probe = path
-    while not probe.exists() and probe != probe.parent:
-        probe = probe.parent
-    st = os.statvfs(probe)
+    st = os.statvfs(_existing(path))
     return st.f_bavail * st.f_frsize
+
+
+STORAGE_NVME = "nvme"
+STORAGE_SD_CARD = "sd_card"
+STORAGE_EMMC = "emmc"
+STORAGE_DISK = "disk"
+# The kernel's block major for MMC devices, an SD card and an eMMC alike.
+_MMC_BLOCK_MAJOR = 179
+_SYS_DEV_BLOCK = Path("/sys/dev/block")
+
+
+@dataclass(frozen=True)
+class Storage:
+    kind: str
+    free_bytes: int
+    total_bytes: int
+
+
+def _mmc_type(device: int) -> str:
+    """``SD`` or ``MMC`` (an eMMC), as the kernel names the card behind *device*; ``""`` when unknown."""
+    block = (_SYS_DEV_BLOCK / f"{os.major(device)}:{os.minor(device)}").resolve()
+    # A partition's card is its parent's.
+    for disk in (block, block.parent):
+        try:
+            return (disk / "device" / "type").read_text(encoding="ascii").strip()
+        except OSError:
+            continue
+    return ""
+
+
+def storage(path: Path) -> Storage:
+    """What *path* is stored on, and how much of it is free to this user."""
+    probe = _existing(path)
+    st = os.statvfs(probe)
+    if path.is_relative_to(_NVME_MOUNTPOINT):
+        kind = STORAGE_NVME
+    elif os.major(device := probe.stat().st_dev) == _MMC_BLOCK_MAJOR:
+        kind = STORAGE_EMMC if _mmc_type(device) == "MMC" else STORAGE_SD_CARD
+    else:
+        kind = STORAGE_DISK
+    return Storage(kind, st.f_bavail * st.f_frsize, st.f_blocks * st.f_frsize)
 
 
 def _station_slug(station: str) -> str:
@@ -150,15 +201,22 @@ class RecordingMeta:
             state=str(data.get("state", STATE_INTERRUPTED)),
             end_reason=str(data.get("end_reason", "")),
             end_detail=str(data.get("end_detail", "")),
-            duration_s=float(data.get("duration_s", 0.0) or 0.0),
+            duration_s=_finite(data.get("duration_s", 0.0) or 0.0),
             files=files,
         )
 
 
+def _finite(value: Any) -> float:
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(f"not a finite number: {value!r}")
+    return number
+
+
 def _optional_float(value: Any) -> float | None:
     try:
-        return None if value is None else float(value)
-    except (TypeError, ValueError):
+        return None if value is None else _finite(value)
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -181,7 +239,12 @@ def read_meta(folder: Path) -> RecordingMeta | None:
         data = json.loads((folder / META_NAME).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    return RecordingMeta.from_json(data) if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        return None
+    try:
+        return RecordingMeta.from_json(data)
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 def mark_interrupted(root: Path) -> list[str]:
@@ -208,3 +271,122 @@ def mark_interrupted(root: Path) -> list[str]:
 
 def write_config_snapshot(folder: Path, config_dict: dict[str, Any]) -> None:
     _write_json_atomic(folder / CONFIG_NAME, redact_config_dict(config_dict))
+
+
+@dataclass(frozen=True)
+class RecordingEntry:
+    """A recording on disk, as the list shows it."""
+
+    meta: RecordingMeta
+    size_bytes: int
+    # The stored duration once it ended, else how far its track got.
+    duration_s: float
+
+
+_TAIL_BYTES = 64 * 1024
+_ZIP_CHUNK = 1024 * 1024
+
+
+def _last_track_time(folder: Path, meta: RecordingMeta) -> float:
+    for recorded in reversed(meta.files):
+        try:
+            with (folder / recorded.track).open("rb") as fh:
+                fh.seek(max(0, fh.seek(0, os.SEEK_END) - _TAIL_BYTES))
+                lines = fh.read().splitlines()
+        except OSError:
+            continue
+        for line in reversed(lines):
+            try:
+                return _finite(json.loads(line)["t"])
+            except (ValueError, KeyError, TypeError, OverflowError):
+                continue
+    return 0.0
+
+
+def _started(meta: RecordingMeta) -> float:
+    try:
+        return datetime.fromisoformat(meta.started_at).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def folder_bytes(folder: Path) -> int:
+    """The bytes of the files directly in *folder*; a file that goes while it is counted counts nothing."""
+    try:
+        paths = list(folder.iterdir())
+    except OSError:
+        return 0
+    total = 0
+    for path in paths:
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        if stat.S_ISREG(st.st_mode):
+            total += st.st_size
+    return total
+
+
+def list_recordings(root: Path, skip: Collection[str] = ()) -> list[RecordingEntry]:
+    """Every recording under *root* but those named in *skip* (any case), newest first."""
+    if not root.is_dir():
+        return []
+    skipped = {name.casefold() for name in skip}
+    entries = []
+    for folder in root.iterdir():
+        # Only what download and delete can reach by name; a copy named by hand is left alone.
+        if _UNSAFE_NAME_CHARS.search(folder.name) or folder.name.casefold() in skipped:
+            continue
+        meta = read_meta(folder)
+        if meta is None:
+            continue
+        size = folder_bytes(folder)
+        duration = meta.duration_s if meta.state == STATE_STOPPED else _last_track_time(folder, meta)
+        entries.append(RecordingEntry(replace(meta, name=folder.name), size, duration))
+    return sorted(entries, key=lambda e: (_started(e.meta), e.meta.name), reverse=True)
+
+
+def recording_folder(root: Path, name: str) -> Path | None:
+    """The folder of recording *name* directly under *root*, or ``None`` when there is none."""
+    if not name or _UNSAFE_NAME_CHARS.search(name):
+        return None
+    folder = root / name
+    return folder if (folder / META_NAME).is_file() else None
+
+
+def delete_recording(root: Path, name: str) -> bool:
+    """Remove recording *name* with everything in it; ``False`` when there is no such recording."""
+    folder = recording_folder(root, name)
+    if folder is None:
+        return False
+    shutil.rmtree(folder)
+    return True
+
+
+class _Chunks(io.RawIOBase):
+    """A write-only stream that hands what is written to the next ``take``; zipfile copes with no ``tell``."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._parts: list[bytes] = []
+
+    def write(self, data: Any) -> int:
+        self._parts.append(bytes(data))
+        return len(data)
+
+    def take(self) -> bytes:
+        data, self._parts = b"".join(self._parts), []
+        return data
+
+
+def iter_zip(folder: Path) -> Iterator[bytes]:
+    """Every file of a recording as an uncompressed ZIP, produced as it is read, never held whole."""
+    out = _Chunks()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED, allowZip64=True) as archive:
+        for path in sorted(p for p in folder.iterdir() if p.is_file()):
+            info = zipfile.ZipInfo.from_file(path, f"{folder.name}/{path.name}")
+            with path.open("rb") as src, archive.open(info, "w", force_zip64=True) as dst:
+                while chunk := src.read(_ZIP_CHUNK):
+                    dst.write(chunk)
+                    yield out.take()
+    yield out.take()

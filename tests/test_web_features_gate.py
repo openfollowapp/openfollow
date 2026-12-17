@@ -41,6 +41,7 @@ _GATED_ROOTS = [
     ("partials/detection.tpl", 'id="detection-section"', "detection"),
     ("partials/otp_output.tpl", 'id="otp-output-section"', "otp"),
     ("partials/rttrpm_output.tpl", 'id="rttrpm-output-section"', "rttrpm"),
+    ("partials/recording.tpl", 'id="recording-section"', "recording"),
     ("partials/trigger_zones.tpl", 'id="trigger-zones-section"', "zones"),
     ("partials/zone_editor.tpl", 'id="zone-editor-section"', "zones"),
     ("partials/paths.tpl", 'id="paths-section"', "paths"),
@@ -77,6 +78,7 @@ _BADGED_HEADERS = [
     ("partials/detection.tpl", "<h2>Sensitivity &amp; Overlay"),
     ("partials/detection_mask_editor.tpl", "<h2>Detection Masks"),
     ("partials/rttrpm_output.tpl", "<h2>RTTrPM Output"),
+    ("partials/recording.tpl", "<h2>Recording"),
 ]
 
 

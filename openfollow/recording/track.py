@@ -105,6 +105,15 @@ class TrackWriter:
         self._thread.start()
 
     @property
+    def path(self) -> Path:
+        return self._path
+
+    @property
+    def closing(self) -> bool:
+        """Closed, but the rest of the file is still on its way to a disk that did not take it in time."""
+        return self._closing.is_set() and self._thread.is_alive()
+
+    @property
     def dropped(self) -> int:
         return self._dropped
 

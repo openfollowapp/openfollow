@@ -1,0 +1,29 @@
+# Recording
+
+> Experimental. Shown only with the **Recording** feature on (General tab, Features).
+
+Records the camera's video exactly as it arrives, without decoding or re-encoding it and without the Operator Screen's overlay, together with the marker positions. RTSP, RTP and SRT sources can be recorded; NDI, the Media Gallery and local cameras cannot.
+
+## What a recording holds
+
+- **Video files** (`.mkv`) – one per uninterrupted stretch. When the video stops arriving the recording pauses and goes on in a new file once the video returns; a change of video format starts a new file too.
+- **Marker tracks** (`.jsonl`) – one beside each video file, one line per video frame: the controlled markers as moved and as sent, and the markers received from other stations.
+- **Settings** – this station's settings at the start, with passwords and the PIN removed.
+
+A recording is named after the station and the time on the browser's clock when **Start Recording** was pressed.
+
+## Storage
+
+Recordings go to the NVMe when one is mounted at `/mnt/nvme`, otherwise to a `recordings` folder on the station's own disk. An SD card is slow and small for video, so a caution shows when recordings land there. 2 GB always stay free for the rest of the station: a recording stops before it would use them, and **Start Recording** stays unavailable until there is room again.
+
+## Recordings
+
+**Download** sends one recording as a ZIP file of its folder, uncompressed, so it starts at once. The recording that is running cannot be downloaded or deleted.
+
+**Ended** says how each one finished:
+
+- **Stopped** – with **Stop Recording**, or by switching the feature off.
+- **OpenFollow stopped** – a restart or shutdown ended it.
+- **Disk full** – it stopped to keep 2 GB free.
+- **Write error** – the storage refused the video.
+- **Interrupted** – it never ended, for example after a power loss. Its files hold what was written until about two seconds before.

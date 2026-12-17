@@ -105,6 +105,7 @@ from openfollow.configuration import (
     effective_lens,
     enforce_network_mode,
     feature_gated,
+    feature_on,
     is_ipv4_literal,
     load_config_for_save,
     marker_id_list,
@@ -162,6 +163,7 @@ from openfollow.picture_orientation import (
 )
 from openfollow.privilege import settings_backup
 from openfollow.privilege.camera_config import AUTOMATIC
+from openfollow.recording.service import RecordingRefused
 from openfollow.runtime.diagnostics_export import WEB, ExportStatus, status_lines
 from openfollow.runtime.latency_probe import MEDIA_GALLERY, LatencyFailure
 from openfollow.scene.edge_snap import LumaBand, NearEdge
@@ -201,6 +203,7 @@ from openfollow.web.keyboard_layout_view import build_keyboard_layout_view, stat
 from openfollow.web.latency_view import latency_dialog_view, latency_row_view, latency_unavailable
 from openfollow.web.live_alerts import diagnostics_alerts
 from openfollow.web.login_throttle import LoginThrottle
+from openfollow.web.recording_view import RecordingControl, recorder_view, recordings_view, rows_key
 from openfollow.web.whats_new import load_backup_note, load_whats_new
 from openfollow.zones.faults import zone_faults, zone_in_use, zone_usage
 
@@ -5741,6 +5744,116 @@ _REMOTE_API = "/api/remote"
 _REMOTE_MAX_NOTCHES = 1000
 
 
+def _recording_context(server: ConfigWebServer, cfg: AppConfig) -> dict[str, Any]:
+    """What the Recording section's templates read."""
+    recorder = recorder_view(server.recording, cfg)
+    return {
+        "recorder": recorder,
+        "recordings": recordings_view(server.recording) if feature_on(cfg, "recording") else (),
+        "rows_key": rows_key,
+        "list_polls": recorder.polls,
+    }
+
+
+def _register_recording_routes(app: Bottle, server: ConfigWebServer) -> None:
+    """Register the Recording section's routes: start, stop, the polled parts, download and delete."""
+
+    def _gate() -> tuple[RecordingControl, AppConfig] | HTTPResponse:
+        cfg = _request_config(server)
+        control = server.recording
+        if control is None or control.recording is None or not feature_on(cfg, "recording"):
+            return _save_failed(403, "Recording is switched off on this station.", "Switch it on under General.")
+        return control, cfg
+
+    def _body(cfg: AppConfig) -> str:
+        return str(template("partials/recording_body", **_recording_context(server, cfg)))
+
+    @app.post("/section/recording/start")
+    def recording_start() -> Any:
+        gate = _gate()
+        if isinstance(gate, HTTPResponse):
+            return gate
+        control, cfg = gate
+        try:
+            control.start_recording(str(request.forms.get("started_at") or ""))
+        except RecordingRefused as exc:
+            return _save_failed(409, str(exc))
+        return _body(cfg)
+
+    @app.post("/section/recording/stop")
+    def recording_stop() -> Any:
+        gate = _gate()
+        if isinstance(gate, HTTPResponse):
+            return gate
+        control, cfg = gate
+        try:
+            control.stop_recording()
+        except RecordingRefused as exc:
+            return _save_failed(409, str(exc))
+        return _body(cfg)
+
+    @app.post("/section/recording/delete")
+    def recording_delete() -> Any:
+        gate = _gate()
+        if isinstance(gate, HTTPResponse):
+            return gate
+        control, cfg = gate
+        service = control.recording
+        assert service is not None
+        name = str(request.forms.get("name") or "")
+        try:
+            if not service.delete(name):
+                return _save_failed(404, "This recording is no longer on the station.")
+        except RecordingRefused as exc:
+            return _save_failed(409, str(exc))
+        except OSError as exc:
+            logger.warning("Recording %s not deleted: %s", name, exc)
+            return _save_failed(500, "The recording could not be deleted.", "Details in Logs.")
+        logger.info("Recording %s deleted from the web UI", name)
+        return _body(cfg)
+
+    @app.get("/section/recording/recorder")
+    def recording_recorder() -> Any:
+        gate = _gate()
+        if isinstance(gate, HTTPResponse):
+            return gate
+        view = recorder_view(gate[0], gate[1])
+        if request.query.get("key") == view.key:
+            return HTTPResponse(status=204)
+        # The Start / Stop row and the notices are swapped only when they change: swapped each second,
+        # the row would lose a press in progress and a failed save's line, and an alert would be read again.
+        actions = "oob" if request.query.get("act") != view.actions_key else "none"
+        notes = "oob" if request.query.get("notes") != view.notices_key else "none"
+        return template("partials/recording_recorder", recorder=view, actions=actions, notes=notes)
+
+    @app.get("/section/recording/list")
+    def recording_list() -> Any:
+        gate = _gate()
+        if isinstance(gate, HTTPResponse):
+            return gate
+        rows = recordings_view(gate[0])
+        if request.query.get("key") == rows_key(rows):
+            return HTTPResponse(status=204)
+        return template("partials/recording_list", recordings=rows, rows_key=rows_key, list_polls=True)
+
+    @app.get("/recordings/<name>.zip")
+    def recording_download(name: str) -> Any:
+        gate = _gate()
+        if isinstance(gate, HTTPResponse):
+            return gate
+        service = gate[0].recording
+        assert service is not None
+        try:
+            chunks = service.download(name)
+        except RecordingRefused as exc:
+            return HTTPResponse(status=409, body=str(exc))
+        if chunks is None:
+            return HTTPResponse(status=404, body="This recording is not on the station.")
+        response.content_type = "application/zip"
+        response.set_header("Content-Disposition", f'attachment; filename="{name}.zip"')
+        return chunks
+
+
 def _register_touch_remote_routes(app: Bottle, server: ConfigWebServer) -> None:
     """Register the touch remote's routes: sessions, holds, driving and the card's state."""
     from openfollow.input.touch_remote import ACTIONS, GLIDE, KEPT, LOST, MAX_REACH_M, OK, RemoteAction
@@ -6584,6 +6697,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             station_down=server.station_interface_down,
             stats=server.get_runtime_stats(),
             camera_video_size=_camera_video_size(server),
+            **_recording_context(server, config),
             controller_slots=_controller_slots_view(server),
             local_ips=_get_local_ips(),
             update_status=server.get_update_status(),
@@ -11777,4 +11891,5 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
     _register_gallery_routes(app, server)
     _register_path_routes(app, server)
     _register_touch_remote_routes(app, server)
+    _register_recording_routes(app, server)
     _register_scene_routes(app, server)

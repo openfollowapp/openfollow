@@ -4,9 +4,12 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
+import threading
 import time
+import zipfile
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -116,7 +119,21 @@ class TestRecordingMeta:
         meta = meta.with_file(store.RecordedFile("b.mkv", "b.jsonl", 3.0))
         assert [f.video for f in meta.without_file("a.mkv").files] == ["b.mkv"]
 
-    @pytest.mark.parametrize("content", ["", "{", "[]", '"x"'])
+    @pytest.mark.parametrize(
+        "content",
+        [
+            "",
+            "{",
+            "[]",
+            '"x"',
+            '{"duration_s": "x"}',
+            '{"files": 3}',
+            '{"duration_s": [1]}',
+            '{"duration_s": Infinity}',
+            '{"duration_s": NaN}',
+            '{"duration_s": 1' + "0" * 400 + "}",
+        ],
+    )
     def test_unreadable_metadata_reads_as_none(self, tmp_path: Path, content: str) -> None:
         (tmp_path / store.META_NAME).write_text(content)
         assert store.read_meta(tmp_path) is None
@@ -306,3 +323,257 @@ class TestTrackWriter:
             os.close(fd)
         assert len(data.splitlines()) == 600
         assert writer.written == 600
+
+    def test_a_track_closed_before_its_rows_are_written_is_still_closing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        disk = threading.Event()
+
+        def slow_row(*_args: Any) -> dict[str, Any]:
+            disk.wait(5.0)
+            return {}
+
+        monkeypatch.setattr(track, "track_row", slow_row)
+        path = tmp_path / "t.jsonl"
+        writer = TrackWriter(path, None)
+        assert writer.path == path
+        writer.add(0.0, 0.0, _SNAPSHOT)
+        assert not writer.closing
+        writer.close(timeout_s=0.05)
+        assert writer.closing
+        disk.set()
+        _wait(lambda: not writer.closing)
+        assert writer.written == 1
+
+
+def _recorded(root: Path, folder: str, *, started_at: str = "2026-12-17T07:08:09", **changes: Any) -> Path:
+    path = root / folder
+    path.mkdir(parents=True)
+    store.write_meta(path, _meta(name=folder, started_at=started_at, **changes))
+    return path
+
+
+def _files(*names: str) -> tuple[store.RecordedFile, ...]:
+    return tuple(store.RecordedFile(f"{n}.mkv", f"{n}.jsonl", 0.0) for n in names)
+
+
+class TestRecordingsOnDisk:
+    def test_newest_first_and_only_recordings(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        listed = Path.iterdir
+        monkeypatch.setattr(Path, "iterdir", lambda self: iter(sorted(listed(self))))
+        _recorded(tmp_path, "b", started_at="2026-12-17T07:00:00")
+        _recorded(tmp_path, "a", started_at="2026-12-17T09:00:00")
+        _recorded(tmp_path, "c", started_at="2026-12-17T07:00:00")
+        _recorded(tmp_path, "d", started_at="not a time")
+        (tmp_path / "no-meta").mkdir()
+        (tmp_path / "broken").mkdir()
+        (tmp_path / "broken" / store.META_NAME).write_text("{")
+        (tmp_path / "loose.txt").write_text("x")
+        # Equal starts go by name; an unreadable start sorts last.
+        assert [e.meta.name for e in store.list_recordings(tmp_path)] == ["a", "c", "b", "d"]
+
+    def test_no_folder_lists_nothing(self, tmp_path: Path) -> None:
+        assert store.list_recordings(tmp_path / "missing") == []
+
+    def test_the_folder_names_the_recording(self, tmp_path: Path) -> None:
+        path = _recorded(tmp_path, "renamed")
+        store.write_meta(path, _meta(name="original"))
+        assert store.list_recordings(tmp_path)[0].meta.name == "renamed"
+
+    def test_size_counts_every_file_in_the_folder(self, tmp_path: Path) -> None:
+        path = _recorded(tmp_path, "r")
+        (path / "r-01.mkv").write_bytes(b"x" * 1000)
+        (path / "r-01.jsonl").write_bytes(b"y" * 24)
+        (path / "sub").mkdir()
+        (path / "sub" / "ignored").write_bytes(b"z" * 5000)
+        expected = 1024 + (path / store.META_NAME).stat().st_size
+        assert store.list_recordings(tmp_path)[0].size_bytes == expected
+
+    def test_a_stopped_recording_lasts_what_it_recorded(self, tmp_path: Path) -> None:
+        path = _recorded(tmp_path, "r", state=store.STATE_STOPPED, duration_s=42.5, files=_files("r-01"))
+        (path / "r-01.jsonl").write_text('{"t": 99.0}\n')
+        assert store.list_recordings(tmp_path)[0].duration_s == 42.5
+
+    @pytest.mark.parametrize("state", [store.STATE_INTERRUPTED, store.STATE_RECORDING])
+    def test_an_unfinished_recording_lasts_until_its_last_track_row(self, tmp_path: Path, state: str) -> None:
+        path = _recorded(tmp_path, "r", state=state, duration_s=5.0, files=_files("r-01", "r-02", "r-03"))
+        (path / "r-01.jsonl").write_text('{"t": 1.0}\n{"t": 12.5}\n')
+        # The newest file with a readable row counts: a missing track and a torn last line are passed over.
+        (path / "r-02.jsonl").write_text('{"t": 20.0}\n{"t": 31.25}\n{"t": 3')
+        assert store.list_recordings(tmp_path)[0].duration_s == 31.25
+
+    @pytest.mark.parametrize("bad", ["Infinity", "NaN", "1" + "0" * 400])
+    def test_a_track_row_with_no_real_time_is_passed_over(self, tmp_path: Path, bad: str) -> None:
+        path = _recorded(tmp_path, "r", state=store.STATE_INTERRUPTED, files=_files("r-01"))
+        (path / "r-01.jsonl").write_text(f'{{"t": 12.5}}\n{{"t": {bad}}}\n')
+        assert store.list_recordings(tmp_path)[0].duration_s == 12.5
+
+    @pytest.mark.parametrize("bad", ["Infinity", "NaN", "1" + "0" * 400])
+    def test_a_file_start_with_no_real_time_reads_as_unknown(self, tmp_path: Path, bad: str) -> None:
+        (tmp_path / store.META_NAME).write_text(
+            f'{{"state": "stopped", "files": [{{"video": "a.mkv", "track": "a.jsonl", "started_s": {bad}}}]}}'
+        )
+        meta = store.read_meta(tmp_path)
+        assert meta is not None
+        assert meta.files[0].started_s is None
+
+    def test_an_interrupted_recording_without_rows_lasts_nothing(self, tmp_path: Path) -> None:
+        path = _recorded(tmp_path, "r", state=store.STATE_INTERRUPTED, files=_files("r-01"))
+        (path / "r-01.jsonl").write_text('{"pts": 1.0}\nnot json\n[]\n')
+        assert store.list_recordings(tmp_path)[0].duration_s == 0.0
+
+    def test_only_the_tail_of_a_long_track_is_read(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(store, "_TAIL_BYTES", 40)
+        path = _recorded(tmp_path, "r", state=store.STATE_INTERRUPTED, files=_files("r-01"))
+        rows = "".join(f'{{"t": {i}.0, "pad": "{"p" * 10}"}}\n' for i in range(1000))
+        (path / "r-01.jsonl").write_text(rows)
+        assert store.list_recordings(tmp_path)[0].duration_s == 999.0
+        # A tail too short for one whole row finds none, rather than reading the whole file.
+        monkeypatch.setattr(store, "_TAIL_BYTES", 10)
+        assert store.list_recordings(tmp_path)[0].duration_s == 0.0
+
+    @pytest.mark.parametrize("name", ["", "../r", "r/../r", "r.json", "r x", ".."])
+    def test_an_unsafe_name_finds_no_folder(self, tmp_path: Path, name: str) -> None:
+        _recorded(tmp_path / "rec", "r")
+        assert store.recording_folder(tmp_path / "rec", name) is None
+        assert not store.delete_recording(tmp_path / "rec", name)
+        assert (tmp_path / "rec" / "r" / store.META_NAME).exists()
+
+    def test_a_folder_that_is_not_a_recording_is_not_found(self, tmp_path: Path) -> None:
+        (tmp_path / "other").mkdir()
+        assert store.recording_folder(tmp_path, "other") is None
+        assert store.recording_folder(tmp_path, "missing") is None
+        assert not store.delete_recording(tmp_path, "other")
+        assert (tmp_path / "other").is_dir()
+
+    def test_deleting_a_recording_removes_its_folder(self, tmp_path: Path) -> None:
+        path = _recorded(tmp_path, "r-1")
+        (path / "r-1-01.mkv").write_bytes(b"x")
+        keep = _recorded(tmp_path, "r-2")
+        assert store.recording_folder(tmp_path, "r-1") == path
+        assert store.delete_recording(tmp_path, "r-1")
+        assert not path.exists()
+        assert keep.exists()
+
+
+class TestRecordingZip:
+    def _unzipped(self, data: bytes) -> dict[str, bytes]:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            assert archive.testzip() is None
+            return {info.filename: archive.read(info) for info in archive.infolist()}
+
+    def test_the_zip_holds_the_recordings_files_under_its_name(self, tmp_path: Path) -> None:
+        path = _recorded(tmp_path, "r")
+        (path / "r-01.mkv").write_bytes(os.urandom(5000))
+        (path / "r-01.jsonl").write_text('{"t": 0.0}\n')
+        (path / "sub").mkdir()
+        (path / "sub" / "skipped").write_text("x")
+        files = self._unzipped(b"".join(store.iter_zip(path)))
+        assert list(files) == ["r/r-01.jsonl", "r/r-01.mkv", f"r/{store.META_NAME}"]
+        assert files["r/r-01.mkv"] == (path / "r-01.mkv").read_bytes()
+
+    def test_a_large_file_streams_in_pieces(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(store, "_ZIP_CHUNK", 1000)
+        path = tmp_path / "r"
+        path.mkdir()
+        video = os.urandom(20_000)
+        (path / "v.mkv").write_bytes(video)
+        pieces = list(store.iter_zip(path))
+        assert max(len(p) for p in pieces) < 2000
+        assert self._unzipped(b"".join(pieces)) == {"r/v.mkv": video}
+
+    def test_an_empty_folder_is_an_empty_zip(self, tmp_path: Path) -> None:
+        assert self._unzipped(b"".join(store.iter_zip(tmp_path))) == {}
+
+
+class TestStorage:
+    def test_free_and_total_of_the_nearest_folder_that_exists(self, tmp_path: Path) -> None:
+        found = store.storage(tmp_path / "rec" / "not" / "yet")
+        st = os.statvfs(tmp_path)
+        assert (found.free_bytes, found.total_bytes) == (st.f_bavail * st.f_frsize, st.f_blocks * st.f_frsize)
+        assert found.free_bytes == store.free_bytes(tmp_path / "rec")
+
+    def test_the_nvme_recordings_folder_is_on_the_nvme(self) -> None:
+        assert store.storage(Path("/mnt/nvme/openfollow/recordings")).kind == store.STORAGE_NVME
+
+    @pytest.mark.parametrize(("major", "kind"), [(179, store.STORAGE_SD_CARD), (259, store.STORAGE_DISK)])
+    def test_a_folder_on_an_sd_card(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, major: int, kind: str
+    ) -> None:
+        devices: list[int] = []
+
+        def major_of(device: int) -> int:
+            devices.append(device)
+            return major
+
+        monkeypatch.setattr(store.os, "major", major_of)
+        monkeypatch.setattr(store, "_SYS_DEV_BLOCK", tmp_path / "no-sysfs")
+        assert store.storage(tmp_path / "rec").kind == kind
+        assert set(devices) == {tmp_path.stat().st_dev}
+
+
+class TestFolderBytes:
+    def test_only_the_files_directly_in_the_folder(self, tmp_path: Path) -> None:
+        (tmp_path / "a.mkv").write_bytes(b"x" * 1000)
+        (tmp_path / "sub").mkdir()
+        (tmp_path / "sub" / "b").write_bytes(b"x" * 5000)
+        assert store.folder_bytes(tmp_path) == 1000
+
+    def test_a_file_gone_while_counting_counts_nothing(self, tmp_path: Path) -> None:
+        (tmp_path / "a.mkv").write_bytes(b"x" * 1000)
+        # A name listed whose file is gone by the time it is read, as a replaced or removed file is.
+        (tmp_path / ".recording.json.tmp").symlink_to(tmp_path / "gone")
+        assert store.folder_bytes(tmp_path) == 1000
+
+    @pytest.mark.parametrize("name", ["missing", "a.mkv"])
+    def test_no_folder_holds_nothing(self, tmp_path: Path, name: str) -> None:
+        (tmp_path / "a.mkv").write_bytes(b"x")
+        assert store.folder_bytes(tmp_path / name) == 0
+
+    def test_a_listing_skips_the_named_recording(self, tmp_path: Path) -> None:
+        _recorded(tmp_path, "a")
+        _recorded(tmp_path, "b")
+        assert [e.meta.name for e in store.list_recordings(tmp_path, skip=["a"])] == ["b"]
+
+
+class TestMmcKind:
+    def _card(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, card_type: str | None, *, partition: bool) -> Path:
+        folder = tmp_path / "rec"
+        folder.mkdir()
+        device = folder.stat().st_dev
+        disk = tmp_path / "sys" / "devices" / "mmcblk0"
+        block = disk / "mmcblk0p2" if partition else disk
+        block.mkdir(parents=True)
+        if card_type is not None:
+            (disk / "device").mkdir()
+            (disk / "device" / "type").write_text(card_type + "\n")
+        links = tmp_path / "sys" / "dev" / "block"
+        links.mkdir(parents=True)
+        (links / f"179:{os.minor(device)}").symlink_to(block)
+        monkeypatch.setattr(store, "_SYS_DEV_BLOCK", links)
+        monkeypatch.setattr(store.os, "major", lambda _device: 179)
+        return folder
+
+    @pytest.mark.parametrize("partition", [True, False])
+    @pytest.mark.parametrize(
+        ("card_type", "kind"),
+        [("SD", store.STORAGE_SD_CARD), ("MMC", store.STORAGE_EMMC), (None, store.STORAGE_SD_CARD)],
+    )
+    def test_an_emmc_is_not_an_sd_card(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, card_type: str | None, kind: str, partition: bool
+    ) -> None:
+        folder = self._card(tmp_path, monkeypatch, card_type, partition=partition)
+        assert store.storage(folder).kind == kind
+
+    def test_a_listing_skips_names_in_any_case(self, tmp_path: Path) -> None:
+        _recorded(tmp_path, "Stage-1")
+        _recorded(tmp_path, "Stage-2")
+        _recorded(tmp_path, "Stage-3")
+        listed = store.list_recordings(tmp_path, skip=["stage-1", "STAGE-3", ""])
+        assert [e.meta.name for e in listed] == ["Stage-2"]
+
+    def test_a_copy_named_by_hand_is_not_listed(self, tmp_path: Path) -> None:
+        _recorded(tmp_path, "Stage-1")
+        _recorded(tmp_path, "Stage-1 copy")
+        _recorded(tmp_path, 'Stage-"1"')
+        assert [e.meta.name for e in store.list_recordings(tmp_path)] == ["Stage-1"]

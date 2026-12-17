@@ -1427,6 +1427,13 @@
  .backups-table tr.backup-newer td:not(.row-actions) { color: var(--muted); }
  .backup-note { display: block; color: var(--caution-text); font-size: 0.78rem; font-weight: 600; }
  .backups-empty { margin: 0; color: var(--muted); }
+ .rec-status { display: flex; align-items: flex-start; gap: 0.8rem; flex-wrap: wrap; margin: 0.4rem 0 0.2rem; }
+ .rec-lines { color: var(--muted); font-size: 0.9rem; font-variant-numeric: tabular-nums; }
+ .rec-acts { display: inline-flex; gap: 0.4rem; white-space: nowrap; }
+ .rec-acts .small + .small { margin-left: 0; }
+ /* A link styled as a secondary button: ``a.btn-link`` would otherwise take its border and colour. */
+ .rec-acts a.btn-link.btn-secondary { border: 1px solid var(--btn-secondary-border); color: var(--text); }
+ #recording-notices .notice, #recording-list .notice { margin: 0.5rem 0; }
  /* Controller Slots table (Input tab). */
  .slot-row.slot-missing { background: var(--error-row); }
  /* Grey while the slot needs nothing, red when its controller is missing. */

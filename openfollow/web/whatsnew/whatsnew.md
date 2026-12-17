@@ -9,6 +9,8 @@ v0.6.0
 
 **Surface lock.** Lock a station from the Operator Screen's Settings menu or the web UI, so nobody passing by moves a marker by accident.
 
+**The Operator Screen fits any window.** Video and overlay share a box of the video's shape whatever the window or screen, so a 4:3 camera or a portrait stream keeps its overlay in place, and the macOS app keeps running in fullscreen.
+
 **And more:** **Picture orientation** under **Video Source** for a camera hung upside down or a mirrored webcam, an **OTP output** switch in the Features table, and a faster start.
 
 ## Before the next show

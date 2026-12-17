@@ -34,6 +34,8 @@ from dataclasses import dataclass, replace
 from importlib import metadata
 from typing import TYPE_CHECKING, Any, Protocol
 
+import psutil
+
 from openfollow.configuration import MOUSE3D_AXES, _coerce_float
 from openfollow.input.controller_identity import resolve_key
 from openfollow.input.mouse3d_status import BackendState, DeviceState, Mouse3DDeviceStatus, Mouse3DStatus
@@ -99,13 +101,53 @@ _LOCAL_PROFILES: dict[tuple[int, int], tuple[str, tuple[int, int]]] = {
     (0x256F, 0xC636): ("SpaceMouseModule", (0x256F, 0xC635)),
 }
 
+# 3Dconnexion's macOS driver holds every puck while this process of it runs.
+_3DCONNEXION_HELPER = "3DconnexionHelper"
+
 # How often the manager re-enumerates connected pucks (hotplug), seconds.
 _ENUMERATE_INTERVAL_S = 1.5
 
 
-def _platform_supported() -> bool:
-    """False on macOS, where the backend has not been verified with a puck."""
-    return sys.platform != "darwin"
+def _driver_holds_pucks() -> bool:
+    """True while 3Dconnexion's own driver holds the pucks, so no other process can open one."""
+    if sys.platform != "darwin":
+        return False
+    try:
+        return any(p.info["name"] == _3DCONNEXION_HELPER for p in psutil.process_iter(["name"]))
+    except psutil.Error:
+        return False
+
+
+def quit_driver_helper() -> bool:
+    """Ask this user's ``3DconnexionHelper`` to quit; False when one refused.
+
+    It starts again at the next login. Elsewhere there is none to quit.
+    """
+    if sys.platform != "darwin":
+        return True
+    refused = False
+    try:
+        helpers = [
+            proc
+            for proc in psutil.process_iter(["name", "uids"])
+            if proc.info.get("name") == _3DCONNEXION_HELPER
+            and proc.info.get("uids") is not None
+            and proc.info["uids"].real == os.getuid()
+        ]
+    except psutil.Error:
+        helpers, refused = [], True
+    for proc in helpers:
+        try:
+            proc.terminate()
+        except psutil.NoSuchProcess:
+            continue
+        except psutil.Error:
+            refused = True
+    if refused:
+        logger.warning("3DconnexionHelper refused to quit")
+    else:
+        logger.info("Asked 3DconnexionHelper to quit")
+    return not refused
 
 
 @functools.cache
@@ -279,6 +321,21 @@ def _local_spec_at(path: str) -> Any | None:
         if _hid_path(dev) == path:
             return profiles.get(_hid_ids(dev))
     return None
+
+
+def _load_hid_binding() -> None:
+    """Load hidapi on the calling thread, never a worker.
+
+    On macOS hidapi schedules its device manager on the run loop of the thread
+    that loads it, and its exit handler closes the manager there: a worker's
+    run loop is gone by then, and the process crashes as it exits.
+    """
+    try:
+        from pyspacemouse._hid import get_hid  # lazy: imports the hidapi binding
+
+        get_hid()
+    except Exception:  # noqa: BLE001 - the supervisor's enumeration reports why
+        return
 
 
 def _hid_entries() -> list[dict[str, Any]]:
@@ -831,7 +888,12 @@ class Mouse3DHandler:
         return device
 
     def _note_open_error(self, exc: BaseException | None) -> None:
-        state = DeviceState.NOT_PERMITTED if isinstance(exc, PermissionError) else DeviceState.OPEN_FAILED
+        if isinstance(exc, PermissionError):
+            state = DeviceState.NOT_PERMITTED
+        elif exc is not None and _driver_holds_pucks():
+            state = DeviceState.HELD_BY_DRIVER
+        else:
+            state = DeviceState.OPEN_FAILED
         with self._lock:
             self._open_error = (state, "no device" if exc is None else str(exc) or type(exc).__name__)
 
@@ -930,8 +992,6 @@ class Mouse3DManager:
         self._infos: list[Mouse3DDeviceInfo] = []
         self._handlers: dict[str, Mouse3DHandler] = {}
         self._available = backend is not None or not check_mouse3d_dependencies()
-        # An injected backend is not the pyspacemouse one the platform gate is about.
-        self._supported = backend is not None or _platform_supported()
         # The latest enumeration failure's wording, cleared by the next good pass.
         self._backend_error: str | None = None
         # Read here, at startup: ``status()`` runs on the stats path and must not probe.
@@ -946,12 +1006,14 @@ class Mouse3DManager:
         """Start the enumeration supervisor (idempotent, no-op when disabled)."""
         if self._thread is not None and self._thread.is_alive():
             return
-        if not self._cfg.enabled or not self._supported:
+        if not self._cfg.enabled:
             return
         if self._backend is None and check_mouse3d_dependencies():
             with self._lock:
                 self._available = False
             return
+        if self._backend is None:
+            _load_hid_binding()
         stop = threading.Event()
         self._stop = stop
         with self._lock:
@@ -1129,7 +1191,6 @@ class Mouse3DManager:
             )
         return Mouse3DStatus(
             enabled=enabled,
-            supported=self._supported,
             scanned=self.initial_scan_settled(),
             backend=backend,
             backend_error=error,
@@ -1205,8 +1266,6 @@ class Mouse3DManager:
 
     def _poll_devices_button(self, timeout: float) -> int | None:
         """One-shot open+poll of every enumerated puck (feature disabled path)."""
-        if not self._supported:
-            return None
         try:
             backend = self._resolve_backend()
             infos = backend.enumerate()
@@ -1252,7 +1311,7 @@ class Mouse3DManager:
 
 def idle_mouse3d_status(enabled: bool) -> Mouse3DStatus:
     """The status before any manager has reported: nothing scanned yet."""
-    return Mouse3DStatus(enabled=enabled, supported=_platform_supported(), scanned=False)
+    return Mouse3DStatus(enabled=enabled, scanned=False)
 
 
 def _device_state(handler: Mouse3DHandler | None) -> tuple[DeviceState, str]:

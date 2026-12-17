@@ -25,7 +25,6 @@ from typing import Any
 
 import pytest
 
-import openfollow.input.mouse3d as mouse3d_module
 import openfollow.services as services_module
 from openfollow.configuration import AppConfig
 from openfollow.input.mouse3d_status import DeviceState, Mouse3DDeviceStatus, Mouse3DStatus
@@ -140,7 +139,7 @@ class _FakeDetector:
 
 class _FakeMouse3DManager:
     def __init__(self, status: Mouse3DStatus | None = None) -> None:
-        self._status = status or Mouse3DStatus(enabled=False, supported=True, scanned=True)
+        self._status = status or Mouse3DStatus(enabled=False, scanned=True)
 
     def status(self) -> Mouse3DStatus:
         return self._status
@@ -395,7 +394,6 @@ class TestPublishRuntimeStats:
         monkeypatch.setattr(det, "check_detection_dependencies", lambda cfg: [])
         status = Mouse3DStatus(
             enabled=True,
-            supported=True,
             scanned=True,
             devices=(
                 Mouse3DDeviceStatus(
@@ -454,17 +452,11 @@ class TestPublishRuntimeStats:
         import openfollow.video.detection as det
 
         monkeypatch.setattr(det, "check_detection_dependencies", lambda cfg: [])
-        monkeypatch.setattr(mouse3d_module, "_platform_supported", lambda: False)
         services._app._config.mouse3d.enabled = enabled
         self._prime(services)
         services.publish_runtime_stats(force=True)
         block = services.get_runtime_stats_snapshot()["mouse3d"]
-        assert (block["enabled"], block["supported"], block["scanned"], block["devices"]) == (
-            enabled,
-            False,
-            False,
-            [],
-        )
+        assert (block["enabled"], block["scanned"], block["devices"]) == (enabled, False, [])
 
     def test_the_network_block_carries_the_rows_and_every_senders_record(
         self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch
@@ -815,6 +807,32 @@ class TestPublishRuntimeStats:
 
         services.publish_runtime_stats(force=True)
         assert services.get_runtime_stats_snapshot()["tracking"]["pin_status"] is None
+
+    def test_detector_compiling_a_model_change_surfaces_into_tracking_section(
+        self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        detector = _FakeDetector()
+        detector.performance_stats = {**_FakeDetector.performance_stats, "compiling": True}
+        self._prime(services, detector=detector)
+        import openfollow.video.detection as det
+
+        monkeypatch.setattr(det, "check_detection_dependencies", lambda cfg: [])
+
+        services.publish_runtime_stats(force=True)
+        assert services.get_runtime_stats_snapshot()["tracking"]["compiling"] is True
+
+    @pytest.mark.parametrize("compiling", [True, False])
+    def test_pending_coreml_compile_surfaces_into_tracking_section(
+        self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch, compiling: bool
+    ) -> None:
+        self._prime(services)
+        import openfollow.video.detection as det
+
+        monkeypatch.setattr(det, "check_detection_dependencies", lambda cfg: [])
+        services._detector_compiling = compiling
+
+        services.publish_runtime_stats(force=True)
+        assert services.get_runtime_stats_snapshot()["tracking"]["compiling"] is compiling
 
     def test_missing_deps_surface_into_tracking_section(
         self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch
@@ -1511,6 +1529,15 @@ class TestTheSentenceNeverContradictsTheState:
     ) -> None:
         video = self._video(services, monkeypatch, VideoFailure.UNREACHABLE)
         assert video["failure_text"] == "Nothing answered at CAM1."
+
+    def test_a_camera_the_system_will_not_open_is_published_as_such(
+        self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Support tooling matches the wire value; the operator reads no login advice."""
+        video = self._video(services, monkeypatch, VideoFailure.ACCESS_DENIED)
+        assert video["failure"] == "access_denied"
+        assert video["failure_text"] == "This station was denied access to CAM1."
+        assert "Privacy & Security" in video["failure_action"]
 
 
 class TestTheSentenceNamesTheSourceThatFailed:

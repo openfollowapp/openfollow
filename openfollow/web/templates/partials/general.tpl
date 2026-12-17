@@ -95,7 +95,7 @@
         <div class="inline-advanced-content">
             %# The FQDN is saved with the station name: ``form=`` joins that form from
             %# here, and its ``hx-select-oob`` re-renders this row with the stored name.
-            % from openfollow.station_fqdn import mdns_name
+            % from openfollow.station_fqdn import macos_owns_fqdn, mdns_name, system_fqdn
             <div class="group">
                 <div class="row" id="general-station-fqdn-row">
                     <div class="field">
@@ -105,6 +105,10 @@
                     </div>
                     <div class="field">
                         <label for="general-station-fqdn">Custom domain name (FQDN)</label>
+                        % if macos_owns_fqdn():
+                        <input id="general-station-fqdn" type="text" value="{{system_fqdn()}}" placeholder="No domain name"
+                               disabled aria-readonly="true">
+                        % else:
                         <input id="general-station-fqdn" type="text" name="station_fqdn" value="{{config.station_fqdn}}"
                                form="general-network-section" placeholder="of-1.stage.example.com"
                                autocomplete="off" autocapitalize="off" spellcheck="false"
@@ -120,6 +124,7 @@
                             <div class="notice-sub">{{_problem}}</div>
                             % end
                         </div>
+                        % end
                         % end
                     </div>
                 </div>
@@ -292,8 +297,8 @@ window.loadAutostart();
 %# ------------------------------------------------------------------
 %# 3. Software Update – GitHub Releases signed-bundle (.ofupdate) installer.
 %#
-%# Default-collapsed: most operators rarely update manually. Hidden on
-%# hosts where the .deb installer can't run (macOS) – ``update_supported``.
+%# Default-collapsed: most operators rarely update manually. Where the .deb
+%# installer can't run (macOS, ``update_supported`` false) only a found release shows.
 %# ------------------------------------------------------------------
 % if defined('update_supported') and update_supported:
 <div id="general-software-update-section" class="section"
@@ -629,4 +634,18 @@ window.openfollowUploadUpdate = async function (input) {
   openfollowPollUpdate(info.version);
 };
 </script>
+%# No in-app installer here: the release online sync found links to the website's download page.
+% elif defined('update_download_url') and update_download_url:
+<div id="general-software-update-section" class="section"
+     data-fold-key="general-software-update" data-help="general-software-update"
+     data-fold-default="expanded">
+    <div class="section-head">
+        <h2>Software Update</h2>
+    </div>
+
+    <div class="notice" role="status">
+        <div>Version {{latest_version}} is available.</div>
+        <div class="notice-sub"><a href="{{update_download_url}}" target="_blank" rel="noopener noreferrer">Download it from openfollow.app</a></div>
+    </div>
+</div>
 % end

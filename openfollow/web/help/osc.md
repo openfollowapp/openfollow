@@ -5,7 +5,7 @@ Lets lighting consoles, show-control software and media servers drive marker pos
 ## OSC Server
 
 - **OSC server** – master toggle. When off, incoming OSC is ignored and the port is released.
-- **UDP Port** – 1–65535, default `8765`. Every sender must target it. Saving restarts the receiver on the new port.
+- **UDP Port** – 1–65535, default `8765`. Every sender must target it. Saving restarts the receiver on the new port. OSC input is IPv4 only: send to a station IPv4 address, or `127.0.0.1` on the station itself (on macOS `localhost` can mean `::1`, which it does not hear).
 - **Multicast group** – IPv4 multicast address to join (`224.0.0.0`–`239.255.255.255`), default `239.20.20.20`; clear it to disable. Unicast and subnet broadcast work regardless. The interface is set under **Network Interface Assignment**; in Simple network mode it is the station interface.
 - **Allowed sender IPs** – comma-separated IPv4 addresses allowed to move markers (e.g. `192.0.2.10, 192.0.2.20`). Blank accepts any host. No CIDR ranges or IPv6.
 

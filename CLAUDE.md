@@ -1,6 +1,6 @@
 # OpenFollow – agent guide
 
-OpenFollow is a Raspberry Pi (or macOS) followspot station. It receives a video
+OpenFollow is a Raspberry Pi (or Apple silicon Mac) followspot station. It receives a video
 feed (NDI, SRT, RTSP, RTP, Pi Camera, USB, or the built-in Media Gallery), draws
 a Cairo HUD over it (composited with the video in OpenGL where the platform
 supports it), lets operators steer markers by keyboard, mouse, gamepad, 3D
@@ -282,6 +282,8 @@ Each of these has broken before or would break silently. The guides hold the why
 
 **Video**
 - The HUD is not in the GStreamer chain. Don't re-couple it to buffer flow.
+- HUD, mouse and control frame read one scene box, `operator_scene_view`, on
+  the main thread; it reaches the renderer in its state, never the other way.
 - Release the GL display's frames (`release_frames`) before every NULL
   transition; every pipeline build takes the shared sink through
   `prepare_sink`, which accepts them again.
@@ -380,11 +382,11 @@ Read the guide before changing code in its paths.
 
 | Paths | Guide |
 |---|---|
-| `configuration.py`, `config_restore.py`, `restore_hold.py`, config import / export / reset / push / restore, hot reload | [config](docs/architecture/config.md) |
+| `configuration.py`, `config_restore.py`, `restore_hold.py`, `station_dir.py`, config import / export / reset / push / restore, hot reload | [config](docs/architecture/config.md) |
 | `video/` (not detection), `video/inputs/`, `privilege/camera_config.py` | [video](docs/architecture/video.md) |
 | `video/overlay.py`, `video/hud_render.py`, `video/gl_*.py`, `runtime/overlay_*`, `window.py`, on-screen menus | [hud](docs/architecture/hud.md) |
-| `psn/`, `otp/`, `rttrpm/`, `axes.py`, the OSC transmitter, `packet_chunking.py`, `send_health.py`, the stall watchdog | [outputs](docs/architecture/outputs.md) |
-| `net_utils.py`, `net_adapters.py`, `network/`, `station_fqdn.py`, `runtime/network_observer.py`, `web/discovery.py`, any `*_iface` field | [network](docs/architecture/network.md) |
+| `psn/`, `otp/`, `rttrpm/`, `axes.py`, the OSC transmitter, `packet_chunking.py`, `send_health.py`, `retry_backoff.py`, the stall watchdog | [outputs](docs/architecture/outputs.md) |
+| `net_utils.py`, `net_adapters.py`, `network/`, `station_fqdn.py`, `mdns_host.py`, `runtime/network_observer.py`, `web/discovery.py`, any `*_iface` field | [network](docs/architecture/network.md) |
 | `input/`, `binding_conflicts.py`, the OSC listener | [input](docs/architecture/input.md) |
 | `video/detection.py`, `video/tracking.py`, `runtime/services_detection_pin.py`, `model_seed.py` | [detection](docs/architecture/detection.md) |
 | `zones/` | [zones](docs/architecture/zones.md) |

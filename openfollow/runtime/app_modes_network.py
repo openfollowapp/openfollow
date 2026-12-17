@@ -15,13 +15,14 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import sys
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
-from openfollow import optional_packages
+from openfollow import optional_packages, station_fqdn
 from openfollow.configuration import is_simple_mode
 from openfollow.net_adapters import Adapter, describe, display_name
 from openfollow.net_utils import auto_station_iface, serves_every_interface
@@ -44,7 +45,7 @@ from openfollow.network.validate import (
     validate_apply,
 )
 from openfollow.runtime import ipv4_digit_grid
-from openfollow.station_fqdn import web_ui_host
+from openfollow.station_fqdn import fqdn_in_use, web_ui_host
 
 if TYPE_CHECKING:
     from openfollow.app import OpenFollowApp
@@ -167,7 +168,10 @@ def _read_adapter(app: OpenFollowApp, adapter: NetworkAdapter | None) -> _Networ
         return _NetworkSnapshot(True, [], "", None, None, saved=reading.saved)
     active = getattr(app, "_pi_network_active_iface", "") or interfaces[0].name
     auto = ""
-    methods = {name: _METHOD_LABELS.get(iface_state.ipv4.method, "") for name, iface_state in reading.states.items()}
+    methods = {
+        name: _METHOD_LABELS.get(iface_state.ipv4.method, "") if adapter.reports_ipv4_method() else ""
+        for name, iface_state in reading.states.items()
+    }
     adapters = {iface.name: describe(iface.name) for iface in interfaces}
     names = {i.name for i in interfaces}
     # Read once: a hot reload between two reads would pair one station's values with another's.
@@ -323,8 +327,17 @@ def _serves_every_interface(app: OpenFollowApp) -> bool:
     return serves_every_interface(_served_bind_host(app))
 
 
-def _station_fqdn(app: OpenFollowApp) -> str:
+def _configured_fqdn(app: OpenFollowApp) -> str:
     return str(getattr(app._config, "station_fqdn", "") or "")
+
+
+def _station_fqdn(app: OpenFollowApp) -> str:
+    return fqdn_in_use(_configured_fqdn(app))
+
+
+def _fqdn_removable(fqdn: str) -> bool:
+    """The name in use can be removed here; one macOS gives the station cannot."""
+    return bool(fqdn) and not station_fqdn.macos_owns_fqdn()
 
 
 def _fqdn_problems(app: OpenFollowApp) -> tuple[str, ...]:
@@ -440,8 +453,7 @@ def _iface_rows(app: OpenFollowApp, ifaces: list[tuple[str, str]]) -> list[dict[
         if not address:
             pill, level = "no address", ""
         elif is_link_local(address):
-            # Only DHCP gives itself one; an address set by hand is not a fallback.
-            pill, level = ("link-local" if methods.get(name) == _STATIC_LABEL else "fallback"), "error"
+            pill, level = _link_local_pill(app, methods.get(name, "")), "error"
         elif not everywhere and address != bind_host:
             pill, level = "web UI not here", "info"
         else:
@@ -607,7 +619,7 @@ def _iface_list_rows(app: OpenFollowApp, ifaces: list[tuple[str, str]]) -> list[
     rows.extend(_reachability_notices(app, ifaces))
 
     restricted = _web_ui_is_restricted(app)
-    if restricted or fqdn:
+    if restricted or _fqdn_removable(fqdn):
         # The heading comes with the action, not before it: a section whose
         # only content was a Back button announced a remedy that was not there.
         rows.append({"kind": "header", "label": "If you still can't reach it"})
@@ -617,7 +629,7 @@ def _iface_list_rows(app: OpenFollowApp, ifaces: list[tuple[str, str]]) -> list[
     # manage - which is exactly where a lockout would strand the operator otherwise.
     if restricted:
         rows.append({"kind": "action", "key": "web_unpin", "label": "Serve web UI on all interfaces", "value": ""})
-    if fqdn:
+    if _fqdn_removable(fqdn):
         # Where this build manages the network, removing it reconnects every interface.
         adapter = _network_adapter(app)
         label = "Remove FQDN (interrupts network traffic)" if adapter and adapter.is_writable() else "Remove FQDN"
@@ -680,7 +692,7 @@ def _simple_rows(
     if reading:
         pill, level = "", ""
     elif address and is_link_local(address):
-        pill, level = ("link-local" if methods.get(name) == _STATIC_LABEL else "fallback"), "error"
+        pill, level = _link_local_pill(app, methods.get(name, "")), "error"
     elif address:
         pill, level = methods.get(name, ""), ""
     else:
@@ -734,6 +746,7 @@ def _simple_rows(
         )
     editable = writable and present and current
     method = pending.method if pending else Ipv4Method.DHCP
+    method_label = dict(_METHOD_CHOICES).get(method, str(method)) if _method_read(app) else "Unknown"
     # Named, because Automatic with no address anywhere edits the first interface.
     rows.append({"kind": "header", "label": f"IPv4 \u2013 {shown}" if name else "IPv4"})
     rows.append(
@@ -741,7 +754,7 @@ def _simple_rows(
             "kind": "choice" if editable else "display",
             "key": "method",
             "label": "Configure",
-            "value": dict(_METHOD_CHOICES).get(method, str(method)),
+            "value": method_label,
             "opens": editable,
         }
     )
@@ -791,7 +804,7 @@ def _simple_rows(
     # ``web_bind`` survives Simple, so the lockout escape does too.
     if _web_ui_is_restricted(app):
         rows.append({"kind": "action", "key": "web_unpin", "label": "Serve web UI on all interfaces", "value": ""})
-    if fqdn:
+    if _fqdn_removable(fqdn):
         label = "Remove FQDN (interrupts network traffic)" if writable else "Remove FQDN"
         rows.append({"kind": "action", "key": "fqdn_remove", "label": label, "value": ""})
     return rows
@@ -799,14 +812,7 @@ def _simple_rows(
 
 def _read_only_rows(app: OpenFollowApp) -> list[dict[str, object]]:
     """Why addresses can't be set here, and the next step when a missing package is the reason."""
-    rows: list[dict[str, object]] = [
-        {
-            "kind": "notice",
-            "level": "info",
-            "label": "This station's addressing cannot be changed from here.",
-            "value": "",
-        }
-    ]
+    rows: list[dict[str, object]] = [{"kind": "notice", "level": "info", "label": _read_only_notice(), "value": ""}]
     if getattr(app, "_pi_network_nm_missing", False):
         # Here, not at the top: the link module draws with cairo, which the screen's logic never needs.
         from openfollow.runtime.overlay_links import INSTALL_PACKAGES  # noqa: PLC0415
@@ -968,6 +974,24 @@ def _pick_method(app: OpenFollowApp, value: str) -> None:
     _focus_row(app, "method")
 
 
+def _read_only_notice() -> str:
+    """Where a station whose addressing OpenFollow cannot change has it changed."""
+    if sys.platform == "darwin":
+        return "This Mac's addressing is set in System Settings \u203a Network."
+    return "This station's addressing cannot be changed from here."
+
+
+def _method_read(app: OpenFollowApp) -> bool:
+    """Whether the backend reads the IPv4 method rather than assuming one (a Mac's is never read)."""
+    adapter = _network_adapter(app)
+    return adapter is None or adapter.reports_ipv4_method()
+
+
+def _link_local_pill(app: OpenFollowApp, method: str) -> str:
+    """Only DHCP gives itself a link-local address; one set by hand, or a method never read, is no fallback."""
+    return "fallback" if _method_read(app) and method != _STATIC_LABEL else "link-local"
+
+
 def _interface_is_static(app: OpenFollowApp) -> bool:
     state: NetworkState | None = getattr(app, "_pi_network_state_cache", None)
     return state is not None and state.ipv4.method == Ipv4Method.STATIC
@@ -1010,6 +1034,9 @@ def _iface_detail_rows(
                     if set_by_hand
                     else f"No DHCP server answered, so {name} gave itself {address}. "
                     "Other machines on this network will not reach the station here."
+                    if _method_read(app)
+                    else f"{name} has the link-local address {address}. "
+                    "Other machines on this network may not reach the station here."
                 ),
                 "value": "",
             }
@@ -1226,7 +1253,7 @@ def _remove_fqdn(app: OpenFollowApp) -> None:
     """
     from openfollow.runtime.app_modes import _persist_config
 
-    previous = _station_fqdn(app)
+    previous = _configured_fqdn(app)
     if not previous:
         return
     app._config.station_fqdn = ""

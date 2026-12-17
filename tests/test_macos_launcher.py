@@ -11,6 +11,8 @@ the bundle relies on.
 
 from __future__ import annotations
 
+import importlib.abc
+import importlib.machinery
 import importlib.util
 import os
 import sys
@@ -156,6 +158,35 @@ def test_default_config_dir_under_home(launcher, monkeypatch, tmp_path) -> None:
     assert launcher.default_config_dir() == tmp_path / "Library" / "Application Support" / "OpenFollow"
 
 
+def test_default_log_file_under_home_library_logs(launcher, monkeypatch, tmp_path) -> None:
+    """Console lists ~/Library/Logs, the usual place for a macOS app's own log."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert launcher.default_log_file() == tmp_path / "Library" / "Logs" / "OpenFollow" / "openfollow.log"
+
+
+def test_run_gui_logs_to_the_log_file_with_crash_tracebacks_on_stderr(launcher, monkeypatch, tmp_path) -> None:
+    """stderr becomes the log file once logging starts, so faulthandler writes there."""
+    import faulthandler
+
+    import openfollow.main
+
+    seen: dict[str, object] = {}
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(launcher, "seed_user_data", lambda config_dir, resources: config_dir / "config.toml")
+    monkeypatch.setattr(launcher.sys, "argv", ["OpenFollow"])
+    monkeypatch.setattr(faulthandler, "enable", lambda **kw: seen.update(faulthandler=kw))
+    monkeypatch.setattr(openfollow.main, "main", lambda **kw: seen.update(main=kw))
+
+    assert launcher.run_gui() == 0
+
+    assert seen["faulthandler"] == {"file": 2, "all_threads": True}
+    assert seen["main"] == {"log_file": tmp_path / "Library" / "Logs" / "OpenFollow" / "openfollow.log"}
+    assert launcher.sys.argv == [
+        "OpenFollow",
+        str(tmp_path / "Library" / "Application Support" / "OpenFollow" / "config.toml"),
+    ]
+
+
 def test_resource_root_prefers_meipass(launcher, monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(launcher.sys, "_MEIPASS", str(tmp_path), raising=False)
     assert launcher.resource_root() == tmp_path
@@ -177,6 +208,17 @@ def test_main_routes_export(launcher, monkeypatch) -> None:
 
     assert rc == 7
     assert captured == [["yolov8n.pt", "--imgsz", "320"]]
+
+
+def test_main_routes_coreml_compile(launcher, monkeypatch) -> None:
+    from openfollow.video import coreml_compile
+
+    captured: list[list[str]] = []
+    monkeypatch.setattr(coreml_compile, "main", lambda args: captured.append(args) or 3)
+    monkeypatch.setattr(launcher, "run_gui", lambda: pytest.fail("GUI must not run for --coreml-compile"))
+
+    assert launcher.main(["--coreml-compile", "/models/m.onnx", "/cache"]) == 3
+    assert captured == [["/models/m.onnx", "/cache"]]
 
 
 def test_main_routes_selfcheck(launcher, monkeypatch) -> None:
@@ -295,3 +337,301 @@ def test_run_export_returns_one_on_failure(launcher, monkeypatch, tmp_path) -> N
 
     _install_fake_export(monkeypatch, _boom)
     assert launcher.run_export(["m.pt"]) == 1
+
+
+# ---------------------------------------------------------------------------
+# run_selfcheck
+# ---------------------------------------------------------------------------
+
+
+_HOMEBREW_TYPELIBS = "/opt/homebrew/lib/girepository-1.0"
+
+# What the fake repository loads with a namespace, as "<namespace>-<version>".
+_TYPELIB_DEPENDENCIES = {"GstPbutils": ("GstVideo-1.0", "Gst-1.0")}
+
+# What PyGObject's overrides load on import, though no typelib depends on it.
+_OVERRIDE_LOADS = {"GLib": "GLibUnix", "Gio": "GioUnix"}
+
+
+class _OverrideImporter(importlib.abc.MetaPathFinder, importlib.abc.Loader):
+    """Imports ``gi.repository.GLib`` / ``Gio``, loading what their overrides load."""
+
+    def __init__(self, loaded: set[str]) -> None:
+        self._loaded = loaded
+
+    def find_spec(self, fullname: str, path: object, target: object = None) -> importlib.machinery.ModuleSpec | None:
+        name = fullname.removeprefix("gi.repository.")
+        return importlib.util.spec_from_loader(fullname, self) if name in _OVERRIDE_LOADS else None
+
+    def create_module(self, spec: importlib.machinery.ModuleSpec) -> None:
+        return None
+
+    def exec_module(self, module: types.ModuleType) -> None:
+        name = module.__name__.removeprefix("gi.repository.")
+        self._loaded |= {name, _OVERRIDE_LOADS[name]}
+
+
+def _install_fake_gst(
+    monkeypatch,
+    missing: set[str],
+    *,
+    plugins: frozenset[str] = frozenset({"typefindfunctions"}),
+    providers: frozenset[str] = frozenset({"avfdeviceprovider"}),
+    namespaces: frozenset[str] = frozenset(),
+    unloadable: frozenset[str] = frozenset({"Gtk", "Gdk"}),
+    require_errors: dict[str, str] | None = None,
+    typelib_dir: str = _HOMEBREW_TYPELIBS,
+    typelib_dirs: dict[str, str] | None = None,
+    discoverer_error: str = "",
+) -> None:
+    """Stand in for gi / Gst, resolving every element except ``missing``.
+
+    ``plugins`` are the GStreamer plugins the registry holds, ``namespaces``
+    the typelibs gi reports as unavailable, ``unloadable`` the ones whose
+    import fails. Gtk and Gdk fail by default: importing them opens the display.
+    ``require_errors`` maps a namespace to the error loading its typelib raises.
+    Every typelib loads from ``typelib_dir`` unless ``typelib_dirs`` names another.
+    """
+
+    def new_discoverer(timeout: int) -> object:
+        if discoverer_error:
+            raise RuntimeError(discoverer_error)
+        return object()
+
+    gst = types.SimpleNamespace(
+        init=lambda argv: None,
+        SECOND=1_000_000_000,
+        ElementFactory=types.SimpleNamespace(find=lambda name: None if name in missing else object()),
+        Registry=types.SimpleNamespace(
+            get=lambda: types.SimpleNamespace(find_plugin=lambda name: object() if name in plugins else None)
+        ),
+        DeviceProviderFactory=types.SimpleNamespace(find=lambda name: object() if name in providers else None),
+    )
+    gi = types.ModuleType("gi")
+    gi.RepositoryError = type("RepositoryError", (Exception,), {})  # type: ignore[attr-defined]
+    loaded: set[str] = set()
+
+    def require(namespace: str, version: str) -> None:
+        if namespace in (require_errors or {}):
+            raise gi.RepositoryError((require_errors or {})[namespace])  # type: ignore[attr-defined]
+        loaded.add(namespace)
+        loaded.update(dependency.rsplit("-", 1)[0] for dependency in _TYPELIB_DEPENDENCIES.get(namespace, ()))
+
+    def get_typelib_path(namespace: str) -> str:
+        if namespace not in loaded:
+            raise RuntimeError(f"Namespace '{namespace}' not loaded")
+        return f"{(typelib_dirs or {}).get(namespace, typelib_dir)}/{namespace}.typelib"
+
+    default_repository = types.SimpleNamespace(
+        require=require,
+        get_loaded_namespaces=lambda: sorted(loaded),
+        get_typelib_path=get_typelib_path,
+    )
+    repository = types.ModuleType("gi.repository")
+    repository.__path__ = []  # type: ignore[attr-defined]  # a package, so a missing name falls back to sys.modules
+
+    def require_version(namespace: str, version: str) -> None:
+        if namespace in namespaces:
+            raise ValueError(f"Namespace {namespace} not available")
+
+    gi.require_version = require_version  # type: ignore[attr-defined]
+    gi.Repository = types.SimpleNamespace(get_default=lambda: default_repository)  # type: ignore[attr-defined]
+    gi.repository = repository  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "gi", gi)
+    monkeypatch.setitem(sys.modules, "gi.repository", repository)
+    for name in _OVERRIDE_LOADS:
+        # Absent, so the import reaches the importer; the teardown restores the real module.
+        monkeypatch.setitem(sys.modules, f"gi.repository.{name}", None)
+        monkeypatch.delitem(sys.modules, f"gi.repository.{name}")
+    monkeypatch.setattr(sys, "meta_path", [_OverrideImporter(loaded), *sys.meta_path])
+    for name, module in {
+        "Gst": gst,
+        "GstPbutils": types.SimpleNamespace(Discoverer=types.SimpleNamespace(new=new_discoverer)),
+        "GstApp": types.SimpleNamespace(),
+        "Gtk": types.SimpleNamespace(),
+        "Gdk": types.SimpleNamespace(),
+        "Rsvg": types.SimpleNamespace(),
+    }.items():
+        if name in unloadable:
+            monkeypatch.setitem(sys.modules, f"gi.repository.{name}", None)
+        else:
+            setattr(repository, name, module)
+            monkeypatch.setitem(sys.modules, f"gi.repository.{name}", module)
+
+
+@pytest.mark.parametrize("element", _load_launcher().REQUIRED_GST_ELEMENTS)
+def test_selfcheck_fails_when_an_element_the_app_builds_is_missing(launcher, monkeypatch, capsys, element) -> None:
+    _install_fake_gst(monkeypatch, {element})
+
+    assert launcher.run_selfcheck() == 1
+    assert capsys.readouterr().out.strip() == f"FAIL: missing GStreamer elements: {element}"
+
+
+def test_selfcheck_fails_without_the_typefinders_plugin(launcher, monkeypatch, capsys) -> None:
+    # decodebin identifies streams and uploads through it; another plugin's typefinder must not stand in.
+    _install_fake_gst(monkeypatch, set(), plugins=frozenset({"subparse"}))
+
+    assert launcher.run_selfcheck() == 1
+    assert capsys.readouterr().out.strip() == "FAIL: missing GStreamer plugin: typefindfunctions"
+
+
+def test_selfcheck_fails_without_the_avf_device_provider(launcher, monkeypatch, capsys) -> None:
+    # The camera list probes it alone, so no device monitor starts NDI's provider.
+    _install_fake_gst(monkeypatch, set(), providers=frozenset({"ndideviceprovider"}))
+
+    assert launcher.run_selfcheck() == 1
+    assert capsys.readouterr().out.strip() == "FAIL: missing GStreamer device provider: avfdeviceprovider"
+
+
+@pytest.mark.parametrize("namespace", [name for name, _version in _load_launcher().REQUIRED_TYPELIBS])
+def test_selfcheck_fails_without_a_typelib_the_app_pins(launcher, monkeypatch, capsys, namespace) -> None:
+    _install_fake_gst(monkeypatch, set(), namespaces=frozenset({namespace}))
+
+    assert launcher.run_selfcheck() == 1
+    assert capsys.readouterr().out.strip() == f"FAIL: Namespace {namespace} not available"
+
+
+@pytest.mark.parametrize("namespace", ["Gst", "GstApp", "GstPbutils", "Rsvg"])
+def test_selfcheck_fails_when_a_typelib_does_not_load(launcher, monkeypatch, capsys, namespace) -> None:
+    _install_fake_gst(monkeypatch, set(), unloadable=frozenset({"Gtk", "Gdk", namespace}))
+
+    assert launcher.run_selfcheck() == 1
+    assert capsys.readouterr().out.strip() == f"FAIL: import of gi.repository.{namespace} halted; None in sys.modules"
+
+
+def test_selfcheck_reaches_the_discoverer_without_importing_gtk(launcher, monkeypatch, capsys) -> None:
+    # The fake leaves Gtk / Gdk unimportable, so reaching the Discoverer proves neither was imported.
+    _install_fake_gst(monkeypatch, set(), discoverer_error="reached the discoverer")
+
+    assert launcher.run_selfcheck() == 1
+    assert capsys.readouterr().out.strip() == "FAIL: reached the discoverer"
+
+
+@pytest.mark.parametrize(
+    "namespace",
+    [
+        *(name for name, _version in _load_launcher().REQUIRED_TYPELIBS),
+        pytest.param("GstVideo", id="dependency-of-GstPbutils"),
+        pytest.param("GLibUnix", id="loaded-by-the-GLib-overrides"),
+        pytest.param("GioUnix", id="loaded-by-the-Gio-overrides"),
+    ],
+)
+def test_selfcheck_fails_on_a_typelib_outside_the_bundle(launcher, monkeypatch, capsys, tmp_path, namespace) -> None:
+    # On the build host, libgirepository finds a typelib the freeze dropped in Homebrew.
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+    _install_fake_gst(
+        monkeypatch,
+        set(),
+        typelib_dir=str(tmp_path / "gi_typelibs"),
+        typelib_dirs={namespace: _HOMEBREW_TYPELIBS},
+    )
+
+    assert launcher.run_selfcheck() == 1
+    assert (
+        capsys.readouterr().out.strip()
+        == f"FAIL: typelibs from outside the bundle: {_HOMEBREW_TYPELIBS}/{namespace}.typelib"
+    )
+
+
+@pytest.mark.parametrize(
+    "outside",
+    [
+        pytest.param("Frameworks-old/gi_typelibs", id="beside-the-bundle"),
+        pytest.param("Frameworks/gi_typelibs/../../Homebrew", id="out-through-a-parent-directory"),
+    ],
+)
+def test_selfcheck_fails_on_a_typelib_path_that_only_starts_inside_the_bundle(
+    launcher, monkeypatch, capsys, tmp_path, outside
+) -> None:
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path / "Frameworks"), raising=False)
+    _install_fake_gst(
+        monkeypatch,
+        set(),
+        typelib_dir=str(tmp_path / "Frameworks" / "gi_typelibs"),
+        typelib_dirs={"GstApp": f"{tmp_path}/{outside}"},
+    )
+
+    assert launcher.run_selfcheck() == 1
+    assert capsys.readouterr().out.strip() == (
+        f"FAIL: typelibs from outside the bundle: {tmp_path}/{outside}/GstApp.typelib"
+    )
+
+
+@pytest.mark.parametrize(
+    ("namespace", "dependency"),
+    [
+        pytest.param("Gtk", "'Atk', version '1.0'", id="Gtk-without-Atk"),
+        pytest.param("Gdk", "'HarfBuzz', version '0.0'", id="Gdk-without-HarfBuzz"),
+    ],
+)
+def test_selfcheck_fails_when_a_display_typelib_does_not_load(
+    launcher, monkeypatch, capsys, namespace, dependency
+) -> None:
+    # Gtk / Gdk are never imported, so only loading their typelibs finds a dependency the bundle lacks.
+    error = f"Typelib file for namespace {dependency} not found"
+    _install_fake_gst(monkeypatch, set(), require_errors={namespace: error})
+
+    assert launcher.run_selfcheck() == 1
+    assert capsys.readouterr().out.strip() == f"FAIL: {error}"
+
+
+def test_selfcheck_takes_the_typelibs_linked_into_the_bundle(launcher, monkeypatch, capsys, tmp_path) -> None:
+    # PyInstaller keeps them in Contents/Resources and links the directory into sys._MEIPASS.
+    (tmp_path / "Resources" / "gi_typelibs").mkdir(parents=True)
+    (tmp_path / "Frameworks").mkdir()
+    (tmp_path / "Frameworks" / "gi_typelibs").symlink_to(Path("..") / "Resources" / "gi_typelibs")
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path / "Frameworks"), raising=False)
+    _install_fake_gst(
+        monkeypatch,
+        set(),
+        typelib_dir=str(tmp_path / "Frameworks" / "gi_typelibs"),
+        discoverer_error="reached the discoverer",
+    )
+
+    assert launcher.run_selfcheck() == 1
+    assert capsys.readouterr().out.strip() == "FAIL: reached the discoverer"
+
+
+def test_selfcheck_outside_a_bundle_takes_the_system_typelibs(launcher, monkeypatch, capsys) -> None:
+    monkeypatch.delattr(sys, "_MEIPASS", raising=False)
+    _install_fake_gst(
+        monkeypatch,
+        set(),
+        typelib_dir=_HOMEBREW_TYPELIBS,
+        discoverer_error="reached the discoverer",
+    )
+
+    assert launcher.run_selfcheck() == 1
+    assert capsys.readouterr().out.strip() == "FAIL: reached the discoverer"
+
+
+def test_selfcheck_fails_when_the_discoverer_cannot_be_built(launcher, monkeypatch, capsys) -> None:
+    # The typelib imports lazily; only building a Discoverer loads libgstpbutils.
+    _install_fake_gst(monkeypatch, set(), discoverer_error="cannot load libgstpbutils")
+
+    assert launcher.run_selfcheck() == 1
+    assert capsys.readouterr().out.strip() == "FAIL: cannot load libgstpbutils"
+
+
+def test_restore_defaults_lands_on_what_the_first_run_seeded(launcher, tmp_path, monkeypatch) -> None:
+    """The app's Restore defaults and its first run start from the same bundled seed."""
+    import shutil
+    from dataclasses import asdict
+
+    from openfollow.configuration import load_config
+    from openfollow.first_run import SEED_CONFIG_NAME
+    from openfollow.web.routes import reset_config_to_defaults
+
+    assert launcher.SEED_CONFIG_NAME == SEED_CONFIG_NAME
+    resources = tmp_path / "res"
+    resources.mkdir()
+    shutil.copyfile(_LAUNCHER_PATH.parent / SEED_CONFIG_NAME, resources / SEED_CONFIG_NAME)
+    monkeypatch.setattr(sys, "_MEIPASS", str(resources), raising=False)
+    first_run = load_config(str(launcher.seed_user_data(tmp_path / "support", resources)))
+    edited = load_config(str(tmp_path / "support" / "config.toml"))
+    edited.video_source_type = "srt"
+    edited.detection.enabled = True
+    edited.grid.width = 42.0
+
+    restored = asdict(reset_config_to_defaults(edited))
+    assert restored == asdict(first_run) | {"psn_system_name": restored["psn_system_name"]}

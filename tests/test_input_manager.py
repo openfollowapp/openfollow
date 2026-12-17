@@ -23,6 +23,7 @@ from openfollow.operator_messages import OperatorMessageStore
 from openfollow.osc.input import _SPLITS_TO_HOLD, OscMarkerAdapter
 from openfollow.osc.service import OscService
 from openfollow.psn.marker import Marker
+from openfollow.runtime.overlay_layout import PictureGeometry
 from openfollow.scene.solver import camera_params, project_points
 
 pytestmark = pytest.mark.integration
@@ -664,6 +665,7 @@ def _with_camera(app: _DummyApp, **pose: float) -> _DummyApp:
     """Give the dummy app a camera with ``pose`` and a 1920x1080 Operator Screen."""
     app._camera = SimpleNamespace(to_config=lambda: CameraConfig(**pose))
     app._canvas = SimpleNamespace(get_canvas_size=lambda: (1920, 1080))
+    app._video_receiver = None
     return app
 
 
@@ -777,6 +779,32 @@ def test_screen_axes_that_cancel_a_diagonal_leave_the_marker_still(monkeypatch) 
     app._config.marker.control_frame = "screen"
     _keyboard_step(monkeypatch, app, (1.0, 1.0, 0.5))
     assert app._server.get_marker(10).pos == pytest.approx((0.0, 0.0, 0.5))
+
+
+@pytest.mark.parametrize(
+    ("picture", "frame"),
+    [
+        (PictureGeometry(), (1920.0, 1080.0)),
+        (PictureGeometry(1024, 768), (1440, 1080)),
+    ],
+    ids=["no-picture", "4:3-pillarboxed"],
+)
+def test_screen_frame_reads_the_picture_where_the_hud_draws_it(monkeypatch, picture, frame) -> None:  # noqa: ANN001
+    """Up the picture is taken in the letterboxed box the HUD draws in."""
+    import openfollow.input.control_frame as control_frame_module
+
+    seen: list[tuple[float, float]] = []
+
+    def _spy(params, pos, w, h, *lens):  # noqa: ANN001, ANN202
+        seen.append((w, h))
+        return ((1.0, 0.0), (0.0, 1.0))
+
+    monkeypatch.setattr(control_frame_module, "screen_axes_at", _spy)
+    app = _with_camera(_DummyApp())
+    app._video_receiver = SimpleNamespace(picture_geometry=picture)
+    app._config.marker.control_frame = "screen"
+    _keyboard_step(monkeypatch, app, (0.0, 1.0, 0.0))
+    assert seen and set(seen) == {frame}
 
 
 @pytest.mark.parametrize("shown", [[], ["zones"]], ids=["no features", "zones"])

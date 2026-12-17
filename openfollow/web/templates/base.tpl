@@ -2432,9 +2432,9 @@
  .notice.success, .network-banner.network-banner-ok { border-color: var(--success-border); background: var(--success-fill); }
  .notice.success::before, .network-banner.network-banner-ok::before { background-image: var(--success-sign); }
  /* The next step under what the station observed. */
- .notice .notice-sub { margin-top: 3px; font-weight: 400; color: var(--muted); }
+ .notice .notice-sub, .gallery-error .notice-sub { margin-top: 3px; font-weight: 400; color: var(--muted); }
  /* Surface Lock: an info box led by the lock, with its Unlock at the right. */
- .notice.surface-lock-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+ .notice.surface-lock-banner, .notice.notice-with-action { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
  .notice.surface-lock-banner::before { background-image: var(--lock-sign); }
  .peer-lock { color: var(--info-text); flex: none; margin-left: 6px; vertical-align: -2px; }
  #general-surface-lock-section { margin-top: 14px; }
@@ -2592,6 +2592,8 @@
  % end
  % if defined('update_supported') and update_supported and defined('update_available') and update_available:
  <span class="update-flag">Update available: v{{latest_version}}</span>
+ % elif defined('update_download_url') and update_download_url:
+ <a class="update-flag" href="{{update_download_url}}" target="_blank" rel="noopener noreferrer">Update available: v{{latest_version}}</a>
  % end
  <span class="sep">·</span>
  © 2026 The OpenFollow Project

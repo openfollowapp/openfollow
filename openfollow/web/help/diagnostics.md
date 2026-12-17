@@ -29,7 +29,11 @@ The Raspberry Pi and the OpenFollow process on it.
 
 A red box means the Pi is short of power or slowed down now: **under voltage** (freezes, USB dropouts) or **CPU throttled** (too hot). An orange box means it happened since the last start and stays until restart.
 
-A red **Unsupported platform** box means OpenFollow is not developed for this hardware or operating system. Supported are a Raspberry Pi 5, CM5 or Pi 500, and on other hardware Debian 13 or a Debian derivative, each with a 64-bit OS and no desktop. Errors are expected anywhere else and no support is provided. The same warning shows on every page and on the Operator Screen.
+A red box names each output that is not reaching the network, as the Operator Screen's top-right rows do, with the next step: an interface with no address or an unplugged adapter (see Network Interface Assignment).
+
+On macOS, **macOS refuses this station's network sends** means OpenFollow is not allowed on the local network: nothing it sends gets out, and other stations drop out of its list. Turn OpenFollow on under System Settings → Privacy & Security → Local Network; output resumes within about ten seconds, without a restart.
+
+A red **Unsupported platform** box means OpenFollow is not developed for this hardware or operating system. Supported are a Raspberry Pi 5, CM5 or Pi 500 and, on other hardware, Debian 13 or a Debian derivative, each with a 64-bit OS and no desktop; and an Apple silicon Mac. Errors are expected anywhere else and no support is provided. The same warning shows on every page and on the Operator Screen.
 
 A red box names each output that is not reaching the network, the same rows the Operator Screen shows top right: a function whose interface has no address or is unplugged, or a sender whose sends keep failing while its interface is up. Each OSC destination in use has a row of its own.
 
@@ -39,7 +43,7 @@ A red box names each output that is not reaching the network, the same rows the 
 - **Controllers** – gamepads and 3D Mice connected, and how many are missing; a red box names each one.
 - **CPU** / **RAM** – load in percent. CPU above roughly 80–90 % can cause frame drops or tracking lag.
 - **Temperature** – in °C. Above 80 °C may throttle the Pi.
-- **Output resolution** – the canvas the overlay is drawn on. A different aspect ratio than **Input resolution** puts the overlay off the video.
+- **Output resolution** – the canvas the overlay is drawn on. When its shape differs from the video's, video and overlay share a box of the video's shape between black bars.
 - **Overlay redraw rate** – Operator Screen pictures per second. `0.0 fps` with no screen is normal.
 - **Frame clock** – `Running` is normal. `Stalled` (no run for over a second) freezes marker positions, input and detection; PSN, OTP, RTTrPM and OSC keep sending the last known position.
 
@@ -56,7 +60,7 @@ The chip shows the worse of the two: **Running**; orange **Send errors**; red **
 
 ### Person Detection
 
-The chip: green **Running** (processing frames), blue **Idle** (enabled, waiting, e.g. for video), red **Unavailable** (packages missing, named in a red box), grey **Off** (switched off in its section).
+The chip: green **Running** (processing frames), blue **Idle** (enabled, waiting, e.g. for video), blue **Compiling model** (on a Mac, the quality tier is being prepared for this Mac; outputs keep running), red **Unavailable** (packages missing, named in a red box), grey **Off** (switched off in its section).
 
 - **Tracked People** – people currently tracked.
 - **Inference (avg)** – milliseconds per detection pass. Higher means more load.
@@ -67,7 +71,7 @@ The chip: green **Running** (processing frames), blue **Idle** (enabled, waiting
 
 The support file, and actions on this station.
 
-- **Download diagnostics bundle** – one plain-text file, named `ofdiag-<station>-<UTC date and time>.txt`, with whether the platform is supported, the video signal, network, configuration, recent errors and a log tail, versions and power or USB faults. Credentials are always redacted. The station keeps its ten newest.
+- **Download diagnostics bundle** – one plain-text file, named `ofdiag-<station>-<UTC date and time>.txt`, with whether the platform is supported, the video signal, network, configuration, recent errors and a log tail, versions and power or USB faults. On the macOS app the errors and log tail come from `~/Library/Logs/OpenFollow/openfollow.log`, so they reach back past a restart. Credentials are always redacted. The station keeps its ten newest.
 - **Save to USB storage device** – the same file, to the top level of a USB stick or SD card reader on this station. A device that can't be written stays in the list, unavailable, with the reason. A file already on the device is never overwritten. A device the station mounted itself is unmounted again before the save reports success. One save runs at a time.
 - **Test peer connectivity** – probes every known station and shows a table: green with a round-trip time when it responded, red with a reason when it was unreachable.
 - **Restart application** – restarts the OpenFollow process, not the operating system, after a confirmation. The page reloads once the station is back. Refused while a software update is running.

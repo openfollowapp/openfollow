@@ -41,6 +41,7 @@ from openfollow.psn.receiver import PsnReceiver
 from openfollow.runtime.marker_velocity import _MAX_REPORTED_SPEED_MPS
 from openfollow.runtime.overlay_draw_hud import draw_marker_card
 from openfollow.runtime.overlay_draw_style import COLOR_BG_BASE, COLOR_WARNING_FILL
+from openfollow.runtime.overlay_layout import PictureGeometry
 from openfollow.runtime.overlay_state import MarkerOverlayData, OverlayState
 from openfollow.runtime.overlay_status_badge import draw_status_badge
 from openfollow.runtime.services_detection_pin import get_or_create_manual_marker
@@ -166,11 +167,14 @@ class _FakeVideoReceiver:
             ),
         )
         self.source_name = "NDI://CAM"
+        self.resolution = (1920, 1080)
+        self.picture_geometry = PictureGeometry(1920, 1080)
         self.source_selection_active = False
         self.showing_last_frame = False
         self.awaiting_new_source = False
         self.connected = False
-        self.discovered_sources = ["CAM1", "CAM2"]
+        self.discovered_sources = ["cam-1-id", "cam-2-id"]
+        self.discovered_source_labels = ["CAM1", "CAM2"]
         self.selected_source_index = 1
         self.source_selection_title = "SELECT NDI"
 
@@ -229,6 +233,7 @@ def _build_app(
         _psn_receiver=_FakePsnReceiver(receiver_markers or {}, online or {}),
         _input_manager=input_manager,
         _video_receiver=_FakeVideoReceiver(),
+        _canvas=None,
         _camera=_FakeCamera(),
         _button_detection=button_detection,
         _settings_menu_active=settings_menu_active,
@@ -413,6 +418,40 @@ class TestSystemStatsFlow:
         collector = SimpleNamespace(update=lambda: stats)
         state = _build(app, system_stats=collector)
         assert state.ip_is_fallback is expected
+        assert state.ip_link_local is False
+
+    @pytest.mark.parametrize(("reads_method", "expected"), [(True, True), (False, False)])
+    def test_a_link_local_address_is_no_fallback_where_the_method_is_never_read(
+        self, reads_method: bool, expected: bool
+    ) -> None:
+        """A Mac never reads the method; its 169.254 address may be set by hand."""
+        app = _build_app()
+        app._runtime_services.network_adapter = SimpleNamespace(reports_ipv4_method=lambda: reads_method)
+        stats = SimpleNamespace(
+            cpu_percent=0.0,
+            ram_percent=0.0,
+            temperature=None,
+            ip_address="169.254.8.31",
+            iface_name="en0",
+            power_warning="",
+        )
+        state = _build(app, system_stats=SimpleNamespace(update=lambda: stats))
+        assert state.ip_is_fallback is expected
+        assert state.ip_link_local is not expected
+
+    def test_a_routable_address_is_not_marked_where_the_method_is_never_read(self) -> None:
+        app = _build_app()
+        app._runtime_services.network_adapter = SimpleNamespace(reports_ipv4_method=lambda: False)
+        stats = SimpleNamespace(
+            cpu_percent=0.0,
+            ram_percent=0.0,
+            temperature=None,
+            ip_address="192.0.2.7",
+            iface_name="en0",
+            power_warning="",
+        )
+        state = _build(app, system_stats=SimpleNamespace(update=lambda: stats))
+        assert (state.ip_is_fallback, state.ip_link_local) == (False, False)
 
 
 class TestNetworkAlerts:
@@ -496,6 +535,35 @@ class TestHostnameRow:
         state = _build(app)
         assert state.hostname_text == "of-1.stage.example.com" + shown
 
+    def test_a_mac_shows_its_own_domain_name_not_a_configured_one(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import socket
+
+        from openfollow import station_fqdn
+
+        monkeypatch.setattr(station_fqdn, "macos_owns_fqdn", lambda: True)
+        monkeypatch.setattr(socket, "gethostname", lambda: "studio-mac.venue.example")
+        app = _build_app()
+        app._config = replace(app._config, web_port=8080, station_fqdn="of-1.stage.example.com")
+        assert _build(app).hostname_text == "studio-mac.venue.example:8080"
+
+    def test_a_mac_shows_the_name_bonjour_publishes(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The kernel name a DHCP server gave a Mac is not what Bonjour answers on."""
+        from types import SimpleNamespace
+
+        import openfollow.privilege.device_repair as device_repair
+        from openfollow import mdns_host
+        from tests._threads import InlineThread
+
+        def _scutil(*_args: object, **_kwargs: object) -> SimpleNamespace:
+            return SimpleNamespace(returncode=0, stdout="Studio-Mac\n")
+
+        monkeypatch.setattr(device_repair, "current_hostname", lambda: "studio")
+        mdns_host.set_reader(mdns_host.LocalHostNameReader(platform="darwin", run=_scutil, thread_factory=InlineThread))
+        app = _build_app()
+        app._config = replace(app._config, web_port=8080)
+        state = _build(app)
+        assert state.hostname_text == "Studio-Mac.local:8080"
+
     @pytest.mark.parametrize("name", ["", "localhost"])
     def test_unusable_hostname_yields_no_row(
         self,
@@ -521,6 +589,7 @@ class TestVideoAndMenuState:
         state = _build(app)
         assert state.video_connected is True
         assert state.source_label == "NDI://CAM"
+        # The picker draws what each source is called, never its stored key.
         assert state.discovered_sources == ["CAM1", "CAM2"]
         assert state.source_selection_title == "SELECT NDI"
 
@@ -2622,6 +2691,55 @@ class TestMissingControllerSurfaces:
         assert state.markers[0].identify_flash is False
 
 
+# --------------------------------------------------------------------------- #
+# Picture shape → state flow
+# --------------------------------------------------------------------------- #
+
+
+class TestSceneViewFlow:
+    """The frame loop boxes the scene by the picture the sink shows, on the
+    Operator Screen's canvas, every frame."""
+
+    @staticmethod
+    def _app(picture: PictureGeometry, canvas: tuple[int, int] = (1920, 1080)) -> SimpleNamespace:
+        app = _build_app()
+        app._canvas = SimpleNamespace(get_canvas_size=lambda: canvas)
+        app._video_receiver.picture_geometry = picture
+        return app
+
+    def test_a_4_3_picture_is_pillarboxed_on_a_16_9_canvas(self) -> None:
+        state = _build(self._app(PictureGeometry(1024, 768)))
+        assert state.scene_view == (240, 0, 1440, 1080)
+
+    def test_a_reconnect_keeps_the_box_of_the_picture_still_shown(self) -> None:
+        # A reconnect forgets the source's resolution, but the sink keeps the
+        # last frame up in its box until new caps arrive.
+        app = self._app(PictureGeometry(1024, 768))
+        app._video_receiver.resolution = (0, 0)
+        assert tuple(_build(app).scene_view) == (240, 0, 1440, 1080)
+
+    def test_before_any_picture_the_scene_fills_the_canvas(self) -> None:
+        state = _build(self._app(PictureGeometry()))
+        assert state.scene_view == (0, 0, 1920, 1080)
+
+    def test_each_frame_reads_the_canvas_it_is_drawn_on(self) -> None:
+        canvas = [(1920, 1080)]
+        app = self._app(PictureGeometry(1920, 1080))
+        app._canvas = SimpleNamespace(get_canvas_size=lambda: canvas[0])
+        assert tuple(_build(app).scene_view) == (0, 0, 1920, 1080)
+        canvas[0] = (1000, 1000)
+        assert tuple(_build(app).scene_view) == (0, 219, 1000, 562)
+
+    def test_an_unreadable_canvas_draws_no_scene(self) -> None:
+        def _raise() -> tuple[int, int]:
+            raise RuntimeError("no allocation")
+
+        app = self._app(PictureGeometry(1920, 1080))
+        app._canvas = SimpleNamespace(get_canvas_size=_raise)
+        rect = _build(app).scene_view
+        assert rect.width == 0 and rect.height == 0
+
+
 class TestControlConflictSurfaces:
     """Markers another station controls too: one red status row for all of them, and each card red."""
 
@@ -2740,11 +2858,13 @@ class TestControlConflictSurfaces:
 class TestUnsupportedPlatform:
     """The warning's two Operator Screen surfaces: the corner row and the Settings menu's box."""
 
-    _ROW = "Unsupported platform: macOS. Errors are expected. Never use this setup in a show!"
+    _ROW = "Unsupported platform: macOS on x86_64. Errors are expected. Never use this setup in a show!"
 
     @pytest.fixture(autouse=True)
-    def _on_macos(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(platform_support, "current", lambda: platform_support.PlatformSupport(False, "macOS"))
+    def _on_an_x86_64_mac(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(
+            platform_support, "current", lambda: platform_support.PlatformSupport(False, "macOS on x86_64")
+        )
 
     @staticmethod
     def _menu(app: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> OverlayState:
@@ -2774,7 +2894,7 @@ class TestUnsupportedPlatform:
 
     def test_the_settings_menu_carries_the_title(self, monkeypatch: pytest.MonkeyPatch) -> None:
         state = self._menu(_build_app(settings_menu_active=True), monkeypatch)
-        assert state.settings_platform_warning == "Unsupported platform: macOS"
+        assert state.settings_platform_warning == "Unsupported platform: macOS on x86_64"
 
     def test_developer_mode_hides_the_settings_box(self, monkeypatch: pytest.MonkeyPatch) -> None:
         app = _build_app(settings_menu_active=True)

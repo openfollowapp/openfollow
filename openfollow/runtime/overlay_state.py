@@ -17,6 +17,7 @@ from openfollow.configuration import (
     _GRID_THICKNESS_DEFAULT,
     _GRID_TRANSPARENCY_DEFAULT,
 )
+from openfollow.runtime.overlay_layout import VideoRect
 from openfollow.units import UnitSystem
 
 if TYPE_CHECKING:
@@ -137,6 +138,9 @@ class OverlayState:
     selected_id: int | None = None
     # Camera: [pos_x, pos_y, pos_z, pitch, yaw, roll, fov]
     camera_params: npt.NDArray[Any] | None = None
+    # Where the scene sits on the canvas, worked out on the main thread
+    # (window.operator_scene_view); None draws it on the whole canvas.
+    scene_view: VideoRect | None = None
     # The lens the overlay is bowed to match (openfollow.lens_model): the pair and
     # the lens centre. A 0 pair draws straight lines; a centre alone shifts them.
     lens_k1: float = 0.0
@@ -189,13 +193,15 @@ class OverlayState:
     ip_text: str = ""
     # ``<hostname>.local`` – the recovery route that works whatever address
     # the station ends up with, so the HUD carries it alongside the IP. Always
-    # the real ``current_hostname()``: advertising a name avahi isn't
-    # answering to is worse than showing none.
+    # the name mDNS publishes now (``mdns_name``): advertising a name nothing
+    # answers to is worse than showing none.
     hostname_text: str = ""
     # True when ip_text is an RFC 3927 self-assigned address, i.e. DHCP never
     # answered. Drives the qualifier that stops an operator reading a
     # 169.254 address as a working lease.
     ip_is_fallback: bool = False
+    # A link-local ip_text where the backend cannot say how it was set.
+    ip_link_local: bool = False
     # One line per network plane whose configured interface has no address,
     # from the first poll that finds none (the plane itself is stopped later).
     # The HUD is the only surface left when the interface that carries the
@@ -228,7 +234,7 @@ class OverlayState:
     # Source selection (generic – driven by plugin capabilities)
     source_selection_active: bool = False
     source_selection_title: str = "SELECT SOURCE"
-    discovered_sources: list[str] = field(default_factory=list)
+    discovered_sources: list[str] = field(default_factory=list)  # as the picker shows them
     selected_source_index: int = 0
     # Video source-type selection
     source_type_selection_active: bool = False

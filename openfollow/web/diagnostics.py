@@ -37,8 +37,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import openfollow
-from openfollow import keyboard_layout, optional_packages, platform_support
-from openfollow.logging_setup import RingBufferLogHandler
+from openfollow import keyboard_layout, net_utils, optional_packages, platform_support
+from openfollow.logging_setup import RingBufferLogHandler, read_log_file
 from openfollow.net_utils import HOST_RESOLVER, read_ipv4_routes
 from openfollow.network.validate import is_link_local
 from openfollow.power_health import THROTTLE_BIT_LABELS, parse_throttled
@@ -328,6 +328,8 @@ _DECODER_ELEMENTS: tuple[str, ...] = (
     "v4l2h264dec",
     "v4l2h265dec",
     "v4l2slh265dec",
+    "vtdec_hw",
+    "vtdec",
     "avdec_h264",
     "avdec_h265",
     "openh264dec",
@@ -818,7 +820,8 @@ def describe_address_reachability(address: str, route_path: Path | None = None) 
     iface, network, gateway, metric = best.iface, best.network, best.gateway, best.metric
     if gateway == "0.0.0.0":  # noqa: S104 - comparison, not a bind
         return [f"{indent}not on this station's own subnet, but {network} is directly connected on {iface}"]
-    return [f"{indent}not on any local subnet; routed via {gateway} on {iface} (route {network}, metric {metric})"]
+    rank = _route_rank(metric, route_path)
+    return [f"{indent}not on any local subnet; routed via {gateway} on {iface} (route {network}, {rank})"]
 
 
 # What a blank pin means, by the panel row's ``blank`` kind, as the panel's picker offers it.
@@ -1221,6 +1224,30 @@ def _is_failure_line(line: str) -> bool:
     return not any(rx.search(line) for rx in _BENIGN_FAILURE_RES)
 
 
+_LOG_FILE_SOURCE = "log file"
+# A log file record opens on its ``logging_setup.LOG_FILE_DATEFMT`` stamp.
+_LOG_FILE_RECORD_RE = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} ")
+# Output the log file takes from stderr that is a failure on its own: a
+# faulthandler crash dump and an uncaught thread exception.
+_STDERR_FAILURE_HEADS = ("Fatal Python error:", "Exception in thread ")
+
+
+def _log_file_failures(lines: list[str]) -> list[str]:
+    """The lines of every failing record, each record kept whole with its traceback."""
+    records: list[list[str]] = []
+    for line in lines:
+        if not records or _LOG_FILE_RECORD_RE.match(line) or line.startswith(_STDERR_FAILURE_HEADS):
+            records.append([line])
+        else:
+            records[-1].append(line)
+    return [
+        line
+        for record in records
+        if _is_failure_line(record[0]) or record[0].startswith(_STDERR_FAILURE_HEADS)
+        for line in record
+    ]
+
+
 # Journal noise stripped before two log lines are compared for repetition:
 # the ``MMM DD HH:MM:SS`` prefix journalctl adds, the ``[pid]`` of the emitting
 # process, and the application's own ``HH:MM:SS``. Everything else - including
@@ -1481,7 +1508,12 @@ def collect_recent_failures(
         else:
             # The 24h window only applies to journald; the ring fallback
             # covers the current process lifetime / ring capacity.
-            window = "last 24h" if fsrc == "journalctl" else "this process (ring buffer)"
+            if fsrc == "journalctl":
+                window = "last 24h"
+            elif fsrc.startswith(_LOG_FILE_SOURCE):
+                window = "all kept log files"
+            else:
+                window = "this process (ring buffer)"
             rows.append(f"  Failure extract (WARNING+, {window}, source: {fsrc}):")
             rows.append("  ----- begin failure extract -----")
             if failure_lines:
@@ -1530,10 +1562,11 @@ def collect_log_tail(
     ring: RingBufferLogHandler | None,
     *,
     update_service_name: str | None = None,
+    log_file: Path | None = None,
     last_n: int = 500,
     timeout_s: float = _DEFAULT_SUBPROCESS_TIMEOUT_S,
 ) -> tuple[str, list[str]]:
-    """Read up to ``last_n`` log lines, preferring journalctl and falling back to the ring.
+    """Read up to ``last_n`` log lines: journalctl, else ``log_file``, else the ring.
 
     Returns ``(source_label, lines)`` where the label describes the source.
     """
@@ -1545,6 +1578,11 @@ def collect_log_tail(
         fallback_label = "in-memory ring buffer (journalctl unavailable)"
     else:
         fallback_label = "in-memory ring buffer (no journald service name configured)"
+    if log_file is not None:
+        try:
+            return f"{_LOG_FILE_SOURCE} {log_file}", read_log_file(log_file, last_n=last_n)
+        except OSError as exc:
+            fallback_label = f"in-memory ring buffer (log file unreadable: {exc})"
     if ring is None:
         return (
             "no log source available (ring not initialised)",
@@ -1557,6 +1595,7 @@ def collect_failure_extract(
     ring: RingBufferLogHandler | None,
     *,
     update_service_name: str | None = None,
+    log_file: Path | None = None,
     since: str = _FAILURE_EXTRACT_SINCE,
     last_n: int = _FAILURE_EXTRACT_LINES,
     timeout_s: float = _FAILURE_EXTRACT_TIMEOUT_S,
@@ -1564,7 +1603,8 @@ def collect_failure_extract(
     """Severity-filtered log extract; WARNING/ERROR lines only.
 
     Over a longer window than the raw tail to prevent WARNING/ERROR lines
-    from being evicted during an INFO flood. Returns ``(source_label, lines)``.
+    from being evicted during an INFO flood: journalctl's last 24h, else every
+    kept copy of ``log_file``, else the ring. Returns ``(source_label, lines)``.
     """
     if update_service_name:
         rc, out = _run(
@@ -1595,6 +1635,13 @@ def collect_failure_extract(
             fallback_label = "in-memory ring buffer (journalctl unavailable)"
     else:
         fallback_label = "in-memory ring buffer (no journald service name configured)"
+    if log_file is not None:
+        try:
+            failures = _log_file_failures(read_log_file(log_file))
+        except OSError as exc:
+            fallback_label = f"in-memory ring buffer (log file unreadable: {exc})"
+        else:
+            return f"{_LOG_FILE_SOURCE} {log_file}", failures[-last_n:] if last_n > 0 else []
     if ring is None:
         return (
             "no log source available (ring not initialised)",
@@ -1612,11 +1659,91 @@ def collect_failure_extract(
 # E1. Runtime / versions ----------------------------------------------------
 
 
-def _safe_version(dist: str) -> str:
+def _module_version(module: str) -> str | None:
+    """The importable ``module``'s ``__version__``, else ``None``."""
+    try:
+        version = getattr(importlib.import_module(module), "__version__", None)
+    except Exception:  # noqa: BLE001 - a broken module reads as absent
+        return None
+    return version if isinstance(version, str) and version else None
+
+
+def _safe_version(dist: str, module: str | None = None) -> str:
+    """``dist``'s version, else the loaded ``module``'s ``__version__``.
+
+    A frozen app (the macOS bundle) carries the module without its dist metadata.
+    """
     try:
         return importlib.metadata.version(dist)
     except importlib.metadata.PackageNotFoundError:
-        return "[not installed]"
+        pass
+    return (_module_version(module) if module is not None else None) or "[not installed]"
+
+
+def _bare_gst_version(version: str) -> str:
+    """``Gst.version_string()`` without its leading ``GStreamer``, which the row's label already says."""
+    return version.removeprefix("GStreamer ")
+
+
+def _gstreamer_version(timeout_s: float) -> str:
+    """The version of the GStreamer library this process loaded, else the ``gst-launch-1.0`` version line.
+
+    The macOS app bundles the library but no command-line tools, and a tool on
+    ``PATH`` may belong to another install.
+    """
+    loaded = sys.modules.get("gi.repository.Gst")
+    if loaded is not None:
+        try:
+            return f"{_bare_gst_version(loaded.version_string())} (loaded library)"
+        except Exception:  # noqa: BLE001 - fall back to the command-line tool
+            pass
+    rc, out = _run(["gst-launch-1.0", "--version"], timeout_s=timeout_s)
+    if rc == 0 and out:
+        return out.splitlines()[0]
+    try:
+        import gi  # noqa: PLC0415
+
+        gi.require_version("Gst", "1.0")
+        from gi.repository import Gst  # noqa: PLC0415
+
+        return f"{_bare_gst_version(Gst.version_string())} (loaded library)"
+    except Exception:  # noqa: BLE001 - no GStreamer at all
+        return "[unavailable]"
+
+
+def _loaded_images() -> list[str]:
+    """Paths of the shared libraries this process has loaded (dyld on macOS, ``/proc/self/maps`` elsewhere)."""
+    if platform.system() == "Darwin":
+        import ctypes  # noqa: PLC0415
+
+        libc = ctypes.CDLL(None)
+        libc._dyld_image_count.restype = ctypes.c_uint32
+        libc._dyld_get_image_name.restype = ctypes.c_char_p
+        libc._dyld_get_image_name.argtypes = [ctypes.c_uint32]
+        names = (libc._dyld_get_image_name(i) for i in range(libc._dyld_image_count()))
+        return [name.decode(errors="replace") for name in names if name]
+    try:
+        maps = Path("/proc/self/maps").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    return list(dict.fromkeys(f[5] for f in (line.split(None, 5) for line in maps.splitlines()) if len(f) == 6))
+
+
+def _libndi_state() -> str:
+    """The NDI SDK library this process has loaded, else the one the NDI input's lookup finds."""
+    try:
+        loaded = next((p for p in _loaded_images() if Path(p).name.startswith(("libndi.", "libndi_"))), None)
+    except Exception:  # noqa: BLE001 - an unreadable image list falls back to the lookup
+        loaded = None
+    if loaded:
+        return f"loaded ({loaded})"
+    try:
+        from openfollow.video.inputs.ndi import _find_ndi_library  # noqa: PLC0415
+
+        path = _find_ndi_library()
+    except Exception as exc:  # noqa: BLE001
+        return f"[unavailable: {type(exc).__name__}]"
+    return f"present ({path}), not loaded" if path else "[not present]"
 
 
 def _pygame_build() -> str:
@@ -1686,14 +1813,12 @@ def collect_runtime_versions(
             rows.append(f"  Working tree                 {'dirty' if out.strip() else 'clean'}")
         else:
             rows.append(f"  Working tree                 {_git_failure_detail(out)}")
-    rows.append(f"  {'bottle':<29}{_safe_version('bottle')}")
+    rows.append(f"  {'bottle':<29}{_safe_version('bottle', 'bottle')}")
     rows.append(f"  {'pygame':<29}{_pygame_build()}")
-    rows.append(f"  {'psutil':<29}{_safe_version('psutil')}")
-    rc, out = _run(["gst-launch-1.0", "--version"], timeout_s=cap())
-    rows.append(f"  GStreamer                    {out.splitlines()[0] if rc == 0 and out else '[unavailable]'}")
+    rows.append(f"  {'psutil':<29}{_safe_version('psutil', 'psutil')}")
+    rows.append(f"  GStreamer                    {_gstreamer_version(cap())}")
     rows.append(f"  GTK 3                        {_gtk3_version(cap())}")
-    ndi = "present" if importlib.util.find_spec("NDIlib") else "[not present]"
-    rows.append(f"  libndi                       {ndi}")
+    rows.append(f"  libndi                       {_libndi_state()}")
     rows.append(f"  openfollow package           {_installed_package_version(cap())}")
     return rows
 
@@ -1804,14 +1929,26 @@ _DETECTION_DISTRIBUTIONS: tuple[tuple[str, str], ...] = (
 
 
 def collect_detection_stack(p: DiagnosticsProviders | None = None) -> list[str]:
-    rows: list[str] = []
-    for dist, _mod in _DETECTION_DISTRIBUTIONS:
+    versions: dict[str, str | None] = {}
+    for dist, _module in _DETECTION_DISTRIBUTIONS:
         try:
-            v = importlib.metadata.version(dist)
+            versions[dist] = importlib.metadata.version(dist)
         except importlib.metadata.PackageNotFoundError:
-            rows.append(f"  {dist:<29}[not installed]")
-            continue
-        rows.append(f"  {dist:<29}installed ({v})")
+            versions[dist] = None
+    # A frozen app carries the modules without their dist metadata, which cannot say which opencv build it is.
+    reported = {module for dist, module in _DETECTION_DISTRIBUTIONS if versions[dist]}
+    unreported = {
+        module: version
+        for _dist, module in _DETECTION_DISTRIBUTIONS
+        if module not in reported and (version := _module_version(module))
+    }
+    rows: list[str] = []
+    for dist, module in _DETECTION_DISTRIBUTIONS:
+        if version := versions[dist]:
+            rows.append(f"  {dist:<29}installed ({version})")
+        else:
+            rows.append(f"  {dist:<29}{'[no package metadata]' if module in unreported else '[not installed]'}")
+    rows.extend(f"  {module:<29}importable ({version})" for module, version in unreported.items())
     if importlib.util.find_spec("onnxruntime") is not None:
         try:
             ort = importlib.import_module("onnxruntime")
@@ -2350,7 +2487,8 @@ def collect_system_health() -> list[str]:
     bt = psutil.boot_time()
     rows.append(f"  boot time (UTC)              {datetime.fromtimestamp(bt, tz=UTC).isoformat(timespec='seconds')}")
     rows.append(f"  uptime                       {(time.time() - bt) / 3600:.1f} h")
-    rows.append(f"  throttling                   {_collect_throttle_state()}")
+    if platform.system() == "Linux":
+        rows.append(f"  throttling                   {_collect_throttle_state()}")
     # ``sensors_temperatures`` doesn't exist on macOS at all
     # (``AttributeError``); on Linux it can be empty / Permission
     # Denied. Treat all three as the same "unavailable" case.
@@ -2416,16 +2554,29 @@ def netmask_prefix_len(netmask: str) -> int | None:
     return prefix
 
 
+def _from_netstat(route_path: Path | None) -> bool:
+    return route_path is None and net_utils.ROUTES_FROM_NETSTAT
+
+
+def _route_rank(metric: int, route_path: Path | None) -> str:
+    """A route's metric; netstat prints none, so there it says whether the route is interface-scoped."""
+    if _from_netstat(route_path):
+        return "scoped" if metric else "primary"
+    return f"metric {metric}"
+
+
 def read_default_routes(route_path: Path | None = None) -> list[tuple[str, str, int]] | None:
     """``(interface, gateway, metric)`` per IPv4 default route, best first.
 
     Sorted by metric, the order the kernel would try them: a multi-homed
-    station has several and they are not a set of equals.
+    station has several and they are not a set of equals. From netstat a
+    default with no gateway (a tunnel's) is kept, gateway ``0.0.0.0``.
     """
     routes = read_ipv4_routes(route_path)
     if routes is None:
         return None
-    defaults = [r for r in routes if r.network.prefixlen == 0 and r.gateway != "0.0.0.0"]
+    keep_direct = _from_netstat(route_path)
+    defaults = [r for r in routes if r.network.prefixlen == 0 and (keep_direct or r.gateway != "0.0.0.0")]
     return [(r.iface, r.gateway, r.metric) for r in sorted(defaults, key=lambda r: r.metric)]
 
 
@@ -2549,7 +2700,8 @@ def collect_network_interfaces(
         rows.append("  Default route:  none (nothing routes off-subnet)")
     else:
         for iface, gateway, metric in routes:
-            rows.append(f"  Default route:  via {gateway} on {iface} (metric {metric})")
+            via = f"on {iface} (no gateway, " if gateway == "0.0.0.0" else f"via {gateway} on {iface} ("  # noqa: S104
+            rows.append(f"  Default route:  {via}{_route_rank(metric, route_path)})")
     if sources_note:
         rows.append(f"  Address source: {sources_note}")
     return rows
@@ -2579,25 +2731,41 @@ class UsbDevice:
     cameras: tuple[str, ...] = ()
 
 
-# macOS speed enum → human; covers what ``system_profiler`` emits.
+# macOS speed enum → human; every word ``system_profiler`` knows. super_speed_limited is Apple's "Limited to 5 Gb/s".
 _MACOS_SPEED_LABEL = {
     "low_speed": "1.5 Mb/s",
     "full_speed": "12 Mb/s",
     "high_speed": "480 Mb/s",
     "super_speed": "5 Gb/s",
+    "super_speed_limited": "5 Gb/s",
     "super_speed_plus": "10 Gb/s",
+    "super_speed_plus_by_2": "20 Gb/s",
 }
+# The USB table's Speed column; a speed wider than it would push the rest of its row out of line.
+_USB_SPEED_WIDTH = 10
+_RATE_RE = re.compile(r"\d+(?:\.\d+)? [MG]b/s$")
+
+
+def _macos_speed(raw: str) -> str:
+    """*raw* as the Speed column shows it: a known word's rate, else the rate a text ends in ("Up to 480 Mb/s"),
+    else the text itself; ``?`` when that would not fit the column."""
+    if raw in _MACOS_SPEED_LABEL:
+        return _MACOS_SPEED_LABEL[raw]
+    rate = _RATE_RE.search(raw)
+    shown = raw if rate is None else rate.group()
+    return shown if 0 < len(shown) <= _USB_SPEED_WIDTH else "?"
+
+
+# Apple's USB vendor ID; ``system_profiler`` names it ``apple_vendor_id`` instead of giving the number.
+_APPLE_VENDOR_ID = "05ac"
 
 
 def _hex4(v: str) -> str:
-    """Normalise a vendor / product id to lowercase hex without
-    ``0x`` prefix. Apple reports its own vendor IDs as
-    ``apple_vendor_id`` (ASCII), which we pass through verbatim
-    so the operator can tell at a glance the device is Apple."""
+    """Normalise a vendor / product id to lowercase hex without ``0x`` prefix."""
     if not v:
         return ""
-    if v.startswith("apple_"):
-        return v
+    if v == "apple_vendor_id":
+        return _APPLE_VENDOR_ID
     s = v.lower().split()[0]
     # ``lstrip("0x")`` would strip *every* leading 0 and x – we only
     # want the prefix. ``removeprefix`` (Python 3.9+) does that.
@@ -2605,44 +2773,81 @@ def _hex4(v: str) -> str:
     return s[:4]
 
 
+def _first_key(node: dict[str, Any], *keys: str) -> str:
+    """The first of ``keys`` ``node`` carries a value for, as text."""
+    return next((str(node[k]).strip() for k in keys if node.get(k)), "")
+
+
 def _walk_macos(node: dict[str, Any], out: list[UsbDevice]) -> None:
-    name = (node.get("_name") or "").strip()
+    """Collect a ``system_profiler`` USB tree: ``SPUSBDataType``'s keys, or ``SPUSBHostDataType``'s."""
+    name = _first_key(node, "_name", "USBDeviceKeyProductName")
     is_hub = "hub" in name.lower()
-    vid = _hex4(str(node.get("vendor_id", "")))
-    pid = _hex4(str(node.get("product_id", "")))
-    speed_raw = str(node.get("device_speed") or node.get("speed", "")).strip()
+    vid = _hex4(_first_key(node, "vendor_id", "USBDeviceKeyVendorID"))
+    pid = _hex4(_first_key(node, "product_id", "USBDeviceKeyProductID", "USBDeviceKeyPID"))
+    speed_raw = _first_key(node, "device_speed", "speed", "USBDeviceKeyLinkSpeed")
     if vid or pid:
         out.append(
             UsbDevice(
                 vid=vid,
                 pid=pid,
-                speed=_MACOS_SPEED_LABEL.get(speed_raw, speed_raw or "?"),
+                speed=_macos_speed(speed_raw),
                 name=name,
-                manufacturer=(node.get("manufacturer") or "").strip(),
-                serial=(node.get("serial_num") or "").strip(),
+                manufacturer=_first_key(node, "manufacturer", "USBDeviceKeyVendorName"),
+                serial=_first_key(node, "serial_num", "USBDeviceKeySerialNumber"),
                 is_hub=is_hub,
-                disks=tuple(str(m["bsd_name"]) for m in node.get("Media") or [] if m.get("bsd_name")),
+                disks=tuple(
+                    str(m["bsd_name"]) for m in node.get("Media") or [] if isinstance(m, dict) and m.get("bsd_name")
+                ),
             )
         )
     for child in node.get("_items") or []:
-        _walk_macos(child, out)
+        if isinstance(child, dict):
+            _walk_macos(child, out)
 
 
-def collect_usb_devices_macos() -> list[UsbDevice]:
-    rc, out = _run(
-        ["system_profiler", "SPUSBDataType", "-json"],
-        timeout_s=_PROFILER_TIMEOUT_S,
-    )
+# SPUSBHostDataType is asked as well, for a release that lists USB there; an unknown type answers empty.
+_MACOS_USB_DATA_TYPES = ("SPUSBDataType", "SPUSBHostDataType")
+
+
+def _system_profiler_usb() -> dict[str, Any] | None:
+    """The ``system_profiler`` USB listing for both data types, else ``None``."""
+    rc, out = _run(["system_profiler", *_MACOS_USB_DATA_TYPES, "-json"], timeout_s=_PROFILER_TIMEOUT_S)
     if rc != 0 or not out or out.startswith("[unavailable:"):
-        return []
+        return None
     try:
         data = json.loads(out)
     except json.JSONDecodeError:
-        return []
-    devices: list[UsbDevice] = []
-    for bus in data.get("SPUSBDataType", []):
-        _walk_macos(bus, devices)
-    return devices
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def collect_usb_devices_macos() -> list[UsbDevice] | None:
+    """The USB devices ``system_profiler`` lists, from the first data type that lists any.
+
+    ``None`` when it fails, answers with neither data type, or lists no device
+    but holds an entry that is not an empty bus, so a listing it cannot read
+    never reads as "none attached".
+    """
+    data = _system_profiler_usb()
+    if data is None or not any(key in data for key in _MACOS_USB_DATA_TYPES):
+        return None
+    unread = False
+    for data_type in _MACOS_USB_DATA_TYPES:
+        entries = data.get(data_type, [])
+        if not isinstance(entries, list):
+            unread = True
+            continue
+        devices: list[UsbDevice] = []
+        for entry in entries:
+            found = len(devices)
+            if isinstance(entry, dict):
+                _walk_macos(entry, devices)
+            # An empty bus names its host controller and holds nothing; anything else that yields no device is unread.
+            empty_bus = isinstance(entry, dict) and "host_controller" in entry and not entry.get("_items")
+            unread = unread or (len(devices) == found and not empty_bus)
+        if devices:
+            return devices
+    return None if unread else []
 
 
 def _usb_owners(class_root: Path | None, label: Callable[[Path], str]) -> dict[str, list[str]]:
@@ -2836,8 +3041,11 @@ def render_usb_table(
     # Header rendered as a tuple of column titles + separators so
     # the line-length lint stays happy without sacrificing the
     # visual grid the operator sees.
-    _h = f"  {'Bus':<5}  {'VID:PID':<9}  {'Speed':<10}  {'Name':<34}  {'Manufacturer':<18}  {'Serial':<17}  OpenFollow"
-    _sep = f"  {'-' * 5}  {'-' * 9}  {'-' * 10}  {'-' * 34}  {'-' * 18}  {'-' * 17}  {'-' * 24}"
+    _h = (
+        f"  {'Bus':<5}  {'VID:PID':<9}  {'Speed':<{_USB_SPEED_WIDTH}}  "
+        f"{'Name':<34}  {'Manufacturer':<18}  {'Serial':<17}  OpenFollow"
+    )
+    _sep = f"  {'-' * 5}  {'-' * 9}  {'-' * _USB_SPEED_WIDTH}  {'-' * 34}  {'-' * 18}  {'-' * 17}  {'-' * 24}"
     rows: list[str] = [_h, _sep]
     counts = {"hub": 0, "midi": 0, "gamepad": 0, "camera": 0, "mouse3d": 0, "storage": 0, "other": 0, "unclaimed": 0}
     mice_by_usb_id: dict[str, list[dict[str, Any]]] = {}
@@ -2912,7 +3120,7 @@ def render_usb_table(
                     counts["other"] += 1
         vidpid = f"{d.vid or '----'}:{d.pid or '----'}"
         rows.append(
-            f"  {d.bus_label:<5}  {vidpid:<9}  {d.speed:<10}  "
+            f"  {d.bus_label:<5}  {vidpid:<9}  {d.speed:<{_USB_SPEED_WIDTH}}  "
             f"{d.name[:34]:<34}  {d.manufacturer[:18]:<18}  "
             f"{(d.serial or '-')[:17]:<17}  {vis}"
         )
@@ -2960,13 +3168,16 @@ def collect_usb(p: DiagnosticsProviders) -> list[str]:
     if sysname == "Linux":
         devices = collect_usb_devices_linux()
     elif sysname == "Darwin":
-        devices = collect_usb_devices_macos()
+        listed = collect_usb_devices_macos()
+        if listed is None:
+            return ["  [unavailable: system_profiler failed, or listed USB in a form this bundle cannot read]"]
+        if not listed:
+            return ["  none attached"]
+        devices = listed
     else:
         return [f"  [unavailable: USB enumeration not implemented for {sysname}]"]
     if not devices:
-        if sysname == "Linux":
-            return ["  [unavailable: no USB devices enumerated (/sys/bus/usb/devices missing or unreadable)]"]
-        return ["  [unavailable: no USB devices enumerated (system_profiler unavailable or returned no SPUSBDataType)]"]
+        return ["  [unavailable: no USB devices enumerated (/sys/bus/usb/devices missing or unreadable)]"]
     provider_errors: list[str] = []
     midi: list[str] | None = None
     gp: list[dict[str, Any]] | None = None
@@ -3124,9 +3335,6 @@ def collect_mouse3d(p: DiagnosticsProviders) -> list[str]:
     block = (stats or {}).get("mouse3d")
     if not block:
         return ["  [no 3D Mouse status published]"]
-    if not block.get("supported", True):
-        enabled = "yes" if block.get("enabled") else "no"
-        return [f"  enabled: {enabled}", "  [not scanned: 3D Mouse is not supported on this platform by this version]"]
     if not block.get("enabled"):
         return ["  enabled: no", "  [not scanned: 3D Mouse is disabled]"]
     backend = block.get("backend", "ok")
@@ -3156,6 +3364,8 @@ def collect_mouse3d(p: DiagnosticsProviders) -> list[str]:
 
 
 def collect_device_permissions(p: DiagnosticsProviders) -> list[str]:
+    if platform.system() != "Linux":
+        return ["  [not applicable: the privilege grants are sudo rules on Linux]"]
     if p.privilege_states is None:
         return ["  [not applicable: privilege broker not wired]"]
     states, err = _safely_value(p.privilege_states, "privilege_states", {})
@@ -3326,6 +3536,7 @@ def collect_bundle(
     *,
     log_ring: RingBufferLogHandler | None = None,
     update_service_name: str | None = None,
+    log_file: Path | None = None,
     repo_root: Path | None = None,
     extra_storage_paths: list[Path] | None = None,
     config_path: Path | None = None,
@@ -3344,6 +3555,9 @@ def collect_bundle(
 
     ``config_path`` is the station's config file; E5c lists the web UI's
     settings backups kept beside it.
+
+    ``log_file`` is the file the station logs to when it has no journal (the
+    macOS app); section D reads it before the ring.
 
     ``budget_s`` is the whole-assembly wall-clock budget; sections not reached
     before it expires are listed as skipped rather than run. ``None`` reads
@@ -3364,6 +3578,7 @@ def collect_bundle(
         return collect_log_tail(
             log_ring,
             update_service_name=update_service_name,
+            log_file=log_file,
             last_n=_BUNDLE_LOG_TAIL_LINES,
             timeout_s=remaining(_DEFAULT_SUBPROCESS_TIMEOUT_S),
         )
@@ -3372,6 +3587,7 @@ def collect_bundle(
         return collect_failure_extract(
             log_ring,
             update_service_name=update_service_name,
+            log_file=log_file,
             timeout_s=remaining(_FAILURE_EXTRACT_TIMEOUT_S),
         )
 

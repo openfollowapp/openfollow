@@ -2,20 +2,22 @@
 %# Controller Slots. The poll answers 204 while the key matches, so a box is
 %# inserted, and announced, once per change. It targets itself: the section's
 %# form targets the whole section, and htmx would hand that down to the poll.
-% from openfollow.input.mouse3d_status import none_connected, status_key, status_notices
+% from openfollow.input.mouse3d_status import QUIT_DRIVER, none_connected, status_key, status_notices
 <div id="mouse3d-status"
      hx-get="/section/mouse3d/status?key={{status_key(mouse3d_status)}}"
      hx-trigger="every 1s [pollShown(this)], poll-shown[pollShown(this)] from:body"
      hx-target="this" hx-swap="outerHTML">
 % for n in status_notices(mouse3d_status):
-% if n.level == 'error':
-    <div class="notice error" role="alert" aria-live="assertive" aria-atomic="true">
-% else:
-    <div class="notice" role="status" aria-live="polite" aria-atomic="true">
-% end
-        <div>{{n.text}}</div>
+    <div class="notice error{{' notice-with-action' if n.action else ''}}" role="alert" aria-live="assertive" aria-atomic="true">
+        <div>
+            <div>{{n.text}}</div>
 % if n.step:
-        <div class="notice-sub">{{n.step}}</div>
+            <div class="notice-sub">{{n.step}}</div>
+% end
+        </div>
+% if n.action == QUIT_DRIVER:
+        <button type="button" class="secondary small" hx-post="/section/mouse3d/quit-driver" hx-swap="none"
+                data-error-lead="Not quit.">Quit 3Dconnexion's driver</button>
 % end
     </div>
 % end

@@ -48,10 +48,11 @@ from openfollow.runtime.paths_runtime import RECORDING_FLAG, recording_row
 from openfollow.runtime.services_detection_pin import is_assist_controlled
 from openfollow.runtime.state_maps import get_or_create, prune_to_keep
 from openfollow.runtime.still_image import RECOVERED_FLAG, settings_keys
-from openfollow.station_fqdn import web_ui_host
+from openfollow.station_fqdn import fqdn_in_use, web_ui_host
 from openfollow.units import UnitSystem
 from openfollow.video.failure import SourceKind, VideoFailure, failure_action, failure_chip, failure_sentence
 from openfollow.video.source_limits import limits_row
+from openfollow.window import operator_scene_view
 from openfollow.zones.faults import zone_in_use
 
 
@@ -582,14 +583,18 @@ def build_marker_visual_state(
             state.ip_text = f"{base} ({stats.iface_name})" if stats.iface_name else base
         else:
             state.ip_text = ip
-        state.ip_is_fallback = is_link_local(ip)
+        adapter = getattr(getattr(app, "_runtime_services", None), "network_adapter", None)
+        # Only a backend that reads the method can say DHCP gave the address.
+        reads_method = adapter is None or adapter.reports_ipv4_method()
+        state.ip_is_fallback = is_link_local(ip) and reads_method
+        state.ip_link_local = is_link_local(ip) and not reads_method
 
     state.network_alerts = list(network_alerts or ())
 
     # Carries the port for the same reason the IP row does: on a fallback bind
     # the UI is not on 80, and a name pointing at a dead port is worse than no
     # name at all.
-    hostname = web_ui_host(app._config.station_fqdn)
+    hostname = web_ui_host(fqdn_in_use(app._config.station_fqdn))
     state.hostname_text = hostname + _port_suffix(web_port) if hostname else ""
 
     # The station name is the operator-set ``psn_system_name`` (the
@@ -606,6 +611,7 @@ def build_marker_visual_state(
     status = status_marker.snapshot()
     state.video_source_type = app._config.video_source_type
     state.video_connected = status.is_connected
+    state.scene_view = operator_scene_view(app)
     state.source_label = video_receiver.source_name
     state.reconnect_attempt = status.reconnect_attempt
     state.error_message = status.error_message
@@ -636,7 +642,7 @@ def build_marker_visual_state(
         controller = app._config.controller
         state.video_still_keys = settings_keys(controller, name_style(controller.button_name_style))
     state.source_selection_active = video_receiver.source_selection_active
-    state.discovered_sources = video_receiver.discovered_sources
+    state.discovered_sources = video_receiver.discovered_source_labels
     state.selected_source_index = video_receiver.selected_source_index
     state.source_selection_title = video_receiver.source_selection_title
     state.source_type_selection_active = app._source_type_selection_active

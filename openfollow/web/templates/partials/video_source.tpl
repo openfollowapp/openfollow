@@ -38,16 +38,26 @@
         window.openfollowCaptureFeedback = function(evt){
             var fb = document.getElementById('capture-feedback');
             if(!fb) return;
-            var msg = 'Capture failed.';
-            try { var d = JSON.parse(evt.detail.xhr.responseText || '{}');
-                  msg = d.ok ? 'Captured frame saved to the gallery.' : (d.error || msg); } catch(e){}
-            fb.textContent = msg;
+            fb.textContent = '';
+            // An error status, or no answer, is reported by the shared save-error handler.
+            if(!evt.detail.successful) return;
+            var d = {};
+            try { d = JSON.parse(evt.detail.xhr.responseText || '{}') || {}; } catch(e){}
+            if(d.ok){ fb.textContent = 'Captured frame saved to the gallery.'; return; }
+            var saveError = window.OpenFollow.saveError;
+            saveError.show(saveError.boxFor(fb), {error: d.error || 'Capture failed.', action: d.action || '', href: ''}, 'Not captured.', fb);
         };
         // Source Type drives which controls apply: capture (live sources only),
         // healing (network sources only), preview and latency (not the gallery).
         window.ofVideoSourceToggle = function(value){
             document.querySelectorAll('[data-input-type]').forEach(function(el){
-                el.style.display = el.dataset.inputType === value ? '' : 'none';
+                var shown = el.dataset.inputType === value;
+                if(shown && el.style.display === 'none'){
+                    el.style.display = '';
+                    el.querySelectorAll('[hx-trigger*="of-input-shown"]').forEach(function(t){ htmx.trigger(t, 'of-input-shown'); });
+                } else if(!shown){
+                    el.style.display = 'none';
+                }
             });
             var net = (value === 'rtsp' || value === 'srt' || value === 'rtp');
             function vis(id, on){ var el = document.getElementById(id); if(el) el.style.display = on ? '' : 'none'; }

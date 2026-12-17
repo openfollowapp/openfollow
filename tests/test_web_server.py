@@ -267,26 +267,6 @@ def test_wizard_page_shows_update_footer_flag(live_server, monkeypatch) -> None:
     assert '<span class="update-flag">Update available: v0.4.0</span>' in body  # footer flag
 
 
-def test_update_banner_and_footer_hidden_on_unsupported_platform(live_server, monkeypatch) -> None:
-    # macOS can't run the .deb installer, so neither the Software Update banner
-    # nor the footer flag surfaces even when a newer release was discovered.
-    from openfollow.web import routes
-
-    monkeypatch.setattr(routes.sys, "platform", "darwin")
-
-    server, base = live_server
-    server._command_queue.set_update_available("0.4.0")
-
-    status, body = _get(base, "/")
-    assert status == 200
-    assert "Version 0.4.0 is available." not in body
-    assert '<span class="update-flag">' not in body
-
-    status_section, section = _get(base, "/section/general")
-    assert status_section == 200
-    assert "Version 0.4.0 is available." not in section
-
-
 def _software_update_section(body: str) -> str:
     start = body.index('id="general-software-update-section"')
     return body[start : body.index("<script>", start)]
@@ -4290,6 +4270,53 @@ def test_delete_model_removes_file_and_reports(live_server, monkeypatch, tmp_pat
     assert not model.exists()
 
 
+def _seed_coreml_compiles(tmp_path, *names: str):
+    """Create compiled-model cache dirs under the seeded storage."""
+    dirs = [tmp_path / "store" / "cache" / "coreml" / name for name in names]
+    for directory in dirs:
+        directory.mkdir(parents=True)
+        (directory / "compiled").write_bytes(b"compiled")
+    return dirs
+
+
+def test_delete_model_removes_its_compiled_copies(live_server, monkeypatch, tmp_path) -> None:
+    _, base = live_server
+    _seed_storage_model(monkeypatch, tmp_path)
+    current, replaced = _seed_coreml_compiles(tmp_path, "yolo11n-0123456789abcdef", "yolo11n-fedcba9876543210")
+    variant, other = _seed_coreml_compiles(tmp_path, "yolo11n-int8-0123456789abcdef", "yolov8n-0123456789abcdef")
+
+    status, body = _post_form(base, "/section/detection/models/delete", {"model": "yolo11n.onnx"})
+
+    assert status == 200
+    assert "Deleted" in body
+    assert not current.exists()
+    assert not replaced.exists()
+    assert variant.is_dir()  # a name that only starts with the deleted one
+    assert other.is_dir()
+
+
+def test_delete_model_succeeds_when_its_compile_cannot_be_removed(live_server, monkeypatch, tmp_path, caplog) -> None:
+    import openfollow.video.detection as detection_mod
+
+    _, base = live_server
+    model = _seed_storage_model(monkeypatch, tmp_path)
+    [compiled] = _seed_coreml_compiles(tmp_path, "yolo11n-0123456789abcdef")
+
+    def refuse(*_a, **_kw):
+        raise PermissionError("operation not permitted")
+
+    monkeypatch.setattr(detection_mod.shutil, "rmtree", refuse)
+
+    with caplog.at_level("WARNING", logger="openfollow.video.detection"):
+        status, body = _post_form(base, "/section/detection/models/delete", {"model": "yolo11n.onnx"})
+
+    assert status == 200
+    assert "Deleted" in body and "Could not delete" not in body
+    assert not model.exists()
+    assert compiled.is_dir()
+    assert any(str(compiled) in r.getMessage() for r in caplog.records)
+
+
 def test_delete_model_rejects_unknown_name(live_server, monkeypatch, tmp_path) -> None:
     _, base = live_server
     model = _seed_storage_model(monkeypatch, tmp_path)
@@ -4977,7 +5004,7 @@ def test_api_config_reset_restores_defaults_and_keeps_device_fields(live_server)
     assert saved.camera.pos_x == pytest.approx(defaults.camera.pos_x)
     assert saved.grid.width == pytest.approx(defaults.grid.width)
     assert saved.controlled_marker_ids == []
-    assert saved.psn_system_name != "Front of House"
+    assert saved.psn_system_name == "Front of House"
     assert saved.web_port == 8123
     assert saved.psn_source_iface == "eth0"
     assert saved.detection.storage_path == "/mnt/nvme/openfollow/yolo"
@@ -6061,6 +6088,18 @@ def test_a_pin_saved_for_an_unregistered_source_type_starts_no_lookup(
     assert resolver.started == []
 
 
+@pytest.fixture()
+def linux_host(monkeypatch):
+    """A host the signed-.deb updater runs on."""
+    monkeypatch.setattr(sys, "platform", "linux")
+
+
+@pytest.fixture()
+def macos_host(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "darwin")
+
+
+@pytest.mark.usefixtures("linux_host")
 def test_deb_update_dispatches_request(live_server, monkeypatch) -> None:
     """POST /section/general/deb-update queues a deb update when idle."""
     from openfollow.web import server as server_module
@@ -6083,6 +6122,7 @@ def test_deb_update_dispatches_request(live_server, monkeypatch) -> None:
     assert captured["service_name"] == "openfollow"
 
 
+@pytest.mark.usefixtures("linux_host")
 def test_deb_update_falls_back_to_default_when_service_name_invalid(live_server, monkeypatch) -> None:
     """An invalid update_service_name in config must not block the update –
     the route falls back to 'openfollow' so the button always works."""
@@ -6110,6 +6150,7 @@ def test_deb_update_falls_back_to_default_when_service_name_invalid(live_server,
     assert captured.get("service_name") == "openfollow"
 
 
+@pytest.mark.usefixtures("linux_host")
 def test_deb_update_reports_when_already_running(live_server, monkeypatch) -> None:
     """request_deb_update returns False when another update is in flight;
     the route must surface an 'already running' message."""
@@ -6127,6 +6168,7 @@ def test_deb_update_reports_when_already_running(live_server, monkeypatch) -> No
     assert "already running" in body
 
 
+@pytest.mark.usefixtures("linux_host")
 def test_an_update_asked_for_while_a_restart_is_pending_is_refused_and_says_why(live_server) -> None:
     server, base = live_server
     server._command_queue.request_restart()
@@ -6136,6 +6178,7 @@ def test_an_update_asked_for_while_a_restart_is_pending_is_refused_and_says_why(
     assert server._command_queue.get_update_status()["state"] == "idle"
 
 
+@pytest.mark.usefixtures("linux_host")
 def test_deb_update_check_returns_json_available(live_server, monkeypatch) -> None:
     """GET /section/general/deb-update/check returns JSON the General-tab
     modal uses to decide whether to offer the install."""
@@ -6166,6 +6209,7 @@ def _check_asks_for(base: str, monkeypatch) -> tuple[str, bool]:
         asked.append((repo, include_prereleases))
         return {"tag_name": "v0.0.1", "assets": []}
 
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(deb_update_mod, "_fetch_latest_release", _fetch)
     # A pre-release build always asks for pre-releases.
     monkeypatch.setattr(openfollow, "__version__", "1.0.0")
@@ -6200,6 +6244,7 @@ def test_deb_update_check_unwired_asks_for_the_saved_settings(live_server, monke
     assert _check_asks_for(base, monkeypatch) == ("stage-crew/openfollow", True)
 
 
+@pytest.mark.usefixtures("linux_host")
 def test_deb_update_check_surfaces_error_as_json(live_server, monkeypatch) -> None:
     """A network/API failure during check returns ok=False with the error
     message rather than a 500 – the modal shows it as feedback."""
@@ -6250,6 +6295,7 @@ def _post_upload(
         return e.code, json.loads(e.read().decode() or "{}")
 
 
+@pytest.mark.usefixtures("linux_host")
 def test_deb_upload_rejects_when_no_file(live_server) -> None:
     _, base = live_server
     status, body = _post_upload(base, "/section/general/deb-upload", filename=None)
@@ -6258,6 +6304,7 @@ def test_deb_upload_rejects_when_no_file(live_server) -> None:
     assert "No file" in body["error"]
 
 
+@pytest.mark.usefixtures("linux_host")
 def test_deb_upload_rejects_unsupported_extension(live_server) -> None:
     _, base = live_server
     status, body = _post_upload(base, "/section/general/deb-upload", filename="evil.exe")
@@ -6266,6 +6313,7 @@ def test_deb_upload_rejects_unsupported_extension(live_server) -> None:
     assert "Unsupported file type" in body["error"]
 
 
+@pytest.mark.usefixtures("linux_host")
 def test_deb_upload_rejects_raw_deb(live_server) -> None:
     # A bare .deb (no signature wrapper) is no longer installable – only the
     # signed .ofupdate bundle is accepted.
@@ -6276,6 +6324,7 @@ def test_deb_upload_rejects_raw_deb(live_server) -> None:
     assert "Unsupported file type" in body["error"]
 
 
+@pytest.mark.usefixtures("linux_host")
 def test_deb_upload_rejects_oversized_body(live_server, monkeypatch) -> None:
     import openfollow.web.routes as routes_mod
 
@@ -6287,6 +6336,7 @@ def test_deb_upload_rejects_oversized_body(live_server, monkeypatch) -> None:
     assert "too large" in body["error"]
 
 
+@pytest.mark.usefixtures("linux_host")
 def test_deb_upload_rejects_empty_body(live_server) -> None:
     _, base = live_server
     status, body = _post_upload(base, "/section/general/deb-upload", content=b"")
@@ -6295,6 +6345,7 @@ def test_deb_upload_rejects_empty_body(live_server) -> None:
     assert "Empty" in body["error"]
 
 
+@pytest.mark.usefixtures("linux_host")
 def test_deb_upload_plain_deb_stages_and_queues(live_server, monkeypatch) -> None:
     """A valid bundle is staged under the temp prefix, verified, and queued;
     a newer version is not flagged as a downgrade."""
@@ -6336,6 +6387,7 @@ def test_deb_upload_plain_deb_stages_and_queues(live_server, monkeypatch) -> Non
         pass
 
 
+@pytest.mark.usefixtures("linux_host")
 def test_deb_upload_flags_downgrade(live_server, monkeypatch) -> None:
     import openfollow
     import openfollow.runtime.deb_update as deb_update_mod
@@ -6373,6 +6425,7 @@ def test_deb_upload_flags_downgrade(live_server, monkeypatch) -> None:
         pass
 
 
+@pytest.mark.usefixtures("linux_host")
 def test_deb_upload_invalid_deb_returns_error(live_server, monkeypatch) -> None:
     import openfollow.runtime.deb_update as deb_update_mod
 
@@ -6393,6 +6446,7 @@ def test_deb_upload_invalid_deb_returns_error(live_server, monkeypatch) -> None:
     assert "expected 'openfollow'" in body["error"]
 
 
+@pytest.mark.usefixtures("linux_host")
 def test_deb_upload_reports_when_already_running(live_server, monkeypatch) -> None:
     import openfollow.runtime.deb_update as deb_update_mod
     from openfollow.web import server as server_module
@@ -6415,6 +6469,7 @@ def test_deb_upload_reports_when_already_running(live_server, monkeypatch) -> No
     assert "already running" in body["error"]
 
 
+@pytest.mark.usefixtures("linux_host")
 def test_an_upload_while_a_restart_is_pending_is_refused_and_says_why(live_server, monkeypatch) -> None:
     import openfollow.runtime.deb_update as deb_update_mod
 
@@ -6436,6 +6491,7 @@ def test_an_upload_while_a_restart_is_pending_is_refused_and_says_why(live_serve
     assert server._command_queue.get_update_status()["state"] == "idle"
 
 
+@pytest.mark.usefixtures("linux_host")
 def test_deb_upload_falls_back_to_default_service_name(live_server, monkeypatch) -> None:
     """An invalid update_service_name in config must not block the upload –
     the route falls back to 'openfollow' (mirrors the online updater)."""
@@ -6474,6 +6530,126 @@ def test_deb_upload_falls_back_to_default_service_name(live_server, monkeypatch)
         os.unlink(captured["deb_path"])
     except (OSError, KeyError):
         pass
+
+
+_MAC_REFUSAL = {
+    "ok": False,
+    "error": "This station cannot install updates itself.",
+    "action": "Download the new version from openfollow.app.",
+}
+
+
+@pytest.mark.usefixtures("macos_host")
+@pytest.mark.parametrize(
+    "send",
+    [
+        lambda base: _post_json(base, "/section/general/deb-update", {}),
+        lambda base: _get_json(base, "/section/general/deb-update/check"),
+        lambda base: _post_upload(base, "/section/general/deb-upload"),
+    ],
+    ids=["install", "check", "upload"],
+)
+def test_the_updater_routes_refuse_on_macos_without_acting(live_server, monkeypatch, send) -> None:
+    import openfollow.runtime.deb_update as deb_update_mod
+
+    def _no_fetch(*_a, **_kw):
+        raise AssertionError("the check reached the release server")
+
+    monkeypatch.setattr(deb_update_mod, "_fetch_latest_release", _no_fetch)
+    server, base = live_server
+
+    assert send(base) == (400, _MAC_REFUSAL)
+    assert server._command_queue.get_update_status()["state"] == "idle"
+
+
+_DOWNLOAD_LINK = 'href="https://openfollow.app/download" target="_blank" rel="noopener noreferrer"'
+
+
+def _software_update_box(body: str) -> str:
+    start = body.index('id="general-software-update-section"')
+    return body[start : body.index("</div>\n</div>", start)]
+
+
+@pytest.mark.usefixtures("macos_host")
+def test_macos_names_a_found_release_and_links_the_download_page(live_server) -> None:
+    server, base = live_server
+    server._command_queue.set_update_available("9.9.9")
+
+    status, body = _get(base, "/")
+
+    assert status == 200
+    box = _software_update_box(body)
+    assert "<div>Version 9.9.9 is available.</div>" in box
+    assert f"<a {_DOWNLOAD_LINK}>Download it from openfollow.app</a>" in box
+    assert "Install Latest Version Online" not in body
+    assert f'<a class="update-flag" {_DOWNLOAD_LINK}>Update available: v9.9.9</a>' in body
+
+
+@pytest.mark.usefixtures("macos_host")
+@pytest.mark.parametrize("path", ["/", "/section/general", "/wizard"])
+def test_macos_shows_no_update_section_while_up_to_date(live_server, path: str) -> None:
+    _, base = live_server
+    status, body = _get(base, path)
+    assert status == 200
+    assert 'id="general-software-update-section"' not in body
+    assert "openfollow.app/download" not in body
+
+
+@pytest.mark.usefixtures("macos_host")
+def test_macos_footer_flag_links_the_download_page_from_the_wizard(live_server) -> None:
+    server, base = live_server
+    server._command_queue.set_update_available("9.9.9")
+    status, body = _get(base, "/wizard")
+    assert status == 200
+    assert f'<a class="update-flag" {_DOWNLOAD_LINK}>Update available: v9.9.9</a>' in body
+
+
+@pytest.mark.usefixtures("macos_host")
+@pytest.mark.parametrize("repo", ["stage-crew/openfollow", ' a"b/<c> '])
+def test_macos_download_link_is_the_website_whatever_the_release_repo(live_server, repo: str) -> None:
+    """Releases carry no Mac build; the website's address does not depend on where releases come from."""
+    server, base = live_server
+    save_config(AppConfig(update_github_repo=repo), server.config_path)
+    server._command_queue.set_update_available("9.9.9")
+    status, body = _get(base, "/section/general")
+    assert status == 200
+    assert f"<a {_DOWNLOAD_LINK}>Download it from openfollow.app</a>" in _software_update_box(body)
+    assert "github.com" not in _software_update_box(body)
+
+
+@pytest.mark.usefixtures("macos_host")
+def test_macos_escapes_a_release_version_in_the_box_and_the_footer(live_server) -> None:
+    server, base = live_server
+    server._command_queue.set_update_available('9.9.9"><b>x')
+    status, body = _get(base, "/")
+    assert status == 200
+    assert "<div>Version 9.9.9&quot;&gt;&lt;b&gt;x is available.</div>" in _software_update_box(body)
+    assert f'<a class="update-flag" {_DOWNLOAD_LINK}>Update available: v9.9.9&quot;&gt;&lt;b&gt;x</a>' in body
+    assert "<b>x" not in body
+
+
+@pytest.mark.usefixtures("linux_host")
+def test_a_pi_offers_the_installer_for_a_found_release_and_no_link(live_server) -> None:
+    server, base = live_server
+    server._command_queue.set_update_available("9.9.9")
+
+    status, body = _get(base, "/")
+
+    assert status == 200
+    assert "Install Latest Version Online" in _software_update_box(body)
+    assert "<div>Version 9.9.9 is available.</div>" in body
+    assert '<span class="update-flag">Update available: v9.9.9</span>' in body
+    assert "openfollow.app/download" not in body
+
+
+@pytest.mark.usefixtures("linux_host")
+def test_a_pi_wizard_footer_names_a_found_release_without_a_link(live_server) -> None:
+    server, base = live_server
+    server._command_queue.set_update_available("9.9.9")
+    status, body = _get(base, "/wizard")
+    assert status == 200
+    assert '<span class="update-flag">Update available: v9.9.9</span>' in body
+    assert "openfollow.app/download" not in body
 
 
 def test_update_psn_persists_and_renders_partial(live_server) -> None:
@@ -9376,6 +9552,86 @@ def test_saves_through_the_configured_fqdn_work_from_the_next_request(live_serve
     assert _raw_request(base, "/section/general", headers=elsewhere, data=rename)[0] == 403
 
 
+@pytest.fixture()
+def bonjour_mac(monkeypatch):
+    """A Mac whose kernel host name came from DHCP while Bonjour publishes another."""
+    import socket
+    from types import SimpleNamespace
+
+    from openfollow import mdns_host
+    from tests._threads import InlineThread
+
+    def _scutil(*_args, **_kwargs):
+        return SimpleNamespace(returncode=0, stdout="Studio-Mac\n")
+
+    monkeypatch.setattr(socket, "gethostname", lambda: "studio.example.lan")
+    mdns_host.set_reader(mdns_host.LocalHostNameReader(platform="darwin", run=_scutil, thread_factory=InlineThread))
+
+
+def test_a_mac_accepts_saves_through_the_name_bonjour_publishes(live_server, bonjour_mac) -> None:
+    server, base = live_server
+    form = {"HX-Request": "true", "Content-Type": "application/x-www-form-urlencoded"}
+    rename = urllib.parse.urlencode({"psn_system_name": "Stage Left"}).encode()
+    via_bonjour = {**form, "Origin": "http://studio-mac.local:8080"}
+    assert _raw_request(base, "/section/general", headers=via_bonjour, data=rename)[0] == 200
+    assert load_config(server.config_path).psn_system_name == "Stage Left"
+    # The kernel's own name stays accepted beside it.
+    via_kernel = {**form, "Origin": "http://studio.example.lan:8080"}
+    assert _raw_request(base, "/section/general", headers=via_kernel, data=rename)[0] == 200
+
+
+def test_a_mac_opened_through_its_bonjour_name_shows_no_refusal_and_names_it(live_server, bonjour_mac) -> None:
+    _, base = live_server
+    status, body, _headers = _raw_request(base, "/", headers={"Host": "studio-mac.local:8080"}, method="GET")
+    assert status == 200
+    assert "does not accept changes made through" not in body
+    field = re.search(r'<input id="general-mdns-address"[^>]*>', body)
+    assert field is not None
+    assert 'value="Studio-Mac.local"' in field.group(0)
+
+
+@pytest.fixture()
+def mac_named_by_its_network(monkeypatch):
+    """A Mac the network named ``studio-mac.venue.example``, with another name left in its config."""
+    import socket
+
+    from openfollow import station_fqdn
+
+    monkeypatch.setattr(station_fqdn, "macos_owns_fqdn", lambda: True)
+    monkeypatch.setattr(socket, "gethostname", lambda: "Studio-Mac.Venue.Example")
+
+
+def test_a_mac_shows_its_own_domain_name_read_only(live_server, mac_named_by_its_network) -> None:
+    server, base = live_server
+    save_config(AppConfig(station_fqdn="of-1.stage.example.com"), server.config_path)
+    status, body = _get(base, "/")
+    assert status == 200
+    field = re.search(r'<input id="general-station-fqdn"[^>]*>', body)
+    assert field is not None
+    assert 'value="studio-mac.venue.example"' in field.group(0)
+    assert "disabled" in field.group(0)
+    assert 'name="station_fqdn"' not in field.group(0)
+    for host, refused in (("of-1.stage.example.com", True), ("studio-mac.venue.example", False)):
+        page = _raw_request(base, "/", headers={"Host": host}, method="GET")[1]
+        assert ("does not accept changes made through" in page) is refused, host
+
+
+def test_a_mac_answers_to_its_own_domain_name_and_never_saves_one(live_server, mac_named_by_its_network) -> None:
+    server, base = live_server
+    save_config(AppConfig(station_fqdn="of-1.stage.example.com"), server.config_path)
+    form = {"HX-Request": "true", "Content-Type": "application/x-www-form-urlencoded"}
+    rename = urllib.parse.urlencode({"psn_system_name": "Stage Left", "station_fqdn": "of-2"}).encode()
+    via_config = {**form, "Origin": "http://of-1.stage.example.com"}
+    assert _raw_request(base, "/section/general", headers=via_config, data=rename)[0] == 403
+    via_own = {**form, "Origin": "http://studio-mac.venue.example"}
+    assert _raw_request(base, "/section/general", headers=via_own, data=rename)[0] == 200
+    stored = load_config(server.config_path)
+    assert (stored.station_fqdn, stored.psn_system_name) == ("of-1.stage.example.com", "Stage Left")
+    named = urllib.parse.urlencode({"station_fqdn": "of-3.stage.example.com"}).encode()
+    assert _raw_request(base, "/section/general", headers=via_own, data=named)[0] == 200
+    assert load_config(server.config_path).station_fqdn == "of-1.stage.example.com"
+
+
 def test_the_fqdn_field_is_saved_and_redrawn_with_the_station_settings_form(live_server) -> None:
     """It sits in Advanced Settings, outside the name and PIN form: ``form=`` puts it in
     that form's POST, and the form re-renders the field's group out of band."""
@@ -9495,7 +9751,7 @@ def test_the_save_ring_outlives_its_animation(live_server) -> None:
 def test_what_dhcp_could_not_do_is_shown_under_the_custom_domain_name(live_server, fqdn: str, shown: bool) -> None:
     server, base = live_server
     save_config(AppConfig(station_fqdn=fqdn), server.config_path)
-    server._station_fqdn_problems_provider = lambda: ("Profile 'Wired connection 1' was not updated.",)
+    server._station_fqdn_problems_provider = lambda _name: ("Profile 'Wired connection 1' was not updated.",)
     _, body = _get(base, "/")
     row = body[
         body.index('id="general-station-fqdn-row"') : body.index(
@@ -9506,14 +9762,41 @@ def test_what_dhcp_could_not_do_is_shown_under_the_custom_domain_name(live_serve
     assert ("Profile &#039;Wired connection 1&#039; was not updated." in row) is shown
 
 
+def test_a_name_the_station_cannot_send_is_a_caution_under_the_custom_domain_name(live_server) -> None:
+    from openfollow.services import FQDN_NOT_SENT
+
+    server, base = live_server
+    save_config(AppConfig(station_fqdn="of-1.stage.example.com"), server.config_path)
+    server._station_fqdn_problems_provider = lambda _name: (FQDN_NOT_SENT,)
+    _, body = _get(base, "/")
+    start = body.index('id="general-station-fqdn-row"')
+    row = body[start : body.index('<div class="row">', start)]
+    notice = row[row.index('<div class="notice warning" role="status">') :]
+    assert "Sent on no interface: this station&#039;s network settings are read-only." in notice
+
+
+def test_the_save_that_sets_a_name_answers_with_its_caution(live_server) -> None:
+    """The saved name reaches the running app only at its hot reload, after this answer."""
+    from openfollow.services import FQDN_NOT_SENT
+
+    server, base = live_server
+    server._station_fqdn_problems_provider = lambda name: (FQDN_NOT_SENT,) if name else ()
+    status, body = _post_form(base, "/section/general", {"station_fqdn": "of-1.stage.example.com"})
+    assert status == 200
+    start = body.index('id="general-station-fqdn-row"')
+    end = body.find('<div class="row', start)  # the last row on a host without the startup switch
+    row = body[start:] if end == -1 else body[start:end]
+    assert "Sent on no interface: this station&#039;s network settings are read-only." in row
+
+
 def test_a_failing_dhcp_problems_provider_costs_nothing(live_server) -> None:
     server, base = live_server
 
-    def _boom() -> tuple[str, ...]:
+    def _boom(_name: str) -> tuple[str, ...]:
         raise RuntimeError("services gone")
 
     server._station_fqdn_problems_provider = _boom
-    assert server.get_station_fqdn_problems() == ()
+    assert server.get_station_fqdn_problems("of-1.stage.example.com") == ()
     assert _get(base, "/")[0] == 200
 
 
@@ -9921,6 +10204,7 @@ def test_an_upload_that_stops_arriving_is_answered_408_and_leaves_nothing_staged
     token = f"stall{os.getpid()}{time.monotonic_ns()}"
     monkeypatch.setattr(routes_module, "secrets", _FixedToken(token))
     monkeypatch.setattr(server_module, "_REQUEST_BODY_READ_TIMEOUT_S", 0.3)
+    monkeypatch.setattr(routes_module.sys, "platform", "linux")  # the .ofupdate route refuses off Linux
     caplog.set_level(logging.INFO)
     _, base = live_server
     host, port = urllib.parse.urlsplit(base).netloc.rsplit(":", 1)
@@ -10155,11 +10439,12 @@ def test_gallery_upload_rejects_oversize(gallery_server, monkeypatch) -> None:
     assert _user_files(media_dir) == []
 
 
-def test_gallery_capture_503_without_feed(gallery_server) -> None:
+def test_gallery_capture_without_feed_is_refused_beside_the_button(gallery_server) -> None:
+    """A refusal like the store's: 200 with the reason, so the page puts it beside Capture, not under Save."""
     _, base, _ = gallery_server
     status, body = _post_bytes(base, f"{_GP}/capture", b"")
-    assert status == 503
-    assert json.loads(body)["ok"] is False
+    assert status == 200
+    assert json.loads(body) == {"ok": False, "error": "No video frame available to capture.", "action": ""}
 
 
 def test_gallery_capture_saves_frame(gallery_server, monkeypatch) -> None:
@@ -10170,6 +10455,74 @@ def test_gallery_capture_saves_frame(gallery_server, monkeypatch) -> None:
     payload = json.loads(body)
     assert payload["ok"] is True
     assert len(_user_files(media_dir)) == 1
+
+
+def _block_gallery_store(media_dir, monkeypatch) -> None:
+    """Make the store's directory impossible to create: its parent is a file."""
+    from openfollow.video import media_store
+
+    blocker = media_dir.parent / "blocker"
+    blocker.write_text("not a directory")
+    monkeypatch.setattr(media_store, "resolve_media_storage_path", lambda: blocker / "media")
+
+
+def test_gallery_capture_into_an_unwritable_store_answers_json_with_the_reason(gallery_server, monkeypatch) -> None:
+    from openfollow.video import media_store
+
+    server, base, media_dir = gallery_server
+    _block_gallery_store(media_dir, monkeypatch)
+    monkeypatch.setattr(server, "get_full_snapshot", lambda: _JPEG + b"clean-frame")
+    status, body = _post_bytes(base, f"{_GP}/capture", b"")
+    assert status == 200
+    assert json.loads(body) == {
+        "ok": False,
+        "error": media_store.STORE_WRITE_FAILED,
+        "action": media_store.STORE_WRITE_ACTION,
+    }
+
+
+def test_gallery_upload_into_an_unwritable_store_shows_the_reason(gallery_server, monkeypatch) -> None:
+    from openfollow.video import media_store
+
+    _, base, media_dir = gallery_server
+    _block_gallery_store(media_dir, monkeypatch)
+    status, body = _post_bytes(base, f"{_GP}/upload", _PNG)
+    assert status == 200
+    # What the station observed on the main line, the next step on its own line under it.
+    assert (
+        '<div class="gallery-error" role="alert">'
+        f"<div>{html.escape(media_store.STORE_WRITE_FAILED)}</div>"
+        f'<div class="notice-sub">{html.escape(media_store.STORE_WRITE_ACTION)}</div></div>'
+    ) in body
+
+
+def test_gallery_error_without_a_step_has_no_second_line(gallery_server) -> None:
+    _, base, _ = gallery_server
+    status, body = _post_bytes(base, f"{_GP}/upload", _GIF)
+    assert status == 200
+    banner = body[body.index('<div class="gallery-error"') :]
+    assert banner.startswith('<div class="gallery-error" role="alert"><div>Unsupported file.')
+    assert "notice-sub" not in body
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root lists regardless of mode")
+def test_gallery_upload_into_an_unreadable_store_shows_the_reason(gallery_server) -> None:
+    """The refusal re-renders the grid, which must still list the defaults rather than 500."""
+    from openfollow.video import media_store
+
+    _, base, media_dir = gallery_server
+    media_dir.mkdir()
+    media_dir.chmod(0o300)
+    try:
+        status, body = _post_bytes(base, f"{_GP}/upload", _PNG)
+        list_status, listing = _get(base, f"{_GP}/list")
+    finally:
+        media_dir.chmod(0o700)
+    assert status == 200
+    assert html.escape(media_store.STORE_WRITE_FAILED) in body
+    assert 'title="Stage"' in body
+    assert list_status == 200
+    assert 'title="Stage"' in listing and 'title="Grey"' in listing
 
 
 def test_gallery_delete_default_refused(gallery_server) -> None:
@@ -10561,7 +10914,22 @@ def test_gallery_capture_store_error(gallery_server, monkeypatch) -> None:
     monkeypatch.setattr(media_store, "save_captured_frame", boom)
     status, body = _post_bytes(base, f"{_GP}/capture", b"")
     assert status == 200
-    assert json.loads(body) == {"ok": False, "error": "gallery full"}
+    assert json.loads(body) == {"ok": False, "error": "gallery full", "action": ""}
+
+
+def test_gallery_capture_unexpected_error_answers_json(gallery_server, monkeypatch) -> None:
+    from openfollow.video import media_store
+
+    server, base, _ = gallery_server
+    monkeypatch.setattr(server, "get_full_snapshot", lambda: _JPEG + b"frame")
+
+    def boom(jpeg):
+        raise RuntimeError("disk exploded")
+
+    monkeypatch.setattr(media_store, "save_captured_frame", boom)
+    status, body = _post_bytes(base, f"{_GP}/capture", b"")
+    assert status == 200
+    assert json.loads(body) == {"ok": False, "error": "Capture failed.", "action": ""}
 
 
 def test_gallery_download_user_media(gallery_server) -> None:

@@ -14,9 +14,12 @@ surface them.
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import logging
 import os
+import re
+import shutil
 import threading
 import time
 from collections import deque
@@ -35,6 +38,8 @@ else:
 import numpy as np
 import numpy.typing as npt
 
+from openfollow.station_dir import station_dir
+from openfollow.video.coreml_compile import precompile
 from openfollow.video.tracking import LOW_DETECTION_THRESHOLD, ByteTracker
 from openfollow.zones.geometry import point_in_polygon
 
@@ -71,10 +76,9 @@ _STEP_HISTORY = 8
 _NVME_MOUNTPOINT = "/mnt/nvme"
 _NVME_DETECTION_STORAGE = "/mnt/nvme/openfollow/yolo"
 
-# Folder under the working directory used for detection storage when no NVMe is
-# present. The service runs with WorkingDirectory=/var/lib/openfollow, so this
-# resolves to /var/lib/openfollow/yolo on the appliance (the checkout dir on a
-# dev machine).
+# Folder beside the config file used for detection storage when no NVMe is
+# present: /var/lib/openfollow/yolo on the appliance, the per-user Application
+# Support folder in the macOS app, the checkout on a dev machine.
 _LOCAL_STORAGE_DIRNAME = "yolo"
 
 
@@ -84,15 +88,20 @@ def resolve_detection_storage_path(storage_path: str) -> str:
     An explicit ``storage_path`` always wins. A blank value resolves
     automatically so the operator never has to choose a location: the NVMe
     location when ``/mnt/nvme`` is a real mountpoint, otherwise a ``yolo`` folder
-    under the current working directory. Idempotent: re-resolving an
-    already-resolved path returns it unchanged.
+    beside the config file. Idempotent: re-resolving an already-resolved path
+    returns it unchanged.
     """
     explicit = storage_path.strip()
     if explicit:
         return explicit
     if os.path.ismount(_NVME_MOUNTPOINT):
         return _NVME_DETECTION_STORAGE
-    return str(Path.cwd() / _LOCAL_STORAGE_DIRNAME)
+    return str(station_dir() / _LOCAL_STORAGE_DIRNAME)
+
+
+def detection_cache_dir(storage_path: str) -> Path:
+    """The storage's cache: ``XDG_CACHE_HOME`` for the runtime, and the compiled models."""
+    return Path(resolve_detection_storage_path(storage_path)).expanduser() / "cache"
 
 
 def check_detection_dependencies(
@@ -244,46 +253,130 @@ def _letterbox(
     return padded, scale, (pad_x, pad_y)
 
 
+_COREML_PROVIDER = "CoreMLExecutionProvider"
+# Hex digits of a compile's identity: size, mtime and onnxruntime version.
+_COMPILE_ID_DIGITS = 16
+# Written into a compile's cache directory once a session built from it.
+_COMPILED_MARKER = ".openfollow-compiled"
+
+
+def _compile_dir_pattern(model_name: str) -> re.Pattern[str]:
+    """``<stem>-<identity>``; the fixed-width suffix keeps a longer name from matching."""
+    return re.compile(re.escape(Path(model_name).stem) + rf"-[0-9a-f]{{{_COMPILE_ID_DIGITS}}}")
+
+
+def remove_coreml_compiles(cache_root: Path, model_name: str) -> None:
+    """Remove every compiled-CoreML copy of ``model_name`` under ``cache_root``.
+
+    A copy that cannot be removed is logged and left.
+    """
+    pattern = _compile_dir_pattern(model_name)
+    try:
+        entries = list((cache_root / "coreml").iterdir())
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        logger.warning("Could not list the CoreML model cache under %s: %s", cache_root, exc)
+        return
+    for entry in entries:
+        if not pattern.fullmatch(entry.name):
+            continue
+        try:
+            shutil.rmtree(entry)
+        except OSError as exc:
+            logger.warning("Could not remove the CoreML model cache %s: %s", entry, exc)
+
+
+def _coreml_cache_path(cache_root: Path, model_path: str, runtime_version: str) -> Path | None:
+    """The compiled-CoreML cache directory for one model file, or ``None`` when the
+    file is missing.
+
+    onnxruntime keys its cache by the model path alone and never invalidates it,
+    so a replaced file or an updated onnxruntime would load the old compile. The
+    directory is therefore named by the file's size and mtime and the runtime
+    version.
+    """
+    try:
+        stat = os.stat(model_path)
+    except OSError:
+        return None  # the build itself reports the missing model
+    identity = f"{stat.st_size}:{stat.st_mtime_ns}:{runtime_version}".encode()
+    digest = hashlib.sha256(identity).hexdigest()[:_COMPILE_ID_DIGITS]
+    return cache_root / "coreml" / f"{Path(model_path).stem}-{digest}"
+
+
+def coreml_compile_cached(cache_root: Path, model_path: str, runtime_version: str) -> bool:
+    """Whether the cache holds a finished compile of ``model_path``."""
+    cache_dir = _coreml_cache_path(cache_root, model_path, runtime_version)
+    return cache_dir is not None and (cache_dir / _COMPILED_MARKER).is_file()
+
+
+def _coreml_cache_dir(cache_root: Path, model_path: str, runtime_version: str) -> Path | None:
+    """The compiled-CoreML cache for one model file, or ``None`` when there is none to use.
+
+    A directory without the finished-compile marker is a compile that was cut
+    short; it is removed with the older compiles of the same name.
+    """
+    cache_dir = _coreml_cache_path(cache_root, model_path, runtime_version)
+    if cache_dir is None:
+        return None
+    name = Path(model_path).name
+    try:
+        if (cache_dir / _COMPILED_MARKER).is_file():
+            return cache_dir
+        remove_coreml_compiles(cache_root, name)
+        cache_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        logger.warning("CoreML model cache unavailable at %s (%s); compiling %s without it", cache_dir, exc, name)
+        return None
+    return cache_dir
+
+
 class _OnnxBackend:
     """YOLO ONNX Runtime backend.
 
     Runs on hardware acceleration when the platform offers it (CoreML on
-    Apple Silicon) and falls back to CPU otherwise. For a medium/large
-    model on Apple Silicon, CoreML is roughly an order of magnitude faster
+    Apple silicon) and falls back to CPU otherwise. For a medium/large
+    model on Apple silicon, CoreML is roughly an order of magnitude faster
     than the CPU provider.
+
+    Building the session holds the GIL throughout, so every Python thread stops
+    while it runs. CoreML compiles the model there, which takes seconds, so a
+    CoreML build gets a compiled-model cache under ``cache_root`` and only a
+    model's first build pays the compile; the app runs that first build in a
+    child process (``coreml_compile.precompile``) before building its own.
     """
 
     @staticmethod
     def _select_providers(available: list[str]) -> list[str]:
         """Order the execution providers, fastest viable first.
 
-        CoreML (Apple Silicon GPU / Neural Engine) is preferred when present;
+        CoreML (Apple silicon GPU / Neural Engine) is preferred when present;
         it only shows up in ``available`` on macOS onnxruntime builds, so a
         Linux host (the Pi) lands on CPU with no OS sniffing. CPU is always
         kept as the trailing fallback for ops the accelerator can't run.
         """
         providers: list[str] = []
-        if "CoreMLExecutionProvider" in available:
-            providers.append("CoreMLExecutionProvider")
+        if _COREML_PROVIDER in available:
+            providers.append(_COREML_PROVIDER)
         providers.append("CPUExecutionProvider")
         return providers
 
-    def __init__(self, model_path: str) -> None:
+    def __init__(self, model_path: str, cache_root: Path | None = None) -> None:
         import onnxruntime as ort
 
         session_options = ort.SessionOptions()
         # CPU inference of YOLO conv layers stops scaling past ~4 threads on
-        # the target hardware (more threads regress on Apple Silicon's mixed
+        # the target hardware (more threads regress on Apple silicon's mixed
         # perf/efficiency cores), and CoreML offloads the bulk off-CPU anyway.
         session_options.intra_op_num_threads = 4
 
         providers = self._select_providers(ort.get_available_providers())
+        cache = None
+        if cache_root is not None and _COREML_PROVIDER in providers:
+            cache = _coreml_cache_dir(cache_root, model_path, ort.__version__)
 
-        self._session: Any = ort.InferenceSession(
-            model_path,
-            sess_options=session_options,
-            providers=providers,
-        )
+        self._session: Any = self._create_session(ort, model_path, session_options, providers, cache)
         logger.info("ONNX detection providers: %s", ", ".join(self._session.get_providers()))
         input_meta = self._session.get_inputs()[0]
         output_meta = self._session.get_outputs()[0]
@@ -292,6 +385,41 @@ class _OnnxBackend:
         self._output_name = output_meta.name
         self._input_shape = tuple(input_meta.shape)
         self._model_input_size = self._extract_input_size(self._input_shape)
+
+    @staticmethod
+    def _create_session(
+        ort: Any,
+        model_path: str,
+        session_options: Any,
+        providers: list[str],
+        cache: Path | None,
+    ) -> Any:
+        if cache is not None:
+            options = [{"ModelCacheDirectory": str(cache)} if p == _COREML_PROVIDER else {} for p in providers]
+            try:
+                session = ort.InferenceSession(
+                    model_path,
+                    sess_options=session_options,
+                    providers=providers,
+                    provider_options=options,
+                )
+            except Exception as exc:
+                # A damaged compile fails the load; emptied, the next start compiles afresh.
+                shutil.rmtree(cache, ignore_errors=True)
+                logger.warning(
+                    "Loading %s through the CoreML model cache failed (%s); building without it", model_path, exc
+                )
+            else:
+                try:
+                    (cache / _COMPILED_MARKER).touch()
+                except OSError as exc:
+                    logger.warning("Could not mark the CoreML compile in %s finished: %s", cache, exc)
+                return session
+        return ort.InferenceSession(
+            model_path,
+            sess_options=session_options,
+            providers=providers,
+        )
 
     @property
     def model_input_size(self) -> int | None:
@@ -444,6 +572,8 @@ class PersonDetector:
         self._clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
         self._results: list[DetectionBox] = []
         self._running = False
+        # Set while the worker waits on a model change's CoreML compile.
+        self._compiling = False
         self._thread: threading.Thread | None = None
         self._appsink = None  # Set by pipeline builder
 
@@ -510,19 +640,20 @@ class PersonDetector:
             logger.error("Failed to initialize detection storage: %s", exc)
             return
 
-        self._load_backend()
+        self._load_backend(cache_root=detection_cache_dir(config.storage_path))
 
-    def _load_backend(self, base_model_path: str | None = None) -> None:
+    def _load_backend(self, base_model_path: str | None = None, cache_root: Path | None = None) -> None:
         # ``base_model_path`` lets the live-rebuild path pass the candidate
         # model WITHOUT pre-committing it to ``self._model_path`` – the backend
         # triple (_backend / _backend_name / _model_path) is published together
         # only on a successful load below, so a failed/slow rebuild never
         # exposes a half-applied new-model/old-backend state. Defaults to the
-        # current path for the construction-time load.
+        # current path for the construction-time load. ``cache_root`` is the
+        # candidate's storage cache, where a CoreML build keeps its compile.
         model_path = base_model_path if base_model_path is not None else self._model_path
 
         try:
-            backend: _InferenceBackend = _OnnxBackend(model_path)
+            backend: _InferenceBackend = _OnnxBackend(model_path, cache_root)
         except ImportError as exc:
             logger.warning(
                 "onnxruntime not installed – person detection disabled. "
@@ -564,8 +695,21 @@ class PersonDetector:
             self._inference_size,
         )
 
+    @classmethod
+    def _prepare_model_path(cls, config: DetectionConfig) -> str:
+        """Resolve the model file and redirect the runtime cache to its storage."""
+        model_path = cls.resolve_model_file(config)
+        os.environ["XDG_CACHE_HOME"] = str(detection_cache_dir(config.storage_path))
+        storage_root = Path(resolve_detection_storage_path(config.storage_path)).expanduser()
+        logger.info("Detection runtime storage redirected to %s", storage_root)
+        return model_path
+
     @staticmethod
-    def _prepare_model_path(config: DetectionConfig) -> str:
+    def resolve_model_file(config: DetectionConfig) -> str:
+        """The model file ``config`` loads, creating its storage folders.
+
+        Raises ``OSError`` / ``ValueError`` when the storage is unusable.
+        """
         model_name = config.model.strip()
         if not model_name:
             raise ValueError("detection.model must not be empty")
@@ -576,7 +720,7 @@ class PersonDetector:
             raise ValueError("detection.storage_path must be an absolute path")
 
         models_dir = storage_root / "models"
-        cache_dir = storage_root / "cache"
+        cache_dir = detection_cache_dir(config.storage_path)
 
         for directory in (storage_root, models_dir, cache_dir):
             directory.mkdir(parents=True, exist_ok=True)
@@ -584,8 +728,6 @@ class PersonDetector:
         probe_path = storage_root / ".openfollow-write-test"
         probe_path.write_text("ok", encoding="utf-8")
         probe_path.unlink()
-
-        os.environ["XDG_CACHE_HOME"] = str(cache_dir)
 
         model_path = Path(model_name).expanduser()
         if model_path.is_absolute() or model_path.parent != Path("."):
@@ -610,7 +752,6 @@ class PersonDetector:
                 )
                 resolved_model = fallback
 
-        logger.info("Detection runtime storage redirected to %s", storage_root)
         return str(resolved_model)
 
     # Preference order for the missing-model fallback: the quality tiers from
@@ -818,6 +959,7 @@ class PersonDetector:
                 "enabled": bool(self._config.enabled),
                 "available": backend_available,
                 "running": self._running,
+                "compiling": self._compiling,
                 "backend": backend_name or "none",
                 "model": model_path,
                 "interval_ms": int(self._config.interval_ms),
@@ -928,6 +1070,12 @@ class PersonDetector:
         with self._config_lock:
             self._pending_config = new_cfg
 
+    def _model_change_superseded(self, pending: DetectionConfig) -> bool:
+        """Whether a newer staged config asks for another model or storage than ``pending``."""
+        with self._config_lock:
+            newer = self._pending_config
+        return newer is not None and (newer.model, newer.storage_path) != (pending.model, pending.storage_path)
+
     def _drain_pending_config(self) -> None:
         """Apply a staged config update from inside the worker thread.
 
@@ -939,12 +1087,13 @@ class PersonDetector:
           NOT live-applied here – the GStreamer appsink caps are
           pinned at pipeline build time and live-restamping
           ``_inference_size`` would silently disagree with the
-          appsink resolution. The dispatcher treats it as
-          restart-required so the receiver pipeline rebuilds with
+          appsink resolution. The dispatcher routes it to
+          ``swap_detector``, which rebuilds the receiver pipeline with
           matching caps.
         - Rebuilds the inference backend when ``model`` or ``storage_path``
-          changes – this is the heavy step, and it stays on the worker
-          thread so the GTK thread isn't blocked by ONNX session loads.
+          changes – this is the heavy step. It runs on the worker thread;
+          a CoreML compile runs in a child process first (``precompile``),
+          because the session build holds the GIL (see ``_OnnxBackend``).
 
         Failure mode: if the backend rebuild raises *or* silently
         fails to load (``_load_backend`` logs a warning and returns
@@ -983,8 +1132,23 @@ class PersonDetector:
                 # env is pristine here; restore defensively regardless.
                 self._restore_storage_env(old_env)
                 return
+            cache_root = detection_cache_dir(pending.storage_path)
+
+            # Waits for a CoreML compile without holding the GIL; a failed one
+            # leaves the compile to the in-process build below.
+            def cut_short() -> bool:
+                return not self._running or self._model_change_superseded(pending)
+
+            self._compiling = True
             try:
-                self._load_backend(new_model_path)
+                compiled = precompile(new_model_path, cache_root, cancelled=cut_short)
+            finally:
+                self._compiling = False
+            if not compiled and cut_short():
+                self._restore_storage_env(old_env)
+                return
+            try:
+                self._load_backend(new_model_path, cache_root)
             except Exception:
                 logger.exception(
                     "detection: backend rebuild failed; keeping prior config",
@@ -1020,9 +1184,8 @@ class PersonDetector:
         # worker would cause the backend to internally rescale frames
         # that arrive at the OLD caps resolution, defeating the
         # accuracy/perf change the operator intended. The dispatcher
-        # treats ``inference_size`` changes as cold-path
-        # (request_restart) so the receiver pipeline rebuilds with
-        # caps matching the new resolution.
+        # routes ``inference_size`` changes to ``swap_detector`` so the
+        # receiver pipeline rebuilds with caps matching the new resolution.
 
         self._config = pending
         logger.info(

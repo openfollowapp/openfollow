@@ -10,8 +10,10 @@ list on screen in order, uploading a kept picture only when it is a new one.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import math
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -48,6 +50,8 @@ class LayerContext:
 
     Segments end only at the top level (no save or group beyond ``mark_top``'s,
     identity matrix), so a drawing's state never has to cross into the next segment.
+    Inside a ``box`` the top level is the box: every segment starts translated to it
+    and clipped to it, and a kept picture is placed relative to it.
     """
 
     def __init__(self, width: int, height: int, scale: tuple[float, float], options: cairo.FontOptions) -> None:
@@ -56,6 +60,7 @@ class LayerContext:
         self._options = options
         self._sprites: list[Sprite] = []
         self._depth = self._top = 0
+        self._box: tuple[int, int, int, int] | None = None
         self._begin()
 
     def _begin(self) -> None:
@@ -66,6 +71,8 @@ class LayerContext:
         # The saves still open at the top level, so the drawing's restores match on the new segment.
         for _ in range(self._top):
             self._ctx.save()
+        if self._box is not None:
+            _enter_box(self._ctx, *self._box)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._ctx, name)
@@ -104,8 +111,23 @@ class LayerContext:
         """The current save depth is the top level, for a drawing that saves once around everything."""
         self._top = self._depth
 
+    def enter_box(self, x: int, y: int, width: int, height: int) -> None:
+        """Make a box the top level: its corner the origin, everything clipped to it. One box at a time."""
+        if self._box is not None or not self._at_top():
+            raise RuntimeError("a box opens only at the top level, outside another box")
+        self.save()
+        _enter_box(self._ctx, x, y, width, height)
+        self._box = (x, y, width, height)
+        self._top = self._depth
+
+    def leave_box(self) -> None:
+        """Back to the top level the box was opened at."""
+        self._box = None
+        self.restore()
+
     def _at_top(self) -> bool:
-        return self._depth == self._top and self._ctx.get_matrix() == cairo.Matrix()
+        x, y = (0, 0) if self._box is None else self._box[:2]
+        return self._depth == self._top and self._ctx.get_matrix() == cairo.Matrix(x0=x, y0=y)
 
     def cut(self) -> None:
         """End the current segment here, when at the top level."""
@@ -118,12 +140,13 @@ class LayerContext:
             return False
         self._flush()
         picture.flush()
-        self._sprites.append(Sprite(picture, x, y, kept=True))
+        bx, by = (0, 0) if self._box is None else self._box[:2]
+        self._sprites.append(Sprite(picture, x + bx, y + by, kept=True))
         return True
 
     def keep_fill(self, rgba: tuple[float, float, float, float]) -> bool:
-        """Put the whole canvas in one colour in the list as a kept picture; False below the top level."""
-        return self.keep(_filled(*self._size, self._scale, rgba), 0, 0)
+        """Put the whole canvas in one colour in the list as a kept picture; False below the top level or in a box."""
+        return self._box is None and self.keep(_filled(*self._size, self._scale, rgba), 0, 0)
 
     def finish(self) -> Layers:
         self._flush()
@@ -166,6 +189,34 @@ def _filled(
     ctx.set_source_rgba(*rgba)
     ctx.paint()
     return picture
+
+
+def _enter_box(ctx: Any, x: int, y: int, width: int, height: int) -> None:
+    ctx.translate(x, y)
+    ctx.rectangle(0, 0, width, height)
+    ctx.clip()
+
+
+@contextlib.contextmanager
+def box(cr: Any, x: int, y: int, width: int, height: int) -> Iterator[None]:
+    """Draw with ``(x, y)`` as the origin, clipped to ``width`` x ``height``.
+
+    On a layered canvas the box stays the top level, so kept pictures and cuts
+    inside it work as they do outside; open it only at the top level.
+    """
+    if isinstance(cr, LayerContext):
+        cr.enter_box(x, y, width, height)
+        try:
+            yield
+        finally:
+            cr.leave_box()
+        return
+    cr.save()
+    try:
+        _enter_box(cr, x, y, width, height)
+        yield
+    finally:
+        cr.restore()
 
 
 def keep(cr: Any, picture: cairo.ImageSurface, x: int, y: int) -> bool:

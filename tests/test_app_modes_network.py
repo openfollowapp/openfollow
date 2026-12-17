@@ -1213,6 +1213,18 @@ class TestTheInterfaceListSaysHowEachAddressWasCome_By:
         anm.enter_pi_network(app)
         assert _list_pills(app)["eth0"] == "web UI not here"
 
+    def test_a_method_the_backend_assumed_gets_no_pill(self, monkeypatch) -> None:
+        """A backend that never read the method (a Mac) reports DHCP for every interface."""
+
+        class _Assumed(_FakeAdapter):
+            def reports_ipv4_method(self) -> bool:
+                return False
+
+        _patch_ifaces(monkeypatch, {"eth0": "192.168.1.5"})
+        app = _make_app(_Assumed(writable=False))
+        anm.enter_pi_network(app)
+        assert _list_pills(app)["eth0"] == ""
+
     def test_an_unreadable_interface_gets_no_pill_rather_than_a_guess(self, monkeypatch) -> None:
         """``get_state`` returning None is a real backend answer. Inventing
         "DHCP" for it would put a claim on screen nothing checked."""
@@ -1226,10 +1238,11 @@ class TestTheInterfaceListSaysHowEachAddressWasCome_By:
 class TestTheDrillDownCoversItsEdges:
     """Paths the two-screen shape introduced, each reachable on a real station."""
 
-    def test_a_read_only_host_says_so_instead_of_offering_actions(self) -> None:
+    def test_a_read_only_host_says_so_instead_of_offering_actions(self, monkeypatch) -> None:
         """A dhcpcd station cannot be addressed from here. Silently dropping
         the actions would leave a screen whose only content is a URL and a way
         out, with nothing saying why."""
+        monkeypatch.setattr(anm.sys, "platform", "linux")
         app = _make_app(_FakeAdapter(writable=False))
         anm.enter_pi_network(app)
         _open_iface(app, "eth0")
@@ -1983,6 +1996,21 @@ class TestTheStationFqdn:
         app._web_server = _FakeWebServer(display_port=8080)
         host = next(r for r in anm.build_pi_network_rows(app) if r.get("key") == "web_host")
         assert host["label"] == "http://of-1.stage.example.com:8080"
+
+    def test_a_mac_shows_its_own_name_and_offers_no_removal(self, monkeypatch) -> None:
+        """macOS names the station: a name left in its config is neither shown nor removable here."""
+        import socket
+
+        from openfollow import station_fqdn
+
+        app = self._app(monkeypatch)
+        monkeypatch.setattr(station_fqdn, "macos_owns_fqdn", lambda: True)
+        monkeypatch.setattr(socket, "gethostname", lambda: "studio-mac.venue.example")
+        rows = anm.build_pi_network_rows(app)
+        host = next(r for r in rows if r.get("key") == "web_host")
+        assert (host["label"], host["value"]) == ("http://studio-mac.venue.example", "")
+        assert "fqdn_remove" not in [r.get("key") for r in rows]
+        assert "If you still can't reach it" not in [r.get("label") for r in rows]
 
     def test_remove_fqdn_is_offered_only_while_one_is_set(self, monkeypatch) -> None:
         assert "fqdn_remove" not in self._keys(self._app(monkeypatch, fqdn=""))
@@ -2752,11 +2780,17 @@ class TestEachReachabilityStateHasItsLevel:
         assert list(_notice_levels(app).values()) == ["error"]
 
     @pytest.mark.parametrize(
-        ("method", "pill", "says"),
-        [("DHCP", "fallback", "No DHCP server answered"), ("STATIC", "link-local", "is set to")],
-        ids=["dhcp-gave-itself-one", "set-by-hand"],
+        ("method", "read", "pill", "says"),
+        [
+            ("DHCP", True, "fallback", "No DHCP server answered"),
+            ("STATIC", True, "link-local", "is set to"),
+            ("DHCP", False, "link-local", "has the link-local address"),
+        ],
+        ids=["dhcp-gave-itself-one", "set-by-hand", "method-never-read"],
     )
-    def test_only_dhcp_is_blamed_for_a_link_local_address(self, monkeypatch, method: str, pill: str, says: str) -> None:
+    def test_only_dhcp_is_blamed_for_a_link_local_address(
+        self, monkeypatch, method: str, read: bool, pill: str, says: str
+    ) -> None:
         """A 169.254 address an operator typed in is theirs. Calling it a
         fallback, and blaming a missing DHCP server, sends them looking for a
         fault that is not there. It is still an error: other machines will not
@@ -2766,6 +2800,7 @@ class TestEachReachabilityStateHasItsLevel:
         _patch_ifaces(monkeypatch, {"eth0": "169.254.7.7"})
         adapter = _FakeAdapter()
         adapter.method = getattr(Ipv4Method, method)
+        adapter.reports_ipv4_method = lambda: read
         app = _make_app(adapter)
         anm.enter_pi_network(app)
         assert (_list_pills(app)["eth0"], _pill_levels(app)["eth0"]) == (pill, "error")
@@ -3160,6 +3195,15 @@ class TestTheSimpleScreen:
         assert _row(app, "interface")["value"] == "Automatic (Show LAN (eth0))"
         assert app._pi_network_active_iface == "eth0"
 
+    def test_configure_reads_unknown_where_the_backend_never_read_the_method(self, monkeypatch, tmp_path) -> None:
+        class _Assumed(_FakeAdapter):
+            def reports_ipv4_method(self) -> bool:
+                return False
+
+        assumed = _simple_app(monkeypatch, tmp_path, adapter=_Assumed(writable=False))
+        read = _simple_app(monkeypatch, tmp_path, adapter=_FakeAdapter(writable=False))
+        assert (_row(assumed, "method")["value"], _row(read, "method")["value"]) == ("Unknown", "DHCP")
+
     def test_automatic_that_resolves_nowhere_says_only_automatic(self, monkeypatch, tmp_path) -> None:
         app = _simple_app(monkeypatch, tmp_path, auto="")
         assert _row(app, "interface")["value"] == "Automatic"
@@ -3261,7 +3305,22 @@ class TestTheSimpleScreen:
         # Still the lease's own: none pinned.
         assert adapter.apply_calls[0][1].dns == ()
 
+    @pytest.mark.parametrize(
+        ("platform", "notice"),
+        [
+            ("darwin", "This Mac's addressing is set in System Settings \u203a Network."),
+            ("linux", "This station's addressing cannot be changed from here."),
+        ],
+    )
+    def test_a_read_only_station_says_where_its_addressing_is_changed(
+        self, monkeypatch, tmp_path, platform: str, notice: str
+    ) -> None:
+        app = _simple_app(monkeypatch, tmp_path, adapter=_FakeAdapter(writable=False))
+        monkeypatch.setattr(anm.sys, "platform", platform)
+        assert notice in [row.get("label") for row in anm.build_pi_network_rows(app)]
+
     def test_without_a_network_backend_the_traffic_interface_is_still_named(self, monkeypatch, tmp_path) -> None:
+        monkeypatch.setattr(anm.sys, "platform", "linux")
         app = _simple_app(monkeypatch, tmp_path)
         app._runtime_services.network_adapter = None
         anm.exit_pi_network(app)
@@ -3321,10 +3380,18 @@ class TestTheSimpleScreen:
         assert app._config.web_bind == ""
         assert app._restart_requests == 1
 
-    @pytest.mark.parametrize(("method", "pill"), [(Ipv4Method.DHCP, "fallback"), (Ipv4Method.STATIC, "link-local")])
-    def test_a_link_local_address_is_called_out(self, monkeypatch, tmp_path, method, pill) -> None:
+    @pytest.mark.parametrize(
+        ("method", "read", "pill"),
+        [
+            (Ipv4Method.DHCP, True, "fallback"),
+            (Ipv4Method.STATIC, True, "link-local"),
+            (Ipv4Method.DHCP, False, "link-local"),
+        ],
+    )
+    def test_a_link_local_address_is_called_out(self, monkeypatch, tmp_path, method, read, pill) -> None:
         adapter = _FakeAdapter()
         adapter.method = method
+        adapter.reports_ipv4_method = lambda: read
         app = _simple_app(monkeypatch, tmp_path, adapter=adapter)
         monkeypatch.setattr(anm, "_iface_addresses", lambda _app: [("eth0", "169.254.7.7")])
         assert (_row(app, "interface")["pill"], _row(app, "interface")["pill_level"]) == (pill, "error")
@@ -3343,6 +3410,18 @@ class TestTheSimpleScreen:
         app = _simple_app(monkeypatch, tmp_path)
         app._config.station_fqdn = "of-1.stage.example.com"
         assert _row(app, "fqdn_remove")["label"] == "Remove FQDN (interrupts network traffic)"
+
+    def test_a_mac_offers_no_removal_of_the_name_it_gives_itself(self, monkeypatch, tmp_path) -> None:
+        import socket
+
+        from openfollow import station_fqdn
+
+        app = _simple_app(monkeypatch, tmp_path)
+        app._config.station_fqdn = "of-1.stage.example.com"
+        monkeypatch.setattr(station_fqdn, "macos_owns_fqdn", lambda: True)
+        monkeypatch.setattr(socket, "gethostname", lambda: "studio-mac.venue.example")
+        assert "fqdn_remove" not in _keys(app)
+        assert _row(app, "web_host")["label"] == "http://studio-mac.venue.example"
 
 
 class TestTheSimpleInterfacePicker:
@@ -3737,6 +3816,7 @@ class TestNetworkManagerMissing:
         from openfollow import optional_packages
 
         real = optional_packages.network_manager_missing
+        monkeypatch.setattr(anm.sys, "platform", "linux")
         monkeypatch.setattr(optional_packages, "_has_command", lambda _name: False)
         monkeypatch.setattr(
             optional_packages, "network_manager_missing", lambda *, writable: real(writable=writable, platform="linux")

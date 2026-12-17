@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import itertools
 import logging
+import os
 import sys
 import threading
 import time
@@ -34,6 +35,7 @@ from openfollow.input.mouse3d import (
     _PySpaceMouseBackend,
     check_mouse3d_dependencies,
 )
+from openfollow.input.mouse3d_status import BackendState
 from openfollow.operator_messages import OperatorMessageStore
 from openfollow.psn.marker import Marker
 
@@ -59,6 +61,12 @@ def _stub_backend_profiles(monkeypatch):  # noqa: ANN001, ANN201
     monkeypatch.setattr(mouse3d_module, "_device_profiles", lambda: _STUB_PROFILES)
     yield
     _REAL_DEVICE_PROFILES.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _no_host_processes(monkeypatch):  # noqa: ANN001, ANN201
+    """An empty process list, so a 3Dconnexion driver running on the test host decides nothing."""
+    monkeypatch.setattr(mouse3d_module.psutil, "process_iter", lambda attrs: iter(()))
 
 
 # --------------------------------------------------------------------------- #
@@ -2971,7 +2979,7 @@ def test_status_reports_every_attached_puck_and_why_it_is_not_in_use(monkeypatch
         }
         assert _wait_until(lambda: _states(mgr) == expected)
         status = mgr.status()
-        assert (status.enabled, status.supported, status.scanned) == (True, True, True)
+        assert (status.enabled, status.scanned) == (True, True)
         assert status.backend.value == "ok"
         assert status.devices[0].product_name == "SpaceNavigator"
         assert (status.devices[0].vendor_id, status.devices[0].product_id) == (0x046D, 0xC626)
@@ -3008,6 +3016,116 @@ def test_an_open_failure_is_classified(monkeypatch, opener_result, state) -> Non
         assert _states(mgr)["/dev/hidraw2"][1]  # the raw wording travels with it
     finally:
         mgr.stop(wait=True)
+
+
+def _processes(monkeypatch, *names):  # noqa: ANN001, ANN202
+    """psutil's process list holding ``names``; a name of ``None`` is a process it may not read."""
+    procs = [SimpleNamespace(info={"name": name}) for name in names]
+    monkeypatch.setattr(mouse3d_module.psutil, "process_iter", lambda attrs: iter(procs))
+
+
+def _open_state(monkeypatch, opener_result):  # noqa: ANN001, ANN202
+    """The state a puck whose open gives ``opener_result`` settles in."""
+    _fast_manager(monkeypatch)
+
+    def _open():  # noqa: ANN202
+        if isinstance(opener_result, BaseException):
+            raise opener_result
+        return opener_result
+
+    mgr = Mouse3DManager(_cfg(enabled=True), backend=_FakeBackend([_PUCK_A], {"/dev/hidraw2": _open}))
+    mgr.start()
+    try:
+        assert _wait_until(lambda: _states(mgr).get("/dev/hidraw2", ("opening",))[0] != "opening")
+        return _states(mgr)["/dev/hidraw2"][0]
+    finally:
+        mgr.stop(wait=True)
+
+
+@pytest.mark.parametrize(
+    ("platform_name", "names", "opener_result", "state"),
+    [
+        ("darwin", (None, "Finder", "3DconnexionHelper"), RuntimeError("Failed to open device"), "held_by_driver"),
+        ("darwin", ("Finder",), RuntimeError("Failed to open device"), "open_failed"),
+        ("linux", ("3DconnexionHelper",), RuntimeError("Failed to open device"), "open_failed"),
+        ("darwin", ("3DconnexionHelper",), PermissionError("denied"), "not_permitted"),
+        ("darwin", ("3DconnexionHelper",), None, "open_failed"),
+    ],
+    ids=["macos-helper-running", "macos-helper-quit", "linux", "permission-outranks", "no-device"],
+)
+def test_a_refused_open_names_3dconnexions_driver_while_its_helper_runs(
+    monkeypatch, platform_name, names, opener_result, state
+) -> None:  # noqa: ANN001
+    monkeypatch.setattr(sys, "platform", platform_name)
+    _processes(monkeypatch, *names)
+    assert _open_state(monkeypatch, opener_result) == state
+
+
+class _Helper:
+    """A process as ``psutil.process_iter(["name", "uids"])`` yields it."""
+
+    def __init__(self, name: str, uid: int | None, fail: BaseException | None = None) -> None:
+        self.info = {"name": name, "uids": None if uid is None else SimpleNamespace(real=uid)}
+        self.fail = fail
+        self.terminated = False
+
+    def terminate(self) -> None:
+        if self.fail is not None:
+            raise self.fail
+        self.terminated = True
+
+
+def _host(monkeypatch, *procs: _Helper) -> None:  # noqa: ANN001
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(mouse3d_module.psutil, "process_iter", lambda attrs: iter(procs))
+
+
+def test_quitting_the_driver_ends_only_this_users_helper(monkeypatch) -> None:  # noqa: ANN001
+    own = _Helper("3DconnexionHelper", os.getuid())
+    other_user = _Helper("3DconnexionHelper", os.getuid() + 1)
+    unreadable = _Helper("3DconnexionHelper", None)
+    finder = _Helper("Finder", os.getuid())
+    _host(monkeypatch, own, other_user, unreadable, finder)
+    assert mouse3d_module.quit_driver_helper() is True
+    assert [p.terminated for p in (own, other_user, unreadable, finder)] == [True, False, False, False]
+
+
+def test_a_helper_that_already_quit_is_no_refusal(monkeypatch) -> None:  # noqa: ANN001
+    _host(monkeypatch, _Helper("3DconnexionHelper", os.getuid(), mouse3d_module.psutil.NoSuchProcess(1)))
+    assert mouse3d_module.quit_driver_helper() is True
+
+
+def test_a_helper_that_refuses_to_quit_is_reported(monkeypatch) -> None:  # noqa: ANN001
+    _host(monkeypatch, _Helper("3DconnexionHelper", os.getuid(), mouse3d_module.psutil.AccessDenied(1)))
+    assert mouse3d_module.quit_driver_helper() is False
+
+
+def test_an_unreadable_process_list_quits_nothing(monkeypatch) -> None:  # noqa: ANN001
+    monkeypatch.setattr(sys, "platform", "darwin")
+
+    def _refused(attrs):  # noqa: ANN001, ANN202
+        raise mouse3d_module.psutil.AccessDenied()
+
+    monkeypatch.setattr(mouse3d_module.psutil, "process_iter", _refused)
+    assert mouse3d_module.quit_driver_helper() is False
+
+
+def test_off_a_mac_there_is_no_driver_to_quit(monkeypatch) -> None:  # noqa: ANN001
+    helper = _Helper("3DconnexionHelper", os.getuid())
+    _host(monkeypatch, helper)
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert mouse3d_module.quit_driver_helper() is True
+    assert helper.terminated is False
+
+
+def test_an_unreadable_process_list_is_no_driver(monkeypatch) -> None:  # noqa: ANN001
+    monkeypatch.setattr(sys, "platform", "darwin")
+
+    def _refused(attrs):  # noqa: ANN001, ANN202
+        raise mouse3d_module.psutil.AccessDenied()
+
+    monkeypatch.setattr(mouse3d_module.psutil, "process_iter", _refused)
+    assert _open_state(monkeypatch, RuntimeError("Failed to open device")) == "open_failed"
 
 
 def test_an_open_error_clears_once_the_puck_opens(monkeypatch) -> None:  # noqa: ANN001
@@ -3146,7 +3264,6 @@ def test_a_restart_forgets_the_last_backend_error(monkeypatch) -> None:  # noqa:
 
 def test_missing_pyspacemouse_is_reported_as_not_installed(monkeypatch) -> None:  # noqa: ANN001
     monkeypatch.setattr(mouse3d_module, "check_mouse3d_dependencies", lambda: ["pyspacemouse"])
-    monkeypatch.setattr(mouse3d_module, "_platform_supported", lambda: True)
     mgr = Mouse3DManager(_cfg(enabled=True))
     mgr.start()
     status = mgr.status()
@@ -3218,10 +3335,9 @@ def test_the_backend_version_is_blank_when_the_package_is_absent(monkeypatch) ->
         mouse3d_module._backend_version.cache_clear()
 
 
-def test_idle_status_says_nothing_was_scanned(monkeypatch) -> None:  # noqa: ANN001
-    monkeypatch.setattr(mouse3d_module, "_platform_supported", lambda: False)
+def test_idle_status_says_nothing_was_scanned() -> None:
     status = mouse3d_module.idle_mouse3d_status(True)
-    assert (status.enabled, status.supported, status.scanned, status.devices) == (True, False, False, ())
+    assert (status.enabled, status.scanned, status.devices) == (True, False, ())
 
 
 def test_detect_never_opens_an_unprofiled_puck() -> None:
@@ -3234,42 +3350,72 @@ def test_detect_never_opens_an_unprofiled_puck() -> None:
     assert backend.opened == []
 
 
-# --------------------------------------------------------------------------- #
-# macOS: the real backend cannot read a puck, so it is never started
-# --------------------------------------------------------------------------- #
-
-
-@pytest.mark.parametrize(("platform_name", "supported"), [("darwin", False), ("linux", True), ("win32", True)])
-def test_only_macos_is_unsupported(monkeypatch, platform_name, supported) -> None:  # noqa: ANN001
-    monkeypatch.setattr(mouse3d_module, "sys", SimpleNamespace(platform=platform_name))
-    assert mouse3d_module._platform_supported() is supported
-
-
-def test_on_macos_the_real_backend_never_scans(monkeypatch) -> None:  # noqa: ANN001
-    monkeypatch.setattr(mouse3d_module, "_platform_supported", lambda: False)
-    monkeypatch.setattr(mouse3d_module, "check_mouse3d_dependencies", lambda: [])
-    resolved = []
-    monkeypatch.setattr(Mouse3DManager, "_resolve_backend", lambda self: resolved.append(1) or _FakeBackend([], {}))
-    mgr = Mouse3DManager(_cfg(enabled=True))
-    mgr.start()
-    assert mgr._thread is None
-    # The web Detect flow while disabled does not look either.
-    assert mgr.detect_pressed_button(timeout=0.01) is None
-    assert resolved == []
-    status = mgr.status()
-    assert (status.enabled, status.supported) == (True, False)
-
-
-def test_an_injected_backend_is_not_the_one_the_platform_gate_is_about(monkeypatch) -> None:  # noqa: ANN001
+@pytest.mark.parametrize("platform_name", ["darwin", "linux"])
+def test_the_real_backend_scans_on_every_platform(monkeypatch, platform_name) -> None:  # noqa: ANN001
     _fast_manager(monkeypatch)
-    monkeypatch.setattr(mouse3d_module, "_platform_supported", lambda: False)
-    mgr = Mouse3DManager(_cfg(enabled=True), backend=_FakeBackend([_PUCK_A], {"/dev/hidraw2": lambda: FakeDevice()}))
+    monkeypatch.setattr(sys, "platform", platform_name)
+    monkeypatch.setattr(mouse3d_module, "check_mouse3d_dependencies", lambda: [])
+    backend = _FakeBackend(
+        [Mouse3DDeviceInfo(path="DevSrvsID:4295012345", product_name="SpaceNavigator")],
+        {"DevSrvsID:4295012345": lambda: FakeDevice()},
+    )
+    monkeypatch.setattr(Mouse3DManager, "_resolve_backend", lambda self: backend)
+    mgr = Mouse3DManager(_cfg(enabled=True))
     mgr.start()
     try:
         assert _wait_until(lambda: mgr.connected_ids() == [0])
-        assert mgr.status().supported is True
     finally:
         mgr.stop(wait=True)
+
+
+def _record_binding_loads(monkeypatch, *, fail=None) -> list[str]:  # noqa: ANN001
+    loads: list[str] = []
+
+    def _get_hid():  # noqa: ANN202
+        loads.append(threading.current_thread().name)
+        if fail is not None:
+            raise fail
+        return SimpleNamespace(enumerate=list)
+
+    fake = types.ModuleType("pyspacemouse._hid")
+    fake.get_hid = _get_hid
+    monkeypatch.setitem(sys.modules, "pyspacemouse._hid", fake)
+    return loads
+
+
+def test_the_real_backend_loads_hidapi_on_the_thread_that_starts_it(monkeypatch) -> None:  # noqa: ANN001
+    """macOS ties hidapi to the run loop of the thread that loads it; a worker's is gone when the process exits."""
+    _fast_manager(monkeypatch)
+    monkeypatch.setattr(mouse3d_module, "check_mouse3d_dependencies", lambda: [])
+    loads = _record_binding_loads(monkeypatch)
+    mgr = Mouse3DManager(_cfg(enabled=True))
+    mgr.start()
+    try:
+        assert loads[:1] == [threading.current_thread().name]
+    finally:
+        mgr.stop(wait=True)
+
+
+def test_a_binding_that_will_not_load_is_reported_by_the_scan(monkeypatch) -> None:  # noqa: ANN001
+    _fast_manager(monkeypatch)
+    monkeypatch.setattr(mouse3d_module, "check_mouse3d_dependencies", lambda: [])
+    _record_binding_loads(monkeypatch, fail=ImportError("pyspacemouse requires the `hidapi` package"))
+    mgr = Mouse3DManager(_cfg(enabled=True))
+    mgr.start()
+    try:
+        assert _wait_until(lambda: mgr.status().backend is BackendState.COULD_NOT_START)
+        assert "hidapi" in (mgr.status().backend_error or "")
+    finally:
+        mgr.stop(wait=True)
+
+
+def test_an_injected_backend_never_loads_hidapi(monkeypatch) -> None:  # noqa: ANN001
+    _fast_manager(monkeypatch)
+    loads = _record_binding_loads(monkeypatch)
+    mgr = Mouse3DManager(_cfg(enabled=True), backend=_FakeBackend([], {}))
+    mgr.start()
+    mgr.stop(wait=True)
+    assert loads == []
 
 
 # --------------------------------------------------------------------------- #

@@ -11,6 +11,8 @@ Bundle-assembly test wires everything end-to-end.
 from __future__ import annotations
 
 import errno
+import importlib.metadata
+import json
 import logging
 import os
 import platform
@@ -34,6 +36,7 @@ from openfollow.platform_support import PlatformSupport
 from openfollow.runtime.removable_media import Media
 from openfollow.video.source_limits import OverLimit, SourceReading, limits_snapshot
 from openfollow.web import diagnostics as diag
+from tests import _netstat_routes
 
 pytestmark = pytest.mark.unit
 
@@ -770,6 +773,117 @@ def test_collect_log_tail_handles_no_ring() -> None:
     assert "no log source available" in src
 
 
+# -- The macOS app's log file ---------------------------------------------------
+
+_JOURNAL_MISSING = (-1, "[unavailable: journalctl not found]")
+
+
+def _log_file(tmp_path: Path, *contents: str) -> Path:
+    """A log file and its rotated copies, ``contents`` oldest first: the last is the current file."""
+    names = [f"openfollow.log.{i}" for i in range(len(contents) - 1, 0, -1)] + ["openfollow.log"]
+    for name, text in zip(names, contents, strict=True):
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    return tmp_path / "openfollow.log"
+
+
+def test_collect_log_tail_reads_the_log_file_without_a_journal(monkeypatch, tmp_path) -> None:
+    """The macOS app has no journal; its log file reaches back past a restart, the ring cannot."""
+    monkeypatch.setattr(diag, "_run", lambda *a, **kw: _JOURNAL_MISSING)
+    log_file = _log_file(tmp_path, "older process\n", "this process\n")
+    src, lines = diag.collect_log_tail(_seed_ring("ring"), update_service_name="openfollow", log_file=log_file)
+    assert src == f"log file {log_file}"
+    assert lines == ["older process", "this process"]
+
+
+def test_collect_log_tail_takes_the_last_lines_of_the_log_file(tmp_path) -> None:
+    _src, lines = diag.collect_log_tail(None, log_file=_log_file(tmp_path, "a\nb\n", "c\n"), last_n=2)
+    assert lines == ["b", "c"]
+
+
+def test_collect_log_tail_prefers_the_journal_to_a_log_file(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(diag, "_run", lambda *a, **kw: (0, "journal line"))
+    log_file = _log_file(tmp_path, "file line\n")
+    assert diag.collect_log_tail(None, update_service_name="openfollow", log_file=log_file) == (
+        "journalctl",
+        ["journal line"],
+    )
+
+
+def test_collect_log_tail_falls_back_to_the_ring_without_the_log_file(tmp_path) -> None:
+    src, lines = diag.collect_log_tail(_seed_ring("ring line"), log_file=tmp_path / "openfollow.log")
+    assert src.startswith("in-memory ring buffer (log file unreadable: ")
+    assert lines == ["ring line"]
+
+
+def test_collect_failure_extract_from_the_log_file_keeps_each_failure_whole(monkeypatch, tmp_path) -> None:
+    """A traceback stays with its record, and a crash or an uncaught exception
+    written straight to stderr counts as a failure: on the macOS app nothing
+    else keeps them."""
+    monkeypatch.setattr(diag, "_run", lambda *a, **kw: _JOURNAL_MISSING)
+    older = [
+        "2026-10-26 09:00:00 [INFO] openfollow.app: started",
+        "2026-10-26 09:00:01 [ERROR] openfollow.video: decode failed",
+        "Traceback (most recent call last):",
+        '  File "receiver.py", line 1, in run',
+        "RuntimeError: boom",
+        "Exception in thread WebUpdateWorker:",
+        "Traceback (most recent call last):",
+        "ValueError: bad",
+    ]
+    current = [
+        "2026-10-26 09:00:02 [INFO] openfollow.app: still running",
+        "(OpenFollow:42): Gtk-WARNING **: native output after an INFO record",
+        "Fatal Python error: Segmentation fault",
+        "",
+        "Current thread 0x00000001 (most recent call first):",
+        '  File "receiver.py", line 9 in _on_frame',
+        "2026-10-26 09:05:00 [INFO] openfollow.logging_setup: Process 4242 logging to openfollow.log",
+    ]
+    log_file = _log_file(tmp_path, "\n".join(older) + "\n", "\n".join(current) + "\n")
+    src, lines = diag.collect_failure_extract(
+        _seed_ring("2026 [ERROR] ring"), update_service_name="openfollow", log_file=log_file
+    )
+    assert src == f"log file {log_file}"
+    assert lines == older[1:] + current[2:6]
+
+
+@pytest.mark.parametrize(("last_n", "expected"), [(3, ["e7", "e8", "e9"]), (0, [])])
+def test_collect_failure_extract_from_the_log_file_keeps_the_last_lines(
+    tmp_path, last_n: int, expected: list[str]
+) -> None:
+    log_file = _log_file(tmp_path, "".join(f"2026-10-26 09:00:{i:02d} [ERROR] x: e{i}\n" for i in range(10)))
+    _src, lines = diag.collect_failure_extract(None, log_file=log_file, last_n=last_n)
+    assert [line.rpartition(" ")[2] for line in lines] == expected
+
+
+def test_collect_failure_extract_falls_back_to_the_ring_without_the_log_file(tmp_path) -> None:
+    src, lines = diag.collect_failure_extract(_seed_ring("2026 [ERROR] ring"), log_file=tmp_path / "openfollow.log")
+    assert src.startswith("in-memory ring buffer (log file unreadable: ")
+    assert lines == ["2026 [ERROR] ring"]
+
+
+def test_collect_recent_failures_says_a_log_file_extract_spans_the_kept_files() -> None:
+    rows = diag.collect_recent_failures(
+        diag.DiagnosticsProviders(),
+        lambda: ("log file /x/openfollow.log", ["[INFO] ok"]),
+        lambda: ("log file /x/openfollow.log", ["[ERROR] boom"]),
+    )
+    label = next(line for line in rows if line.strip().startswith("Failure extract"))
+    assert label == "  Failure extract (WARNING+, all kept log files, source: log file /x/openfollow.log):"
+
+
+def test_collect_bundle_reads_the_log_file_and_redacts_it(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(diag, "_run", lambda cmd, **_kw: (-1, f"[unavailable: {cmd[0]} not found]"))
+    log_file = _log_file(tmp_path, _GST_AUTH_ERROR + "\n")
+    bundle = diag.collect_bundle(log_ring=_seed_ring("ring line"), update_service_name="openfollow", log_file=log_file)
+    joined = "\n".join(bundle.d_failures)
+    assert f"  Log source: log file {log_file}" in bundle.d_failures
+    assert f"Failure extract (WARNING+, all kept log files, source: log file {log_file}):" in joined
+    assert "hunter2" not in joined
+    # Once in the tail, once in the extract.
+    assert joined.count("rtsp://192.168.0.182:554/video/stream1") == 2
+
+
 @pytest.mark.parametrize(
     ("service", "journalctl_ok", "ring", "expected"),
     [
@@ -1087,11 +1201,11 @@ def test_collect_bundle_requests_2000_line_tail_and_wires_failure_extract(monkey
     failure extract into Section D."""
     seen: dict[str, Any] = {}
 
-    def fake_log_tail(ring, *, update_service_name=None, last_n=500, timeout_s=0.0):  # noqa: ARG001
+    def fake_log_tail(ring, *, update_service_name=None, log_file=None, last_n=500, timeout_s=0.0):  # noqa: ARG001
         seen["last_n"] = last_n
         return "journalctl", ["[INFO] x"]
 
-    def fake_failure(ring, *, update_service_name=None, since="-24h", last_n=1000, timeout_s=0.0):  # noqa: ARG001
+    def fake_failure(ring, *, update_service_name=None, log_file=None, since="-24h", last_n=1000, timeout_s=0.0):  # noqa: ARG001
         seen["failure_called"] = True
         return "journalctl", ["[ERROR] boom"]
 
@@ -1395,8 +1509,8 @@ def test_hex4_normalises_vid_pid() -> None:
     assert diag._hex4("") == ""
 
 
-def test_hex4_passes_apple_vendor_id_through() -> None:
-    assert diag._hex4("apple_vendor_id") == "apple_vendor_id"
+def test_hex4_reads_apple_vendor_id_as_apples_number() -> None:
+    assert diag._hex4("apple_vendor_id") == "05ac"
 
 
 def test_walk_macos_collects_nested_devices() -> None:
@@ -1448,12 +1562,12 @@ def test_walk_macos_collects_nested_devices() -> None:
 
 def test_collect_usb_macos_handles_missing_binary(monkeypatch) -> None:
     monkeypatch.setattr(diag, "_run", lambda *a, **kw: (-1, "[unavailable: system_profiler not found]"))
-    assert diag.collect_usb_devices_macos() == []
+    assert diag.collect_usb_devices_macos() is None
 
 
 def test_collect_usb_macos_handles_garbage_json(monkeypatch) -> None:
     monkeypatch.setattr(diag, "_run", lambda *a, **kw: (0, "<not json>"))
-    assert diag.collect_usb_devices_macos() == []
+    assert diag.collect_usb_devices_macos() is None
 
 
 def test_collect_usb_linux_reads_sysfs(tmp_path) -> None:
@@ -1958,8 +2072,8 @@ def test_format_bundle_header_identifies_version_and_platform(monkeypatch) -> No
 
 
 _UNSUPPORTED = (
-    "support: Unsupported platform: macOS. OpenFollow is not developed to work on this platform and errors are "
-    "expected. No support is provided. Never use this setup in a show!"
+    "support: Unsupported platform: macOS on x86_64. OpenFollow is not developed to work on this platform and errors "
+    "are expected. No support is provided. Never use this setup in a show!"
 )
 
 
@@ -1967,14 +2081,14 @@ _UNSUPPORTED = (
     ("support", "runtime_stats", "line"),
     [
         (PlatformSupport(True, "Raspberry Pi 5 Model B"), None, "support: supported (Raspberry Pi 5 Model B)"),
-        (PlatformSupport(False, "macOS"), None, _UNSUPPORTED),
-        (PlatformSupport(False, "macOS"), {"system": {"platform": {"warning": True}}}, _UNSUPPORTED),
+        (PlatformSupport(False, "macOS on x86_64"), None, _UNSUPPORTED),
+        (PlatformSupport(False, "macOS on x86_64"), {"system": {"platform": {"warning": True}}}, _UNSUPPORTED),
         (
-            PlatformSupport(False, "macOS"),
+            PlatformSupport(False, "macOS on x86_64"),
             {"system": {"platform": {"warning": False}}},
             _UNSUPPORTED + " (warning hidden: developer mode)",
         ),
-        (PlatformSupport(False, "macOS"), {}, _UNSUPPORTED),
+        (PlatformSupport(False, "macOS on x86_64"), {}, _UNSUPPORTED),
     ],
     ids=["supported", "no-stats", "shown", "developer-mode", "stats-without-platform"],
 )
@@ -1999,7 +2113,7 @@ def test_the_bundle_names_a_desktop_and_its_step(monkeypatch) -> None:
 
 
 def test_a_failing_stats_provider_still_names_the_platform(monkeypatch) -> None:
-    monkeypatch.setattr(platform_support, "current", lambda: PlatformSupport(False, "macOS"))
+    monkeypatch.setattr(platform_support, "current", lambda: PlatformSupport(False, "macOS on x86_64"))
 
     def broken() -> dict:
         raise RuntimeError("stats down")
@@ -2199,7 +2313,7 @@ def test_collect_bundle_clamps_the_log_tail_to_the_remaining_budget(monkeypatch,
         clock.advance(17.0)
         return ["  ran"]
 
-    def fake_tail(ring, *, update_service_name=None, last_n=500, timeout_s=0.0):  # noqa: ARG001
+    def fake_tail(ring, *, update_service_name=None, log_file=None, last_n=500, timeout_s=0.0):  # noqa: ARG001
         seen["timeout_s"] = timeout_s
         return "journalctl", []
 
@@ -2220,7 +2334,7 @@ def test_collect_bundle_clamps_the_failure_extract_to_the_remaining_budget(monke
         clock.advance(10.0)
         return ["  ran"]
 
-    def fake_failure(ring, *, update_service_name=None, since="-24h", last_n=1000, timeout_s=0.0):  # noqa: ARG001
+    def fake_failure(ring, *, update_service_name=None, log_file=None, since="-24h", last_n=1000, timeout_s=0.0):  # noqa: ARG001
         seen["timeout_s"] = timeout_s
         return "journalctl", []
 
@@ -2238,11 +2352,11 @@ def test_collect_bundle_never_hands_a_section_a_negative_cap(monkeypatch, no_hos
     monkeypatch.setattr(diag, "time", clock)
     seen: dict[str, float] = {}
 
-    def slow_tail(ring, *, update_service_name=None, last_n=500, timeout_s=0.0):  # noqa: ARG001
+    def slow_tail(ring, *, update_service_name=None, log_file=None, last_n=500, timeout_s=0.0):  # noqa: ARG001
         clock.advance(60.0)
         return "journalctl", []
 
-    def fake_failure(ring, *, update_service_name=None, since="-24h", last_n=1000, timeout_s=-1.0):  # noqa: ARG001
+    def fake_failure(ring, *, update_service_name=None, log_file=None, since="-24h", last_n=1000, timeout_s=-1.0):  # noqa: ARG001
         seen["timeout_s"] = timeout_s
         return "journalctl", []
 
@@ -3435,19 +3549,18 @@ def test_collect_usb_no_devices_returns_unavailable(monkeypatch) -> None:
     assert "/sys/bus/usb/devices" in joined
 
 
-def test_collect_usb_no_devices_macos_mentions_system_profiler(monkeypatch) -> None:
-    """Same empty-result sentinel on macOS, but the troubleshooting
-    hint mentions ``system_profiler`` instead of sysfs."""
+def test_collect_usb_failed_listing_macos_mentions_system_profiler(monkeypatch) -> None:
     monkeypatch.setattr(diag.platform, "system", lambda: "Darwin")
-    monkeypatch.setattr(
-        diag,
-        "collect_usb_devices_macos",
-        lambda: [],
-    )
+    monkeypatch.setattr(diag, "collect_usb_devices_macos", lambda: None)
     rows = diag.collect_usb(diag.DiagnosticsProviders())
-    joined = "\n".join(rows)
-    assert "no USB devices enumerated" in joined
-    assert "system_profiler" in joined
+    assert rows == ["  [unavailable: system_profiler failed, or listed USB in a form this bundle cannot read]"]
+
+
+def test_collect_usb_empty_listing_macos_says_none_attached(monkeypatch) -> None:
+    """A Mac with nothing plugged in lists no device: that is an answer, not a failure."""
+    monkeypatch.setattr(diag.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(diag, "_run", lambda *a, **kw: (0, '{"SPUSBDataType": [], "SPUSBHostDataType": []}'))
+    assert diag.collect_usb(diag.DiagnosticsProviders()) == ["  none attached"]
 
 
 def test_collect_usb_with_subsystem_providers(monkeypatch) -> None:
@@ -3764,10 +3877,48 @@ def test_collect_detection_stack_missing_distribution_reports_not_installed(monk
         "version",
         lambda _name: (_ for _ in ()).throw(diag.importlib.metadata.PackageNotFoundError()),
     )
-    monkeypatch.setattr(diag.importlib.util, "find_spec", lambda _n: object())
+    monkeypatch.setattr(diag.importlib.util, "find_spec", lambda _n: None)
+    for module in ("onnxruntime", "mediapipe", "cv2"):
+        monkeypatch.setitem(sys.modules, module, None)
     rows = diag.collect_detection_stack()
-    assert any("[not installed]" in r for r in rows)
-    assert not any("installed (version unknown)" in r for r in rows)
+    assert rows[:4] == [f"  {dist:<29}[not installed]" for dist, _m in diag._DETECTION_DISTRIBUTIONS]
+    assert not any("importable (" in r or "no package metadata" in r for r in rows)
+
+
+def test_collect_detection_stack_names_the_modules_a_frozen_app_loaded(monkeypatch) -> None:
+    """The bundle has no dist metadata, and cannot say which opencv build ``cv2`` is: one row per module."""
+    _no_dist(monkeypatch)
+    monkeypatch.setattr(diag.importlib.util, "find_spec", lambda _n: None)
+    _fake_module(monkeypatch, "cv2", __version__="4.10.0")
+    _fake_module(monkeypatch, "onnxruntime", __version__="1.20.1")
+    monkeypatch.setitem(sys.modules, "mediapipe", None)
+    monkeypatch.setattr(diag, "_collect_detection_models", lambda _p: [])
+    assert diag.collect_detection_stack() == [
+        f"  {'onnxruntime':<29}[no package metadata]",
+        f"  {'mediapipe':<29}[not installed]",
+        f"  {'opencv-python':<29}[no package metadata]",
+        f"  {'opencv-python-headless':<29}[no package metadata]",
+        f"  {'onnxruntime':<29}importable (1.20.1)",
+        f"  {'cv2':<29}importable (4.10.0)",
+    ]
+
+
+def test_collect_detection_stack_names_no_module_its_distribution_already_reports(monkeypatch) -> None:
+    versions = {"opencv-python": "4.9.0"}
+
+    def _version(name: str) -> str:
+        if name in versions:
+            return versions[name]
+        raise importlib.metadata.PackageNotFoundError(name)
+
+    monkeypatch.setattr(diag.importlib.metadata, "version", _version)
+    monkeypatch.setattr(diag.importlib.util, "find_spec", lambda _n: None)
+    _fake_module(monkeypatch, "cv2", __version__="4.9.0")
+    for module in ("onnxruntime", "mediapipe"):
+        monkeypatch.setitem(sys.modules, module, None)
+    rows = diag.collect_detection_stack()
+    assert f"  {'opencv-python':<29}installed (4.9.0)" in rows
+    assert not any("importable (" in r or "no package metadata" in r for r in rows)
 
 
 def test_collect_os_unsupported_platform(monkeypatch) -> None:
@@ -3858,11 +4009,18 @@ def test_render_usb_table_camera_loop_skips_non_matching_first(monkeypatch) -> N
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture()
+def linux_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(diag.platform, "system", lambda: "Linux")
+
+
+@pytest.mark.usefixtures("linux_host")
 def test_collect_device_permissions_no_provider_says_not_applicable() -> None:
     rows = diag.collect_device_permissions(diag.DiagnosticsProviders())
     assert rows == ["  [not applicable: privilege broker not wired]"]
 
 
+@pytest.mark.usefixtures("linux_host")
 def test_collect_device_permissions_empty_states_branch() -> None:
     """Provider returns an empty dict – no capabilities reported.
     Surfaces a clear sentinel so the bundle reader doesn't see a
@@ -3872,6 +4030,7 @@ def test_collect_device_permissions_empty_states_branch() -> None:
     assert rows == ["  [no capabilities reported]"]
 
 
+@pytest.mark.usefixtures("linux_host")
 def test_collect_device_permissions_renders_summary_and_sorted_rows() -> None:
     """Happy path: mixed states render the summary line + one row per
     capability sorted alphabetically (deterministic diff in the
@@ -3894,6 +4053,7 @@ def test_collect_device_permissions_renders_summary_and_sorted_rows() -> None:
     assert a_idx < m_idx < z_idx
 
 
+@pytest.mark.usefixtures("linux_host")
 def test_collect_device_permissions_provider_exception_surfaces_sentinel() -> None:
     """Misbehaving provider folds into the same ``[unavailable: …]``
     sentinel format every other diagnostics collector uses, so the
@@ -3909,6 +4069,7 @@ def test_collect_device_permissions_provider_exception_surfaces_sentinel() -> No
     assert "privilege_states" in rows[0]
 
 
+@pytest.mark.usefixtures("linux_host")
 def test_collect_device_permissions_ignores_unknown_state_strings() -> None:
     p = diag.DiagnosticsProviders(
         privilege_states=lambda: {
@@ -3928,11 +4089,12 @@ def test_collect_device_permissions_ignores_unknown_state_strings() -> None:
     assert "0 unavailable" in joined
 
 
-def test_diagnostics_bundle_includes_g_permissions_section() -> None:
+def test_diagnostics_bundle_includes_g_permissions_section(monkeypatch) -> None:
     """End-to-end: ``collect_bundle`` packs the new ``g_permissions``
     field, and ``format_bundle`` renders it with the new section
     heading so support-ticket consumers can search for the
     capability state without knowing the field name."""
+    monkeypatch.setattr(diag.platform, "system", lambda: "Linux")
     p = diag.DiagnosticsProviders(
         privilege_states=lambda: {"service.restart": "passwordless"},
     )
@@ -4496,6 +4658,20 @@ def test_collect_network_interfaces_renders_each_default_route(monkeypatch: pyte
     monkeypatch.setattr(psutil, "net_if_addrs", lambda: {})
     path = _route_file(tmp_path, "eth0\t00000000\t010200C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n")
     assert "  Default route:  via 192.0.2.1 on eth0 (metric 100)" in diag.collect_network_interfaces(path)
+
+
+def test_collect_network_interfaces_on_macos_renders_the_netstat_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    import psutil
+
+    monkeypatch.setattr(psutil, "net_if_stats", lambda: {})
+    monkeypatch.setattr(psutil, "net_if_addrs", lambda: {})
+    _netstat_routes.install(monkeypatch, _netstat_routes.netstat_run())
+    rows = [row for row in diag.collect_network_interfaces() if row.startswith("  Default route:")]
+    assert rows == [
+        "  Default route:  via 192.0.2.1 on en0 (primary)",
+        "  Default route:  via 198.51.100.1 on en7 (scoped)",
+        "  Default route:  on utun3 (no gateway, scoped)",
+    ]
 
 
 def test_collect_network_interfaces_survives_unreadable_addresses(
@@ -5305,6 +5481,26 @@ def test_describe_address_reachability_names_the_gateway_when_there_is_one(
     path = _route_file(tmp_path, "eth0\t00000000\t010200C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n")
     rows = diag.describe_address_reachability("198.51.100.10", path)
     assert "routed via 192.0.2.1 on eth0 (route 0.0.0.0/0, metric 100)" in rows[0]
+
+
+@pytest.mark.parametrize(
+    ("address", "verdict"),
+    [
+        ("203.0.113.130", "routed via 192.0.2.254 on en0 (route 203.0.113.128/25, primary)"),
+        ("203.0.113.20", "routed via 192.0.2.1 on en0 (route 0.0.0.0/0, primary)"),
+        ("203.0.113.9", "203.0.113.9/32 is directly connected on utun3"),
+        ("198.51.100.20", "198.51.100.0/24 is directly connected on en7"),
+    ],
+)
+def test_describe_address_reachability_on_macos_reads_netstat(
+    monkeypatch: pytest.MonkeyPatch, address: str, verdict: str
+) -> None:
+    _addrs(
+        monkeypatch,
+        {"en0": [SimpleNamespace(family=socket.AF_INET, address="192.0.2.10", netmask="255.255.255.0")]},
+    )
+    _netstat_routes.install(monkeypatch, _netstat_routes.netstat_run())
+    assert verdict in diag.describe_address_reachability(address)[0]
 
 
 def test_describe_address_reachability_handles_an_unreadable_route_table(
@@ -6262,7 +6458,6 @@ def test_collect_runtime_state_records_an_unreadable_failure_without_inventing_o
 def _m3d(**overrides: Any) -> diag.DiagnosticsProviders:
     block: dict[str, Any] = {
         "enabled": True,
-        "supported": True,
         "scanned": True,
         "backend": "ok",
         "backend_error": "",
@@ -6322,14 +6517,6 @@ def test_collect_mouse3d_lists_every_puck_with_its_raw_error() -> None:
         ),
         ({"enabled": False}, ["  enabled: no", "  [not scanned: 3D Mouse is disabled]"]),
         (
-            {"supported": False, "enabled": True},
-            ["  enabled: yes", "  [not scanned: 3D Mouse is not supported on this platform by this version]"],
-        ),
-        (
-            {"supported": False, "enabled": False},
-            ["  enabled: no", "  [not scanned: 3D Mouse is not supported on this platform by this version]"],
-        ),
-        (
             {"backend": "could_not_start", "backend_error": "pyspacemouse requires the `hidapi` package"},
             [
                 "  enabled: yes · backend: could_not_start (pyspacemouse 2.1.0)",
@@ -6350,8 +6537,6 @@ def test_collect_mouse3d_lists_every_puck_with_its_raw_error() -> None:
         "none",
         "first-scan-pending",
         "disabled",
-        "macos-enabled",
-        "macos-disabled",
         "could-not-start",
         "not-installed",
     ],
@@ -6760,6 +6945,479 @@ def test_keyboard_layout_row_stays_one_row_whatever_the_values_hold(
 def test_collect_os_carries_the_keyboard_layout_of_the_bundles_config(xkb_station: Path) -> None:
     bundle = diag.collect_bundle(config_path=xkb_station)
     assert any("configured de (nodeadkeys)" in row for row in bundle.e3_os)
+
+
+# ---------------------------------------------------------------------------
+# A frozen macOS app: what is loaded, not what a Linux probe finds
+# ---------------------------------------------------------------------------
+
+
+def _no_dist(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Dist metadata as a PyInstaller bundle has it: none."""
+
+    def _missing(name: str) -> str:
+        raise importlib.metadata.PackageNotFoundError(name)
+
+    monkeypatch.setattr(diag.importlib.metadata, "version", _missing)
+
+
+def _fake_module(monkeypatch: pytest.MonkeyPatch, name: str, **attrs: Any) -> None:
+    import types
+
+    module = types.ModuleType(name)
+    for key, value in attrs.items():
+        setattr(module, key, value)
+    monkeypatch.setitem(sys.modules, name, module)
+
+
+def _bottle_row() -> str:
+    return next(r for r in diag.collect_runtime_versions() if r.startswith("  bottle "))
+
+
+def test_runtime_versions_read_bottle_from_the_dist_metadata_where_there_is_some() -> None:
+    assert _bottle_row() == f"  {'bottle':<29}{importlib.metadata.version('bottle')}"
+
+
+def test_runtime_versions_read_the_loaded_module_without_dist_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
+    _no_dist(monkeypatch)
+    _fake_module(monkeypatch, "bottle", __version__="1.2.3")
+    assert _bottle_row() == f"  {'bottle':<29}1.2.3"
+
+
+@pytest.mark.parametrize("version", [None, "", 123, True])
+def test_runtime_versions_ignore_an_unusable_module_version(monkeypatch: pytest.MonkeyPatch, version: Any) -> None:
+    _no_dist(monkeypatch)
+    _fake_module(monkeypatch, "bottle", __version__=version)
+    assert _bottle_row() == f"  {'bottle':<29}[not installed]"
+
+
+def test_runtime_versions_report_a_module_that_is_not_there(monkeypatch: pytest.MonkeyPatch) -> None:
+    _no_dist(monkeypatch)
+    monkeypatch.setitem(sys.modules, "bottle", None)
+    assert _bottle_row() == f"  {'bottle':<29}[not installed]"
+
+
+def test_runtime_versions_name_bottle_and_psutil_in_a_frozen_app(monkeypatch: pytest.MonkeyPatch) -> None:
+    import bottle
+    import psutil
+
+    _no_dist(monkeypatch)
+    rows = diag.collect_runtime_versions()
+    assert f"  {'bottle':<29}{bottle.__version__}" in rows
+    assert f"  {'psutil':<29}{psutil.__version__}" in rows
+
+
+def _gstreamer_row(rows: list[str]) -> str:
+    return next(r for r in rows if r.startswith("  GStreamer "))
+
+
+def _fake_gst(monkeypatch: pytest.MonkeyPatch, **attrs: Any) -> None:
+    from types import SimpleNamespace
+
+    import gi.repository
+
+    monkeypatch.setattr(gi.repository, "Gst", SimpleNamespace(**attrs), raising=False)
+
+
+def test_runtime_versions_read_gstreamer_from_the_cli_where_there_is_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delitem(sys.modules, "gi.repository.Gst", raising=False)
+    monkeypatch.setattr(diag, "_run", lambda *_a, **_k: (0, "gst-launch-1.0 version 1.22.0\nGStreamer 1.22.0"))
+    row = _gstreamer_row(diag.collect_runtime_versions())
+    assert row == "  GStreamer                    gst-launch-1.0 version 1.22.0"
+
+
+def test_runtime_versions_read_gstreamer_from_the_loaded_library_without_the_cli(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delitem(sys.modules, "gi.repository.Gst", raising=False)
+    monkeypatch.setattr(diag, "_run", lambda *_a, **_k: (-1, "[unavailable: gst-launch-1.0 not found]"))
+    _fake_gst(monkeypatch, version_string=lambda: "GStreamer 1.24.9")
+    row = _gstreamer_row(diag.collect_runtime_versions())
+    assert row == "  GStreamer                    1.24.9 (loaded library)"
+
+
+def test_runtime_versions_prefer_the_gstreamer_library_already_loaded(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    ran: list[list[str]] = []
+    monkeypatch.setitem(sys.modules, "gi.repository.Gst", SimpleNamespace(version_string=lambda: "GStreamer 1.26.0"))
+    monkeypatch.setattr(diag, "_run", lambda cmd, **_k: ran.append(cmd) or (0, "gst-launch-1.0 version 1.22.0"))
+    row = _gstreamer_row(diag.collect_runtime_versions())
+    assert row == "  GStreamer                    1.26.0 (loaded library)"
+    assert ["gst-launch-1.0", "--version"] not in ran
+
+
+def test_runtime_versions_fall_back_to_the_cli_when_the_loaded_gstreamer_cannot_say(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    def _broken() -> str:
+        raise RuntimeError("no version")
+
+    monkeypatch.setitem(sys.modules, "gi.repository.Gst", SimpleNamespace(version_string=_broken))
+    monkeypatch.setattr(diag, "_run", lambda *_a, **_k: (0, "gst-launch-1.0 version 1.22.0"))
+    assert (
+        _gstreamer_row(diag.collect_runtime_versions())
+        == "  GStreamer                    gst-launch-1.0 version 1.22.0"
+    )
+
+
+def test_runtime_versions_report_a_failing_ndi_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    from openfollow.video.inputs import ndi
+
+    def _broken() -> str:
+        raise OSError("lookup failed")
+
+    monkeypatch.setattr(diag, "_loaded_images", lambda: [])
+    monkeypatch.setattr(ndi, "_find_ndi_library", _broken)
+    assert _libndi_row() == "  libndi                       [unavailable: OSError]"
+
+
+def test_runtime_versions_report_gstreamer_unavailable_with_neither(monkeypatch: pytest.MonkeyPatch) -> None:
+    import gi
+
+    monkeypatch.delitem(sys.modules, "gi.repository.Gst", raising=False)
+    monkeypatch.setattr(diag, "_run", lambda *_a, **_k: (-1, "[unavailable: gst-launch-1.0 not found]"))
+    monkeypatch.setattr(gi, "require_version", lambda *_a, **_k: (_ for _ in ()).throw(ValueError("no Gst")))
+    assert _gstreamer_row(diag.collect_runtime_versions()) == "  GStreamer                    [unavailable]"
+
+
+def _libndi_row() -> str:
+    return next(r for r in diag.collect_runtime_versions() if r.startswith("  libndi "))
+
+
+@pytest.mark.parametrize(
+    ("images", "found", "expected"),
+    [
+        (["/usr/lib/libc.so.6", "/usr/lib/libndi.so.6"], None, "loaded (/usr/lib/libndi.so.6)"),
+        (["/usr/lib/libndi_advanced.so.6"], None, "loaded (/usr/lib/libndi_advanced.so.6)"),
+        (["/usr/lib/libc.so.6"], "/usr/local/lib/libndi.so", "present (/usr/local/lib/libndi.so), not loaded"),
+        (["/usr/lib/libc.so.6", "/opt/libndifoo.so"], None, "[not present]"),
+    ],
+)
+def test_runtime_versions_prefer_the_loaded_libndi(
+    monkeypatch: pytest.MonkeyPatch, images: list[str], found: str | None, expected: str
+) -> None:
+    from openfollow.video.inputs import ndi
+
+    monkeypatch.setattr(diag, "_loaded_images", lambda: images)
+    monkeypatch.setattr(ndi, "_find_ndi_library", lambda: found)
+    assert _libndi_row() == f"  libndi                       {expected}"
+
+
+def test_runtime_versions_fall_back_to_the_ndi_lookup_when_the_image_list_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openfollow.video.inputs import ndi
+
+    monkeypatch.setattr(diag, "_loaded_images", lambda: (_ for _ in ()).throw(OSError("no maps")))
+    monkeypatch.setattr(ndi, "_find_ndi_library", lambda: None)
+    assert _libndi_row() == "  libndi                       [not present]"
+
+
+def test_runtime_versions_find_libndi_in_the_dyld_images_on_macos(monkeypatch: pytest.MonkeyPatch) -> None:
+    import ctypes
+
+    images = [b"/usr/lib/libSystem.B.dylib", None, b"/Applications/OpenFollow.app/Contents/Frameworks/libndi.dylib"]
+
+    class _Fn:
+        def __init__(self, fn: Any) -> None:
+            self._fn = fn
+
+        def __call__(self, *args: Any) -> Any:
+            return self._fn(*args)
+
+    class _Libc:
+        _dyld_image_count = _Fn(lambda: len(images))
+        _dyld_get_image_name = _Fn(lambda i: images[i])
+
+    monkeypatch.setattr(diag.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(ctypes, "CDLL", lambda _name: _Libc())
+    assert (
+        _libndi_row()
+        == "  libndi                       loaded (/Applications/OpenFollow.app/Contents/Frameworks/libndi.dylib)"
+    )
+
+
+def test_runtime_versions_find_libndi_in_the_process_maps_on_linux(monkeypatch: pytest.MonkeyPatch) -> None:
+    maps = (
+        "7f00-7f01 r--p 00000000 08:01 1 /usr/lib/libndi.so.6\n"
+        "7f01-7f02 r-xp 00001000 08:01 1 /usr/lib/libndi.so.6\n"
+        "7f02-7f03 rw-p 00000000 00:00 0\n"
+        "7f03-7f04 r--p 00000000 08:01 2 /usr/lib/libc.so.6\n"
+    )
+    real_read_text = Path.read_text
+
+    def _read_text(self: Path, *args: Any, **kwargs: Any) -> str:
+        return maps if str(self) == "/proc/self/maps" else real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(diag.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(Path, "read_text", _read_text)
+    assert _libndi_row() == "  libndi                       loaded (/usr/lib/libndi.so.6)"
+
+
+def test_runtime_versions_without_a_readable_maps_file_ask_the_ndi_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    real_read_text = Path.read_text
+
+    def _unreadable(self: Path, *args: Any, **kwargs: Any) -> str:
+        if str(self) == "/proc/self/maps":
+            raise OSError(2, "No such file")
+        return real_read_text(self, *args, **kwargs)
+
+    from openfollow.video.inputs import ndi
+
+    monkeypatch.setattr(diag.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(Path, "read_text", _unreadable)
+    monkeypatch.setattr(ndi, "_find_ndi_library", lambda: None)
+    assert _libndi_row() == "  libndi                       [not present]"
+
+
+def test_collect_video_capability_names_the_videotoolbox_decoders(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On a Mac decodebin picks VideoToolbox; the list must show it beside the software decoder."""
+    from types import SimpleNamespace
+
+    present = {"vtdec_hw": 264, "vtdec": 256, "avdec_h264": 256}
+    _fake_gst(
+        monkeypatch,
+        init=lambda _args: None,
+        Rank=SimpleNamespace(NONE=0),
+        ElementFactory=SimpleNamespace(
+            find=lambda name: SimpleNamespace(get_rank=lambda: present[name]) if name in present else None
+        ),
+    )
+    assert diag.collect_video_capability()[-1] == "  Video decoders:       vtdec_hw, vtdec, avdec_h264"
+
+
+def test_system_health_leaves_the_pi_throttling_probe_out_on_macos(monkeypatch: pytest.MonkeyPatch) -> None:
+    ran: list[list[str]] = []
+    monkeypatch.setattr(diag.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(diag, "_run", lambda cmd, **_k: ran.append(cmd) or (-1, "[unavailable: x not found]"))
+    rows = diag.collect_system_health()
+    assert not any(r.lstrip().startswith("throttling") for r in rows)
+    assert ["vcgencmd", "get_throttled"] not in ran
+
+
+def test_system_health_keeps_the_throttling_row_on_linux(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(diag.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(diag, "_run", lambda *_a, **_k: (0, "throttled=0x0"))
+    rows = diag.collect_system_health()
+    assert f"  throttling                   {diag.decode_throttled('throttled=0x0')}" in rows
+
+
+@pytest.mark.parametrize("sysname", ["Darwin", "Windows"])
+def test_device_permissions_are_not_applicable_off_linux(monkeypatch: pytest.MonkeyPatch, sysname: str) -> None:
+    asked: list[bool] = []
+
+    def _states() -> dict[str, str]:
+        asked.append(True)
+        return {"system.set_clock": "needs_password"}
+
+    monkeypatch.setattr(diag.platform, "system", lambda: sysname)
+    rows = diag.collect_device_permissions(diag.DiagnosticsProviders(privilege_states=_states))
+    assert rows == ["  [not applicable: the privilege grants are sudo rules on Linux]"]
+    assert asked == []
+
+
+_HOST_USB_JSON = """{
+  "SPUSBDataType": [],
+  "SPUSBHostDataType": [
+    {"_name": "USB31Bus", "_items": [
+      {"_name": "USB3.1 Hub", "USBDeviceKeyVendorID": "0x05E3", "USBDeviceKeyProductID": "0x0612",
+       "USBDeviceKeyLinkSpeed": "5 Gb/s", "USBDeviceKeyVendorName": "GenesysLogic", "_items": [
+        {"_name": "MIDI Mix", "USBDeviceKeyVendorID": "0x09E8", "USBDeviceKeyPID": "0x0031",
+         "USBDeviceKeyLinkSpeed": "12 Mb/s", "USBDeviceKeyVendorName": "AKAI Pro",
+         "USBDeviceKeySerialNumber": "A1"}
+      ]}
+    ]}
+  ]
+}"""
+
+
+def test_collect_usb_devices_macos_reads_the_host_data_type(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[list[str]] = []
+    monkeypatch.setattr(diag, "_run", lambda cmd, **_k: asked.append(cmd) or (0, _HOST_USB_JSON))
+    devices = diag.collect_usb_devices_macos()
+    assert asked == [["system_profiler", "SPUSBDataType", "SPUSBHostDataType", "-json"]]
+    assert devices == [
+        diag.UsbDevice(
+            vid="05e3", pid="0612", speed="5 Gb/s", name="USB3.1 Hub", manufacturer="GenesysLogic", is_hub=True
+        ),
+        diag.UsbDevice(vid="09e8", pid="0031", speed="12 Mb/s", name="MIDI Mix", manufacturer="AKAI Pro", serial="A1"),
+    ]
+
+
+def test_collect_usb_devices_macos_prefers_the_classic_listing_where_it_has_devices(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Both data types can list the same devices; one listing, never both."""
+    import json as json_module
+
+    data = json_module.loads(_HOST_USB_JSON)
+    data["SPUSBDataType"] = [
+        {"_name": "USB 3.1 Bus", "_items": [{"_name": "Webcam", "vendor_id": "0x046d", "product_id": "0x0892"}]}
+    ]
+    monkeypatch.setattr(diag, "_run", lambda *_a, **_k: (0, json_module.dumps(data)))
+    assert [d.name for d in diag.collect_usb_devices_macos() or []] == ["Webcam"]
+
+
+@pytest.mark.parametrize("payload", ["[]", '"text"', "{}", '{"SPUSBThunderboltDataType": []}'])
+def test_collect_usb_devices_macos_reads_a_listing_without_usb_as_a_failure(
+    monkeypatch: pytest.MonkeyPatch, payload: str
+) -> None:
+    monkeypatch.setattr(diag, "_run", lambda *_a, **_k: (0, payload))
+    assert diag.collect_usb_devices_macos() is None
+
+
+def test_collect_usb_devices_macos_skips_an_unread_entry_beside_a_device(monkeypatch: pytest.MonkeyPatch) -> None:
+    listing = (
+        '{"SPUSBDataType": ["not a bus", {"_name": "Bus", "_items": [{"_name": "Webcam", "vendor_id": "0x046d"}]}]}'
+    )
+    monkeypatch.setattr(diag, "_run", lambda *_a, **_k: (0, listing))
+    assert [d.name for d in diag.collect_usb_devices_macos() or []] == ["Webcam"]
+
+
+def test_collect_usb_devices_macos_reads_buses_with_nothing_below_as_none_attached(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    listing = (
+        '{"SPUSBDataType": [{"_name": "USB31Bus", "host_controller": "AppleT6000USBXHCI"}], "SPUSBHostDataType": []}'
+    )
+    monkeypatch.setattr(diag, "_run", lambda *_a, **_k: (0, listing))
+    assert diag.collect_usb_devices_macos() == []
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        '[{"_name": "Bus", "_items": [{"_name": "Webcam", "SomeOtherVendorKey": "0x046d"}]}]',
+        '[{"_name": "Bus", "_items": ["not a device", 7]}]',
+        '[{"_name": "Bus", "host_controller": "XHCI", "_items": [{"_name": "Cam", "Vid": "0x046d"}]}]',
+        '[{"_name": "MIDI Mix", "SomeOtherVendorKey": "0x09e8"}]',
+        '["not a bus"]',
+        "null",
+    ],
+    ids=["unknown-keys", "not-objects", "bus-of-unknown-keys", "flat-device", "not-a-bus", "null"],
+)
+def test_collect_usb_devices_macos_reads_entries_it_cannot_parse_as_unavailable(
+    monkeypatch: pytest.MonkeyPatch, host: str
+) -> None:
+    """A listing with entries but no readable device is not "none attached"."""
+    listing = f'{{"SPUSBDataType": [], "SPUSBHostDataType": {host}}}'
+    monkeypatch.setattr(diag, "_run", lambda *_a, **_k: (0, listing))
+    assert diag.collect_usb_devices_macos() is None
+
+
+def test_collect_usb_devices_macos_skips_media_entries_that_are_not_volumes(monkeypatch: pytest.MonkeyPatch) -> None:
+    listing = (
+        '{"SPUSBDataType": [{"_name": "Bus", "_items": [{"_name": "Stick", "vendor_id": "0x0781",'
+        ' "Media": ["not a volume", {"bsd_name": "disk4"}, {"_name": "no bsd name"}]}]}]}'
+    )
+    monkeypatch.setattr(diag, "_run", lambda *_a, **_k: (0, listing))
+    assert [d.disks for d in diag.collect_usb_devices_macos() or []] == [("disk4",)]
+
+
+@pytest.mark.parametrize(
+    "result",
+    [(1, "system_profiler failed"), (-1, "[unavailable: system_profiler timed out]"), (0, ""), (0, "not json")],
+)
+def test_collect_usb_devices_macos_reads_a_failed_call_as_unavailable_and_asks_once(
+    monkeypatch: pytest.MonkeyPatch, result: tuple[int, str]
+) -> None:
+    asked: list[list[str]] = []
+    monkeypatch.setattr(diag, "_run", lambda cmd, **_k: asked.append(cmd) or result)
+    assert diag.collect_usb_devices_macos() is None
+    assert asked == [["system_profiler", "SPUSBDataType", "SPUSBHostDataType", "-json"]]
+
+
+# Recorded on macOS 15.7.4 (Apple silicon), serial numbers left out: devices sit under
+# SPUSBDataType, names are padded, and SPUSBHostDataType answers empty.
+_MACOS_15_USB_JSON = """{
+  "SPUSBDataType": [
+    {"_name": "USB31Bus", "host_controller": "AppleT6000USBXHCI", "_items": [
+      {"_name": "USB3.0 Hub", "device_speed": "super_speed_plus", "location_id": "0x01200000 / 2",
+       "manufacturer": "Intel Corporation.", "product_id": "0x0b40", "vendor_id": "0x8087  (Intel Corporation)",
+       "_items": [
+        {"_name": "USB3.1 Hub              ", "device_speed": "super_speed", "manufacturer": "VIA Labs, Inc.         ",
+         "product_id": "0x0817", "vendor_id": "0x2109  (VIA Labs, Inc.)", "_items": [
+          {"_name": "USB 10/100/1G/2.5G LAN", "device_speed": "super_speed", "manufacturer": "Realtek",
+           "product_id": "0x8156", "vendor_id": "0x0bda  (Realtek Semiconductor Corp.)"}
+        ]}
+      ]},
+      {"_name": "Magic Keyboard with Touch ID and Numeric Keypad", "device_speed": "full_speed",
+       "manufacturer": "Apple Inc.", "product_id": "0x0322", "vendor_id": "apple_vendor_id"}
+    ]}
+  ],
+  "SPUSBHostDataType": [
+
+  ]
+}"""
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="reads this Mac's own dyld image list")
+def test_loaded_images_names_the_libraries_this_mac_process_has_loaded() -> None:
+    images = diag._loaded_images()
+    assert any(Path(image).name.startswith("libSystem") for image in images)
+    assert all(image.startswith("/") for image in images)
+
+
+def test_collect_usb_devices_macos_reads_a_real_macos_15_listing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(diag, "_run", lambda *_a, **_k: (0, _MACOS_15_USB_JSON))
+    devices = diag.collect_usb_devices_macos() or []
+    assert [(d.vid, d.pid, d.name, d.manufacturer, d.speed, d.is_hub) for d in devices] == [
+        ("8087", "0b40", "USB3.0 Hub", "Intel Corporation.", "10 Gb/s", True),
+        ("2109", "0817", "USB3.1 Hub", "VIA Labs, Inc.", "5 Gb/s", True),
+        ("0bda", "8156", "USB 10/100/1G/2.5G LAN", "Realtek", "5 Gb/s", False),
+        ("05ac", "0322", "Magic Keyboard with Touch ID and Numeric Keypad", "Apple Inc.", "12 Mb/s", False),
+    ]
+
+
+def test_an_apple_device_keeps_its_row_in_line_with_the_usb_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(diag.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(diag, "_run", lambda *_a, **_k: (0, _MACOS_15_USB_JSON))
+    rows = diag.collect_usb(diag.DiagnosticsProviders())
+    speed_at = next(r for r in rows if "VID:PID" in r).index("Speed")
+    apple = next(r for r in rows if "Magic Keyboard" in r)
+    assert "05ac:0322" in apple
+    assert apple[speed_at:].startswith("12 Mb/s")
+
+
+@pytest.mark.parametrize(
+    ("word", "shown"),
+    [
+        ("super_speed_plus_by_2", "20 Gb/s"),
+        ("super_speed_limited", "5 Gb/s"),
+        ("40 Gb/s", "40 Gb/s"),
+        ("Up to 480 Mb/s", "480 Mb/s"),
+        ("Limited to 5 Gb/s", "5 Gb/s"),
+        ("Up to 123456 Mb/s", "?"),
+        ("x" * 10, "x" * 10),
+        ("x" * 11, "?"),
+        ("warp_speed_of_tomorrow", "?"),
+        ("", "?"),
+    ],
+)
+def test_every_speed_word_keeps_its_row_in_line_with_the_usb_table(
+    monkeypatch: pytest.MonkeyPatch, word: str, shown: str
+) -> None:
+    listing = {
+        "SPUSBDataType": [{"_name": "Dock", "vendor_id": "0x2109", "product_id": "0x0817", "device_speed": word}]
+    }
+    monkeypatch.setattr(diag.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(diag, "_run", lambda *_a, **_k: (0, json.dumps(listing)))
+    rows = diag.collect_usb(diag.DiagnosticsProviders())
+    heading = next(r for r in rows if "VID:PID" in r)
+    dock = next(r for r in rows if "2109:0817" in r)
+    assert dock[heading.index("Speed") :].startswith(shown)
+    assert dock[heading.index("Name") :].startswith("Dock")
+
+
+def test_collect_usb_lists_host_data_type_devices_in_the_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(diag.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(diag, "_run", lambda *_a, **_k: (0, _HOST_USB_JSON))
+    joined = "\n".join(diag.collect_usb(diag.DiagnosticsProviders(midi_port_names=lambda: ["MIDI Mix"])))
+    assert "09e8:0031" in joined
+    assert "MIDI: MIDI Mix" in joined
 
 
 def test_collect_runtime_state_names_the_psn_axes_and_each_station_on_others() -> None:

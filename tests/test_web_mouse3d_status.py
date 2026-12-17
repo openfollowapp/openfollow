@@ -31,7 +31,7 @@ def _device(state: DeviceState, name: str = "SpaceNavigator") -> dict[str, Any]:
 
 
 def _block(**overrides: Any) -> dict[str, Any]:
-    block = Mouse3DStatus(enabled=True, supported=True, scanned=True).to_dict()
+    block = Mouse3DStatus(enabled=True, scanned=True).to_dict()
     block.update(overrides)
     return block
 
@@ -69,14 +69,6 @@ def test_a_fault_is_an_error_box_that_announces_itself(block: dict[str, Any], te
     assert box.startswith('<div class="notice error" role="alert" aria-live="assertive" aria-atomic="true">')
     assert f"<div>{text}</div>" in box
     assert '<div class="notice-sub">' in box  # every fault carries its one step
-
-
-def test_macos_is_an_info_box_that_does_not_interrupt() -> None:
-    (box,) = _boxes(_render(_block(enabled=False, supported=False)))
-    assert box.startswith('<div class="notice" role="status" aria-live="polite" aria-atomic="true">')
-    assert "<div>3D Mouse input is not supported on macOS by this version of OpenFollow.</div>" in box
-    assert "notice-sub" not in box
-    assert 'role="alert"' not in box
 
 
 def test_nothing_connected_is_plain_text_not_a_fault() -> None:
@@ -162,3 +154,19 @@ def test_the_poll_swaps_only_itself_inside_the_sections_form() -> None:
     parser.feed(html)
     assert parser.found
     assert parser.target == "this"
+
+
+_QUIT = 'hx-post="/section/mouse3d/quit-driver"'
+
+
+def test_a_puck_held_by_the_driver_offers_to_quit_it() -> None:
+    html = _render(_block(devices=[_device(DeviceState.HELD_BY_DRIVER)]))
+    button = re.search(r"<button[^>]*" + re.escape(_QUIT) + r"[^>]*>([^<]*)</button>", html)
+    assert button is not None
+    assert button.group(1) == "Quit 3Dconnexion's driver"
+    assert 'type="submit"' not in button.group(0)
+
+
+@pytest.mark.parametrize("state", [DeviceState.NO_PROFILE, DeviceState.NOT_PERMITTED, DeviceState.OPEN_FAILED])
+def test_no_other_fault_offers_to_quit_the_driver(state: DeviceState) -> None:
+    assert _QUIT not in _render(_block(devices=[_device(state)]))

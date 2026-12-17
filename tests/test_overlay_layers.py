@@ -17,12 +17,14 @@ from openfollow.runtime.overlay_layers import (
     LayerContext,
     Layers,
     Sprite,
+    box,
     cairo_context,
     cut,
     keep,
     keep_fill,
     mark_top,
 )
+from openfollow.runtime.overlay_layout import video_rect
 from openfollow.runtime.overlay_state import OperatorMessageView, OverlayState, VirtualFaderDisplayData
 from openfollow.video.detection import DetectionBox
 from openfollow.video.overlay import CairoOverlayRenderer
@@ -351,3 +353,108 @@ def test_the_faders_and_the_status_badge_are_separate_sprites() -> None:
     )
 
     assert _largest_drawn(_drawn_like_the_whole_canvas(w, h, shown)) < 40_000
+
+
+# --------------------------------------------------------------------------- #
+# The scene box: the scene drawn on the letterboxed picture, the HUD on the screen
+# --------------------------------------------------------------------------- #
+
+
+def test_a_box_is_the_top_level_and_places_kept_pictures_relative_to_it() -> None:
+    kept = cairo.ImageSurface(cairo.FORMAT_ARGB32, 5, 5)
+    cr = _layers()
+    with box(cr, 30, 20, 100, 50):
+        _box(cr, 0, 0)
+        assert keep(cr, kept, 5, 5) is True
+        cut(cr)
+        _box(cr, 60, 30)
+    # Back on the canvas's own top level, where a cut still ends a segment.
+    cut(cr)
+    _box(cr, 150, 80)
+
+    sprites = cr.finish().sprites
+    assert [(s.x, s.y, s.kept) for s in sprites] == [(29, 19, False), (35, 25, True), (89, 49, False), (149, 79, False)]
+
+
+def test_ink_drawn_in_a_box_is_clipped_to_it() -> None:
+    cr = _layers()
+    with box(cr, 30, 20, 50, 40):
+        _box(cr, 45, 35)  # runs 5 px past the box's right and bottom edges
+
+    (sprite,) = cr.finish().sprites
+    assert (sprite.x + sprite.picture.get_width(), sprite.y + sprite.picture.get_height()) == (81, 61)
+
+
+def test_below_a_box_s_top_level_a_kept_picture_is_pasted() -> None:
+    kept = cairo.ImageSurface(cairo.FORMAT_ARGB32, 5, 5)
+    cr = _layers()
+    with box(cr, 30, 20, 100, 50):
+        cr.save()
+        assert keep(cr, kept, 5, 5) is False
+        cr.restore()
+        assert keep(cr, kept, 5, 5) is True
+
+
+def test_a_box_fills_no_whole_canvas() -> None:
+    cr = _layers()
+    with box(cr, 30, 20, 100, 50):
+        assert keep_fill(cr, (0.0, 0.0, 0.0, 0.5)) is False
+    assert keep_fill(cr, (0.0, 0.0, 0.0, 0.5)) is True
+
+
+@pytest.mark.parametrize("enter", ["box", "save", "translate"])
+def test_a_box_opens_only_at_the_top_level(enter: str) -> None:
+    cr = _layers()
+    if enter == "box":
+        cr.enter_box(10, 10, 50, 50)
+    elif enter == "save":
+        cr.save()
+    else:
+        cr.translate(1, 0)
+    with pytest.raises(RuntimeError), box(cr, 30, 20, 100, 50):
+        pass
+
+
+def test_a_box_on_a_plain_context_draws_the_same_picture_and_leaves_its_state() -> None:
+    plain_surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, W, H)
+    plain = cairo.Context(plain_surface)
+    with box(plain, 30, 20, 50, 40):
+        _box(plain, 45, 35)
+    assert plain.get_matrix() == cairo.Matrix()
+    assert plain.clip_extents() == (0.0, 0.0, W, H)
+    layered = _layers()
+    with box(layered, 30, 20, 50, 40):
+        _box(layered, 45, 35)
+
+    assert np.array_equal(_pixels(_composite(layered.finish())), _pixels(plain_surface))
+
+
+_VIEWS = {
+    "4:3-pillarboxed": (1024, 768),
+    "portrait": (1080, 1920),
+}
+
+
+@pytest.mark.parametrize("scale", [1.0, 2.0])
+@pytest.mark.parametrize("view", sorted(_VIEWS))
+@pytest.mark.parametrize("scene", ["full", "cones"])
+def test_a_boxed_scene_composites_to_the_canvas_sized_one(scene: str, view: str, scale: float) -> None:
+    source_w, source_h = _VIEWS[view]
+    for w, h, state in frames(scene, count=2 if scale == 1.0 else 1):
+        state.scene_view = video_rect(w, h, source_w, source_h)
+        whole = cairo.ImageSurface(cairo.FORMAT_ARGB32, round(w * scale), round(h * scale))
+        whole.set_device_scale(scale, scale)
+        CairoOverlayRenderer().draw(cairo.Context(whole), w, h, state)
+        layered = LayerContext(w, h, (scale, scale), whole.get_font_options())
+        CairoOverlayRenderer().draw(layered, w, h, state)
+
+        diff = np.abs(_pixels(_composite(layered.finish())).astype(int) - _pixels(whole).astype(int))
+        assert (diff > 8).sum() < 50, f"{scene} {view}: {(diff > 8).sum()} bytes differ"
+
+
+@pytest.mark.parametrize("scene", ["full", "cones"])
+def test_a_boxed_scene_keeps_every_cached_picture(scene: str) -> None:
+    w, h, state = frames(scene, count=1)[0]
+    boxed = dataclasses.replace(state, scene_view=video_rect(w, h, 1024, 768))
+
+    assert _sprites(w, h, boxed, kept=True) == _sprites(w, h, state, kept=True)

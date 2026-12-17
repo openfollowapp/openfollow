@@ -11,7 +11,7 @@ The station's network adapters and their IPv4 settings. If this page is unreacha
 
 **Switching to Simple** asks first: every interface pin is cleared and every VLAN is removed except the station interface's own and the one carrying this browser session. **Switching to Advanced** changes nothing.
 
-In Simple, **Interface** picks the one that carries every function; **Automatic** (default) lets the station pick. A camera reached only through another interface is refused. On a Mac it also offers **Loopback (lo0)**: the station then works alone on this Mac, finding no stations and no camera on the network.
+In Simple, **Interface** picks the one that carries every function; **Automatic** (default) lets the station pick. A camera reached only through another interface is refused. On a Mac it also offers **Loopback (lo0)**: the station then works alone, finding no stations and no camera on the network.
 
 ## The list
 
@@ -24,6 +24,12 @@ One row per adapter:
 - **This session** – this adapter answers your browser; changing its addressing drops this page.
 
 An unplugged adapter with saved settings stays listed as **Not connected**. Open a row to see its settings. **Scan** re-reads the adapter list.
+
+### On a Mac
+
+Read only.
+
+The list shows the plugged-in adapters set up in **System Settings › Network**, with or without a cable, and any other interface with an address, such as a virtual machine's. macOS's own links (AirDrop, hotspot) and its `utun` / `ipsec` tunnels, which most VPNs use, are left out. The method is not read, so it shows `Unknown`.
 
 ## Adapter
 

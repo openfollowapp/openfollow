@@ -54,7 +54,7 @@ if TYPE_CHECKING:
     from openfollow.web.discovery import PeerInfo
     from openfollow.web.server import ConfigWebServer
 
-from openfollow import config_restore, optional_packages, platform_support, restore_hold
+from openfollow import config_restore, optional_packages, platform_support, restore_hold, station_fqdn
 from openfollow.axes import AxisMap
 from openfollow.button_names import ButtonNameStyle, name_style
 from openfollow.configuration import (
@@ -121,13 +121,16 @@ from openfollow.configuration import (
     stage_config,
     viewed_with_controlled,
 )
+from openfollow.first_run import first_run_config
 from openfollow.input.midi import bound_identifiers
+from openfollow.input.mouse3d import quit_driver_helper
 from openfollow.input.mouse3d_status import status_key
 from openfollow.lens_model import pull_back_to_valid
+from openfollow.logging_setup import active_log_file
 
 # Module-level so handler closures resolve ``save_catalog`` from this
 # namespace at call time (tests monkeypatch it for persist-failure paths).
-from openfollow.marker_catalog import derive_station_name, save_catalog
+from openfollow.marker_catalog import save_catalog
 from openfollow.net_egress import LOOPBACK_ONLY
 from openfollow.net_utils import (
     HOST_RESOLVER,
@@ -165,7 +168,7 @@ from openfollow.privilege.camera_config import AUTOMATIC
 from openfollow.runtime.diagnostics_export import WEB, ExportStatus, status_lines
 from openfollow.runtime.latency_probe import MEDIA_GALLERY, LatencyFailure
 from openfollow.scene.edge_snap import LumaBand, NearEdge
-from openfollow.station_fqdn import canonical_host, fqdn_problem
+from openfollow.station_fqdn import canonical_host, fqdn_in_use, fqdn_problem, mdns_name
 from openfollow.surface_lock import SOURCE_API, SOURCE_WEB, SurfaceLock
 from openfollow.templates import (
     TEMPLATE_FILE_SUFFIX,
@@ -485,18 +488,24 @@ def _is_on_device_request() -> bool:
 # CSRF / DNS-rebind defence. State-changing methods only –
 # safe methods carry no side effects.
 _SAFE_HTTP_METHODS: frozenset[str] = frozenset({"GET", "HEAD", "OPTIONS"})
+# How long a request waits for macOS's first read of the name mDNS publishes.
+_MDNS_NAME_WAIT_S = 2.0
 
 
 def _allowed_request_hosts(fqdn: str = "") -> set[str]:
     """Host names this device legitimately answers to: loopback, its own LAN
-    IPs, its (mDNS) hostname and the FQDN configured for it. A state-changing
-    request whose ``Origin`` names anything else is a cross-origin / DNS-rebound forgery."""
+    IPs, its hostname, the name mDNS publishes for it and its FQDN (on a Mac,
+    the system's own name). A state-changing request whose ``Origin`` names
+    anything else is a cross-origin / DNS-rebound forgery."""
     hosts = {"127.0.0.1", "::1", "localhost"}
     hosts.update(_get_local_ips())
     host = socket.gethostname().strip().lower()
     if host:
         hosts.add(host)
         hosts.add(f"{host}.local")
+    mdns = mdns_name(_MDNS_NAME_WAIT_S)
+    if mdns:
+        hosts.add(canonical_host(mdns))
     if fqdn:
         hosts.add(canonical_host(fqdn))
     return hosts
@@ -583,7 +592,7 @@ def _page_host_context(cfg: AppConfig, server: ConfigWebServer | None = None) ->
         host = urlsplit(f"//{raw}").hostname if raw else None
     except ValueError:
         host = None
-    return {"host_refusal": _host_refusal(host, cfg.station_fqdn), **_platform_context(cfg, server)}
+    return {"host_refusal": _host_refusal(host, fqdn_in_use(cfg.station_fqdn)), **_platform_context(cfg, server)}
 
 
 def _is_navigation() -> bool:
@@ -723,7 +732,7 @@ def _resolved_models_dir(storage_path: str) -> Path:
     """The ``<storage>/models`` directory the runtime loads from.
 
     Storage always resolves to an absolute path (NVMe when mounted, else a
-    ``yolo`` folder under the working dir – see ``resolve_detection_storage_path``),
+    ``yolo`` folder beside the config file – see ``resolve_detection_storage_path``),
     so this is always a concrete path even on a unit without an NVMe.
     """
     from openfollow.video.detection import resolve_detection_storage_path
@@ -1070,9 +1079,9 @@ def _deb_update_supported() -> bool:
     """Whether the in-app signed-.deb updater can run on this host.
 
     The updater installs via dpkg/systemd, which only exist on the Linux (Pi)
-    target, so the Software Update section, its box, and the footer flag are hidden
-    everywhere else. Single source of truth for the index and section-reload
-    render paths so their platform gate can't drift.
+    target; everywhere else its routes refuse and a newer release is only
+    announced, with a link to the website's download page. Single source of truth for the render
+    paths and the routes so their platform gate can't drift.
     """
     return sys.platform.startswith("linux")
 
@@ -1085,6 +1094,23 @@ def _startup_settings_supported() -> bool:
     an answer an operator can act on, where a hidden box is not.
     """
     return sys.platform.startswith("linux")
+
+
+def _network_set_in_system_settings() -> bool:
+    """Whether this host's network is set in the OS's own settings, never by OpenFollow (macOS)."""
+    return sys.platform == "darwin"
+
+
+# The website forwards it to the current build for this platform, so the address never changes.
+_DOWNLOAD_URL = "https://openfollow.app/download"
+
+
+def _download_url(latest: str) -> str:
+    """Where to get a found release, shown only where the updater cannot run; "" while nothing was found.
+
+    A plain link the operator opens; the station itself fetches nothing.
+    """
+    return _DOWNLOAD_URL if latest else ""
 
 
 def _page_update_context(server: ConfigWebServer) -> dict[str, Any]:
@@ -1101,6 +1127,7 @@ def _page_update_context(server: ConfigWebServer) -> dict[str, Any]:
         "update_supported": _deb_update_supported(),
         "update_available": bool(latest),
         "latest_version": latest,
+        "update_download_url": _download_url(latest),
         "whats_new_pending": server.whats_new_pending(),
         "surface_locked": _surface_locked(server),
     }
@@ -1125,7 +1152,7 @@ def _build_general_template_data(
         "surface_locked": _surface_locked(server),
         "local_ips": _get_local_ips(),
         "update_status": server.get_update_status(),
-        "fqdn_problems": server.get_station_fqdn_problems(),
+        "fqdn_problems": server.get_station_fqdn_problems(cfg.station_fqdn),
         "current_version": openfollow.__version__,
         "update_supported": _deb_update_supported(),
         "startup_supported": _startup_settings_supported(),
@@ -1133,6 +1160,7 @@ def _build_general_template_data(
     latest = server.get_update_available()
     data["update_available"] = bool(latest)
     data["latest_version"] = latest
+    data["update_download_url"] = _download_url(latest)
     return data
 
 
@@ -1216,7 +1244,7 @@ _DEVICE_LOCAL_FIELDS_BY_SECTION: dict[str, frozenset[str]] = {
     # different network here and take the receiver off the one it was on.
     "osc": frozenset({"listen_iface"}),
     # ``storage_path`` is an absolute filesystem path on THIS device (NVMe
-    # mount or a local working dir). A path from another machine is invalid
+    # mount or a local folder). A path from another machine is invalid
     # here – it must never cross via broadcast/import. Blank means auto-resolve.
     "detection": frozenset({"storage_path"}),
     # ``testpattern_selected_media`` is a device-local gallery item id; the media
@@ -1945,7 +1973,8 @@ def _apply_section(cfg: AppConfig, section: str, data: Mapping[str, Any]) -> boo
             pin = _as_str(data["web_pin"], cfg.web_pin).strip()
             if _is_valid_web_pin(pin):
                 cfg.web_pin = pin
-        if "station_fqdn" in data:
+        # macOS names the station itself; its config never does.
+        if "station_fqdn" in data and not station_fqdn.macos_owns_fqdn():
             fqdn = _as_str(data["station_fqdn"], cfg.station_fqdn)
             if fqdn_problem(fqdn) is None:
                 cfg.station_fqdn = canonical_host(fqdn)
@@ -3579,15 +3608,13 @@ def restored_from_backup(restored: AppConfig, current: AppConfig) -> AppConfig:
 
 
 def reset_config_to_defaults(current_cfg: AppConfig) -> AppConfig:
-    """Return a fresh ``AppConfig()`` carrying this device's identity over.
+    """Return the config a first run starts with, carrying this device's identity and name over.
 
-    The station name follows the preserved ``station_id`` the way a first run
-    seeds it, so a reset leaves the name a fresh install would have shown
-    instead of ``OpenFollow`` until the next restart re-derives it.
+    That is the macOS app's bundled seed there, else ``AppConfig()``.
     """
-    fresh = AppConfig()
+    fresh = first_run_config()
     restore_device_identity(fresh, capture_device_identity(current_cfg))
-    fresh.psn_system_name = derive_station_name(fresh.station_id)
+    fresh.psn_system_name = current_cfg.psn_system_name
     return fresh
 
 
@@ -4267,6 +4294,15 @@ def _and(words: Iterable[str]) -> str:
 _RESTART_AFTER_UPDATE = "Restart once it has finished."
 
 
+_NO_IN_APP_UPDATE = ("This station cannot install updates itself.", "Download the new version from openfollow.app.")
+_NO_STARTUP_SWITCH = ("Starting at boot cannot be changed on this host.", "")
+
+
+def _host_refused(refusal: tuple[str, str]) -> HTTPResponse:
+    """An updater or systemd action asked of a host that has neither."""
+    return _save_failed(400, *refusal, ok=False)
+
+
 def _update_refused(server: Any) -> str:
     """Why an update was not queued: a restart under way, or another update."""
     if server.is_restart_pending():
@@ -4318,6 +4354,7 @@ def build_diagnostics_bundle(server: ConfigWebServer, cfg: AppConfig | None = No
         providers=_build_diagnostics_providers(server, cfg),
         log_ring=server.log_ring,
         update_service_name=cfg.update_service_name or None,
+        log_file=active_log_file(),
         repo_root=_repo_root_for_diagnostics(),
         extra_storage_paths=extra_storage or None,
         config_path=Path(server.config_path),
@@ -5436,13 +5473,13 @@ def _register_input_plugin_routes(
 _GALLERY_PREFIX = "/video-input/testpattern"
 
 
-def _render_gallery_grid(server: ConfigWebServer, *, error: str = "") -> str:
+def _render_gallery_grid(server: ConfigWebServer, *, error: str = "", action: str = "") -> str:
     """Render the thumbnail grid for the Media Gallery as an HTMX partial.
 
     The selected tile gets the ``selected`` class (amber border in CSS); each
     user tile carries download + delete overlay actions, defaults do not. An
     optional error banner lives *inside* the grid container so the next render
-    clears it.
+    clears it; *action* is its next step, on a line of its own.
     """
     from openfollow.video import media_store
 
@@ -5480,7 +5517,10 @@ def _render_gallery_grid(server: ConfigWebServer, *, error: str = "") -> str:
             f"{actions}"
             "</div>"
         )
-    banner = f'<div class="gallery-error" role="alert">{html_mod.escape(error)}</div>' if error else ""
+    banner = ""
+    if error:
+        step = f'<div class="notice-sub">{html_mod.escape(action)}</div>' if action else ""
+        banner = f'<div class="gallery-error" role="alert"><div>{html_mod.escape(error)}</div>{step}</div>'
     return f'<div id="gallery-grid" class="gallery-grid">{banner}{"".join(tiles)}</div>'
 
 
@@ -5536,7 +5576,7 @@ def _register_gallery_routes(app: Bottle, server: ConfigWebServer) -> None:
             _stream_to_file(request.environ["wsgi.input"], staged, total)
             media_store.save_upload(Path(staged))
         except MediaStoreError as exc:
-            return _render_gallery_grid(server, error=exc.message)
+            return _render_gallery_grid(server, error=exc.message, action=exc.action)
         except HTTPResponse:  # the station's own answer, e.g. 408 for a body that stopped arriving
             raise
         except Exception:
@@ -5550,13 +5590,16 @@ def _register_gallery_routes(app: Bottle, server: ConfigWebServer) -> None:
     def gallery_capture() -> Any:
         response.content_type = "application/json"
         jpeg = server.get_full_snapshot()
+        # A refusal answers 200 so the page reports it beside the Capture button, not under Save.
         if jpeg is None:
-            response.status = 503
-            return json.dumps({"ok": False, "error": "No video frame available to capture."})
+            return json.dumps({"ok": False, "error": "No video frame available to capture.", "action": ""})
         try:
             item = media_store.save_captured_frame(jpeg)
         except MediaStoreError as exc:
-            return json.dumps({"ok": False, "error": exc.message})
+            return json.dumps({"ok": False, "error": exc.message, "action": exc.action})
+        except Exception:
+            logger.exception("Frame capture failed")
+            return json.dumps({"ok": False, "error": "Capture failed.", "action": ""})
         return json.dumps({"ok": True, "media_id": item.media_id})
 
     @app.get(_GALLERY_PREFIX + "/download/<media_id>")
@@ -6206,7 +6249,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         # always send the header on a state-changing request; its absence
         # means a non-browser client, which this threat model does not cover.
         if request.method not in _SAFE_HTTP_METHODS:
-            refusal = _host_refusal(_request_origin_host(), cfg.station_fqdn)
+            refusal = _host_refusal(_request_origin_host(), fqdn_in_use(cfg.station_fqdn))
             if refusal is not None:
                 raise _refused(refusal)
 
@@ -6587,7 +6630,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             controller_slots=_controller_slots_view(server),
             local_ips=_get_local_ips(),
             update_status=server.get_update_status(),
-            fqdn_problems=server.get_station_fqdn_problems(),
+            fqdn_problems=server.get_station_fqdn_problems(config.station_fqdn),
             # index.tpl includes the General partial directly, so the initial
             # render must supply the Software Update section's version label.
             current_version=openfollow.__version__,
@@ -6981,6 +7024,11 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
                     # the interface's state.
                     row["entered"] = {key: net[key] for key in ("method", "address", "subnet_mask", "router", "dns")}
                 break
+        if not cfg.get("method_known", True):
+            for row in net["iface_rows"]:
+                row["method_label"] = "Unknown"
+                row["method"] = "unknown"
+        net["system_settings"] = _network_set_in_system_settings()
         return net
 
     def _station_picker(
@@ -7896,7 +7944,11 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         form_data = dict(request.forms)
         # A name the form would refuse fails the whole save rather than quietly keeping
         # the stored one: the operator sees why, and the field keeps what they typed.
-        fqdn_refusal = fqdn_problem(_as_str(form_data["station_fqdn"], "")) if "station_fqdn" in form_data else None
+        fqdn_refusal = (
+            fqdn_problem(_as_str(form_data["station_fqdn"], ""))
+            if "station_fqdn" in form_data and not station_fqdn.macos_owns_fqdn()
+            else None
+        )
         if fqdn_refusal is not None:
             return _save_failed(422, f"Custom domain name: {fqdn_refusal}")
         with _config_write_lock:
@@ -8024,6 +8076,8 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         """Switch start-at-boot on or off, re-rendering from what systemd
         reports afterwards - including when the change was refused, so the
         switch never shows a state the host doesn't hold."""
+        if not _startup_settings_supported():
+            return _host_refused(_NO_STARTUP_SWITCH)
         enabled = _as_bool(request.forms.get("autostart"), False)
         result = server.apply_autostart(_autostart_unit_name(), enabled)
         startup: dict[str, Any] = {
@@ -8055,6 +8109,8 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         actually queued – a rejected request (another update in flight) must
         not leave the operator polling a locked progress modal.
         """
+        if not _deb_update_supported():
+            return _host_refused(_NO_IN_APP_UPDATE)
         cfg = _last_whole_config(server)
         response.content_type = "application/json"
         service_name = _service_unit_name(cfg)
@@ -8072,6 +8128,8 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         """
         from openfollow.runtime.deb_update import check_for_update
 
+        if not _deb_update_supported():
+            return _host_refused(_NO_IN_APP_UPDATE)
         cfg = _last_whole_config(server)
         repo, include_prereleases = server.update_source(cfg.update_github_repo, cfg.update_include_prereleases)
         response.content_type = "application/json"
@@ -8100,6 +8158,8 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             verify_and_extract_bundle,
         )
 
+        if not _deb_update_supported():
+            return _host_refused(_NO_IN_APP_UPDATE)
         response.content_type = "application/json"
 
         # The file is the raw request body (not multipart, to dodge Bottle's
@@ -8254,6 +8314,17 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         if request.query.get("key") == status_key(block):
             return HTTPResponse(status=204)
         return template("partials/mouse3d_status", mouse3d_status=block)
+
+    @app.post("/section/mouse3d/quit-driver")
+    def quit_mouse3d_driver() -> Any:
+        """Quit 3Dconnexion's helper; the status poll drops the box once the puck opens."""
+        if quit_driver_helper():
+            return HTTPResponse(status=204)
+        body = {
+            "error": "3Dconnexion's driver did not quit.",
+            "action": "Quit 3DconnexionHelper in Activity Monitor, then try again.",
+        }
+        return HTTPResponse(json.dumps(body), status=409, headers={"Content-Type": "application/json"})
 
     @app.get("/section/mouse3d/detect")
     def detect_mouse3d_button() -> Any:
@@ -8804,6 +8875,9 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             target.unlink()
         except OSError as exc:
             return _render_detection(cfg, install_feedback=f"Could not delete `{name}`: {exc}.", install_error=True)
+        from openfollow.video.detection import detection_cache_dir, remove_coreml_compiles
+
+        remove_coreml_compiles(detection_cache_dir(cfg.detection.storage_path), name)
         logger.info("Deleted detection model %s", name)
         return _render_detection(cfg, install_feedback=f"Deleted `{name}`.")
 
@@ -11361,7 +11435,11 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         # Footer "Update available" flag: an update is most often discovered
         # while the operator is still in the Setup Wizard.
         return template(
-            "wizard", config=config, **input_data, **_page_update_context(server), **_page_host_context(config, server)
+            "wizard",
+            config=config,
+            **input_data,
+            **_page_update_context(server),
+            **_page_host_context(config, server),
         )
 
     @app.get("/api/video/snapshot/full")
@@ -11668,7 +11746,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
     def api_wizard_lens_edges() -> Any:
         """Suggest the snapshot's edges a Lens line could be traced along, from its scaled luma."""
         response.content_type = "application/json"
-        # Read before refusing: a refusal that leaves the body unread closes the connection mid-upload.
+        # Read before refusing: a client still sending its snapshot would get a reset, not the answer.
         data = _load_json_body()
         if not _request_config(server).ui.feature_on("lens_suggestions"):
             return _json_error(403, "Lens line suggestions are switched off on this station.")

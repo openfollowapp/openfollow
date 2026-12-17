@@ -593,6 +593,21 @@ class TestFramesAsTheyArrive:
         finally:
             pipeline.set_state(Gst.State.NULL)
 
+    @pytest.mark.parametrize(("caps", "taken"), [("image/jpeg", True), ("video/x-unknown", False)])
+    def test_a_stream_matroska_takes_as_it_is_goes_straight_in(self, caps: str, taken: bool, tmp_path: Path) -> None:
+        branch, _feed, pipeline = self._branch(tmp_path)
+        parse = pipeline.get_by_name("record_parse")
+        template = Gst.PadTemplate.new("v", Gst.PadDirection.SRC, Gst.PadPresence.SOMETIMES, Gst.Caps.from_string(caps))
+        video = Gst.Pad.new_from_template(template, "v")
+        try:
+            parse.emit("pad-added", video)
+            peer = video.get_peer()
+            assert (peer is not None and peer.get_parent_element().get_name() == "record_take") is taken
+            assert branch.link_error == ("" if taken else f"{caps} cannot be recorded")
+            branch.detach()
+        finally:
+            pipeline.set_state(Gst.State.NULL)
+
     def test_a_branch_owns_no_message_without_a_source(self, tmp_path: Path) -> None:
         assert not RecordBranch(Gst, tmp_path / "f.mkv", lambda _pts: None).owns(None)
 

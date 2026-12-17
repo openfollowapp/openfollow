@@ -20,6 +20,8 @@ logger = logging.getLogger(__name__)
 
 # Encoded video held while the disk or the main loop lags, before frames are dropped.
 _QUEUE_TIME_NS = 2_000_000_000
+# parsebin hands these over in the form they came in; a parser of our own converts them for Matroska.
+_CONVERTERS = {"video/x-h264": "h264parse", "video/x-h265": "h265parse"}
 
 
 class RecordBranch:
@@ -128,6 +130,8 @@ class RecordBranch:
         queue.set_property("max-size-bytes", 0)
         sink.set_property("emit-signals", True)
         sink.set_property("sync", False)
+        # Only what Matroska takes, so the parser converts (H.264 as a byte stream becomes avc).
+        sink.set_property("caps", self._writer.get_by_name("record_mux").get_pad_template("video_%u").get_caps())
         sink.set_property("async", False)
         sink.connect("new-sample", self._on_sample)
         for element in (queue, parse, sink):
@@ -143,10 +147,20 @@ class RecordBranch:
         caps_str = caps.to_string() if caps is not None else ""
         if not caps_str.startswith("video/") and not caps_str.startswith("image/"):
             return
-        sink_pad = sink.get_static_pad("sink")
-        if sink_pad.is_linked() or pad.link(sink_pad) != gst.PadLinkReturn.OK:
+        if sink.get_static_pad("sink").is_linked() or pad.link(self._input(caps_str, sink)) != gst.PadLinkReturn.OK:
             self._link_error = f"{caps_str.split(',')[0]} cannot be recorded"
             logger.warning("Recording: %s", self._link_error)
+
+    def _input(self, caps_str: str, sink: Any) -> Any:
+        """Where a stream of *caps_str* goes in: through a parser of our own where Matroska needs another form."""
+        converter = _CONVERTERS.get(caps_str.split(",")[0])
+        if converter is None:
+            return sink.get_static_pad("sink")
+        parser = self._gst.ElementFactory.make(converter, "record_convert")
+        self._bin.add(parser)
+        parser.link(sink)
+        parser.sync_state_with_parent()
+        return parser.get_static_pad("sink")
 
     # -- Streaming thread ----------------------------------------------------
 

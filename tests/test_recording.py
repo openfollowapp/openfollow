@@ -172,6 +172,29 @@ class TestRecordBranch:
         first = _first_frame_is_key(tmp_path / "k.mkv")
         assert first is True
 
+    @pytest.mark.parametrize("codec", ["h264", "h265"])
+    def test_a_byte_stream_is_written(self, codec: str, tmp_path: Path) -> None:
+        # Matroska takes neither as a byte stream: the branch must have a parser convert it.
+        if codec == "h264":
+            encoder = _settings(_h264_encoder())
+        elif Gst.ElementFactory.find("x265enc") is None:
+            pytest.skip("no H.265 encoder on this host")
+        else:
+            encoder = "x265enc tune=zerolatency key-int-max=15"
+        live = _Live(
+            "videotestsrc is-live=true ! video/x-raw,width=320,height=240,framerate=30/1 ! "
+            f"{encoder} ! {codec}parse config-interval=-1 ! video/x-{codec},stream-format=byte-stream,alignment=au ! "
+            "tee name=record_tee record_tee. ! queue ! fakesink name=live sync=true"
+        )
+        try:
+            branch = RecordBranch(Gst, tmp_path / "bs.mkv", lambda _pts: None)
+            branch.attach(live.pipeline, live.tee)
+            _Live.wait_for(lambda: branch.frames >= 20)
+            assert branch.detach() is True
+        finally:
+            live.close()
+        assert _read_back(tmp_path / "bs.mkv") >= 20
+
     def test_mpeg_ts_over_srt_or_rtp_is_written_as_its_video(self, tmp_path: Path) -> None:
         encoder = _h264_encoder()
         if Gst.ElementFactory.find("mpegtsmux") is None or Gst.ElementFactory.find("tsdemux") is None:

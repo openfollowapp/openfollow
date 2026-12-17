@@ -96,13 +96,17 @@ def format_duration(seconds: float) -> str:
     return f"{whole // 3600}:{whole // 60 % 60:02d}:{whole % 60:02d}"
 
 
+# Not ``%b``: that follows the process locale, which GTK takes from the system's.
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
 def format_started(started_at: str) -> str:
     """The browser's own clock time a recording started at, as the operator read it then."""
     try:
         started = datetime.fromisoformat(started_at)
     except ValueError:
         return started_at
-    return f"{started.day} {started:%b %Y, %H:%M}"
+    return f"{started.day} {_MONTHS[started.month - 1]} {started:%Y, %H:%M}"
 
 
 _STORAGE_NAMES = {

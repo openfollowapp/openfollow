@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import locale
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -335,3 +336,28 @@ def test_durations(seconds: float, text: str) -> None:
 )
 def test_start_times_read_as_the_browser_showed_them(started_at: str, text: str) -> None:
     assert recording_view.format_started(started_at) == text
+
+
+_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+
+@pytest.fixture
+def german_time_names() -> Any:
+    # GTK sets the process locale from the system's, so a station may run under any.
+    before = locale.setlocale(locale.LC_TIME)
+    for name in ("de_DE.UTF-8", "de_DE.utf8", "de_DE"):
+        try:
+            locale.setlocale(locale.LC_TIME, name)
+            break
+        except locale.Error:
+            continue
+    else:
+        pytest.skip("no German locale on this host")
+    yield
+    locale.setlocale(locale.LC_TIME, before)
+
+
+@pytest.mark.usefixtures("german_time_names")
+def test_a_start_names_its_month_in_english_whatever_the_locale() -> None:
+    texts = [recording_view.format_started(f"2026-{month:02d}-17T19:30:00") for month in range(1, 13)]
+    assert texts == [f"17 {name} 2026, 19:30" for name in _MONTHS]

@@ -467,7 +467,7 @@ attributes, so it spells the token's value.
 
 ## Not a status: Support OpenFollow
 
-The request for contributions (What's new, About, the Operator Screen's
+The request for contributions (the Welcome step after an update, About, the Operator Screen's
 Settings) shows no state, so it takes no level. It carries the website's
 Support OpenFollow edge, so it is the same object on both:
 

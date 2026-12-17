@@ -15,7 +15,9 @@ Most IP cameras and HDMI/SDI-to-IP encoders.
 - **RTSP URL** – the full address, e.g. `rtsp://192.0.2.20:554/stream1`. Best results: 1080p or 720p, 25–30 fps, H.264, 4–8 Mbps CBR, one keyframe a second.
 - **Username (optional)** / **Password (optional)** – the camera's login. Type the password as it is; `@` and `:` are fine here. These override credentials in the URL.
 
+::: linux
 H.265 decodes in software on a Raspberry Pi, about 0.6 of a Pi 5 core at 1080p30.
+:::
 
 ### SRT
 
@@ -41,6 +43,7 @@ UVC webcams and USB capture cards.
 
 A camera with a different shape from the render size, such as 4:3 at `1080p`, keeps its shape with black bars. A capture card reads the incoming signal's resolution.
 
+::: linux
 ### Pi Camera
 
 Camera modules and HDMI/SDI-to-CSI adapters on the ribbon-cable port.
@@ -48,6 +51,7 @@ Camera modules and HDMI/SDI-to-CSI adapters on the ribbon-cable port.
 - **Camera** – the camera in use; with more than one found, the one to stream.
 - **Width** / **Height** (default 1920×1080) and **FPS** (default 30) – the stream.
 - **Change** – names the **Camera module** and **Connector**. **Automatic** leaves it to the Pi, which never recognises a camera on a Compute Module. A camera the station booted with changes at the next restart.
+:::
 
 ### Media Gallery
 

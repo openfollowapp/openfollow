@@ -326,6 +326,9 @@
  cursor: pointer;
  }
  .help-drawer-close:hover { background: rgba(255, 255, 255, 0.08); }
+ /* The Linux / macOS switch: the compact toggle with two cells, beside the close button. */
+ .help-drawer-head .help-platform { grid-template-columns: repeat(2, auto); margin-left: auto; }
+ .help-drawer-head .help-platform[hidden] { display: none; }
  .help-drawer-body {
  flex: 1 1 auto;
  overflow-y: auto;
@@ -2634,6 +2637,10 @@
  aria-labelledby="help-drawer-title" aria-hidden="true" inert>
  <div class="help-drawer-head">
  <h2 id="help-drawer-title">Help</h2>
+ <div class="seg-toggle seg-toggle--compact help-platform" role="radiogroup" aria-label="Platform" hidden>
+ <label class="seg-option"><input type="radio" name="help-platform" value="linux"><span>Linux</span></label>
+ <label class="seg-option"><input type="radio" name="help-platform" value="macos"><span>macOS</span></label>
+ </div>
  <button type="button" class="help-drawer-close" data-help-close
  aria-label="Close help">&times;</button>
  </div>
@@ -3046,7 +3053,24 @@
  body.innerHTML =
  '<p class="help-loading">Help for this section isn\'t available.</p>';
  })
- .finally(() => { requestAnimationFrame(() => body.focus()); });
+ .finally(() => {
+ showHelpPlatform(drawer);
+ requestAnimationFrame(() => body.focus());
+ });
+ }
+ // A doc with text per platform opens on the station's; the switch, when the
+ // fragment offers it, starts there on every open.
+ function showHelpPlatform(drawer) {
+ const group = drawer.querySelector('.help-platform');
+ const variants = drawer.querySelector('.help-variants[data-platform-switch]');
+ group.hidden = !variants;
+ if (!variants) return;
+ const shown = Array.from(variants.querySelectorAll('.help-variant')).find((v) => !v.hidden);
+ for (const input of group.querySelectorAll('input')) input.checked = !!shown && input.value === shown.dataset.platform;
+ }
+ function switchHelpPlatform(input) {
+ const body = document.getElementById('help-drawer-body');
+ for (const v of body.querySelectorAll('.help-variant')) v.hidden = v.dataset.platform !== input.value;
  }
  function closeHelp() {
  const drawer = document.getElementById('help-drawer');
@@ -3068,6 +3092,9 @@
  const openBtn = event.target.closest('[data-help-open]');
  if (openBtn) { openHelp(openBtn.dataset.helpOpen, openBtn); return; }
  if (event.target.closest('[data-help-close]')) closeHelp();
+ });
+ document.body.addEventListener('change', (event) => {
+ if (event.target.matches('.help-platform input')) switchHelpPlatform(event.target);
  });
  document.addEventListener('keydown', (event) => {
  // An Esc a control already used (a picture letting go of its point) is not the drawer's.

@@ -8,7 +8,12 @@ A patch is a numbered slot you assign a connected MIDI device to. The patch ID, 
 
 - **ID** – read-only permanent number. `0` is reserved to mean "any patch".
 - **Alias** – optional name (up to 64 characters), such as `FOH`.
-- **Device** – the MIDI input port bound to this patch. An unplugged device shows as `(not connected)`; the binding is kept for when it reconnects. On Linux, a device with a USB serial number shows it after the port name, and the patch follows that unit, so two controllers of the same model each keep their own patch.
+::: linux
+- **Device** – the MIDI input port bound to this patch. An unplugged device shows as `(not connected)`; the binding is kept for when it reconnects. A device with a USB serial number shows it after the port name, and the patch follows that unit, so two controllers of the same model each keep their own patch.
+:::
+::: macos
+- **Device** – the MIDI input port bound to this patch. An unplugged device shows as `(not connected)`; the binding is kept for when it reconnects.
+:::
 
 Each row has its own **Save** and **Delete**.
 

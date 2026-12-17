@@ -25,9 +25,11 @@ A red box also appears when arriving video is over Full HD or 30 fps. It keeps p
 
 ### This Station
 
-The Raspberry Pi and the OpenFollow process on it.
+The station and the OpenFollow process on it.
 
-A red box means the Pi is short of power or slowed down now: **under voltage** (freezes, USB dropouts) or **CPU throttled** (too hot). An orange box means it happened since the last start and stays until restart.
+::: linux
+On a Raspberry Pi, a red box means the Pi is short of power or slowed down now: **under voltage** (freezes, USB dropouts) or **CPU throttled** (too hot). An orange box means it happened since the last start and stays until restart.
+:::
 
 A red **Unsupported platform** box means OpenFollow is not developed for this hardware or operating system. Supported are a Raspberry Pi 5, CM5 or Pi 500, and on other hardware Debian 13 or a Debian derivative, each with a 64-bit OS and no desktop. Errors are expected anywhere else and no support is provided. The same warning shows on every page and on the Operator Screen.
 
@@ -38,7 +40,12 @@ A red box names each output that is not reaching the network, the same rows the 
 - **Uptime** – how long the OpenFollow process has been running.
 - **Controllers** – gamepads and 3D Mice connected, and how many are missing; a red box names each one.
 - **CPU** / **RAM** – load in percent. CPU above roughly 80–90 % can cause frame drops or tracking lag.
-- **Temperature** – in °C. Above 80 °C may throttle the Pi.
+::: linux
+- **Temperature** – in °C. Above 80 °C may throttle a Raspberry Pi.
+:::
+::: macos
+- **Temperature** – `N/A`: macOS gives no reading.
+:::
 - **Output resolution** – the canvas the overlay is drawn on. A different aspect ratio than **Input resolution** puts the overlay off the video.
 - **Overlay redraw rate** – Operator Screen pictures per second. `0.0 fps` with no screen is normal.
 - **Frame clock** – `Running` is normal. `Stalled` (no run for over a second) freezes marker positions, input and detection; PSN, OTP, RTTrPM and OSC keep sending the last known position.

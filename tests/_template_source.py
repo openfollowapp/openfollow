@@ -47,3 +47,17 @@ def restart_script() -> str:
     text = _BASE.read_text(encoding="utf-8")
     start = text.index("// Every restart shows one locked progress view")
     return text[start : text.index("// Save to USB storage device", start)]
+
+
+def help_drawer_markup() -> str:
+    """The help drawer's ``<aside>`` from base.tpl."""
+    text = _BASE.read_text(encoding="utf-8")
+    start = text.index('<aside id="help-drawer"')
+    return text[start : text.index("</aside>", start) + len("</aside>")]
+
+
+def help_drawer_script() -> str:
+    """The help drawer's functions and listeners from base.tpl's page script."""
+    text = _BASE.read_text(encoding="utf-8")
+    start = text.index("// ---- Help drawer")
+    return text[start : text.index("// ---- Modal helpers", start)]

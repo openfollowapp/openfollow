@@ -1,5 +1,6 @@
 # System permissions
 
+::: linux
 The error box at the top of the page means this station can't run its system actions: installing updates, saving to a USB storage device, changing network settings, setting the clock and the Pi camera setup. Tracking and the outputs keep working. It takes one fix over SSH from a computer on the same network; the box is gone once the page reloads.
 
 In the commands, `<your-login>` is the user you created when you installed the operating system, and `<station-address>` is this station's IP address or `.local` name. Root can't log in over SSH with a password, so each command logs in as your user and switches to root with `su`, which asks for the **root** password.
@@ -28,3 +29,8 @@ The station restarts OpenFollow on its own.
 ## No SSH
 
 If `ssh` reports "connection refused", the station has no SSH server. Run the part inside the double quotes, from `su` on, at a text console on the station itself.
+:::
+
+::: macos
+This box appears only on a Linux station: on a Mac, a system action asks for the Mac's password instead.
+:::

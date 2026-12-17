@@ -27,7 +27,13 @@ Picking a marker another slot drives swaps the two; if this slot had none, the o
 
 - **Identify** – on a connected slot, pulses the controller (a pad vibrates, a 3D Mouse blinks its light) and flashes its marker card on the Operator Screen.
 - **Forget** – on a missing slot, makes it reserved. Reserved slots still count, so the other controllers keep their markers.
-- **Pin here** – waits up to 10 seconds for a button press and pins that controller's socket to this slot, swapping it with the slot's controller. No marker moves while it waits; **Cancel** or Esc stops it. A controller with no stable port (as on macOS) can't be pinned.
+- **Pin here** – waits up to 10 seconds for a button press and pins that controller's socket to this slot, swapping it with the slot's controller. No marker moves while it waits; **Cancel** or Esc stops it.
+::: linux
+  A controller with no stable port can't be pinned.
+:::
+::: macos
+  macOS gives a controller no stable port, so it can't be pinned.
+:::
 - **Unpin** – drops the pin. Slots renumber by socket at the next restart.
 
 ### When a controller comes back

@@ -1,18 +1,18 @@
-v0.5.0
+v0.6.0
 ## Highlights
 
-**New Setup Wizard for camera calibration.** Calibrate for the distortion of your camera's lens for more precise tracking, and choose how you want to calibrate the camera position: **Simple** uses the four corners of a measured rectangle, as before, and **Advanced** uses known and triangulated points for more challenging stages. Measure less: you only need an estimate of the camera's position for a precise calibration.
+**Smooth, timely output for every receiver.** For consoles, media servers and fixtures that use positions as they arrive, **Output smoothing** eases the position every output sends, and **Output prediction** sends it ahead so lights with slow pan and tilt keep up. Both are in **Markers & Zones → Marker Movement**; good values to start with are 200 ms prediction, 150 ms return time and 50 ms smoothing.
 
-**Simple and Advanced network mode.** **General → Network Interface Settings** runs everything over one interface in **Simple**, or gives each function its own interface in **Advanced**, with VLANs and adapter labels.
+**Axis settings per output.** PSN, OTP and RTTrPM can send Y up, or swap and flip axes, for a receiver that expects another coordinate frame. They are under **Advanced** in each output's section on the **Output** tab.
 
-**Controllers keep their slot.** Gamepads and 3D Mice take their slot from the USB socket they are plugged into.
+**Last picture held when live video is lost.** The Operator Screen keeps the last received picture, and the controllers keep driving their markers, while the camera is fixed.
 
-**Zones on the camera picture.** The **Zone Editor**'s Camera view moves a zone's corners on the picture.
+**Surface lock.** Lock a station from the Operator Screen's Settings menu or the web UI, so nobody passing by moves a marker by accident.
 
 **The Operator Screen fits any window.** Video and overlay share a box of the video's shape whatever the window or screen, so a 4:3 camera or a portrait stream keeps its overlay in place, and the macOS app keeps running in fullscreen.
 
-**And more:** cone markers, settings backups, parking a marker so controllers skip it, the camera's latency measured from **Video Source**, and a **Features** table under **General → Station Settings → Advanced Settings**.
+**And more:** **Picture orientation** under **Video Source** for a camera hung upside down or a mirrored webcam, an **OTP output** switch in the Features table, and a faster start.
 
 ## Before the next show
 
-This release changes how networking, camera calibration and many other features work. Run the **Setup Wizard** and check that everything you use still works as required.
+- A zone's **Use this zone** switch is now **Send OSC**. A zone that was off sends no OSC and adds no Z offset, so check your zones.

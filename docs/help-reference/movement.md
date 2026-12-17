@@ -56,7 +56,7 @@ Shown while **Output prediction** is on under Features.
 
 The sent point follows the marker critically damped: it starts moving without a jump in speed, slows down onto a marker that stops without a jump either, and never runs past it (switched on while the marker moves, a stop within the first moments can carry it a little past). The PSN speed field carries the sent point's own speed, so a receiver dead-reckoning from it stays on the smoothed path.
 
-At a steady speed the sent point trails the marker by about half the setting's worth of travel: about 25 cm at 1 m/s and 500 ms. An output prediction of about half the smoothing (about 250 ms for 500 ms) makes that lag up while the marker moves; after a stop the prediction's own overshoot then shows, eased by the smoothing.
+At a steady speed the sent point trails the marker by about half the setting's worth of travel: about 25 cm at 1 m/s and 500 ms. With an output prediction, its overshoot after a stop is eased by the smoothing. Good values to start with are 200 ms prediction, 150 ms return time and 50 ms smoothing.
 
 A reset, a double-click reset or an OSC snap that moves the marker more than 2.5 m across the floor in one step is sent at once, whether the marker was moving or not, and lands with no speed; a shorter one is smoothed like any other move, however fast. An OSC sender that moves a marker in long steps at its own steady pace is smoothed as well. Z is smoothed too, and a change of height alone is always smoothed, so a zone height easing in is sent smoothed.
 

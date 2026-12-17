@@ -9518,9 +9518,10 @@ class TestUiConfig:
     @pytest.mark.parametrize(
         ("ui_toml", "expected"),
         [
-            # Written before the OTP row: it reads as on, and the experimental row it never knew stays as written.
-            ('shown_features = ["zones"]\n', ["zones", "otp"]),
-            ("shown_features = []\n", ["otp"]),
+            # Written before the OTP and Output prediction rows: both read as on, and the experimental rows it
+            # knew stay as written.
+            ('shown_features = ["zones"]\n', ["zones", "otp", "output_prediction"]),
+            ("shown_features = []\n", ["otp", "output_prediction"]),
             # Written knowing of it: switched off stays off.
             (
                 'shown_features = ["zones"]\n'
@@ -9550,6 +9551,18 @@ class TestUiConfig:
         save_config(loaded, str(temp_config_path))
         assert load_config(str(temp_config_path)).ui.shown_features == expected
 
+    def test_output_prediction_is_on_after_an_update_from_0_5_0_and_sends_nothing_new(self, temp_config_path) -> None:  # noqa: ANN001
+        from openfollow.configuration import load_config
+
+        # The Features list a 0.5.0 station saves: its defaults plus an experimental row, no known_features.
+        temp_config_path.write_text('[ui]\nshown_features = ["zones", "midi", "psn_input", "rttrpm"]\n')
+        loaded = load_config(str(temp_config_path))
+        assert loaded.ui.feature_on("output_prediction")
+        assert loaded.ui.shown_features == ["zones", "midi", "psn_input", "otp", "rttrpm", "output_prediction"]
+        assert loaded.marker.prediction_ms == 0
+        assert loaded.marker.output_smoothing_ms == 0
+        assert loaded.marker_prediction_ms == {}
+
     def test_an_experimental_feature_new_since_the_list_was_written_stays_off(self) -> None:
         from openfollow.configuration import UiConfig
 
@@ -9576,7 +9589,7 @@ class TestUiConfig:
             '[ui]\nshown_features = ["zones", "lens_distortion", "psn_input"]\n'
         )
         loaded = load_config(str(temp_config_path))
-        assert loaded.ui.shown_features == ["zones", "psn_input", "otp"]
+        assert loaded.ui.shown_features == ["zones", "psn_input", "otp", "output_prediction"]
         assert effective_lens(loaded) == (-0.2, 0.05, 0.03, -0.01)
 
     def test_shown_features_keeps_known_keys_in_list_order(self) -> None:
@@ -9634,8 +9647,8 @@ class TestUiConfig:
             ("show_experimental_features = false\n", "default"),
             ('show_experimental_features = "maybe"\n', "default"),
             ('unit_system = "metric"\n', "default"),
-            ('show_experimental_features = true\nshown_features = ["midi"]\n', ["midi", "otp"]),
-            ('show_experimental_features = false\nshown_features = ["paths"]\n', ["otp", "paths"]),
+            ('show_experimental_features = true\nshown_features = ["midi"]\n', ["midi", "otp", "output_prediction"]),
+            ('show_experimental_features = false\nshown_features = ["paths"]\n', ["otp", "paths", "output_prediction"]),
         ],
     )
     def test_show_experimental_features_migrates_on_load(self, temp_config_path, ui_toml, expected) -> None:  # noqa: ANN001
@@ -11032,7 +11045,7 @@ def test_a_stored_calibration_points_feature_is_dropped_as_unknown(temp_config_p
 
     temp_config_path.write_text('[ui]\nshown_features = ["calibration_points", "paths"]\n', encoding="utf-8")
     # Written before OTP had a row, so it reads as on.
-    assert load_config(str(temp_config_path)).ui.shown_features == ["otp", "paths"]
+    assert load_config(str(temp_config_path)).ui.shown_features == ["otp", "paths", "output_prediction"]
     assert "calibration_points" not in FEATURE_KEYS
     assert "calibration_points" not in EXPERIMENTAL_FEATURES
 

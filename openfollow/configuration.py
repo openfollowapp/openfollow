@@ -2981,7 +2981,6 @@ _FEATURES_BEFORE_KNOWN: tuple[str, ...] = (
     "paths",
     "touch_remote",
     "zone_heights",
-    "output_prediction",
 )
 
 

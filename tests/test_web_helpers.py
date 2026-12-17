@@ -1806,8 +1806,8 @@ def test_apply_import_data_drops_an_unknown_feature_key_and_applies_the_lens() -
     }
     new = _apply_import_data(AppConfig(), imported)
 
-    # Written before the OTP row, so OTP reads as on.
-    assert new.ui.shown_features == ["zones", "psn_input", "otp"]
+    # Written before the OTP and Output prediction rows, so both read as on.
+    assert new.ui.shown_features == ["zones", "psn_input", "otp", "output_prediction"]
     assert effective_lens(new) == pytest.approx((-0.2, 0.05, 0.03, -0.01))
 
 
@@ -1897,7 +1897,7 @@ def test_apply_import_data_ui_section_absent_field_preserves_current() -> None:
         ({"show_experimental_features": True}, "all"),
         ({"show_experimental_features": "on"}, "all"),
         ({"show_experimental_features": False}, ["paths"]),
-        ({"show_experimental_features": True, "shown_features": ["midi"]}, ["midi", "otp"]),
+        ({"show_experimental_features": True, "shown_features": ["midi"]}, ["midi", "otp", "output_prediction"]),
     ],
 )
 def test_apply_import_data_migrates_an_older_station_s_experimental_flag(ui_payload, expected) -> None:  # noqa: ANN001

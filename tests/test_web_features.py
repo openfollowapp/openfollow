@@ -146,10 +146,10 @@ class TestTransfer:
     @pytest.mark.parametrize(
         ("ui", "expected"),
         [
-            ({"shown_features": ["paths", "zones", "nope"]}, ["zones", "otp", "paths"]),
+            ({"shown_features": ["paths", "zones", "nope"]}, ["zones", "otp", "paths", "output_prediction"]),
             ({"show_experimental_features": True}, list(OFFERED_FEATURES)),
             ({"show_experimental_features": False}, None),
-            ({"show_experimental_features": True, "shown_features": ["midi"]}, ["midi", "otp"]),
+            ({"show_experimental_features": True, "shown_features": ["midi"]}, ["midi", "otp", "output_prediction"]),
             ({"shown_features": "zones"}, list(DEFAULT_SHOWN_FEATURES)),
         ],
     )
@@ -166,8 +166,8 @@ class TestTransfer:
     @pytest.mark.parametrize(
         ("ui", "expected"),
         [
-            # A file from a release without the OTP row: it reads as on.
-            ({"shown_features": ["zones"]}, ["zones", "otp"]),
+            # A file from a release without the OTP and Output prediction rows: both read as on.
+            ({"shown_features": ["zones"]}, ["zones", "otp", "output_prediction"]),
             # A file that knew of it keeps it off.
             ({"shown_features": ["zones"], "known_features": list(FEATURE_KEYS)}, ["zones"]),
         ],

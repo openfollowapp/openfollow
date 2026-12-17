@@ -73,7 +73,7 @@ Runner = Callable[..., "subprocess.CompletedProcess[str]"]
 
 @dataclass(frozen=True)
 class Media:
-    """One partition a file could go to. ``id`` and ``disk`` are the kernel's names (``sda1`` on ``sda``)."""
+    """One partition a file could go to, ``size`` in bytes. ``id`` and ``disk`` are the kernel's names (``sda1``)."""
 
     id: str
     device: str
@@ -83,6 +83,7 @@ class Media:
     writable: bool
     reason: str = ""
     disk: str = ""
+    size: int = 0
 
 
 @dataclass(frozen=True)
@@ -193,16 +194,18 @@ def _linux_media(tree: dict[str, Any], mount_refusal: str) -> list[Media]:
             else:
                 writable, reason = not mount_refusal, mount_refusal
             which = f" ({part.get('label') or part.get('name')})" if len(parts) > 1 else ""
+            size = int(part.get("size") or 0)
             media.append(
                 Media(
                     id=str(part.get("name")),
                     device=str(part.get("path")),
                     name=f"{name}{which}",
-                    label=f"{name}{which} · {fs} · {_size(int(part.get('size') or 0))}",
+                    label=f"{name}{which} · {fs} · {_size(size)}",
                     mountpoint=mountpoint,
                     writable=writable,
                     reason=reason,
                     disk=str(disk.get("name")),
+                    size=size,
                 )
             )
     return media
@@ -261,16 +264,18 @@ def _mac_media(run: Runner) -> list[Media]:
                 writable, reason = False, "mounted read-only"
             else:
                 writable, reason = True, ""
+            size = int(info.get("TotalSize") or 0)
             media.append(
                 Media(
                     id=ident,
                     device=f"/dev/{ident}",
                     name=name,
-                    label=f"{name} · {_mac_fs_name(info)} · {_size(int(info.get('TotalSize') or 0))}",
+                    label=f"{name} · {_mac_fs_name(info)} · {_size(size)}",
                     mountpoint=mountpoint,
                     writable=writable,
                     reason=reason,
                     disk=str(disk.get("DeviceIdentifier") or ""),
+                    size=size,
                 )
             )
     return media

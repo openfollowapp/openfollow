@@ -257,6 +257,124 @@ def test_station_network_discovery_shows_the_worse_beacon_state(
 
 
 # ---------------------------------------------------------------------------
+# /section/diagnostics/storage – the Storage box
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def storage_host(live_server, monkeypatch, tmp_path):
+    """The Storage box over a fake host: a 32 GB eMMC with 1.4 GB free and a stick nothing mounted."""
+    from openfollow.runtime.removable_media import Media
+    from openfollow.video import media_store
+    from openfollow.web import storage_devices
+
+    server, base, cfg_path = live_server
+    usage = {"/": (32 * 10**9, int(1.4 * 10**9))}
+    monkeypatch.setattr(storage_devices, "_usage", lambda path: usage.get(path))
+    monkeypatch.setattr(storage_devices, "system_disk_kind", lambda: "eMMC")
+    monkeypatch.setattr(storage_devices, "mount_listed", lambda path: False)
+    monkeypatch.setattr(media_store, "resolve_media_storage_path", lambda: Path("/var/lib/openfollow/media"))
+    cfg = load_config(cfg_path)
+    cfg.detection.storage_path = "/var/lib/openfollow/yolo"
+    save_config(cfg, cfg_path)
+    server.media_scan_provider = lambda: [Media("sdb1", "/dev/sdb1", "Kingston", "", None, True, size=32 * 10**9)]
+    return server, base
+
+
+def test_section_storage_lists_each_device_with_its_figures(storage_host) -> None:
+    _, base = storage_host
+    status, body, _ = _get(base, "/section/diagnostics/storage")
+    assert status == 200
+    assert _titles(body) == ["Storage"]
+    rows = re.findall(r'<div class="metric-row storage-row">(.*?)</dd>', body, re.S)
+    assert [" ".join(re.sub(r"<[^>]+>", " ", r).split()) for r in rows] == [
+        "System disk (eMMC) Stores Media Gallery, detection models 1.4 GB free of 32.0 GB (4 %) Almost full",
+        "Kingston 32.0 GB, not mounted",
+    ]
+    assert '<span class="stat-chip off">Almost full</span>' in body
+    assert '<dd class="metric-value storage-unread">' in body
+
+
+def test_section_storage_attributes_the_configured_model_folder(storage_host, live_server, monkeypatch) -> None:
+    from openfollow.runtime.removable_media import Media
+    from openfollow.web import storage_devices
+
+    server, base = storage_host
+    cfg = load_config(live_server[2])
+    cfg.detection.storage_path = "/media/stick/yolo"
+    save_config(cfg, live_server[2])
+    usage = {"/": (32 * 10**9, 18 * 10**9), "/media/stick": (64 * 10**9, 10**9)}
+    monkeypatch.setattr(storage_devices, "_usage", lambda path: usage.get(path))
+    server.media_scan_provider = lambda: [
+        Media("sdb1", "/dev/sdb1", "Kingston", "", "/media/stick", True, size=64 * 10**9)
+    ]
+    _, body, _ = _get(base, "/section/diagnostics/storage")
+    rows = re.findall(r'<div class="metric-row storage-row">(.*?)</dd>', body, re.S)
+    assert [" ".join(re.sub(r"<[^>]+>", " ", r).split()) for r in rows] == [
+        "System disk (eMMC) Stores Media Gallery 18.0 GB free of 32.0 GB (56 %)",
+        "Kingston Stores detection models 1.0 GB free of 64.0 GB (1 %) Almost full",
+    ]
+
+
+def _announcer(body: str) -> str | None:
+    start = body.find('<div id="diagnostics-storage-alerts"')
+    return None if start < 0 else body[start : body.index("</div>", start)]
+
+
+def test_section_storage_puts_an_almost_full_disk_in_an_error_box_without_a_role(storage_host) -> None:
+    _, base = storage_host
+    _, body, _ = _get(base, "/section/diagnostics/storage")
+    box = body[body.index("<section") : body.index("</section>")]
+    error = box[box.index('<div class="notice error">') :].split("</dl>", 1)[0]
+    assert "The system disk (eMMC) has 1.4 GB free." in error
+    assert "Delete Media Gallery files or detection models you no longer need." in error
+    # Swapped in on every poll, so a role would be announced on every poll.
+    assert "role=" not in box
+
+
+def test_section_storage_announces_a_changed_alert_once(storage_host) -> None:
+    _, base = storage_host
+    _, body, _ = _get(base, "/section/diagnostics/storage?key=")
+    announcer = _announcer(body)
+    assert announcer is not None
+    assert 'role="alert"' in announcer and 'hx-swap-oob="true"' in announcer
+    assert (
+        "<p>The system disk (eMMC) is almost full. "
+        "Delete Media Gallery files or detection models you no longer need.</p>" in announcer
+    )
+    key = re.search(r'id="diagnostics-storage-key" name="key" value="([0-9a-f]+)"', announcer).group(1)
+    # The page now holds that key: the next poll leaves the announcer alone.
+    _, again, _ = _get(base, f"/section/diagnostics/storage?key={key}")
+    assert _announcer(again) is None
+    assert "The system disk (eMMC) has 1.4 GB free." in again
+
+
+def test_section_storage_announces_when_the_alert_clears(storage_host, monkeypatch) -> None:
+    from openfollow.web import storage_devices
+
+    _, base = storage_host
+    _, body, _ = _get(base, "/section/diagnostics/storage?key=")
+    key = re.search(r'name="key" value="([0-9a-f]+)"', _announcer(body)).group(1)
+    monkeypatch.setattr(storage_devices, "_usage", lambda path: (32 * 10**9, 18 * 10**9))
+    _, cleared, _ = _get(base, f"/section/diagnostics/storage?key={key}")
+    announcer = _announcer(cleared)
+    assert announcer is not None and "<p>" not in announcer
+
+
+def test_section_storage_says_when_usb_storage_devices_could_not_be_listed(storage_host) -> None:
+    from openfollow.runtime.removable_media import MediaError
+
+    server, base = storage_host
+
+    def failed() -> list:
+        raise MediaError("USB storage devices could not be listed: lsblk timed out")
+
+    server.media_scan_provider = failed
+    _, body, _ = _get(base, "/section/diagnostics/storage")
+    assert _row(body, "USB storage devices") == "could not be listed"
+
+
+# ---------------------------------------------------------------------------
 # /api/diagnostics/bundle – full text bundle download
 # ---------------------------------------------------------------------------
 
@@ -780,6 +898,16 @@ def test_index_page_includes_diagnostics_section(live_server) -> None:
     assert ">Logs</h3>" not in body
     live = body[body.index('id="diagnostics-live"') :].split(">", 1)[0]
     assert 'hx-trigger="every 1s [pollShown(this)], poll-shown[pollShown(this)] from:body"' in live
+    # Storage has its own, slower poll, and shows its head before the first read.
+    storage = body[body.index('id="diagnostics-storage"') :]
+    assert 'hx-get="/section/diagnostics/storage"' in storage.split(">", 1)[0]
+    assert 'hx-trigger="load, every 10s [pollShown(this)], poll-shown[pollShown(this)] from:body"' in storage
+    assert '<h3 class="stat-panel-title">Storage</h3>' in storage.split("</section>", 1)[0]
+    # Its announcer sits outside the swap, holding the key the poll sends.
+    assert 'hx-include="#diagnostics-storage-key"' in storage.split(">", 1)[0]
+    announcer = storage[storage.index('<div id="diagnostics-storage-alerts"') :].split("</div>", 1)[0]
+    assert 'role="alert"' in announcer and "hx-swap-oob" not in announcer
+    assert '<input type="hidden" id="diagnostics-storage-key" name="key" value="">' in announcer
 
 
 # ---------------------------------------------------------------------------
@@ -799,6 +927,7 @@ def test_diagnostics_routes_require_pin_when_set(
         for path in (
             "/section/diagnostics",
             "/section/diagnostics/alerts",
+            "/section/diagnostics/storage",
             "/api/diagnostics/bundle",
             "/api/diagnostics/drives",
             "/api/diagnostics/export",

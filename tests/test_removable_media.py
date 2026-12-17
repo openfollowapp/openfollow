@@ -158,6 +158,17 @@ class TestLinuxListing:
         assert media["sdh1"].label == "Blank · no filesystem · 512 B"
         assert (media["sda1"].name, media["sda1"].device) == ("SanDisk Ultra", "/dev/sda1")
 
+    def test_carries_each_partitions_size_in_bytes(self, tmp_path: Path) -> None:
+        media = _by_id(list_media(_Broker(), platform="linux", run=_linux(_tree(tmp_path))))
+        assert {i: m.size for i, m in media.items()} == {
+            "sda1": GB32,
+            "sdb1": 128 * 10**9,
+            "sdc1": 2 * 10**12,
+            "sdc2": 500 * 10**9,
+            "sdf": 2 * 10**9,
+            "sdh1": 512,
+        }
+
     def test_what_can_be_written_with_the_grant(self, tmp_path: Path) -> None:
         media = _by_id(list_media(_Broker(), platform="linux", run=_linux(_tree(tmp_path))))
         assert {i: (m.writable, m.reason) for i, m in media.items()} == {
@@ -297,6 +308,12 @@ class TestMacListing:
             "disk5s2": ("WIN · NTFS · 500 GB", False, "mounted read-only"),
             "disk6s1": ("CARD · exFAT · 64 GB", False, "not mounted"),
             "disk7": ("Old Stick · FAT · 1.0 GB", True, ""),
+        }
+        assert {i: m.size for i, m in media.items()} == {
+            "disk4s1": GB32,
+            "disk5s2": 500 * 10**9,
+            "disk6s1": 64 * 10**9,
+            "disk7": 10**9,
         }
 
     def test_each_volume_names_the_disk_it_sits_on(self, tmp_path: Path) -> None:

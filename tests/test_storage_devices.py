@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -361,6 +362,20 @@ class TestBoundedReads:
         monkeypatch.setattr(sd, "_usage", lambda _path: (2 * GB, GB))
         assert sd.bounded_usage("/stale") == (2 * GB, GB)
 
+    def test_a_reader_joining_a_hung_probe_waits_only_until_its_deadline(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        release = threading.Event()
+        monkeypatch.setattr(sd, "_usage", lambda _path: (release.wait(10), (GB, GB))[1])
+        monkeypatch.setattr(sd, "_STAT_PROBE_TIMEOUT_S", 0.05)
+        try:
+            assert sd.bounded_usage("/stale") is None
+            monkeypatch.setattr(sd, "_STAT_PROBE_TIMEOUT_S", 10.0)
+            started = time.monotonic()
+            assert sd.bounded_usage("/stale") is None
+            assert time.monotonic() - started < 5
+        finally:
+            release.set()
+            _settle("usage:/stale")
+
     def test_a_full_pool_reads_nothing_and_leaves_the_path_free(self, monkeypatch: pytest.MonkeyPatch) -> None:
         pool = threading.BoundedSemaphore(1)
         monkeypatch.setattr(sd, "_pool", pool)
@@ -396,15 +411,22 @@ class TestBoundedReads:
             release.wait(5)
             return (2 * GB, GB)
 
+        waiting = threading.Semaphore(0)
+
+        class Counted(threading.Event):
+            def wait(self, timeout: float | None = None) -> bool:
+                waiting.release()
+                return super().wait(timeout)
+
+        real = sd._Probe
+        monkeypatch.setattr(sd, "_Probe", lambda deadline, _done: real(deadline, Counted()))
         monkeypatch.setattr(sd, "_usage", slow)
         results: list[tuple[int, int] | None] = []
         readers = [threading.Thread(target=lambda: results.append(sd.bounded_usage("/shared"))) for _ in range(2)]
         for reader in readers:
             reader.start()
-        for _ in range(500):
-            if calls:
-                break
-            threading.Event().wait(0.01)
+        # Both readers wait on one probe before it may finish.
+        assert waiting.acquire(timeout=5) and waiting.acquire(timeout=5)
         release.set()
         for reader in readers:
             reader.join(5)
@@ -456,7 +478,7 @@ class TestOpenfollowStores:
             assert sd.openfollow_stores("") == []
         finally:
             release.set()
-            _settle("stores")
+            _settle("stores:")
 
     def test_names_where_the_media_gallery_and_the_models_are_kept(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

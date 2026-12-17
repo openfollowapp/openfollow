@@ -1,6 +1,5 @@
 % # ``report`` is a ``web.storage_devices.StorageReport``, or ``None`` before the first read.
-% # The error box carries no role: the poll swaps it in again every time, and
-% # partials/diagnostics_storage_alerts speaks it instead.
+% # The error box carries no role: partials/diagnostics_storage_alerts speaks it.
 <section class="stat-panel storage-box">
     <div class="stat-panel-head">
         <h3 class="stat-panel-title">Storage</h3>

@@ -145,18 +145,19 @@ def _probe_once[T](key: str, fn: Callable[[], T], timeout_s: float) -> T | None:
     A caller that finds a probe for *key* running waits for that one, up to its deadline, rather
     than starting another: a hung path holds one thread, however many requests read it.
     """
+    pool = _pool
     with _inflight_lock:
         probe = _inflight.get(key)
         owner = probe is None
         if probe is None:
-            if not _pool.acquire(blocking=False):
+            if not pool.acquire(blocking=False):
                 return None
             probe = _inflight[key] = _Probe(time.monotonic() + timeout_s, threading.Event())
 
     def finish() -> None:
         with _inflight_lock:
             _inflight.pop(key, None)
-        _pool.release()
+        pool.release()
         probe.done.set()
 
     def run() -> None:
@@ -219,7 +220,7 @@ def openfollow_stores(detection_storage_path: str) -> list[tuple[str, str]]:
             ("detection models", resolve_detection_storage_path(detection_storage_path)),
         ]
 
-    return _probe_once("stores", resolve, _STAT_PROBE_TIMEOUT_S) or []
+    return _probe_once(f"stores:{detection_storage_path}", resolve, _STAT_PROBE_TIMEOUT_S) or []
 
 
 def _holder(path: str, devices: Sequence[StorageDevice]) -> int | None:
@@ -279,7 +280,7 @@ def read_storage(
             devices.append(StorageDevice(USB, m.name, m.size, None, "not mounted"))
             continue
         device = mounted(USB, m.name, m.mountpoint)
-        # An unreadable mount still has the size lsblk gave it.
+        # An unreadable mount still has the size the listing gave it.
         if device.free is None:
             device = StorageDevice(USB, m.name, m.size, None, device.note, m.mountpoint)
         devices.append(device)

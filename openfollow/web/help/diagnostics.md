@@ -65,7 +65,7 @@ The chip: green **Running** (processing frames), blue **Idle** (enabled, waiting
 
 ### Storage
 
-Every storage device the station can use: the system disk (SD card or eMMC), an NVMe, and each USB storage device. A row shows free space, total size and the share free. A USB storage device that is not mounted shows its size only.
+Every storage device the station can use: the system disk (SD card, eMMC or NVMe), an NVMe, and each USB storage device. A row shows free space, total size and the share free. A USB storage device that is not mounted shows its size only.
 
 - **Stores** – what OpenFollow keeps on that device: the Media Gallery and the detection models.
 - **Low space** (orange) – under 10 % free. **Almost full** (red, with a red box) – under 2 GB free. Only the system disk and a device OpenFollow stores on carry them.

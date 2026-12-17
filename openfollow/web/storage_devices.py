@@ -3,8 +3,8 @@
 # Copyright (C) 2026 Michel Honold and Paul Hermann
 """The storage devices Status & Diagnostics lists: the system disk, an NVMe and every USB storage device.
 
-Every stat and the USB listing run under the diagnostics bundle's bounded probe, on a pool of their
-own and one probe per path at a time, so a stale mount reads as "could not be read" and costs one thread.
+Every stat and the USB listing run on a probe thread with a deadline, one probe per path at a time
+shared by every request, so a stale mount reads as "could not be read" and costs one thread.
 """
 
 from __future__ import annotations
@@ -13,14 +13,15 @@ import hashlib
 import math
 import os
 import threading
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path, PurePath
-from typing import cast
+from typing import Any
 
 from openfollow.runtime.removable_media import Media, MediaError
-from openfollow.web.diagnostics import _STAT_PROBE_TIMEOUT_S, _bounded_probe
+from openfollow.web.diagnostics import _STAT_PROBE_TIMEOUT_S
 
 NVME_MOUNTPOINT = "/mnt/nvme"
 FULL_BELOW_BYTES = 2 * 10**9
@@ -30,13 +31,19 @@ SYSTEM, NVME, USB = "system", "nvme", "usb"
 
 _MMC_TYPES = {"SD": "SD card", "MMC": "eMMC"}
 
-# Apart from the bundle's pool, so a stale mount polled here never starves the bundle's probes.
+# Apart from the bundle's probe pool, so a stale mount polled here never starves the bundle's probes.
 _pool = threading.BoundedSemaphore(8)
-_running: set[str] = set()
-_running_lock = threading.Lock()
-_TIMED_OUT, _BUSY = object(), object()
+_inflight: dict[str, _Probe] = {}
+_inflight_lock = threading.Lock()
 # lsblk's own cap, plus a writability check per mounted USB partition.
 _SCAN_TIMEOUT_S = 6.0
+
+
+@dataclass
+class _Probe:
+    deadline: float
+    done: threading.Event
+    result: Any = None
 
 
 @dataclass(frozen=True)
@@ -91,7 +98,7 @@ class StorageDevice:
 @dataclass(frozen=True)
 class StorageReport:
     devices: tuple[StorageDevice, ...]
-    usb_error: str = ""
+    usb_unlisted: bool = False
 
     @property
     def alerts(self) -> list[tuple[str, str]]:
@@ -102,10 +109,13 @@ class StorageReport:
             if d.level == "error"
         ]
 
-    def alerts_key(self) -> str:
-        """Changes exactly when the announcer's text does."""
-        text = "\x00".join(f"{line} {step}" for line, step in self.alerts)
-        return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+    @property
+    def spoken(self) -> list[str]:
+        """The error boxes as the announcer reads them, without the figure that moves on every poll."""
+        return [f"{d.subject} is almost full. {_free_step(d.stores)}" for d in self.devices if d.level == "error"]
+
+    def spoken_key(self) -> str:
+        return hashlib.sha256("\x00".join(self.spoken).encode("utf-8")).hexdigest()[:12]
 
 
 def _gb(n: int, *, down: bool = False) -> str:
@@ -130,27 +140,42 @@ def _usage(path: str) -> tuple[int, int] | None:
 
 
 def _probe_once[T](key: str, fn: Callable[[], T], timeout_s: float) -> T | None:
-    """``fn()`` on a probe thread, or ``None`` when it raises or outlasts *timeout_s*.
+    """``fn()`` on a probe thread, or ``None`` when it raises or is not done *timeout_s* after it started.
 
-    While a probe for *key* is still running, another is not started: it answers ``None`` at once.
+    A caller that finds a probe for *key* running waits for that one, up to its deadline, rather
+    than starting another: a hung path holds one thread, however many requests read it.
     """
-    with _running_lock:
-        if key in _running:
-            return None
-        _running.add(key)
+    with _inflight_lock:
+        probe = _inflight.get(key)
+        owner = probe is None
+        if probe is None:
+            if not _pool.acquire(blocking=False):
+                return None
+            probe = _inflight[key] = _Probe(time.monotonic() + timeout_s, threading.Event())
 
-    def run() -> object:
+    def finish() -> None:
+        with _inflight_lock:
+            _inflight.pop(key, None)
+        _pool.release()
+        probe.done.set()
+
+    def run() -> None:
         try:
-            return fn()
+            probe.result = fn()
+        except Exception:  # noqa: BLE001 - an unexpected raise reads as not read
+            probe.result = None
         finally:
-            with _running_lock:
-                _running.discard(key)
+            finish()
 
-    result = _bounded_probe(run, timeout_s, _TIMED_OUT, pool=_pool, busy_value=_BUSY)
-    if result is _BUSY:
-        with _running_lock:
-            _running.discard(key)
-    return None if result is _TIMED_OUT or result is _BUSY else cast(T, result)
+    if owner:
+        try:
+            threading.Thread(target=run, daemon=True, name="storage-probe").start()
+        except RuntimeError:
+            finish()
+            return None
+    if not probe.done.wait(max(0.0, probe.deadline - time.monotonic())):
+        return None
+    return probe.result  # type: ignore[no-any-return]
 
 
 def bounded_usage(path: str) -> tuple[int, int] | None:
@@ -208,10 +233,10 @@ def _holder(path: str, devices: Sequence[StorageDevice]) -> int | None:
     return max(above)[1] if above else None
 
 
-def _scan_usb(scan: Callable[[], list[Media]] | None) -> tuple[list[Media], str]:
-    """The USB storage devices, and why they could not be listed."""
+def _scan_usb(scan: Callable[[], list[Media]] | None) -> tuple[list[Media], bool]:
+    """The USB storage devices, and whether they could not be listed."""
     if scan is None:
-        return [], ""
+        return [], False
 
     def listed() -> list[Media] | MediaError:
         try:
@@ -220,11 +245,9 @@ def _scan_usb(scan: Callable[[], list[Media]] | None) -> tuple[list[Media], str]
             return exc
 
     result = _probe_once("usb", listed, _SCAN_TIMEOUT_S)
-    if result is None:
-        return [], "USB storage devices did not answer in time."
-    if isinstance(result, MediaError):
-        return [], str(result)
-    return result, ""
+    if result is None or isinstance(result, MediaError):
+        return [], True
+    return result, False
 
 
 def read_storage(
@@ -250,7 +273,7 @@ def read_storage(
     devices = [mounted(SYSTEM, f"System disk ({kind})" if kind else "System disk", "/")]
     if is_mount(NVME_MOUNTPOINT):
         devices.append(mounted(NVME, "NVMe", NVME_MOUNTPOINT))
-    media, usb_error = _scan_usb(scan)
+    media, usb_unlisted = _scan_usb(scan)
     for m in media:
         if m.mountpoint is None:
             devices.append(StorageDevice(USB, m.name, m.size, None, "not mounted"))
@@ -270,5 +293,5 @@ def read_storage(
             StorageDevice(d.kind, d.name, d.total, d.free, d.note, d.mountpoint, tuple(held.get(i, ())))
             for i, d in enumerate(devices)
         ),
-        usb_error,
+        usb_unlisted,
     )

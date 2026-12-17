@@ -318,7 +318,7 @@ def test_section_storage_announces_a_changed_alert_once(storage_host) -> None:
     assert announcer is not None
     assert 'role="alert"' in announcer and 'hx-swap-oob="true"' in announcer
     assert (
-        "<p>The system disk (eMMC) has 1.4 GB free. "
+        "<p>The system disk (eMMC) is almost full. "
         "Delete Media Gallery files or detection models you no longer need.</p>" in announcer
     )
     key = re.search(r'id="diagnostics-storage-key" name="key" value="([0-9a-f]+)"', announcer).group(1)

@@ -23,7 +23,7 @@ GB = 10**9
 def _settle(key: str) -> None:
     """Wait for a released probe to finish, so the next read of *key* starts its own."""
     for _ in range(500):
-        if key not in sd._running:
+        if key not in sd._inflight:
             return
         threading.Event().wait(0.01)
     raise AssertionError(f"probe {key} still running")
@@ -142,7 +142,7 @@ class TestReadStorage:
             ("Kingston DataTraveler", "32.0 GB, not mounted"),
         ]
         assert report.alerts == []
-        assert report.usb_error == ""
+        assert report.usb_unlisted is False
 
     def test_no_nvme_row_without_the_nvme_mounted(self) -> None:
         report = _read(usage={"/": (32 * GB, 18 * GB)})
@@ -227,16 +227,21 @@ class TestReadStorage:
         )
         assert report.alerts[0][0] == "The USB storage device has 1.0 GB free."
 
-    def test_the_alerts_key_changes_with_the_alert_text_only(self) -> None:
+    def test_the_announcer_names_the_device_and_the_step_not_the_figure(self) -> None:
+        report = _read(usage={"/": (32 * GB, int(1.4 * GB))})
+        assert report.spoken == ["The system disk (SD card) is almost full. Delete files you no longer need from it."]
+
+    def test_the_spoken_key_changes_when_a_device_fills_or_clears_not_as_its_figure_moves(self) -> None:
         def key(free: int, stick_free: int) -> str:
             return _read(
                 usage={"/": (32 * GB, free), "/media/stick": (64 * GB, stick_free)},
                 media=[_media("sda1", "Stick", 64 * GB, "/media/stick")],
-            ).alerts_key()
+                stores=[("detection models", "/media/stick/yolo")],
+            ).spoken_key()
 
         assert key(18 * GB, 60 * GB) == key(17 * GB, 50 * GB)
-        assert key(int(1.4 * GB), 60 * GB) == key(int(1.4 * GB), 50 * GB)
-        assert len({key(18 * GB, GB), key(int(1.4 * GB), GB), key(int(1.2 * GB), GB)}) == 3
+        assert key(int(1.4 * GB), 60 * GB) == key(int(1.2 * GB), 50 * GB)
+        assert len({key(18 * GB, 60 * GB), key(int(1.4 * GB), 60 * GB), key(int(1.4 * GB), GB)}) == 3
 
     def test_a_mount_that_cannot_be_read_says_so_and_keeps_its_listed_size(self) -> None:
         report = _read(
@@ -252,7 +257,7 @@ class TestReadStorage:
     def test_a_failed_usb_listing_is_reported_not_read_as_none_attached(self) -> None:
         report = _read(usage={"/": (32 * GB, 18 * GB)}, scan_error="USB storage devices could not be listed: boom")
         assert [d.kind for d in report.devices] == [SYSTEM]
-        assert report.usb_error == "USB storage devices could not be listed: boom"
+        assert report.usb_unlisted is True
 
     def test_without_a_usb_listing_only_the_stations_own_disks_show(self) -> None:
         report = read_storage([], None, usage=lambda _p: (GB, GB), is_mount=lambda _p: False, system_kind=str)
@@ -349,10 +354,10 @@ class TestBoundedReads:
         monkeypatch.setattr(sd, "_STAT_PROBE_TIMEOUT_S", 0.05)
         try:
             assert [sd.bounded_usage("/stale") for _ in range(3)] == [None, None, None]
-            assert calls == ["/stale"]
         finally:
             release.set()
         _settle("usage:/stale")
+        assert calls == ["/stale"]
         monkeypatch.setattr(sd, "_usage", lambda _path: (2 * GB, GB))
         assert sd.bounded_usage("/stale") == (2 * GB, GB)
 
@@ -380,7 +385,52 @@ class TestBoundedReads:
         finally:
             release.set()
             _settle("usb")
-        assert report.usb_error == "USB storage devices did not answer in time."
+        assert report.usb_unlisted is True
+
+    def test_requests_reading_one_path_at_once_share_its_probe(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        release = threading.Event()
+        calls: list[str] = []
+
+        def slow(path: str) -> tuple[int, int]:
+            calls.append(path)
+            release.wait(5)
+            return (2 * GB, GB)
+
+        monkeypatch.setattr(sd, "_usage", slow)
+        results: list[tuple[int, int] | None] = []
+        readers = [threading.Thread(target=lambda: results.append(sd.bounded_usage("/shared"))) for _ in range(2)]
+        for reader in readers:
+            reader.start()
+        for _ in range(500):
+            if calls:
+                break
+            threading.Event().wait(0.01)
+        release.set()
+        for reader in readers:
+            reader.join(5)
+        assert (calls, results) == (["/shared"], [(2 * GB, GB), (2 * GB, GB)])
+
+    def test_a_probe_that_raises_reads_as_nothing_and_frees_its_path(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def boom(_path: str) -> tuple[int, int]:
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(sd, "_usage", boom)
+        assert sd.bounded_usage("/") is None
+        monkeypatch.setattr(sd, "_usage", lambda _path: (2 * GB, GB))
+        assert sd.bounded_usage("/") == (2 * GB, GB)
+
+    def test_a_thread_that_cannot_start_frees_its_path_and_its_permit(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        pool = threading.BoundedSemaphore(1)
+        monkeypatch.setattr(sd, "_pool", pool)
+        monkeypatch.setattr(sd, "_usage", lambda _path: (2 * GB, GB))
+
+        def refuse(self: threading.Thread) -> None:
+            raise RuntimeError("can't start new thread")
+
+        with monkeypatch.context() as m:
+            m.setattr(threading.Thread, "start", refuse)
+            assert sd.bounded_usage("/") is None
+        assert sd.bounded_usage("/") == (2 * GB, GB)
 
 
 class TestOpenfollowStores:

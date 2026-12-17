@@ -7751,9 +7751,9 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         stores = storage_devices.openfollow_stores(_request_scoped_config().detection.storage_path)
         report = storage_devices.read_storage(stores, server.media_scan_provider)
         body = template("partials/diagnostics_storage", report=report)
-        key = report.alerts_key()
+        key = report.spoken_key()
         if request.query.get("key") != key:
-            body += template("partials/diagnostics_storage_alerts", alerts=report.alerts, key=key, oob=True)
+            body += template("partials/diagnostics_storage_alerts", alerts=report.spoken, key=key, oob=True)
         return body
 
     @app.get("/section/diagnostics/alerts")

@@ -3,7 +3,7 @@
 %# the key it holds, so each change is announced once.
 <div id="diagnostics-storage-alerts" class="visually-hidden" role="alert" aria-live="assertive" aria-atomic="true"{{!' hx-swap-oob="true"' if oob else ''}}>
     <input type="hidden" id="diagnostics-storage-key" name="key" value="{{key}}">
-% for text, action in alerts:
-    <p>{{text}} {{action}}</p>
+% for line in alerts:
+    <p>{{line}}</p>
 % end
 </div>

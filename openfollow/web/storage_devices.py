@@ -3,8 +3,8 @@
 # Copyright (C) 2026 Michel Honold and Paul Hermann
 """The storage devices Status & Diagnostics lists: the system disk, an NVMe and every USB storage device.
 
-Every stat and the USB listing run on a probe thread with a deadline, one probe per path at a time
-shared by every request, so a stale mount reads as "could not be read" and costs one thread.
+Every filesystem stat and the USB listing run on a probe thread with a deadline, one probe per path
+at a time shared by every request, so a stale mount reads as "could not be read" and costs one thread.
 """
 
 from __future__ import annotations

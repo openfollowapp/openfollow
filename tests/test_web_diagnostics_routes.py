@@ -295,6 +295,27 @@ def test_section_storage_lists_each_device_with_its_figures(storage_host) -> Non
     assert '<dd class="metric-value storage-unread">' in body
 
 
+def test_section_storage_attributes_the_configured_model_folder(storage_host, live_server, monkeypatch) -> None:
+    from openfollow.runtime.removable_media import Media
+    from openfollow.web import storage_devices
+
+    server, base = storage_host
+    cfg = load_config(live_server[2])
+    cfg.detection.storage_path = "/media/stick/yolo"
+    save_config(cfg, live_server[2])
+    usage = {"/": (32 * 10**9, 18 * 10**9), "/media/stick": (64 * 10**9, 10**9)}
+    monkeypatch.setattr(storage_devices, "_usage", lambda path: usage.get(path))
+    server.media_scan_provider = lambda: [
+        Media("sdb1", "/dev/sdb1", "Kingston", "", "/media/stick", True, size=64 * 10**9)
+    ]
+    _, body, _ = _get(base, "/section/diagnostics/storage")
+    rows = re.findall(r'<div class="metric-row storage-row">(.*?)</dd>', body, re.S)
+    assert [" ".join(re.sub(r"<[^>]+>", " ", r).split()) for r in rows] == [
+        "System disk (eMMC) Stores Media Gallery 18.0 GB free of 32.0 GB (56 %)",
+        "Kingston Stores detection models 1.0 GB free of 64.0 GB (1 %) Almost full",
+    ]
+
+
 def _announcer(body: str) -> str | None:
     start = body.find('<div id="diagnostics-storage-alerts"')
     return None if start < 0 else body[start : body.index("</div>", start)]

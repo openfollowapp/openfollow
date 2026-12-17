@@ -164,6 +164,7 @@ def _make_fake_app(
         _frame_stalled=False,
         _frame_stall_since=0.0,
         _observe_network_planes=_recorder("observe_network_planes"),
+        _poll_recording=_recorder("poll_recording"),
         _check_video_disconnect_banner=_recorder("check_video_disconnect_banner"),
         _process_input=_recorder("process_input"),
         _get_config_mtime=lambda: app._config_mtime,
@@ -384,6 +385,7 @@ class TestHousekeeping:
             # stalled loop cannot report its own stall.
             "check_frame_loop_stall",
             "observe_network_planes",
+            "poll_recording",
         ]
 
     @pytest.mark.parametrize("canvas", ["closing", "none"])
@@ -423,6 +425,7 @@ class TestHousekeeping:
             "check_marker_speeds_persist",
             "check_frame_loop_stall",
             "observe_network_planes",
+            "poll_recording",
         ]
 
 

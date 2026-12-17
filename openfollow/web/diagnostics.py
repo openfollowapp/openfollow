@@ -1079,6 +1079,19 @@ def redact_config_value(key: str, rendered: str) -> str:
     return rendered
 
 
+def redact_config_dict(value: Any, key: str = "") -> Any:
+    """A config mapping (``asdict(AppConfig)``) with the same credentials removed as the dump."""
+    if isinstance(value, dict):
+        return {k: redact_config_dict(v, str(k)) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [redact_config_dict(v) for v in value]
+    if key in _SECRET_CONFIG_KEYS:
+        return "(empty)" if value in ("", None) else "***"
+    if key in _URI_CONFIG_KEYS:
+        return redact_uri(value) if isinstance(value, str) else "***"
+    return value
+
+
 def redact_config_secrets(toml_text: str) -> str:
     """Strip credentials from a TOML config dump.
 

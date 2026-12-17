@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 import pytest
 
+from openfollow.video.inputs._base import RECORD_TAP
 from openfollow.video.inputs.rtp import RtpInput, _parse_rtp_url
 from tests._fake_gst import FakeElement, FakePad, FakePipeline, make_fake_gst
 
@@ -164,16 +165,17 @@ class TestCreatePipelineJitterbuffer:
         pipeline = _build(fake=fake)
         # If jitterbuf is missing the element is never added
         assert pipeline.get_by_name("jitterbuf") is None
-        # udpsrc feeds the queue before the decoder directly
-        udpsrc, pre_queue = pipeline.get_by_name("udpsrc"), pipeline.get_by_name("pre_queue")
-        assert udpsrc is not None and udpsrc.links == [pre_queue]
+        # udpsrc feeds the record tee directly
+        udpsrc, tee = pipeline.get_by_name("udpsrc"), pipeline.get_by_name(RECORD_TAP)
+        assert udpsrc is not None and udpsrc.links == [tee]
 
     def test_the_bounded_queue_sits_after_the_jitterbuffer(self) -> None:
         pipeline = _build()
         udpsrc, jitter = pipeline.get_by_name("udpsrc"), pipeline.get_by_name("jitterbuf")
-        pre_queue, decodebin = pipeline.get_by_name("pre_queue"), pipeline.get_by_name("decodebin")
-        assert udpsrc is not None and jitter is not None and pre_queue is not None
-        assert (udpsrc.links, jitter.links, pre_queue.links) == ([jitter], [pre_queue], [decodebin])
+        tee, pre_queue = pipeline.get_by_name(RECORD_TAP), pipeline.get_by_name("pre_queue")
+        decodebin = pipeline.get_by_name("decodebin")
+        assert udpsrc is not None and jitter is not None and tee is not None and pre_queue is not None
+        assert (udpsrc.links, jitter.links, tee.links, pre_queue.links) == ([jitter], [tee], [pre_queue], [decodebin])
 
 
 class TestCreatePipelineFailures:
@@ -413,15 +415,19 @@ class TestRtpCreatePipelineLinkFailures:
         with pytest.raises(RuntimeError, match="udpsrc"):
             self._build_with({"udpsrc"})
 
-    def test_jitterbuf_to_pre_queue_link_failure_raises(self) -> None:
-        with pytest.raises(RuntimeError, match="jitterbuf → pre_queue"):
+    def test_jitterbuf_to_record_tee_link_failure_raises(self) -> None:
+        with pytest.raises(RuntimeError, match="jitterbuf → record tee"):
             self._build_with({"rtpjitterbuffer"})
+
+    def test_record_tee_to_pre_queue_link_failure_raises(self) -> None:
+        with pytest.raises(RuntimeError, match="record tee → pre_queue"):
+            self._build_with({"tee"})
 
     def test_pre_queue_to_decodebin_link_failure_raises(self) -> None:
         with pytest.raises(RuntimeError, match="pre_queue → decodebin"):
             self._build_with({"queue"})
 
-    def test_udpsrc_to_pre_queue_link_failure_without_jitterbuf_raises(self) -> None:
+    def test_udpsrc_to_record_tee_link_failure_without_jitterbuf_raises(self) -> None:
         from gi.repository import Gst  # noqa: F401
 
         fake = make_fake_gst(
@@ -430,7 +436,7 @@ class TestRtpCreatePipelineLinkFailures:
         )
         sink = FakeElement("shared_videosink")
         with patch("gi.repository.Gst", fake):
-            with pytest.raises(RuntimeError, match="udpsrc → pre_queue"):
+            with pytest.raises(RuntimeError, match="udpsrc → record tee"):
                 RtpInput().create_pipeline(
                     config={},
                     sink=sink,

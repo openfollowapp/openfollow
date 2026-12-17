@@ -23,6 +23,7 @@ openfollow/              # Single unified package
 ├── send_health.py       # Whether each sender's datagrams are leaving; refused-send status rows
 ├── retry_backoff.py     # 2 s doubling to 60 s retry for failed network opens and rebinds
 ├── window.py            # GTK native sink window wrapper
+├── recording/           # Video recording: the branch on the record tee, the session, its folders and marker track
 ├── psn/                 # PSN protocol subpackage
 │   ├── clock.py         # Shared microsecond time base (headers + trackers)
 │   ├── marker.py       # Marker state

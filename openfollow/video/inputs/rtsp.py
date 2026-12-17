@@ -15,6 +15,7 @@ from openfollow.runtime.receiver_bus import BusError
 from openfollow.uri_redaction import redact_uri, strip_uri_userinfo
 from openfollow.video.failure import ConnectionPhase, SourceKind, address_family_mismatch
 from openfollow.video.inputs._base import (
+    RECORD_TAP,
     ConfigField,
     InputCapabilities,
     PhaseReporter,
@@ -76,6 +77,7 @@ class RtspInput(VideoInputBase):
     input_id = "rtsp"
     display_name = "RTSP"
     source_element_name = "rtspsrc"
+    record_tap_element_name = RECORD_TAP
     frame_meter_element_name = "post_queue"
     source_kind = SourceKind.REMOTE
     pins_interface = True
@@ -163,7 +165,7 @@ class RtspInput(VideoInputBase):
     ) -> Any:
         """Build an RTSP receive pipeline.
 
-        ``rtspsrc → decodebin → queue → videoconvert → [overlay tail] → sink``
+        ``rtspsrc → record tee → decodebin → queue → videoconvert → [overlay tail] → sink``
 
         ``rtspsrc`` handles SDP negotiation, RTP depayloading, and jitter
         buffering internally.
@@ -219,6 +221,7 @@ class RtspInput(VideoInputBase):
             "set" if (user or password) else "none",
         )
 
+        record_tee = Gst.ElementFactory.make("tee", RECORD_TAP)
         decodebin = Gst.ElementFactory.make("decodebin", "decodebin")
 
         # --- Post-decode leaky queue ---
@@ -234,12 +237,14 @@ class RtspInput(VideoInputBase):
         if sink is None:
             raise RuntimeError("No video sink available for RTSP pipeline")
 
-        for elem in (rtspsrc, decodebin, post_queue, convert, sink):
+        for elem in (rtspsrc, record_tee, decodebin, post_queue, convert, sink):
             pipeline.add(elem)
+        if not record_tee.link(decodebin):
+            raise RuntimeError("Failed to link record tee → decodebin")
 
-        # rtspsrc has dynamic pads – link to decodebin on pad-added
+        # rtspsrc has dynamic pads – link to the record tee on pad-added
         def on_rtspsrc_pad_added(element: Any, pad: Any) -> None:
-            sink_pad = decodebin.get_static_pad("sink")
+            sink_pad = record_tee.get_static_pad("sink")
             if sink_pad is None or sink_pad.is_linked():
                 return
             # rtspsrc exposes one RTP src pad per SDP media track
@@ -254,7 +259,7 @@ class RtspInput(VideoInputBase):
                 return
             result = pad.link(sink_pad)
             if result == Gst.PadLinkReturn.OK:
-                logger.info("Linked rtspsrc pad %s -> decodebin", pad.get_name())
+                logger.info("Linked rtspsrc pad %s → record tee → decodebin", pad.get_name())
             else:
                 logger.error("Failed to link rtspsrc pad %s: %s", pad.get_name(), result)
 

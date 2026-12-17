@@ -1,0 +1,154 @@
+"""The marker track written beside each recorded video file, one JSON line per frame."""
+
+from __future__ import annotations
+
+import json
+import logging
+import queue
+import threading
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+Vec3 = tuple[float, float, float]
+
+# Rows waiting for the writer; past this a row is dropped and counted, never blocking the stream.
+_QUEUE_ROWS = 600
+# How often an idle writer looks whether it was closed.
+_POLL_S = 0.05
+
+
+@dataclass(frozen=True)
+class ControlledMarker:
+    marker_id: int
+    pos: Vec3
+    sent: Vec3
+    speed: Vec3
+    status: float
+
+
+@dataclass(frozen=True)
+class ReceivedMarker:
+    marker_id: int
+    pos: Vec3
+    speed: Vec3
+    online: bool
+
+
+@dataclass(frozen=True)
+class MarkerSnapshot:
+    controlled: tuple[ControlledMarker, ...] = ()
+    received: tuple[ReceivedMarker, ...] = ()
+
+
+EMPTY_SNAPSHOT = MarkerSnapshot()
+
+
+def marker_snapshot(app: Any) -> MarkerSnapshot:
+    """The markers this station controls and the ones it receives, as they are this frame."""
+    controlled: list[ControlledMarker] = []
+    controlled_ids = set(app._controlled_ids)
+    server = app._server
+    if server is not None:
+        for marker_id in sorted(controlled_ids):
+            marker = server.get_marker(marker_id)
+            if marker is None:
+                continue
+            controlled.append(ControlledMarker(marker_id, marker.pos, marker.sent_pos, marker.speed, marker.status))
+    received: list[ReceivedMarker] = []
+    psn_receiver = app._psn_receiver
+    if psn_receiver is not None:
+        for marker_id in sorted(set(app._viewer_ids) - controlled_ids):
+            marker = psn_receiver.get_marker(marker_id)
+            if marker is None:
+                continue
+            received.append(
+                ReceivedMarker(marker_id, marker.pos, marker.speed, bool(psn_receiver.is_marker_online(marker_id)))
+            )
+    return MarkerSnapshot(tuple(controlled), tuple(received))
+
+
+def _vec(v: Vec3) -> list[float]:
+    return [round(float(c), 4) for c in v]
+
+
+def track_row(pts_s: float, t_s: float, wall: datetime | None, snapshot: MarkerSnapshot) -> dict[str, Any]:
+    """One frame of the track: its time in the file and in the recording, the clock time, the markers."""
+    row: dict[str, Any] = {"pts": round(pts_s, 4), "t": round(t_s, 4)}
+    if wall is not None:
+        row["time"] = (wall + timedelta(seconds=t_s)).isoformat(timespec="milliseconds")
+    row["controlled"] = [
+        {"id": m.marker_id, "pos": _vec(m.pos), "sent": _vec(m.sent), "speed": _vec(m.speed), "status": m.status}
+        for m in snapshot.controlled
+    ]
+    row["received"] = [
+        {"id": m.marker_id, "pos": _vec(m.pos), "speed": _vec(m.speed), "online": m.online} for m in snapshot.received
+    ]
+    return row
+
+
+class TrackWriter:
+    """Writes track rows to one file on its own thread; ``add`` never blocks the stream that calls it."""
+
+    def __init__(self, path: Path, started_at: datetime | None) -> None:
+        self._path = path
+        self._started_at = started_at
+        self._queue: queue.Queue[tuple[float, float, MarkerSnapshot]] = queue.Queue(maxsize=_QUEUE_ROWS)
+        self._dropped = 0
+        self._written = 0
+        self._error = ""
+        self._closing = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True, name="RecordingTrack")
+        self._thread.start()
+
+    @property
+    def dropped(self) -> int:
+        return self._dropped
+
+    @property
+    def written(self) -> int:
+        return self._written
+
+    @property
+    def error(self) -> str:
+        return self._error
+
+    def add(self, pts_s: float, t_s: float, snapshot: MarkerSnapshot) -> None:
+        if self._error:
+            self._dropped += 1
+            return
+        try:
+            self._queue.put_nowait((pts_s, t_s, snapshot))
+        except queue.Full:
+            self._dropped += 1
+
+    def close(self, timeout_s: float = 0.5) -> None:
+        """Write what is queued, then close the file; a disk that lags finishes it after this returns."""
+        self._closing.set()
+        self._thread.join(timeout=timeout_s)
+        if self._dropped:
+            logger.warning("Recording track %s dropped %d rows", self._path.stem, self._dropped)
+
+    def _run(self) -> None:
+        try:
+            with self._path.open("w", encoding="utf-8") as fh:
+                while True:
+                    try:
+                        item = self._queue.get(timeout=_POLL_S)
+                    except queue.Empty:
+                        if self._closing.is_set():
+                            break
+                        continue
+                    pts_s, t_s, snapshot = item
+                    fh.write(json.dumps(track_row(pts_s, t_s, self._started_at, snapshot), separators=(",", ":")))
+                    fh.write("\n")
+                    self._written += 1
+                    if self._queue.empty():
+                        fh.flush()
+        except OSError as exc:
+            self._error = str(exc)
+            logger.warning("Recording track %s stopped: %s", self._path.name, exc)
+            self._dropped += self._queue.qsize()

@@ -27,6 +27,7 @@ from openfollow.video.failure import (
     RESOURCE_SETTINGS,
 )
 from openfollow.video.inputs import _pin
+from openfollow.video.inputs._base import RECORD_TAP
 from openfollow.video.inputs.rtsp import RtspInput
 from tests._fake_gst import FakeElement, FakePad, FakePipeline, make_fake_gst
 
@@ -373,11 +374,12 @@ class TestRtspsrcPadAdded:
                 prepare_sink=lambda: sink,
             )
         rtspsrc = pipeline.get_by_name("rtspsrc")
-        decodebin = pipeline.get_by_name("decodebin")
+        tee, decodebin = pipeline.get_by_name(RECORD_TAP), pipeline.get_by_name("decodebin")
         pad_cb = next(cb for sig, cb in rtspsrc.signals if sig == "pad-added")
         pad = FakePad("recv_rtp_src_0")
         pad_cb(rtspsrc, pad)
-        assert pad.linked_to is decodebin.get_static_pad("sink")
+        assert pad.linked_to is tee.get_static_pad("sink")
+        assert tee.links == [decodebin]
 
     def test_second_pad_added_is_ignored_once_decodebin_is_linked(self) -> None:
         from gi.repository import Gst  # noqa: F401
@@ -425,9 +427,9 @@ class TestRtspsrcPadAddedFailureArms:
         pad_cb = next(cb for sig, cb in rtspsrc.signals if sig == "pad-added")
         return pipeline, rtspsrc, decodebin, pad_cb
 
-    def test_pad_added_skips_when_decodebin_static_sink_missing(self) -> None:
-        _pipeline, rtspsrc, decodebin, pad_cb = self._get_pad_cb()
-        decodebin.get_static_pad = lambda _name: None  # type: ignore[method-assign]
+    def test_pad_added_skips_when_record_tee_static_sink_missing(self) -> None:
+        pipeline, rtspsrc, _decodebin, pad_cb = self._get_pad_cb()
+        pipeline.get_by_name(RECORD_TAP).get_static_pad = lambda _name: None  # type: ignore[method-assign]
         pad = FakePad("recv_rtp_src_0")
         pad_cb(rtspsrc, pad)
         assert pad.linked_to is None
@@ -457,16 +459,16 @@ class TestRtspsrcPadAddedMediaFilter:
                 prepare_sink=lambda: sink,
             )
         rtspsrc = pipeline.get_by_name("rtspsrc")
-        decodebin = pipeline.get_by_name("decodebin")
+        tee = pipeline.get_by_name(RECORD_TAP)
         pad_cb = next(cb for sig, cb in rtspsrc.signals if sig == "pad-added")
-        return decodebin, rtspsrc, pad_cb
+        return tee, rtspsrc, pad_cb
 
     @staticmethod
     def _caps(value: str):
         return type("C", (), {"to_string": staticmethod(lambda: value)})()
 
     def test_audio_first_then_video_links_only_video(self) -> None:
-        decodebin, rtspsrc, pad_cb = self._get_pad_cb()
+        tee, rtspsrc, pad_cb = self._get_pad_cb()
         audio = FakePad("recv_rtp_src_0")
         audio.get_current_caps = lambda: self._caps("application/x-rtp, media=(string)audio, payload=(int)97")
         pad_cb(rtspsrc, audio)
@@ -474,16 +476,16 @@ class TestRtspsrcPadAddedMediaFilter:
         video.get_current_caps = lambda: self._caps("application/x-rtp, media=(string)video, payload=(int)96")
         pad_cb(rtspsrc, video)
         assert audio.linked_to is None  # audio skipped – sink stays free
-        assert video.linked_to is decodebin.get_static_pad("sink")
+        assert video.linked_to is tee.get_static_pad("sink")
 
     def test_unreadable_caps_pad_is_linked(self) -> None:
         # Caps not yet negotiable (no media field) → link rather than stall.
-        decodebin, rtspsrc, pad_cb = self._get_pad_cb()
+        tee, rtspsrc, pad_cb = self._get_pad_cb()
         pad = FakePad("recv_rtp_src_0")
         pad.get_current_caps = lambda: None
         pad.query_caps = lambda _f: None
         pad_cb(rtspsrc, pad)
-        assert pad.linked_to is decodebin.get_static_pad("sink")
+        assert pad.linked_to is tee.get_static_pad("sink")
 
 
 class TestDecodebinPadAddedFailureArms:
@@ -610,6 +612,20 @@ class TestRtspElementAddedFailureArms:
 
 
 class TestRtspCreatePipelineLinkFailures:
+    def test_record_tee_link_failure_raises(self) -> None:
+        from gi.repository import Gst  # noqa: F401
+
+        fake = make_fake_gst(link_fail_kinds={"tee"})
+        sink = FakeElement("shared_videosink")
+        with patch("gi.repository.Gst", fake):
+            with pytest.raises(RuntimeError, match="record tee → decodebin"):
+                RtspInput().create_pipeline(
+                    config={},
+                    sink=sink,
+                    build_overlay_tail=lambda *a: None,
+                    prepare_sink=lambda: sink,
+                )
+
     def test_post_queue_link_failure_raises(self) -> None:
         from gi.repository import Gst  # noqa: F401
 

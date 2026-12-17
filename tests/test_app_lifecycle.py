@@ -1137,6 +1137,17 @@ class TestDelegators:
         app._observe_network_planes()
         assert hits == [1]
 
+    def test_poll_recording_delegates_to_services(
+        self,
+        patched_ctor,
+        monkeypatch: pytest.MonkeyPatch,  # noqa: ANN001
+    ) -> None:
+        app = OpenFollowApp(config_path=patched_ctor.cfg_path)
+        hits: list[int] = []
+        app._runtime_services.poll_recording = lambda: hits.append(1)
+        app._poll_recording()
+        assert hits == [1]
+
     @pytest.mark.parametrize(
         ("method_name", "helper_name", "payload"),
         [

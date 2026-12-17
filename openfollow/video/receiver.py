@@ -12,7 +12,7 @@ import re
 import threading
 import time
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from openfollow.net_utils import get_iface_ipv4
 from openfollow.picture_orientation import DEFAULT_ORIENTATION
@@ -61,6 +61,20 @@ def gst_runtime_available() -> bool:
     return Gst is not None
 
 
+class RecordingHook(Protocol):
+    """What the receiver tells a recording; every call is on the GTK main loop."""
+
+    def pipeline_built(
+        self, pipeline: Any, tee: Any
+    ) -> None: ...  # pragma: no cover - Protocol method body, never executed
+
+    def pipeline_closing(self) -> None: ...  # pragma: no cover - Protocol method body, never executed
+
+    def owns(self, element: Any) -> bool: ...  # pragma: no cover - Protocol method body, never executed
+
+    def branch_error(self, text: str) -> None: ...  # pragma: no cover - Protocol method body, never executed
+
+
 class PipelineStuckError(OSError):
     """Pipeline NULL transition/discovery stuck (timeout exceeded).
 
@@ -104,6 +118,7 @@ class GstNativeSinkReceiver:
     ) -> None:
         # A GL display brings its own sink and widget in place of gtksink.
         self._display = display
+        self._recorder: RecordingHook | None = None
         # Resolve the active video input plugin
         input_cls = get_input_class(source_type)
         if input_cls is None:
@@ -439,7 +454,15 @@ class GstNativeSinkReceiver:
         self.play()
 
     def _release_display_frames(self) -> None:
-        """Before a NULL transition: a decoder may not stop while the display holds its frames."""
+        """Before a NULL transition: a decoder may not stop while the display holds its frames.
+
+        A recording's file is closed here too, while the stream can still finish it.
+        """
+        if self._recorder is not None:
+            try:
+                self._recorder.pipeline_closing()
+            except Exception:
+                logger.exception("Error closing the recording")
         if self._display is not None:
             self._display.release_frames()
 
@@ -830,6 +853,35 @@ class GstNativeSinkReceiver:
             self._input.observe_progress(self._pipeline, self._state.note_phase)
         except Exception:
             logger.exception("Error observing %s connection progress", self._input.display_name)
+        self._hand_to_recorder()
+
+    def set_recorder(self, recorder: RecordingHook | None) -> None:
+        """Hand every pipeline built from now on to *recorder*, and the current one at once."""
+        self._recorder = recorder
+        if recorder is not None and self._pipeline is not None and not self._state.is_placeholder_pipeline:
+            self._hand_to_recorder()
+
+    def record_tap(self) -> tuple[Any, Any] | None:
+        """The live pipeline and its record tee, or ``None`` when nothing can be recorded now."""
+        name = self._input.record_tap_element_name
+        if name is None or self._pipeline is None or self._state.is_placeholder_pipeline:
+            return None
+        tee = self._pipeline.get_by_name(name)
+        return (self._pipeline, tee) if tee is not None else None
+
+    @property
+    def recordable(self) -> bool:
+        """Whether the active input can be recorded at all."""
+        return self._input.record_tap_element_name is not None
+
+    def _hand_to_recorder(self) -> None:
+        if self._recorder is None or self._pipeline is None:
+            return
+        tap = self.record_tap()
+        try:
+            self._recorder.pipeline_built(self._pipeline, tap[1] if tap is not None else None)
+        except Exception:
+            logger.exception("Error handing the pipeline to the recording")
 
     def _attach_source_probe(self) -> None:
         """Watch for the first bytes out of the plugin's source element.
@@ -1207,9 +1259,22 @@ class GstNativeSinkReceiver:
 
     def _on_bus_message(self, bus: Any, message: Any) -> None:
         try:
+            if self._recorder_error(message):
+                return
             self._bus_handler.handle_message(bus, message)
         except Exception:
             logger.exception("Unhandled error in GStreamer bus handler")
+
+    def _recorder_error(self, message: Any) -> bool:
+        """An error from the recording branch stops the recording, never the video."""
+        recorder = self._recorder
+        if recorder is None or message.type != Gst.MessageType.ERROR or not recorder.owns(message.src):
+            return False
+        err, debug = message.parse_error()
+        text = (getattr(err, "message", "") or "") if err else ""
+        logger.warning("Recording branch error: %s (%s)", text or "unknown", debug or "")
+        recorder.branch_error(text or "the recording could not be written")
+        return True
 
     def _handle_bus_async_done(self, pipeline: Any) -> None:
         self._input.on_bus_async_done(pipeline)

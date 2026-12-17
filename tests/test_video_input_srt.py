@@ -417,6 +417,10 @@ class TestCreatePipelineLinkFailures:
         with pytest.raises(RuntimeError, match="srtsrc"):
             self._build_with({"srtsrc"})
 
+    def test_record_tee_link_failure_raises(self) -> None:
+        with pytest.raises(RuntimeError, match="record tee → pre_queue"):
+            self._build_with({"tee"})
+
     def test_pre_queue_link_failure_raises(self) -> None:
         # pre_queue is the queue immediately before decodebin.
         with pytest.raises(RuntimeError, match="pre_queue"):

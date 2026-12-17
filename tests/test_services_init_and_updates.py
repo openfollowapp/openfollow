@@ -1793,6 +1793,51 @@ class TestInitOnlineSync:
         assert created["ip_provider"] == services._resolved_source_ip
 
 
+class _FakeRecording:
+    def __init__(self, order: list[str] | None = None, *, writing: bool = False) -> None:
+        self.order = order if order is not None else []
+        self.writing = writing
+        self.snapshots: list[Any] = []
+
+    def stop(self, reason: str = "operator", detail: str = "") -> None:
+        self.order.append(f"recording:{reason}")
+
+    def poll(self) -> None:
+        self.order.append("poll")
+
+    def note_markers(self, snapshot: Any) -> None:
+        self.snapshots.append(snapshot)
+
+
+class TestRecordingWiring:
+    @pytest.mark.parametrize("writing", [True, False])
+    def test_markers_are_noted_each_frame_only_while_a_file_is_written(
+        self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch, writing: bool
+    ) -> None:
+        monkeypatch.setattr(services_module, "build_marker_visual_state", lambda app, **kw: object())
+        snapshot = object()
+        monkeypatch.setattr(services_module, "marker_snapshot", lambda app: snapshot)
+        recording = _FakeRecording(writing=writing)
+        services._recording = recording  # type: ignore[assignment]
+        services.update_marker_visuals(1 / 60)
+        assert recording.snapshots == ([snapshot] if writing else [])
+
+    def test_housekeeping_polls_the_recording(self, services: AppRuntimeServices) -> None:
+        recording = _FakeRecording()
+        services._recording = recording  # type: ignore[assignment]
+        services.poll_recording()
+        assert recording.order == ["poll"]
+
+    def test_shutdown_ends_the_recording_with_its_reason_before_the_video_stops(
+        self, services: AppRuntimeServices
+    ) -> None:
+        order: list[str] = []
+        services._recording = _FakeRecording(order)  # type: ignore[assignment]
+        services._app._video_receiver = SimpleNamespace(stop=lambda: order.append("video"))
+        services.shutdown()
+        assert order == ["recording:app_stop", "video"]
+
+
 class TestShutdown:
     def test_stops_online_sync_worker(self, services: AppRuntimeServices) -> None:
         stopped: list[bool] = []

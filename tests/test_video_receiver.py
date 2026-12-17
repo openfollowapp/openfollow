@@ -314,6 +314,7 @@ class FakeInput:
     input_id = "fake"
     display_name = "Fake"
     source_element_name: str | None = None
+    record_tap_element_name: str | None = None
 
     @classmethod
     def flip_method(cls, config: dict[str, Any]) -> str | None:
@@ -2434,6 +2435,182 @@ class TestBusHandling:
         pipeline = FakePipeline()
         r._handle_bus_async_done(pipeline)
         assert r._input.async_done_calls == 1  # type: ignore[attr-defined]
+
+
+class _SpyRecorder:
+    """Records what the receiver tells a recording, and what the pipeline was doing at the time."""
+
+    def __init__(self, owned: tuple[Any, ...] = (), *, raises: bool = False, build_raises: bool = False) -> None:
+        self.calls: list[tuple[Any, ...]] = []
+        self._owned = owned
+        self._raises = raises
+        self._build_raises = build_raises
+        self.pipeline: FakePipeline | None = None
+
+    def pipeline_built(self, pipeline: Any, tee: Any) -> None:
+        self.calls.append(("built", pipeline, tee))
+        if self._build_raises:
+            raise RuntimeError("recording blew up")
+
+    def pipeline_closing(self) -> None:
+        # Whether the pipeline was still up when the file was closed.
+        self.calls.append(("closing", FakeState.NULL in (self.pipeline.state_changes if self.pipeline else [])))
+        if self._raises:
+            raise RuntimeError("recording blew up")
+
+    def owns(self, element: Any) -> bool:
+        return any(element is owned for owned in self._owned)
+
+    def branch_error(self, text: str) -> None:
+        self.calls.append(("error", text))
+
+
+class _ErrorMessage:
+    type = FakeMessageType.ERROR
+
+    def __init__(self, src: Any, text: str = "No space left on device") -> None:
+        self.src = src
+        self._text = text
+
+    def parse_error(self) -> tuple[Any, str]:
+        return SimpleNamespace(message=self._text, domain="gst-resource-error-quark", code=10), "filesink.c"
+
+
+class TestRecordingHook:
+    def _live(self, monkeypatch: pytest.MonkeyPatch, *, tap: bool = True) -> tuple[Any, FakePipeline, FakeElement]:
+        tee = FakeElement("record_tee")
+        pipeline = FakePipeline(elements={"record_tee": tee})
+        monkeypatch.setattr(FakeInput, "record_tap_element_name", "record_tee" if tap else None)
+        monkeypatch.setattr(FakeInput, "create_pipeline_result", pipeline)
+        return _make_receiver(input_config={"fake_source": "cam-1"}), pipeline, tee
+
+    def test_each_built_pipeline_is_handed_over_with_its_record_tee(
+        self, fake_gst, fake_glib, fake_input_cls, monkeypatch
+    ) -> None:
+        r, pipeline, tee = self._live(monkeypatch)
+        spy = _SpyRecorder()
+        r.set_recorder(spy)
+        r.create_pipeline()
+        assert spy.calls == [("built", pipeline, tee)]
+        assert r.record_tap() == (pipeline, tee)
+        assert r.recordable is True
+
+    def test_an_input_without_a_tap_hands_over_no_tee(self, fake_gst, fake_glib, fake_input_cls, monkeypatch) -> None:
+        r, pipeline, _tee = self._live(monkeypatch, tap=False)
+        spy = _SpyRecorder()
+        r.set_recorder(spy)
+        r.create_pipeline()
+        assert spy.calls == [("built", pipeline, None)]
+        assert r.record_tap() is None
+        assert r.recordable is False
+
+    def test_a_recording_that_fails_on_a_new_pipeline_leaves_it_playing(
+        self, fake_gst, fake_glib, fake_input_cls, monkeypatch
+    ) -> None:
+        r, pipeline, tee = self._live(monkeypatch)
+        spy = _SpyRecorder(build_raises=True)
+        r.set_recorder(spy)
+        r.create_pipeline()
+        assert spy.calls == [("built", pipeline, tee)]
+        assert r.record_tap() == (pipeline, tee)
+
+    def test_a_recorder_set_while_a_pipeline_plays_gets_it_at_once(
+        self, fake_gst, fake_glib, fake_input_cls, monkeypatch
+    ) -> None:
+        r, pipeline, tee = self._live(monkeypatch)
+        r.create_pipeline()
+        spy = _SpyRecorder()
+        r.set_recorder(spy)
+        assert spy.calls == [("built", pipeline, tee)]
+
+    def test_the_placeholder_is_never_recorded(self, fake_gst, fake_glib, fake_input_cls, monkeypatch) -> None:
+        r, _pipeline, _tee = self._live(monkeypatch)
+        FakeInput.create_pipeline_raises = RuntimeError("boom")
+        placeholder = FakePipeline(elements={"record_tee": FakeElement("record_tee")})
+        r._pipeline_assembler.create_placeholder_pipeline = lambda: placeholder
+        spy = _SpyRecorder()
+        r.set_recorder(spy)
+        r.create_pipeline()
+        r.set_recorder(spy)
+        assert spy.calls == []
+        assert r.record_tap() is None
+
+    @pytest.mark.parametrize("teardown", ["stop", "reconnect", "swap"])
+    def test_the_file_is_closed_before_the_pipeline_goes_down(
+        self, fake_gst, fake_glib, fake_input_cls, monkeypatch, teardown: str
+    ) -> None:
+        r, pipeline, _tee = self._live(monkeypatch)
+        r.create_pipeline()
+        spy = _SpyRecorder()
+        spy.pipeline = pipeline
+        r.set_recorder(spy)
+        spy.calls.clear()
+        if teardown == "stop":
+            r.stop()
+        elif teardown == "reconnect":
+            r._schedule_reconnect("network down")
+        else:
+            r._null_transition_current_pipeline(swap_label="test")
+        assert spy.calls[0] == ("closing", False)
+        assert FakeState.NULL in pipeline.state_changes
+
+    def test_a_reconnect_attempt_closes_the_file_before_it_rebuilds(
+        self, fake_gst, fake_glib, fake_input_cls, monkeypatch
+    ) -> None:
+        r, pipeline, _tee = self._live(monkeypatch)
+        r.create_pipeline()
+        spy = _SpyRecorder()
+        spy.pipeline = pipeline
+        r.set_recorder(spy)
+        spy.calls.clear()
+        r._do_reconnect()
+        assert spy.calls[0] == ("closing", False)
+
+    def test_a_recording_that_fails_to_close_does_not_keep_the_pipeline_up(
+        self, fake_gst, fake_glib, fake_input_cls, monkeypatch, caplog
+    ) -> None:
+        r, pipeline, _tee = self._live(monkeypatch)
+        r.create_pipeline()
+        r.set_recorder(_SpyRecorder(raises=True))
+        with caplog.at_level(logging.ERROR):
+            r._schedule_reconnect("network down")
+        assert FakeState.NULL in pipeline.state_changes
+        assert any("closing the recording" in rec.message for rec in caplog.records)
+
+    def test_an_error_from_the_recording_stops_the_recording_and_not_the_video(
+        self, fake_gst, fake_glib, fake_input_cls, monkeypatch
+    ) -> None:
+        r, pipeline, _tee = self._live(monkeypatch)
+        r.create_pipeline()
+        recorder_element = FakeElement("record_file")
+        spy = _SpyRecorder(owned=(recorder_element,))
+        r.set_recorder(spy)
+        r._state.connected = True
+        fake_glib.timers.clear()
+
+        r._on_bus_message(object(), _ErrorMessage(recorder_element))
+
+        assert spy.calls[-1] == ("error", "No space left on device")
+        assert r._state.connected is True
+        assert not fake_glib.timers
+        assert FakeState.NULL not in pipeline.state_changes
+
+    def test_an_error_from_the_video_is_still_the_videos(
+        self, fake_gst, fake_glib, fake_input_cls, monkeypatch
+    ) -> None:
+        r, _pipeline, _tee = self._live(monkeypatch)
+        r.create_pipeline()
+        spy = _SpyRecorder(owned=(FakeElement("record_file"),))
+        r.set_recorder(spy)
+        r._state.connected = True
+        handled: list[Any] = []
+        r._bus_handler.handle_message = lambda _bus, message: handled.append(message)  # type: ignore[assignment]
+
+        message = _ErrorMessage(FakeElement("decodebin"), "decoder broke")
+        r._on_bus_message(object(), message)
+
+        assert handled == [message]
+        assert not any(call[0] == "error" for call in spy.calls)
 
 
 # --------------------------------------------------------------------------- #

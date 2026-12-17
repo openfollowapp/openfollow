@@ -14,6 +14,7 @@ from urllib.parse import quote
 from openfollow.uri_redaction import redact_uri, set_uri_query_key, strip_uri_query_key
 from openfollow.video.failure import SourceKind
 from openfollow.video.inputs._base import (
+    RECORD_TAP,
     ConfigField,
     InputCapabilities,
     ReconnectPolicy,
@@ -51,6 +52,7 @@ class SrtInput(VideoInputBase):
     input_id = "srt"
     display_name = "SRT"
     source_element_name = "srtsrc"
+    record_tap_element_name = RECORD_TAP
     frame_meter_element_name = "post_queue"
     source_kind = SourceKind.REMOTE
     pins_interface = True
@@ -119,7 +121,7 @@ class SrtInput(VideoInputBase):
     ) -> Any:
         """Build an SRT receive pipeline.
 
-        ``srtsrc → pre_queue → decodebin → post_queue → videoconvert
+        ``srtsrc → record tee → pre_queue → decodebin → post_queue → videoconvert
           → [overlay tail] → sink``
         """
         from gi.repository import Gst
@@ -163,6 +165,7 @@ class SrtInput(VideoInputBase):
         pre_queue = Gst.ElementFactory.make("queue", "pre_queue")
         configure_pre_decode_queue(pre_queue)
 
+        record_tee = Gst.ElementFactory.make("tee", RECORD_TAP)
         decodebin = Gst.ElementFactory.make("decodebin", "decodebin")
 
         post_queue = Gst.ElementFactory.make("queue", "post_queue")
@@ -177,11 +180,13 @@ class SrtInput(VideoInputBase):
         if sink is None:
             raise RuntimeError("No video sink available for SRT pipeline")
 
-        for elem in (srtsrc, pre_queue, decodebin, post_queue, convert, sink):
+        for elem in (srtsrc, record_tee, pre_queue, decodebin, post_queue, convert, sink):
             pipeline.add(elem)
 
-        if not srtsrc.link(pre_queue):
-            raise RuntimeError("Failed to link srtsrc → pre_queue")
+        if not srtsrc.link(record_tee):
+            raise RuntimeError("Failed to link srtsrc → record tee")
+        if not record_tee.link(pre_queue):
+            raise RuntimeError("Failed to link record tee → pre_queue")
         if not pre_queue.link(decodebin):
             raise RuntimeError("Failed to link pre_queue → decodebin")
         if not post_queue.link(convert):

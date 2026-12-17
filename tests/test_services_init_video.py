@@ -152,7 +152,11 @@ class _FakeReceiver:
         self.started = False
         self.widget: Any = object()
         self.display_frame_listener: Any = None
+        self.recorder: Any = None
         self._raise_on_create: Exception | None = None
+
+    def set_recorder(self, recorder: Any) -> None:
+        self.recorder = recorder
 
     def set_pipeline_failure(self, exc: Exception) -> None:
         self._raise_on_create = exc
@@ -388,6 +392,47 @@ class TestInitVideoDetectionDisabled:
         canvas = services._app._canvas
         _assert_hud_drawn_on_its_thread(services)
         assert canvas.embed_widget_calls == [recv.widget]
+
+    def test_the_receiver_hands_its_pipelines_to_the_recording(
+        self,
+        services: AppRuntimeServices,
+        recv_factory: _RecordingReceiverFactory,
+        patched_subsystems: None,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        created: list[Any] = []
+
+        class _FakeRecording:
+            def __init__(self, gst: Any) -> None:
+                self.gst = gst
+                self.marked = 0
+                created.append(self)
+
+            def mark_interrupted(self) -> list[str]:
+                self.marked += 1
+                return []
+
+        monkeypatch.setattr(services_module, "RecordingService", _FakeRecording)
+        services.init_video()
+
+        assert len(created) == 1
+        assert services.recording is created[0]
+        assert recv_factory.last is not None and recv_factory.last.recorder is created[0]
+        # A recording a previous run left open is closed out before any new one starts.
+        assert created[0].marked == 1
+
+    def test_without_gstreamer_there_is_no_recording(
+        self,
+        services: AppRuntimeServices,
+        recv_factory: _RecordingReceiverFactory,
+        patched_subsystems: None,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(services_module, "gst_runtime_available", lambda: False)
+        services.init_video()
+        assert services.recording is None
+        assert recv_factory.last is not None and recv_factory.last.recorder is None
+        services.poll_recording()
 
     def test_a_source_picked_on_screen_is_saved_as_that_field_alone(
         self,

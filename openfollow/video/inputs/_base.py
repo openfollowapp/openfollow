@@ -48,6 +48,10 @@ def coerce_positive_int(value: Any, default: int) -> int:
     return n if n >= 1 else default
 
 
+# Instance name of the record tee in every input that can be recorded.
+RECORD_TAP = "record_tee"
+
+
 @dataclass
 class ConfigField:
     """A config field that this input needs stored in config.toml."""
@@ -149,6 +153,10 @@ class VideoInputBase(ABC):
     # from the source; the receiver probes it to tell "never reached" from
     # "reached, sent nothing usable". ``None`` = no such boundary.
     source_element_name: str | None = None
+
+    # Instance name of a ``tee`` carrying the stream as received, before any
+    # decoder; a recording hangs off it. ``None`` = this input cannot be recorded.
+    record_tap_element_name: str | None = None
 
     # Instance name of the leaky queue that first holds whole video frames; the
     # receiver measures the source on its sink pad, before it can drop any.

@@ -53,6 +53,9 @@ from openfollow.power_health import PowerState, system_power_monitor
 from openfollow.psn import MARKER_STALE_AFTER_S, PsnReceiver, PsnServer
 from openfollow.psn.receiver import RECEIVE_GROUP as PSN_RECEIVE_GROUP
 from openfollow.psn.server import _UNCHANGED, _Unchanged
+from openfollow.recording import store as recording_store
+from openfollow.recording.service import RecordingService
+from openfollow.recording.track import marker_snapshot
 from openfollow.rttrpm import RttrpmServer
 from openfollow.runtime.frame_timing import NOMINAL_FRAME_DT
 from openfollow.runtime.latency_probe import MEDIA_GALLERY, FailureReason, LatencyProbe, monotonic_us
@@ -828,6 +831,7 @@ class AppRuntimeServices:
         self._web_bind_pin_at_start: tuple[str, str] = ("", "")
         self._overlay_renderer: CairoOverlayRenderer | None = None  # set in init_video
         self._hud_render: HudRenderThread | None = None  # set in init_video when there is a screen
+        self._recording: RecordingService | None = None  # set in init_video
         self._latency_probe = LatencyProbe()
         # The display's monotonic clock in µs; the probe's frames, flashes and steps all read it.
         self._monotonic_us: Callable[[], int] = monotonic_us
@@ -1257,6 +1261,12 @@ class AppRuntimeServices:
             heal_interval=cfg.heal_interval,
             iface_name=self._iface_display_name,
         )
+        if gst_runtime_available():
+            from gi.repository import Gst
+
+            self._recording = RecordingService(Gst)
+            self._recording.mark_interrupted()
+            receiver.set_recorder(self._recording)
 
         # Create pipeline - may fail if no source, but receiver handles this gracefully
         try:
@@ -1609,6 +1619,15 @@ class AppRuntimeServices:
             ),
             *self._osc_output_planes(),
         ]
+
+    @property
+    def recording(self) -> RecordingService | None:
+        return self._recording
+
+    def poll_recording(self) -> None:
+        """Housekeeping: a recording stops before its disk fills."""
+        if self._recording is not None:
+            self._recording.poll()
 
     def _iface_display_name(self, iface: str) -> str:
         return display_name(iface, self._app._config.interface_labels)
@@ -4032,6 +4051,10 @@ class AppRuntimeServices:
             latency_flash=self._latency_probe.screen_level(),
         )
 
+        recording = self._recording
+        if recording is not None and recording.writing:
+            recording.note_markers(marker_snapshot(self._app))
+
         # Replaced on the main thread; a state the render thread received at a refresh is never changed.
         # ``init_video`` assigns ``self._overlay_renderer`` before this path
         # runs (the frame clock is gated by canvas readiness), so the None arm is
@@ -4864,6 +4887,10 @@ class AppRuntimeServices:
         # close at the end must always run.
         if self._hud_render is not None:
             self._safe_stop("HUD render", self._hud_render.stop)
+        recording = self._recording
+        if recording is not None:
+            # Ended with its reason before the receiver closes the file.
+            self._safe_stop("recording", lambda: recording.stop(recording_store.END_APP_STOP))
         online_sync = getattr(self, "_online_sync", None)
         if online_sync is not None:
             self._safe_stop("online sync", online_sync.stop)

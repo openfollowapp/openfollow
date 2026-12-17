@@ -16,6 +16,7 @@ from openfollow.net_egress import is_loopback_host
 from openfollow.net_utils import get_iface_ipv4
 from openfollow.video.failure import SourceKind
 from openfollow.video.inputs._base import (
+    RECORD_TAP,
     ConfigField,
     InputCapabilities,
     ReconnectPolicy,
@@ -73,6 +74,7 @@ class RtpInput(VideoInputBase):
     input_id = "rtp"
     display_name = "RTP"
     source_element_name = "udpsrc"
+    record_tap_element_name = RECORD_TAP
     frame_meter_element_name = "post_queue"
     source_kind = SourceKind.LISTENER
     pins_interface = True
@@ -186,7 +188,7 @@ class RtpInput(VideoInputBase):
     ) -> Any:
         """Build an RTP receive pipeline.
 
-        ``udpsrc(caps) → rtpjitterbuffer → queue → decodebin
+        ``udpsrc(caps) → rtpjitterbuffer → record tee → queue → decodebin
           → queue → videoconvert → [overlay tail] → sink``
 
         For multicast addresses (224.x–239.x) the ``multicast-group``
@@ -246,6 +248,7 @@ class RtpInput(VideoInputBase):
         else:
             logger.warning("rtpjitterbuffer not available – skipping")
 
+        record_tee = Gst.ElementFactory.make("tee", RECORD_TAP)
         decodebin = Gst.ElementFactory.make("decodebin", "decodebin")
 
         # --- Post-decode leaky queue ---
@@ -265,20 +268,22 @@ class RtpInput(VideoInputBase):
         elements = [udpsrc]
         if jitterbuf is not None:
             elements.append(jitterbuf)
-        elements.extend([pre_queue, decodebin, post_queue, convert, sink])
+        elements.extend([record_tee, pre_queue, decodebin, post_queue, convert, sink])
 
         for elem in elements:
             pipeline.add(elem)
 
-        # Static links: udpsrc → [jitterbuf →] queue → decodebin. The bounded queue sits after the
-        # jitterbuffer, so a decoder stall fills the queue, never the jitterbuffer (unbounded at latency 0).
+        # Static links: udpsrc → [jitterbuf →] record tee → queue → decodebin. The bounded queue sits after
+        # the jitterbuffer, so a decoder stall fills the queue, never the jitterbuffer (unbounded at latency 0).
         head = udpsrc
         if jitterbuf is not None:
             if not udpsrc.link(jitterbuf):
                 raise RuntimeError("Failed to link udpsrc → rtpjitterbuffer")
             head = jitterbuf
-        if not head.link(pre_queue):
-            raise RuntimeError(f"Failed to link {head.get_name()} → pre_queue")
+        if not head.link(record_tee):
+            raise RuntimeError(f"Failed to link {head.get_name()} → record tee")
+        if not record_tee.link(pre_queue):
+            raise RuntimeError("Failed to link record tee → pre_queue")
         if not pre_queue.link(decodebin):
             raise RuntimeError("Failed to link pre_queue → decodebin")
         if not post_queue.link(convert):

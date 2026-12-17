@@ -624,6 +624,63 @@ class TestSourceElementDeclaration:
         assert name is None or (name and name == name.strip())
 
 
+_RECORDABLE = {"rtsp", "rtp", "srt"}
+
+
+def _downstream_names(element: Any) -> set[str]:
+    names: set[str] = set()
+    pending, seen = list(element.links), set()
+    while pending:
+        nxt = pending.pop()
+        if id(nxt) in seen:
+            continue
+        seen.add(id(nxt))
+        names.add(nxt.name)
+        pending.extend(nxt.links)
+    return names
+
+
+@pytest.mark.parametrize("plugin", _plugin_params())
+class TestRecordTapDeclaration:
+    """A recording hangs off ``record_tap_element_name``: the stream as received, ahead of any decoder."""
+
+    def test_only_the_network_streams_can_be_recorded(self, plugin: type[VideoInputBase]) -> None:
+        assert (plugin.record_tap_element_name is not None) == (plugin.input_id in _RECORDABLE)
+
+    def test_the_tap_feeds_the_decoder_and_is_not_fed_by_it(self, plugin: type[VideoInputBase]) -> None:
+        name = plugin.record_tap_element_name
+        if name is None:
+            pytest.skip("this input cannot be recorded")
+        pipeline = _build_pipeline(plugin)
+        tap = pipeline.get_by_name(name)
+        assert tap is not None, f"{plugin.input_id} records from {name!r} but builds no element with that name"
+        assert "decodebin" in _downstream_names(tap)
+        assert name not in _downstream_names(pipeline.get_by_name("decodebin"))
+
+    def test_the_tap_is_a_real_tee(self, plugin: type[VideoInputBase]) -> None:
+        name = plugin.record_tap_element_name
+        if name is None:
+            pytest.skip("this input cannot be recorded")
+        from openfollow.video.receiver import gst_runtime_available
+
+        if not gst_runtime_available():
+            pytest.skip("GStreamer runtime not available")
+        from gi.repository import Gst
+
+        Gst.init(None)
+        if Gst.ElementFactory.find(plugin.source_element_name or "") is None:
+            pytest.skip("source element not installed")
+        sink = Gst.ElementFactory.make("fakesink", "shared_videosink")
+        config = {f.name: f.default for f in plugin.config_fields()}
+        pipeline = plugin().create_pipeline(
+            config=config, sink=sink, build_overlay_tail=lambda *a: None, prepare_sink=lambda: sink
+        )
+        try:
+            assert pipeline.get_by_name(name).get_factory().get_name() == "tee"
+        finally:
+            pipeline.set_state(Gst.State.NULL)
+
+
 @pytest.mark.parametrize("plugin", _plugin_params())
 class TestFrameMeterDeclaration:
     """``frame_meter_element_name`` names the queue the source limits are measured

@@ -256,6 +256,7 @@ class TestUpdateSupportedFlag:
             get_station_fqdn_problems=lambda: (),
             get_update_available=lambda: "",
             surface_lock=None,
+            station_power_offered=frozenset,
         )
         return routes._build_general_template_data(server, AppConfig())
 

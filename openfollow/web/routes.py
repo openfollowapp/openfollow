@@ -164,6 +164,7 @@ from openfollow.picture_orientation import (
 from openfollow.privilege import settings_backup
 from openfollow.privilege.camera_config import AUTOMATIC
 from openfollow.recording.service import RecordingRefused
+from openfollow.runtime import station_power
 from openfollow.runtime.diagnostics_export import WEB, ExportStatus, status_lines
 from openfollow.runtime.latency_probe import MEDIA_GALLERY, LatencyFailure
 from openfollow.scene.edge_snap import LumaBand, NearEdge
@@ -1132,6 +1133,7 @@ def _build_general_template_data(
         "current_version": openfollow.__version__,
         "update_supported": _deb_update_supported(),
         "startup_supported": _startup_settings_supported(),
+        "station_power": server.station_power_offered(),
     }
     latest = server.get_update_available()
     data["update_available"] = bool(latest)
@@ -4271,7 +4273,10 @@ _RESTART_AFTER_UPDATE = "Restart once it has finished."
 
 
 def _update_refused(server: Any) -> str:
-    """Why an update was not queued: a restart under way, or another update."""
+    """Why an update was not queued: a restart or shutdown under way, or another update."""
+    power = server.station_power_action()
+    if power is not None:
+        return station_power.STARTED[power].error
     if server.is_restart_pending():
         return "OpenFollow is restarting. Start the update once it is back."
     return "An update is already running. Please wait for it to finish."
@@ -6716,6 +6721,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             # index.tpl includes the General partial directly, so the platform
             # gate for the Startup box has to be supplied here too.
             startup_supported=_startup_settings_supported(),
+            station_power=server.station_power_offered(),
             button_names=sorted(VALID_BUTTON_NAMES),
             keyboard_layout=build_keyboard_layout_view(config),
             detection_missing=_get_detection_missing_deps(config),
@@ -10743,6 +10749,23 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             return _save_failed(409, _UPDATE_RUNNING, _RESTART_AFTER_UPDATE)
         response.content_type = "application/json"
         return json.dumps({"success": True, "instance": server.instance_id})
+
+    def _power_station(action: str) -> Any:
+        refusal = server.power_station(action)
+        if refusal is not None:
+            return _save_failed(409, refusal.error, refusal.action)
+        response.content_type = "application/json"
+        return json.dumps({"success": True, "instance": server.instance_id})
+
+    @app.post("/api/station/restart")
+    def api_station_restart() -> Any:
+        """Restart the station's computer."""
+        return _power_station(station_power.RESTART)
+
+    @app.post("/api/station/shutdown")
+    def api_station_shutdown() -> Any:
+        """Shut down the station's computer."""
+        return _power_station(station_power.SHUTDOWN)
 
     @app.get("/api/peers")
     def api_peers() -> Any:

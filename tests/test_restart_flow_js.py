@@ -230,7 +230,7 @@ _MOVED_NOTE = (
 @pytest.mark.parametrize(
     ("partial", "title", "message", "note"),
     [
-        ("diagnostics.tpl", "Restart application?", "Video and tracking stop until the station is back.", _RELOADS),
+        ("general.tpl", "Restart OpenFollow?", "Outputs pause until OpenFollow is back.", _RELOADS),
         ("keyboard.tpl", "Restart OpenFollow?", "Outputs pause until OpenFollow is back.", _RELOADS),
         *[
             (partial, "Restart OpenFollow?", message, _MOVED_NOTE)
@@ -831,3 +831,162 @@ def test_an_export_downloads_the_file_under_the_name_the_station_gave() -> None:
         )
     )
     assert out == {"error": None, "links": [["Stage.ofsettings", "blob:"]]}
+
+
+# -- Restart Station / Shut Down Station ---------------------------------------------
+
+_GENERAL = (_TEMPLATES / "partials" / "general.tpl").read_text(encoding="utf-8")
+
+
+def _station_progress(title: str, status: str, note: str) -> dict[str, Any]:
+    return {
+        "title": title,
+        "body": '<div class="modal-progress"><div class="modal-spinner"></div>'
+        f'<p role="status" aria-live="polite" tabindex="-1">{status}</p></div><p>{note}</p>',
+        "locked": True,
+        "buttons": [],
+    }
+
+
+_STATION_RESTARTING = _station_progress("Restart Station", "Restarting the station…", _RELOADS)
+_SHUTTING_DOWN = _station_progress(
+    "Shut Down Station", "Shutting down…", "Keep power connected until this says it is safe."
+)
+
+
+@pytest.mark.parametrize(
+    ("onclick", "title", "label"),
+    [
+        ("openfollowStationRestart()", "Restart station?", "Restart Station"),
+        ("openfollowStationShutdown()", "Shut down station?", "Shut Down Station"),
+    ],
+)
+def test_each_station_action_is_on_general_and_asks_first(onclick: str, title: str, label: str) -> None:
+    assert f'onclick="{onclick}"' in _GENERAL
+    out = _run("answer = false; await press(ONCLICK); out.asked = asked; out.urls = urls();", onclick)
+    (asked,) = out["asked"]
+    assert (asked["title"], asked["confirmLabel"], asked["danger"]) == (title, label, True)
+    assert "A recording in progress is ended and kept." in asked["message"]
+    assert out["urls"] == []
+
+
+def test_a_station_restart_reloads_once_the_station_is_back_and_waits_three_minutes() -> None:
+    out = _run(
+        "answers['POST /api/station/restart'] = { body: { success: true, instance: 'old' } };"
+        "await confirmHeld(ONCLICK); out.held = shown(); release(); await settle();"
+        "await tick(179999); out.waiting = shown(); await tick(1); out.gone = shown().title;"
+        "out.urls = urls()[0];",
+        "openfollowStationRestart()",
+    )
+    assert out == {
+        "held": _STATION_RESTARTING,
+        "waiting": _STATION_RESTARTING,
+        "gone": "Station not back",
+        "urls": "POST /api/station/restart",
+    }
+
+
+def test_a_station_restart_reloads_when_a_new_openfollow_answers() -> None:
+    out = _run(
+        "answers['POST /api/station/restart'] = { body: { success: true, instance: 'old' } };"
+        "await press(ONCLICK); info = { body: { instance: 'new' } }; await tick(2000); out.reloaded = reloaded;",
+        "openfollowStationRestart()",
+    )
+    assert out == {"reloaded": 1}
+
+
+@pytest.mark.parametrize(
+    ("onclick", "path", "lead"),
+    [
+        ("openfollowStationRestart()", "/api/station/restart", "Not restarted."),
+        ("openfollowStationShutdown()", "/api/station/shutdown", "Not shut down."),
+    ],
+)
+def test_a_refused_station_action_closes_the_dialog_and_says_why(onclick: str, path: str, lead: str) -> None:
+    out = _run(
+        f"answers['POST {path}'] = {{ status: 409, body: {json.dumps(_REFUSAL)} }};"
+        "await press(ONCLICK); out.error = errorLine(); out.modal = shown();"
+        f"answers['POST {path}'] = 'unreachable'; await press(ONCLICK); out.unreachable = errorLine();",
+        onclick,
+    )
+    assert out == {
+        "error": f"{lead} An update is running. Restart once it has finished.",
+        "modal": None,
+        "unreachable": _UNREACHABLE.replace("Not restarted.", lead).replace("save again", "try again"),
+    }
+
+
+def test_a_shutdown_says_it_is_safe_only_after_the_station_stopped_answering() -> None:
+    out = _run(
+        "answers['POST /api/station/shutdown'] = { body: { success: true, instance: 'old' } };"
+        "info = { body: { instance: 'old' } };"
+        "await press(ONCLICK); await tick(2000); await tick(2000); out.answering = shown();"
+        # One poll without an answer is a slow station, not one that is off.
+        "info = 'unreachable'; await tick(2000); info = { body: { instance: 'old' } }; await tick(2000);"
+        "info = 'unreachable'; await tick(2000); await tick(2000); out.down = shown();"
+        # The answer between reset the count: the station is still polled for a third miss.
+        "var before = urls().length; await tick(2000); out.settling = [shown(), urls().length - before];"
+        "timeouts[timeouts.length - 1](); out.safe = shown();"
+        "var polls = urls().length; await tick(2000); out.after = urls().length - polls;"
+        "modal.press('Close'); out.closed = shown();",
+        "openfollowStationShutdown()",
+    )
+    assert out == {
+        "answering": _SHUTTING_DOWN,
+        "down": _SHUTTING_DOWN,
+        "settling": [_SHUTTING_DOWN, 1],
+        "safe": {
+            "title": "Station shut down",
+            "body": "<p>It is safe to remove power. On a Raspberry Pi, wait until the green light is off.</p>",
+            "locked": False,
+            "buttons": ["Close"],
+        },
+        "after": 0,
+        "closed": None,
+    }
+
+
+def test_two_polls_that_find_the_station_gone_say_it_is_safe_once() -> None:
+    out = _run(
+        "answers['POST /api/station/shutdown'] = { body: { success: true, instance: 'old' } };"
+        "await press(ONCLICK); info = 'unreachable'; await tick(2000); await tick(2000);"
+        "holdWhen = function (r) { return r.url === '/api/info'; };"
+        "now += 2000; tickIntervals(); now += 2000; tickIntervals(); await settle();"
+        "release(); await settle();"
+        "out.safe = 0;"
+        "for (var fn of timeouts.slice()) { fn(); if (modal && modal.title === 'Station shut down') {"
+        " out.safe++; modal.press('Close'); } }",
+        "openfollowStationShutdown()",
+    )
+    assert out == {"safe": 1}
+
+
+def test_a_station_that_keeps_answering_is_reported_as_still_on_after_three_minutes() -> None:
+    out = _run(
+        "answers['POST /api/station/shutdown'] = { body: { success: true, instance: 'old' } };"
+        "info = { body: { instance: 'old' } };"
+        "await press(ONCLICK); await tick(179999); out.waiting = shown(); await tick(1); out.still = shown();"
+        "var polls = urls().length; await tick(2000); out.after = urls().length - polls;",
+        "openfollowStationShutdown()",
+    )
+    assert out == {
+        "waiting": _SHUTTING_DOWN,
+        "still": {
+            "title": "Station still on",
+            "body": '<div class="notice error">The station has kept answering for 180 s.<div class="notice-sub">'
+            "Check it on its own screen before removing power.</div></div>",
+            "locked": False,
+            "buttons": ["Close"],
+        },
+        "after": 0,
+    }
+
+
+def test_a_proxy_answering_for_a_station_that_is_off_counts_as_no_answer() -> None:
+    out = _run(
+        "answers['POST /api/station/shutdown'] = { body: { success: true, instance: 'old' } };"
+        "await press(ONCLICK); info = { status: 502 }; for (var i = 0; i < 4; i++) await tick(2000);"
+        "timeouts[timeouts.length - 1](); out.title = shown().title;",
+        "openfollowStationShutdown()",
+    )
+    assert out == {"title": "Station shut down"}

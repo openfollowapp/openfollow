@@ -239,6 +239,8 @@ class TestRecordings:
             ({"state": store.STATE_STOPPED, "end_reason": store.END_APP_STOP}, "", "OpenFollow stopped"),
             ({"state": store.STATE_STOPPED, "end_reason": store.END_DISK_FULL}, "off", "Disk full"),
             ({"state": store.STATE_STOPPED, "end_reason": store.END_WRITE_ERROR}, "off", "Write error"),
+            ({"state": store.STATE_STOPPED, "end_reason": store.END_STATION_RESTART}, "", "Station restarted"),
+            ({"state": store.STATE_STOPPED, "end_reason": store.END_STATION_SHUTDOWN}, "", "Station shut down"),
             ({"state": store.STATE_STOPPED, "end_reason": "something new"}, "", "Stopped"),
             ({"state": store.STATE_INTERRUPTED}, "warn", "Interrupted"),
             ({"state": store.STATE_RECORDING}, "warn", "Interrupted"),

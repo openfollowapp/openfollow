@@ -587,6 +587,13 @@ SYSTEM_REBOOT = Capability(
     sudoers_pattern="/usr/bin/systemctl reboot",
 )
 
+SYSTEM_POWEROFF = Capability(
+    name="system.poweroff",
+    probe_argv=("/usr/bin/systemctl", "poweroff"),
+    description="Shut down the station",
+    sudoers_pattern="/usr/bin/systemctl poweroff",
+)
+
 
 # Registry of every capability the broker knows about. Ordering is the
 # order capabilities appear in the diagnostics bundle's permissions section.
@@ -616,7 +623,9 @@ ALL_CAPABILITIES: tuple[Capability, ...] = (
     CAMERA_CONFIG_WRITE,
     CAMERA_OVERLAY_LOAD,
     CAMERA_OVERLAY_UNLOAD,
+    # station restart and shutdown
     SYSTEM_REBOOT,
+    SYSTEM_POWEROFF,
     # network apply
     NETWORK_DHCPCD_RENEW,
     NETWORK_DHCPCD_RELEASE,

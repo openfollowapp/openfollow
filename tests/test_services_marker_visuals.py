@@ -1095,6 +1095,43 @@ class TestBuildMarkerVisualStateTornRead:
 
         assert state.lens == (-0.15, 0.04, 0.03, -0.02)
 
+    @pytest.mark.parametrize(
+        ("menu_action", "title", "label", "action"),
+        [
+            ("restart", "RESTART OPENFOLLOW?", "Restart OpenFollow", ""),
+            ("restart_station", "RESTART STATION?", "Restart Station", "This usually takes about a minute."),
+            ("shutdown_station", "SHUT DOWN STATION?", "Shut Down Station", "Restore power to start it again."),
+        ],
+    )
+    def test_the_question_a_restart_or_shutdown_asks_reaches_the_overlay_state(
+        self, menu_action: str, title: str, label: str, action: str
+    ) -> None:
+        from openfollow.runtime import app_modes_power
+
+        app = _make_visual_app(_TornMarker([(0.0, 0.0, 0.0)]), controlled=False)
+        app._settings_menu_active = True
+        app._settings_menu_index = 0
+        app._settings_menu_banner = app._settings_menu_banner_action = ""
+        app_modes_power.open_confirm(app, menu_action)
+        app_modes_power.move(app)
+
+        def build() -> object:
+            return build_marker_visual_state(
+                app, system_stats=None, person_detector=None, cam_params_buffer=np.zeros(7), dt=1.0 / 60.0
+            )
+
+        state = build()
+        assert (state.power_confirm_title, state.power_confirm_label) == (title, label)
+        assert state.power_confirm_action == action
+        assert state.power_confirm_message.startswith("Video, tracking and every output stop")
+        assert state.power_confirm_index == app_modes_power.GO
+
+        app_modes_power.close_confirm(app)
+        assert build().power_confirm_title == ""
+        app_modes_power.open_confirm(app, menu_action)
+        app._settings_menu_active = False
+        assert build().power_confirm_title == ""
+
     def test_the_surface_lock_and_its_hold_reach_the_overlay_state(self) -> None:
         from openfollow.surface_lock import UNLOCK_HOLD_S, SurfaceLock
 

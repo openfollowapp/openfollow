@@ -261,6 +261,12 @@ class OverlayState:
     settings_menu_banner_action: str = ""
     # The unsupported platform's title; its box stands under the error box.
     settings_platform_warning: str = ""
+    # The restart or shutdown question over the Settings menu; empty title when none is open.
+    power_confirm_title: str = ""
+    power_confirm_message: str = ""
+    power_confirm_action: str = ""
+    power_confirm_label: str = ""
+    power_confirm_index: int = 0
     # About / license screen – read-only, no extra payload.
     about_active: bool = False
     # Drive picker + diagnostics export screen.

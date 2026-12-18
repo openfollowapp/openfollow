@@ -151,6 +151,7 @@ _REPEATS = re.compile(
 _SCRIPT_POLLS: dict[tuple[str, str], tuple[str, str] | None] = {
     # Locked views that wait for the station, with a give-up timed from their start.
     ("base.tpl", "openfollowAwaitRestart"): None,
+    ("base.tpl", "openfollowStationShutdown"): None,
     ("general.tpl", "openfollowPollUpdate"): None,
     ("base.tpl", "pollPushedSettings"): ("pollPushedSettings", "if (document.hidden && baseline) return;"),
     ("base.tpl", "list"): ("list", "if (!document.hidden) {"),

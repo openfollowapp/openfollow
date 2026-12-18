@@ -674,6 +674,7 @@ def build_marker_visual_state(
         state.settings_menu_banner_action = app._settings_menu_banner_action
         if platform_support.warning_shown(app._config):
             state.settings_platform_warning = platform_support.current().title
+        _populate_power_confirm(app, state)
     else:
         state.settings_items = []
         state.settings_items_enabled = []
@@ -1084,3 +1085,15 @@ def build_marker_visual_state(
             )
 
     return state
+
+
+def _populate_power_confirm(app: Any, state: OverlayState) -> None:
+    from openfollow.runtime.app_modes_power import confirming
+
+    confirm = confirming(app)
+    if confirm is not None:
+        state.power_confirm_title = confirm.title
+        state.power_confirm_message = confirm.message
+        state.power_confirm_action = confirm.action
+        state.power_confirm_label = confirm.label
+        state.power_confirm_index = app._power_confirm_index

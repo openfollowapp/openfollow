@@ -74,6 +74,15 @@ from openfollow.runtime.services_marker_visuals import (
     build_initial_overlay_state,
     build_marker_visual_state,
 )
+from openfollow.runtime.station_power import (
+    FAILED,
+    NOT_OFFERED,
+    RESTART,
+    STARTED,
+    UPDATE_RUNNING,
+    Refusal,
+    StationPower,
+)
 from openfollow.runtime.still_image import RecoveryNotice
 from openfollow.runtime_metrics import FrameMetrics
 from openfollow.scene.camera import Camera
@@ -265,6 +274,8 @@ class WebCommandQueue:
         self._restart_requested_at: float | None = None
         # Set once a restart is taken: the process is going down, so no update may start.
         self._restart_taken = False
+        # The station restart or shutdown under way, if any: no update and no second one may start.
+        self._power_action: str | None = None
         # Set while a change a restart follows writes the settings, and from then on.
         self._config_replaced = False
         self._update_requested = threading.Event()
@@ -386,6 +397,30 @@ class WebCommandQueue:
                 raise
             self.request_restart()
             return True
+
+    def take_power(self, action: str) -> Refusal | None:
+        """Claim the station for ``action``, a restart or shutdown of the computer; why not, or ``None``.
+
+        From then on no update and no second action may start, until :meth:`release_power`.
+        """
+        with self._update_lock:
+            if self._update_status.get("state", "idle") in _UPDATE_BUSY_STATES:
+                return UPDATE_RUNNING
+            with self._restart_lock:
+                if self._power_action is not None:
+                    return STARTED[self._power_action]
+                self._power_action = action
+            return None
+
+    def release_power(self) -> None:
+        """The claimed action did not start: updates and another action may start again."""
+        with self._restart_lock:
+            self._power_action = None
+
+    def power_action(self) -> str | None:
+        """The station restart or shutdown under way, if any."""
+        with self._restart_lock:
+            return self._power_action
 
     def config_replaced(self) -> bool:
         """True from the moment a change a restart follows (Restore defaults, a restore) starts writing."""
@@ -533,7 +568,7 @@ class WebCommandQueue:
         with self._update_lock:
             if self._update_status.get("state", "idle") in _UPDATE_BUSY_STATES:
                 return False
-            if self.is_restart_pending():
+            if self.is_restart_pending() or self.power_action() is not None:
                 return False
             # Clear the detached installer's status file only once we've
             # committed to queueing – a rejected duplicate must not wipe a
@@ -981,6 +1016,7 @@ class AppRuntimeServices:
         self._privilege_broker = PrivilegeBroker(
             prompter=_prompt_for_password if web_commands is not None else None,
         )
+        self.station_power = StationPower(self._privilege_broker)
         # Saving the diagnostics bundle to a drive; built with the web server it collects through.
         self.diagnostics_export: DiagnosticsExport | None = None
         _ = Prompter  # keep import alive for typing.TYPE_CHECKING readers
@@ -1667,9 +1703,9 @@ class AppRuntimeServices:
             logger.warning("Recording not started: %s", exc)
             raise RecordingRefused("The recording folder could not be written.") from None
 
-    def _stop_recording_now(self) -> None:
+    def _stop_recording_now(self, reason: str = recording_store.END_OPERATOR) -> None:
         if self._recording is not None:
-            self._recording.stop()
+            self._recording.stop(reason)
 
     def _answer_from_main_loop(self, work: Callable[[], Any]) -> Any:
         done = threading.Event()
@@ -1902,6 +1938,10 @@ class AppRuntimeServices:
             version=openfollow.__version__,
         )
         self._online_sync.start()
+
+    def init_station_power(self) -> None:
+        """Find out off the main loop whether the Settings menu offers restarting and shutting down the station."""
+        threading.Thread(target=self.station_power.refresh, daemon=True, name="StationPowerProbe").start()
 
     def _online_sync_status_provider(self) -> dict[str, Any]:
         """Uplink observation for the diagnostics bundle.
@@ -3467,6 +3507,8 @@ class AppRuntimeServices:
             camera_setup_state_provider=self._camera_setup_state_provider,
             camera_setup_apply_handler=self._handle_camera_setup_apply,
             camera_setup_restart_handler=self._handle_camera_setup_restart,
+            station_power_provider=self.station_power.refresh,
+            station_power_handler=self.power_station,
             marker_catalog_provider=lambda: self._app._marker_catalog,
             marker_catalog_sync_provider=lambda: self._app._marker_catalog_sync,
             marker_rename_handler=lambda marker_ids: self._app._apply_catalog_names(marker_ids),
@@ -3983,6 +4025,42 @@ class AppRuntimeServices:
         except PrivilegeError as exc:
             return {"ok": False, "error": _autostart_failure_text(exc)}
         return {"ok": True}
+
+    def power_station(self, action: str) -> Refusal | None:
+        """Off the main loop: restart or shut down the computer; why it did not, or ``None`` once started.
+
+        A running recording ends first, with the action as its reason; systemd then stops
+        OpenFollow like any orderly stop.
+        """
+        from openfollow.privilege.broker import PrivilegeError
+
+        if action not in self.station_power.refresh():
+            return NOT_OFFERED
+        web_commands = self._app._web_commands
+        refusal = web_commands.take_power(action)
+        if refusal is not None:
+            return refusal
+        reason = recording_store.END_STATION_RESTART if action == RESTART else recording_store.END_STATION_SHUTDOWN
+        try:
+            self._answer_from_main_loop(lambda: self._stop_recording_now(reason))
+        except RecordingRefused:
+            # A main loop that does not answer is a reason to restart, not to refuse it.
+            logger.warning("Recording not ended before the station %s: the main loop did not answer", action)
+        except BaseException:
+            web_commands.release_power()
+            raise
+        try:
+            # Outside every queue lock: the main loop takes them too, and sudo can take seconds.
+            self.station_power.run(action)
+        except PrivilegeError as exc:
+            web_commands.release_power()
+            logger.warning("Station %s refused: %s", action, exc)
+            return Refusal(FAILED[action], "Details in Logs.")
+        except BaseException:
+            web_commands.release_power()
+            raise
+        logger.info("Station %s started", action)
+        return None
 
     def _autostart_state_provider(self, service_name: str) -> dict[str, Any]:
         """Web provider: does ``service_name`` start at boot?

@@ -339,7 +339,7 @@ def _back_to_settings(app: OpenFollowApp) -> None:
 
 
 # ``opens`` marks an entry that takes the operator to another screen rather
-# than doing something where they stand. Restart is the only one that acts.
+# than doing something where they stand.
 _SETTINGS_MENU_ITEMS: tuple[tuple[str, str, bool], ...] = (
     ("Lock Surface", "lock_surface", False),
     ("Network Interfaces", "network", True),
@@ -350,7 +350,9 @@ _SETTINGS_MENU_ITEMS: tuple[tuple[str, str, bool], ...] = (
     ("Button Detection", "button_detection", True),
     ("Open Web UI", "web_ui", True),
     ("Export Diagnostics File for Support", "export_diagnostics", True),
-    ("Restart", "restart", False),
+    ("Restart OpenFollow", "restart", False),
+    ("Restart Station", "restart_station", False),
+    ("Shut Down Station", "shutdown_station", False),
     # Read-only license/version screen. Reachable without the embedded WebKit
     # browser so the AGPLv3 notice is always available on the device.
     ("About", "about", True),
@@ -423,9 +425,12 @@ _NOT_HIGHLIGHTED_FIRST = frozenset({"remove_pushed_warning", "lock_surface"})
 
 def _settings_menu_entries(app: OpenFollowApp) -> tuple[tuple[str, str, bool], ...]:
     """The menu's rows, fixed while it is open so a push cannot shift the highlight."""
+    from openfollow.runtime.app_modes_power import is_listed
+
+    items = tuple(entry for entry in _SETTINGS_MENU_ITEMS if is_listed(app, entry[1]))
     if getattr(app, "_settings_pushed_upto", None) is not None:
-        return (_REMOVE_PUSHED_WARNING, *_SETTINGS_MENU_ITEMS)
-    return _SETTINGS_MENU_ITEMS
+        return (_REMOVE_PUSHED_WARNING, *items)
+    return items
 
 
 def build_settings_menu_items(
@@ -503,8 +508,10 @@ def enter_settings_menu(app: OpenFollowApp, *, banner: str = "", action: str = "
     """
     if app._settings_menu_active:
         return
+    from openfollow.runtime.app_modes_power import offered
     from openfollow.runtime.pushed_settings_hud import newest_pending
 
+    app._settings_power_offered = offered(app)
     app._settings_menu_active = True
     app._settings_menu_banner = banner
     app._settings_menu_banner_action = action
@@ -519,6 +526,9 @@ def enter_settings_menu(app: OpenFollowApp, *, banner: str = "", action: str = "
 
 
 def exit_settings_menu(app: OpenFollowApp) -> None:
+    from openfollow.runtime.app_modes_power import close_confirm
+
+    close_confirm(app)
     app._settings_menu_active = False
     app._settings_menu_banner = ""
     app._settings_menu_banner_action = ""
@@ -558,6 +568,11 @@ def process_about_input(app: OpenFollowApp) -> None:
 
 
 def _settings_menu_move(app: OpenFollowApp, step: int) -> None:
+    from openfollow.runtime import app_modes_power
+
+    if app_modes_power.confirming(app) is not None:
+        app_modes_power.move(app)
+        return
     _, enabled, _reasons, _opens = build_settings_menu_items(app)
     if not enabled:
         return
@@ -592,11 +607,19 @@ def open_web_ui_external(app: OpenFollowApp) -> None:
 
 
 def _settings_menu_confirm(app: OpenFollowApp) -> None:
+    from openfollow.runtime import app_modes_power
+
+    if app_modes_power.confirming(app) is not None:
+        app_modes_power.choose(app)
+        return
     _, enabled, _reasons, _opens = build_settings_menu_items(app)
     idx = app._settings_menu_index
     if not 0 <= idx < len(enabled) or not enabled[idx]:
         return
     action = _settings_menu_action(app, idx)
+    if action in app_modes_power.MENU_ACTIONS:
+        app_modes_power.open_confirm(app, action)
+        return
     upto = getattr(app, "_settings_pushed_upto", None)
     exit_settings_menu(app)
     if action == "remove_pushed_warning":
@@ -627,12 +650,10 @@ def _settings_menu_confirm(app: OpenFollowApp) -> None:
         from openfollow.runtime.app_modes_media import enter_diagnostics_export
 
         enter_diagnostics_export(app)
-    elif action == "restart":
-        app._restart_app()
     # pragma: no branch – exhaustive elif chain over the action set
     # (remove_pushed_warning / lock_surface / network / change_video_source /
-    # button_detection / web_ui / export_diagnostics / restart / about); the
-    # final arm always matches, so there's no fall-through.
+    # button_detection / web_ui / export_diagnostics / about; the restart and
+    # shutdown rows confirm first, above); the final arm always matches.
     elif action == "about":  # pragma: no branch
         enter_about(app)
 
@@ -654,6 +675,16 @@ def process_settings_menu_input(app: OpenFollowApp) -> None:
     if inp.confirm_pressed:
         _settings_menu_confirm(app)
     elif inp.cancel_pressed:
+        _settings_menu_cancel(app)
+
+
+def _settings_menu_cancel(app: OpenFollowApp) -> None:
+    """Back out one step: from a confirmation to the menu, from the menu to the HUD."""
+    from openfollow.runtime import app_modes_power
+
+    if app_modes_power.confirming(app) is not None:
+        app_modes_power.close_confirm(app)
+    else:
         exit_settings_menu(app)
 
 
@@ -764,7 +795,7 @@ def handle_key_press(app: OpenFollowApp, key: str) -> None:
         elif key == "Enter":
             _settings_menu_confirm(app)
         elif key == "Escape":
-            exit_settings_menu(app)
+            _settings_menu_cancel(app)
         return
 
     # About screen: read-only, so Enter or Escape returns to Settings.
@@ -1608,6 +1639,23 @@ def _video_disconnect_action(app: OpenFollowApp) -> str:
     return failure_action(failure, kind=kind, simple=is_simple_mode(app._config))
 
 
+def other_screen_open(app: OpenFollowApp) -> bool:
+    """A screen other than the Settings menu is open, which a menu opened by itself would cover."""
+    receiver = getattr(app, "_video_receiver", None)
+    return bool(
+        getattr(app, "_about_active", False)
+        or getattr(receiver, "source_selection_active", False)
+        or app._source_type_selection_active
+        or app._url_editor_active
+        or app._field_choice_active
+        or app._browser_active
+        or app._button_detection is not None
+        or getattr(app, "_pi_network_active", False)
+        or getattr(app, "_media_picker_active", False)
+        or getattr(app, "_media_export_active", False)
+    )
+
+
 def check_video_disconnect_banner(app: OpenFollowApp) -> None:
     """Startup-only Settings-menu auto-open for a video source that
     never comes up. Replaces the standalone "No Signal" overlay;
@@ -1664,17 +1712,7 @@ def check_video_disconnect_banner(app: OpenFollowApp) -> None:
         return
     if time.monotonic() < app._video_disconnect_deadline:
         return
-    if (
-        app._settings_menu_active
-        or app._source_type_selection_active
-        or app._url_editor_active
-        or app._field_choice_active
-        or app._browser_active
-        or app._button_detection is not None
-        or getattr(app, "_pi_network_active", False)
-        or getattr(app, "_media_picker_active", False)
-        or getattr(app, "_media_export_active", False)
-    ):
+    if app._settings_menu_active or other_screen_open(app):
         return
 
     app._video_disconnect_banner_shown = True

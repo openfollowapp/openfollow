@@ -224,6 +224,10 @@ def _ended(entry: store.RecordingEntry) -> tuple[str, str]:
         return "off", "Disk full" if meta.end_reason == store.END_DISK_FULL else "Write error"
     if meta.end_reason == store.END_APP_STOP:
         return "", "OpenFollow stopped"
+    if meta.end_reason == store.END_STATION_RESTART:
+        return "", "Station restarted"
+    if meta.end_reason == store.END_STATION_SHUTDOWN:
+        return "", "Station shut down"
     return "", "Stopped"
 
 

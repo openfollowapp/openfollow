@@ -640,6 +640,33 @@ class TestSelectionMenus:
         frame_rects = [r for r in cr.rects if r[:2] == (0, 0) and r[2:] == (1600, 900)]
         assert len(frame_rects) == 1
 
+    def test_a_restart_or_shutdown_asks_in_place_of_the_menu(self) -> None:
+        state = _base_state(
+            settings_items=["Network Interfaces", "Shut Down Station"], settings_items_enabled=[True, True]
+        )
+        state.power_confirm_title = "SHUT DOWN STATION?"
+        state.power_confirm_message = "Video, tracking and every output stop. The station stays off."
+        state.power_confirm_action = "Restore power to start it again."
+        state.power_confirm_label = "Shut Down Station"
+        state.power_confirm_index = 1
+        cr = FakeCairo()
+        draw_settings_overlay(FakeRenderer(state=state), cr, state, 1600, 900)
+        texts = cr.show_text_strings()
+        assert "SHUT DOWN STATION?" in texts
+        assert "Cancel" in texts
+        assert "Shut Down Station" in texts
+        assert "Network Interfaces" not in texts
+        assert any("Restore power" in t for t in texts)
+        assert ("rgb", *COLOR_CAUTION_BORDER) in cr.calls
+
+    def test_without_a_question_the_settings_overlay_draws_the_menu(self) -> None:
+        state = _base_state(settings_items=["Network Interfaces"], settings_items_enabled=[True])
+        cr = FakeCairo()
+        draw_settings_overlay(FakeRenderer(state=state), cr, state, 1600, 900)
+        texts = cr.show_text_strings()
+        assert "Network Interfaces" in texts
+        assert "Cancel" not in texts
+
     def test_settings_menu_decorates_disabled_items(self) -> None:
         state = _base_state()
         state.settings_items = ["Calibration", "OSC", "Quit"]

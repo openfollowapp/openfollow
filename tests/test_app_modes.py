@@ -290,6 +290,7 @@ class TestSettingsMenu:
                 self._browser_entered = False
                 self._button_detection_entered = False
                 self._restart_called = False
+                self._web_commands = SimpleNamespace(is_update_busy=lambda: False)
                 # Network submenu state attrs.
                 self._pi_network_active = False
                 self._pi_network_index = 0
@@ -447,12 +448,228 @@ class TestSettingsMenu:
         handle_key_press(app, "ArrowUp")
         assert app._about_active is True
 
-    def test_confirm_restart_calls_restart(self) -> None:
+    def test_restart_asks_first_and_restarts_on_confirm(self) -> None:
         app = self._make_app()
         enter_settings_menu(app)
         app._settings_menu_index = _row(app, "restart")
         handle_key_press(app, "Enter")
+        assert app._restart_called is False
+        assert app._settings_menu_active is True
+        handle_key_press(app, "ArrowDown")
+        handle_key_press(app, "Enter")
         assert app._restart_called is True
+        assert app._settings_menu_active is False
+
+    def test_restart_confirm_enter_on_cancel_goes_back_to_the_menu(self) -> None:
+        app = self._make_app()
+        enter_settings_menu(app)
+        app._settings_menu_index = _row(app, "restart")
+        handle_key_press(app, "Enter")
+        handle_key_press(app, "Enter")
+        assert app._restart_called is False
+        assert app._settings_menu_active is True
+        assert app._power_confirm is None
+
+    def test_restart_confirm_escape_goes_back_to_the_menu(self) -> None:
+        app = self._make_app()
+        enter_settings_menu(app)
+        app._settings_menu_index = _row(app, "restart")
+        handle_key_press(app, "Enter")
+        handle_key_press(app, "Escape")
+        assert app._settings_menu_active is True
+        assert app._power_confirm is None
+        handle_key_press(app, "Escape")
+        assert app._settings_menu_active is False
+
+    def _with_station_power(self, offered: frozenset[str], refusal: Any = None) -> Any:
+        app = self._make_app()
+        powered: list[str] = []
+        main_loop: list[Any] = []
+
+        def power_station(action: str) -> Any:
+            powered.append(action)
+            return refusal
+
+        app._runtime_services = SimpleNamespace(
+            station_power=SimpleNamespace(offered=offered),
+            power_station=power_station,
+            _on_main_thread=main_loop.append,
+        )
+        app.powered = powered
+        app.main_loop = main_loop
+        return app
+
+    @pytest.mark.parametrize(
+        ("offered", "rows"),
+        [
+            (frozenset(), ["restart"]),
+            (frozenset({"restart"}), ["restart", "restart_station"]),
+            (frozenset({"shutdown"}), ["restart", "shutdown_station"]),
+            (frozenset({"restart", "shutdown"}), ["restart", "restart_station", "shutdown_station"]),
+        ],
+    )
+    def test_the_menu_lists_only_what_this_station_can_do(self, offered: frozenset[str], rows: list[str]) -> None:
+        from openfollow.runtime.app_modes import _settings_menu_entries
+
+        app = self._with_station_power(offered)
+        enter_settings_menu(app)
+        listed = [entry[1] for entry in _settings_menu_entries(app)]
+        assert [a for a in listed if a in {"restart", "restart_station", "shutdown_station"}] == rows
+
+    def test_the_rows_stay_as_they_were_when_the_menu_opened(self) -> None:
+        from openfollow.runtime.app_modes import _settings_menu_entries
+
+        app = self._with_station_power(frozenset())
+        enter_settings_menu(app)
+        app._runtime_services.station_power.offered = frozenset({"restart", "shutdown"})
+        assert "restart_station" not in [entry[1] for entry in _settings_menu_entries(app)]
+
+    @pytest.mark.parametrize(("row", "action"), [("restart_station", "restart"), ("shutdown_station", "shutdown")])
+    def test_a_station_action_asks_first_then_runs_off_the_frame_clock(self, row: str, action: str) -> None:
+        import threading as _threading
+
+        app = self._with_station_power(frozenset({"restart", "shutdown"}))
+        enter_settings_menu(app)
+        app._settings_menu_index = _row(app, row)
+        handle_key_press(app, "Enter")
+        assert app.powered == []
+        handle_key_press(app, "ArrowUp")
+        handle_key_press(app, "Enter")
+        assert app._settings_menu_active is False
+        for thread in _threading.enumerate():
+            if thread.name == "StationPower":
+                thread.join(2.0)
+        assert app.powered == [action]
+        assert app.main_loop == []
+        assert app._restart_called is False
+
+    def test_a_refused_station_action_reopens_the_menu_with_why(self) -> None:
+        import threading as _threading
+
+        from openfollow.runtime.station_power import UPDATE_RUNNING
+
+        app = self._with_station_power(frozenset({"shutdown"}), refusal=UPDATE_RUNNING)
+        enter_settings_menu(app)
+        app._settings_menu_index = _row(app, "shutdown_station")
+        handle_key_press(app, "Enter")
+        handle_key_press(app, "ArrowDown")
+        handle_key_press(app, "Enter")
+        for thread in _threading.enumerate():
+            if thread.name == "StationPower":
+                thread.join(2.0)
+        (reopen,) = app.main_loop
+        reopen()
+        assert app._settings_menu_active is True
+        assert app._settings_menu_banner == UPDATE_RUNNING.error
+        assert app._settings_menu_banner_action == UPDATE_RUNNING.action
+
+    def test_restart_openfollow_waits_for_a_running_update(self) -> None:
+        from openfollow.runtime.station_power import UPDATE_RUNNING
+
+        app = self._make_app()
+        app._web_commands = SimpleNamespace(is_update_busy=lambda: True)
+        enter_settings_menu(app)
+        app._settings_menu_index = _row(app, "restart")
+        handle_key_press(app, "Enter")
+        handle_key_press(app, "ArrowDown")
+        handle_key_press(app, "Enter")
+        assert app._restart_called is False
+        assert app._settings_menu_active is True
+        assert (app._settings_menu_banner, app._settings_menu_banner_action) == (
+            UPDATE_RUNNING.error,
+            UPDATE_RUNNING.action,
+        )
+
+    def _refused_after(self, refusal: Any, between: Any = None) -> Any:
+        import threading as _threading
+
+        app = self._with_station_power(frozenset({"restart"}), refusal=refusal)
+        enter_settings_menu(app)
+        app._settings_menu_index = _row(app, "restart_station")
+        handle_key_press(app, "Enter")
+        handle_key_press(app, "ArrowDown")
+        handle_key_press(app, "Enter")
+        for thread in _threading.enumerate():
+            if thread.name == "StationPower":
+                thread.join(2.0)
+        if between is not None:
+            between(app)
+        (report,) = app.main_loop
+        report()
+        return app
+
+    def test_a_refusal_lands_in_a_settings_menu_the_operator_opened_meanwhile(self) -> None:
+        from openfollow.runtime.station_power import UPDATE_RUNNING
+
+        app = self._refused_after(UPDATE_RUNNING, lambda a: enter_settings_menu(a))
+        assert app._settings_menu_banner == UPDATE_RUNNING.error
+
+    def test_a_refusal_never_covers_another_screen(self) -> None:
+        from openfollow.runtime.station_power import UPDATE_RUNNING
+
+        def open_network(app: Any) -> None:
+            app._pi_network_active = True
+
+        app = self._refused_after(UPDATE_RUNNING, open_network)
+        assert app._settings_menu_active is False
+
+    def test_a_refusal_never_covers_about(self) -> None:
+        from openfollow.runtime.station_power import UPDATE_RUNNING
+
+        def open_about(app: Any) -> None:
+            app._about_active = True
+
+        app = self._refused_after(UPDATE_RUNNING, open_about)
+        assert app._settings_menu_active is False
+
+    def test_a_station_action_that_raises_is_reported_as_failed(self) -> None:
+        import threading as _threading
+
+        app = self._with_station_power(frozenset({"shutdown"}))
+
+        def power_station(_action: str) -> Any:
+            raise RuntimeError("boom")
+
+        app._runtime_services.power_station = power_station
+        enter_settings_menu(app)
+        app._settings_menu_index = _row(app, "shutdown_station")
+        handle_key_press(app, "Enter")
+        handle_key_press(app, "ArrowDown")
+        handle_key_press(app, "Enter")
+        for thread in _threading.enumerate():
+            if thread.name == "StationPower":
+                thread.join(2.0)
+        (report,) = app.main_loop
+        report()
+        assert (app._settings_menu_banner, app._settings_menu_banner_action) == (
+            "The station could not be shut down.",
+            "Details in Logs.",
+        )
+
+    def test_the_gamepad_cancel_backs_out_of_the_question_first(self) -> None:
+        from openfollow.runtime.app_modes import process_settings_menu_input
+
+        app = self._make_app()
+        enter_settings_menu(app)
+        app._settings_menu_index = _row(app, "restart")
+        handle_key_press(app, "Enter")
+        pressed = SimpleNamespace(up_pressed=False, down_pressed=False, confirm_pressed=False, cancel_pressed=True)
+        app._input_manager.gamepad_handler.read_settings_menu_input = lambda: pressed
+        process_settings_menu_input(app)
+        assert (app._settings_menu_active, app._power_confirm) == (True, None)
+        process_settings_menu_input(app)
+        assert app._settings_menu_active is False
+
+    def test_reopening_the_menu_never_reopens_the_question(self) -> None:
+        app = self._make_app()
+        enter_settings_menu(app)
+        app._settings_menu_index = _row(app, "restart")
+        handle_key_press(app, "Enter")
+        exit_settings_menu(app)
+        enter_settings_menu(app)
+        assert app._power_confirm is None
+        handle_key_press(app, "Escape")
+        assert app._settings_menu_active is False
 
     def test_confirm_open_web_ui_enters_browser(
         self,

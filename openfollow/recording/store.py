@@ -49,6 +49,8 @@ END_OPERATOR = "operator"
 END_DISK_FULL = "disk_full"
 END_WRITE_ERROR = "write_error"
 END_APP_STOP = "app_stop"
+END_STATION_RESTART = "station_restart"
+END_STATION_SHUTDOWN = "station_shutdown"
 
 _UNSAFE_NAME_CHARS = re.compile(r"[^A-Za-z0-9_-]+")
 

@@ -143,7 +143,8 @@ class TestNoUpdateCutsIn:
 
     def test_a_release_leaves_a_taken_restart_alone(self) -> None:
         queue = WebCommandQueue()
-        assert queue.restart_after(lambda: None) is True
+        queue.request_restart()
+        assert queue.consume_restart_requested() is True
         queue.take_power(RESTART)
         queue.release_power()
         assert queue.is_restart_pending() is True

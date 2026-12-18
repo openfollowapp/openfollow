@@ -14,7 +14,7 @@
 
 <!-- Overview -->
 <div class="tab-content" id="tab-overview">
-    % include('partials/diagnostics.tpl', stats=stats, cards=diagnostics_cards, local=local, peers=peers, station_down=station_down)
+    % include('partials/diagnostics.tpl', stats=stats, cards=diagnostics_cards, local=local, peers=peers, station_down=station_down, station_power=station_power)
 </div>
 
 <!-- General -->

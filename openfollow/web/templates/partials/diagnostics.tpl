@@ -76,4 +76,20 @@
         %# operator loaded without needing ``hx-preserve``.
         <div id="diagnostics-probe-results" class="row" style="margin-top: 0.6rem;"></div>
     </div>
+
+    %# A station action this station cannot take is left out, not shown as unavailable.
+    % _power = get('station_power', frozenset())
+    <div class="group" id="diagnostics-power" style="margin-top: 1.5rem;">
+        <h3 class="group-title">Restart and shut down</h3>
+        <div class="row">
+            <button type="button" class="secondary"
+                    onclick="openfollowRestart({title: 'Restart OpenFollow?', message: 'Outputs pause until OpenFollow is back.'})">Restart OpenFollow</button>
+            % if 'restart' in _power:
+            <button type="button" class="secondary" onclick="openfollowStationRestart()">Restart Station</button>
+            % end
+            % if 'shutdown' in _power:
+            <button type="button" class="secondary" onclick="openfollowStationShutdown()">Shut Down Station</button>
+            % end
+        </div>
+    </div>
 </div>

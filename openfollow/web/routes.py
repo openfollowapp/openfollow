@@ -1133,7 +1133,6 @@ def _build_general_template_data(
         "current_version": openfollow.__version__,
         "update_supported": _deb_update_supported(),
         "startup_supported": _startup_settings_supported(),
-        "station_power": server.station_power_offered(),
     }
     latest = server.get_update_available()
     data["update_available"] = bool(latest)

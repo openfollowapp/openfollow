@@ -2704,25 +2704,41 @@ def test_discover_storage_models_blank_empty_without_nvme(monkeypatch, tmp_path)
     assert routes_mod._discover_storage_models("") == set()
 
 
-def test_detection_storage_info_reports_free_space(tmp_path) -> None:
+def _disk_with(monkeypatch, free_gib: int, total_gib: int) -> None:
+    """``shutil.disk_usage`` reports these sizes for a path that exists, and fails for one that does not."""
+    import os
+    import shutil
+    from types import SimpleNamespace
+
+    def usage(path: str) -> SimpleNamespace:
+        if not os.path.exists(path):
+            raise FileNotFoundError(path)
+        return SimpleNamespace(total=total_gib * 2**30, used=(total_gib - free_gib) * 2**30, free=free_gib * 2**30)
+
+    monkeypatch.setattr(shutil, "disk_usage", usage)
+
+
+def test_detection_storage_info_reports_free_space(tmp_path, monkeypatch) -> None:
     from openfollow.web import routes as routes_mod
 
+    _disk_with(monkeypatch, 12, 100)
     info = routes_mod._detection_storage_info(str(tmp_path))
     assert info["path"] == str(tmp_path / "models")
-    assert isinstance(info["free_bytes"], int) and info["free_bytes"] > 0
-    assert isinstance(info["total_bytes"], int) and info["total_bytes"] > 0
+    assert info["free_bytes"] == 12 * 2**30
+    assert info["total_bytes"] == 100 * 2**30
     assert info["free_h"].endswith("GiB")
     assert info["total_h"].endswith("GiB")
 
 
-def test_detection_storage_info_walks_to_existing_ancestor(tmp_path) -> None:
+def test_detection_storage_info_walks_to_existing_ancestor(tmp_path, monkeypatch) -> None:
     """A not-yet-created storage dir reports its filesystem's space (the disk
     stat walks up to the nearest existing ancestor), and creates nothing."""
     from openfollow.web import routes as routes_mod
 
+    _disk_with(monkeypatch, 12, 100)
     missing = tmp_path / "deep" / "nested" / "yolo"
     info = routes_mod._detection_storage_info(str(missing))
-    assert info["free_bytes"] is not None and info["free_bytes"] > 0
+    assert info["free_bytes"] == 12 * 2**30
     assert not (tmp_path / "deep").exists()  # render created nothing
 
 

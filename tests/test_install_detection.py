@@ -34,6 +34,22 @@ def _run(snippet: str, env: dict[str, str] | None = None) -> subprocess.Complete
 # --- storage preflight ------------------------------------------------------
 
 
+def _disk_with(tmp_path: Path, free_mib: int) -> dict[str, str]:
+    """A ``df`` on PATH that reports *free_mib* free for any path that exists, and fails like df for one that
+    does not."""
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir(exist_ok=True)
+    df = fake_bin / "df"
+    df.write_text(
+        "#!/bin/sh\n"
+        '[ -e "$2" ] || exit 1\n'
+        'echo "Filesystem 1024-blocks Used Available Capacity Mounted on"\n'
+        f'echo "/dev/fake 99999999 0 {free_mib * 1024} 1% /"\n'
+    )
+    df.chmod(0o755)
+    return {"PATH": f"{fake_bin}:{os.environ.get('PATH', '')}"}
+
+
 def test_require_free_mb_passes_when_enough() -> None:
     r = _run('require_free_mb "main storage" 5000 4096 /x')
     assert r.returncode == 0, r.stderr
@@ -61,19 +77,19 @@ def test_warn_low_model_storage_silent_when_ample() -> None:
     assert r.stderr.strip() == ""
 
 
-def test_free_mb_returns_positive_int_for_root() -> None:
-    r = _run("free_mb /")
+def test_free_mb_reads_the_filesystems_free_space(tmp_path: Path) -> None:
+    r = _run("free_mb /", _disk_with(tmp_path, 7000))
     assert r.returncode == 0, r.stderr
-    assert int(r.stdout.strip()) > 0
+    assert r.stdout.strip() == "7000"
 
 
-def test_free_mb_walks_to_existing_ancestor_for_missing_path() -> None:
+def test_free_mb_walks_to_existing_ancestor_for_missing_path(tmp_path: Path) -> None:
     # A not-yet-created target (e.g. a fresh NVMe model dir before first install)
     # must report its filesystem's free space via the nearest existing ancestor,
     # not 0 – otherwise the advisory warns "only small models fit" on a big NVMe.
-    r = _run("free_mb /tmp/openfollow-does-not-exist-xyz/deeper/still")
+    r = _run(f"free_mb {tmp_path}/does-not-exist/deeper/still", _disk_with(tmp_path, 7000))
     assert r.returncode == 0, r.stderr
-    assert int(r.stdout.strip()) > 0
+    assert r.stdout.strip() == "7000"
 
 
 # --- NVMe model dir ---------------------------------------------------------
@@ -296,7 +312,11 @@ def test_with_export_offline_export_failure_surfaces_offline_message(tmp_path: P
 def test_bare_run_uses_backend_min_not_export_min(tmp_path: Path) -> None:
     # A huge EXPORT min must NOT gate a bare (backend-only) run.
     proc, installs = _run_main(
-        tmp_path, ["--no-restart"], backend=0, extra_env={"OPENFOLLOW_EXPORT_MIN_MB": "999999999"}
+        tmp_path,
+        ["--no-restart"],
+        backend=0,
+        extra_env={**_disk_with(tmp_path, 1000), "OPENFOLLOW_EXPORT_MIN_MB": "999999999"},
+        space_gates=True,
     )
     assert proc.returncode == 0, proc.stderr
     assert any("onnxruntime>=1.17" in ln for ln in installs)
@@ -305,7 +325,10 @@ def test_bare_run_uses_backend_min_not_export_min(tmp_path: Path) -> None:
 @_skip_if_root
 def test_backend_min_gate_blocks_when_short(tmp_path: Path) -> None:
     proc, installs = _run_main(
-        tmp_path, ["--no-restart"], backend=0, extra_env={"OPENFOLLOW_BACKEND_MIN_MB": "999999999"}
+        tmp_path,
+        ["--no-restart"],
+        backend=0,
+        extra_env={**_disk_with(tmp_path, 1000), "OPENFOLLOW_BACKEND_MIN_MB": "999999999"},
     )
     assert proc.returncode != 0
     assert "not enough space" in proc.stderr
@@ -318,31 +341,17 @@ def test_export_min_gate_blocks_with_export_when_short(tmp_path: Path) -> None:
         tmp_path,
         ["--with-export", "--no-restart"],
         backend=0,
-        extra_env={"OPENFOLLOW_EXPORT_MIN_MB": "999999999"},
+        extra_env={**_disk_with(tmp_path, 1000), "OPENFOLLOW_EXPORT_MIN_MB": "999999999"},
     )
     assert proc.returncode != 0
     assert "not enough space" in proc.stderr
     assert installs == []
 
 
-def _full_disk(tmp_path: Path, free_mib: int) -> dict[str, str]:
-    """A ``df`` on PATH that reports *free_mib* free on every filesystem."""
-    fake_bin = tmp_path / "fake-bin"
-    fake_bin.mkdir()
-    df = fake_bin / "df"
-    df.write_text(
-        "#!/bin/sh\n"
-        'echo "Filesystem 1024-blocks Used Available Capacity Mounted on"\n'
-        f'echo "/dev/fake 99999999 0 {free_mib * 1024} 1% /"\n'
-    )
-    df.chmod(0o755)
-    return {"PATH": f"{fake_bin}:{os.environ.get('PATH', '')}"}
-
-
 @_skip_if_root
 @pytest.mark.parametrize("args", [["--no-restart"], ["--with-export", "--no-restart"]])
 def test_the_install_checks_pass_whatever_the_test_hosts_disk_holds(tmp_path: Path, args: list[str]) -> None:
-    proc, _ = _run_main(tmp_path, args, extra_env=_full_disk(tmp_path, 1))
+    proc, _ = _run_main(tmp_path, args, extra_env=_disk_with(tmp_path, 1))
     assert proc.returncode == 0, proc.stderr
 
 
@@ -357,7 +366,7 @@ def test_the_install_checks_pass_whatever_the_test_hosts_disk_holds(tmp_path: Pa
     ],
 )
 def test_the_default_space_gates(tmp_path: Path, args: list[str], free_mib: int, refused: bool) -> None:
-    proc, installs = _run_main(tmp_path, args, extra_env=_full_disk(tmp_path, free_mib), space_gates=True)
+    proc, installs = _run_main(tmp_path, args, extra_env=_disk_with(tmp_path, free_mib), space_gates=True)
     assert (proc.returncode != 0) == refused, proc.stderr
     assert ("not enough space" in proc.stderr) == refused
     assert (installs == []) == refused

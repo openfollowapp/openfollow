@@ -216,8 +216,7 @@ skips = ["B101", "B104", "B105", "B110", "B112", "B404", "B603", "B607"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# Only the last run's tmp_path stays on a small gate disk. A per-test policy would delete each test's
-# directory at its own teardown, while a test's os patches can still be in place.
+# Only the last run's tmp_path stays on a small gate disk.
 tmp_path_retention_count = 1
 markers = [
     "unit: fast deterministic unit tests",

@@ -924,7 +924,8 @@ def test_a_shutdown_says_it_is_safe_only_after_the_station_stopped_answering() -
         # One poll without an answer is a slow station, not one that is off.
         "info = 'unreachable'; await tick(2000); info = { body: { instance: 'old' } }; await tick(2000);"
         "info = 'unreachable'; await tick(2000); await tick(2000); out.down = shown();"
-        "await tick(2000); out.settling = shown();"
+        # The answer between reset the count: the station is still polled for a third miss.
+        "var before = urls().length; await tick(2000); out.settling = [shown(), urls().length - before];"
         "timeouts[timeouts.length - 1](); out.safe = shown();"
         "var polls = urls().length; await tick(2000); out.after = urls().length - polls;"
         "modal.press('Close'); out.closed = shown();",
@@ -933,7 +934,7 @@ def test_a_shutdown_says_it_is_safe_only_after_the_station_stopped_answering() -
     assert out == {
         "answering": _SHUTTING_DOWN,
         "down": _SHUTTING_DOWN,
-        "settling": _SHUTTING_DOWN,
+        "settling": [_SHUTTING_DOWN, 1],
         "safe": {
             "title": "Station shut down",
             "body": "<p>It is safe to remove power. On a Raspberry Pi, wait until the green light is off.</p>",

@@ -1,7 +1,7 @@
 % # Status & Diagnostics. Two layers: (1) the live boxes (polled every second on
 % # their own, see ``#diagnostics-live`` below) show live state without
 % # leaving the Overview tab; (2) action buttons
-% # (Download bundle / Test peers) trigger one-shot endpoints.
+% # (Download bundle / Test peers / restart and shut down) trigger one-shot endpoints.
 % # Avoids JS on debug surface (network/discovery broken → htmx broken too);
 % # Download button is plain <a> that works without JS; output in <pre>
 % # slots survives partial degradation.
@@ -12,7 +12,8 @@
 % #
 % # Threaded from the route handler: ``stats`` (the runtime snapshot),
 % # ``cards`` (web port, uptime, beacon health, peer count),
-% # and ``local`` / ``peers`` / ``station_down`` for the Station Network box.
+% # ``local`` / ``peers`` / ``station_down`` for the Station Network box,
+% # and ``station_power`` (the station actions this station may take).
 
 %# The Overview tab's only section: always open, so it has no fold key.
 <div class="section" id="diagnostics-section" data-help="diagnostics">
@@ -75,5 +76,21 @@
         %# ``#diagnostics-live`` above, so this slot keeps whatever the
         %# operator loaded without needing ``hx-preserve``.
         <div id="diagnostics-probe-results" class="row" style="margin-top: 0.6rem;"></div>
+    </div>
+
+    %# A station action this station cannot take is left out, not shown as unavailable.
+    % _power = get('station_power', frozenset())
+    <div class="group" id="diagnostics-power">
+        <h3 class="group-title">Restart and shut down</h3>
+        <div class="row">
+            <button type="button" class="secondary"
+                    onclick="openfollowRestart({title: 'Restart OpenFollow?', message: 'Outputs pause until OpenFollow is back.'})">Restart OpenFollow</button>
+            % if 'restart' in _power:
+            <button type="button" class="secondary" onclick="openfollowStationRestart()">Restart Station</button>
+            % end
+            % if 'shutdown' in _power:
+            <button type="button" class="secondary" onclick="openfollowStationShutdown()">Shut Down Station</button>
+            % end
+        </div>
     </div>
 </div>

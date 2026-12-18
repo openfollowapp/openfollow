@@ -230,7 +230,7 @@ _MOVED_NOTE = (
 @pytest.mark.parametrize(
     ("partial", "title", "message", "note"),
     [
-        ("general.tpl", "Restart OpenFollow?", "Outputs pause until OpenFollow is back.", _RELOADS),
+        ("diagnostics.tpl", "Restart OpenFollow?", "Outputs pause until OpenFollow is back.", _RELOADS),
         ("keyboard.tpl", "Restart OpenFollow?", "Outputs pause until OpenFollow is back.", _RELOADS),
         *[
             (partial, "Restart OpenFollow?", message, _MOVED_NOTE)
@@ -835,7 +835,7 @@ def test_an_export_downloads_the_file_under_the_name_the_station_gave() -> None:
 
 # -- Restart Station / Shut Down Station ---------------------------------------------
 
-_GENERAL = (_TEMPLATES / "partials" / "general.tpl").read_text(encoding="utf-8")
+_DIAGNOSTICS = (_TEMPLATES / "partials" / "diagnostics.tpl").read_text(encoding="utf-8")
 
 
 def _station_progress(title: str, status: str, note: str) -> dict[str, Any]:
@@ -861,8 +861,8 @@ _SHUTTING_DOWN = _station_progress(
         ("openfollowStationShutdown()", "Shut down station?", "Shut Down Station"),
     ],
 )
-def test_each_station_action_is_on_general_and_asks_first(onclick: str, title: str, label: str) -> None:
-    assert f'onclick="{onclick}"' in _GENERAL
+def test_each_station_action_is_on_overview_and_asks_first(onclick: str, title: str, label: str) -> None:
+    assert f'onclick="{onclick}"' in _DIAGNOSTICS
     out = _run("answer = false; await press(ONCLICK); out.asked = asked; out.urls = urls();", onclick)
     (asked,) = out["asked"]
     assert (asked["title"], asked["confirmLabel"], asked["danger"]) == (title, label, True)

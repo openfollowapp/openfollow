@@ -402,10 +402,10 @@ class TestSettingsMenu:
         app = self._make_app(has_controller=False, has_source_selection=False)
         enter_settings_menu(app)
         # Button Detection, Open Web UI and Export Diagnostics (no export wired)
-        # are disabled: ArrowDown from Change Video Source lands on Restart.
+        # are disabled: ArrowDown from Change Video Source lands on Restart / Shut Down.
         app._settings_menu_index = _row(app, "change_video_source")
         handle_key_press(app, "ArrowDown")
-        assert app._settings_menu_index == _row(app, "restart")
+        assert app._settings_menu_index == _row(app, "power")
 
     def test_key_arrow_up_wraps_to_last_enabled_item(self) -> None:
         app = self._make_app()
@@ -448,36 +448,48 @@ class TestSettingsMenu:
         handle_key_press(app, "ArrowUp")
         assert app._about_active is True
 
-    def test_restart_asks_first_and_restarts_on_confirm(self) -> None:
-        app = self._make_app()
+    def _open_power(self, app: Any) -> None:
         enter_settings_menu(app)
-        app._settings_menu_index = _row(app, "restart")
+        app._settings_menu_index = _row(app, "power")
+        handle_key_press(app, "Enter")
+
+    def _pick(self, app: Any, label: str) -> None:
+        """From Cancel, where the screen opens, up to *label*, then Enter."""
+        from openfollow.runtime.app_modes_power import rows
+
+        labels = [row[0] for row in rows(app)]
+        for _ in range(len(labels) - 1 - labels.index(label)):
+            handle_key_press(app, "ArrowUp")
+        handle_key_press(app, "Enter")
+
+    def test_restart_shut_down_opens_on_cancel_and_cancel_goes_back(self) -> None:
+        app = self._make_app()
+        self._open_power(app)
+        assert app._power_menu is True
         handle_key_press(app, "Enter")
         assert app._restart_called is False
-        assert app._settings_menu_active is True
+        assert (app._settings_menu_active, app._power_menu) == (True, False)
+        assert app._settings_menu_index == _row(app, "power")
+
+    def test_the_arrows_move_inside_the_screen_not_the_menu(self) -> None:
+        app = self._make_app()
+        self._open_power(app)
         handle_key_press(app, "ArrowDown")
-        handle_key_press(app, "Enter")
+        assert app._power_menu_index == 0
+        assert app._settings_menu_index == _row(app, "power")
+
+    def test_restart_openfollow_starts_when_chosen(self) -> None:
+        app = self._make_app()
+        self._open_power(app)
+        self._pick(app, "Restart OpenFollow")
         assert app._restart_called is True
-        assert app._settings_menu_active is False
+        assert (app._settings_menu_active, app._power_menu) == (False, False)
 
-    def test_restart_confirm_enter_on_cancel_goes_back_to_the_menu(self) -> None:
+    def test_escape_backs_out_one_step_at_a_time(self) -> None:
         app = self._make_app()
-        enter_settings_menu(app)
-        app._settings_menu_index = _row(app, "restart")
-        handle_key_press(app, "Enter")
-        handle_key_press(app, "Enter")
-        assert app._restart_called is False
-        assert app._settings_menu_active is True
-        assert app._power_confirm is None
-
-    def test_restart_confirm_escape_goes_back_to_the_menu(self) -> None:
-        app = self._make_app()
-        enter_settings_menu(app)
-        app._settings_menu_index = _row(app, "restart")
-        handle_key_press(app, "Enter")
+        self._open_power(app)
         handle_key_press(app, "Escape")
-        assert app._settings_menu_active is True
-        assert app._power_confirm is None
+        assert (app._settings_menu_active, app._power_menu) == (True, False)
         handle_key_press(app, "Escape")
         assert app._settings_menu_active is False
 
@@ -500,41 +512,41 @@ class TestSettingsMenu:
         return app
 
     @pytest.mark.parametrize(
-        ("offered", "rows"),
+        ("offered", "labels"),
         [
-            (frozenset(), ["restart"]),
-            (frozenset({"restart"}), ["restart", "restart_station"]),
-            (frozenset({"shutdown"}), ["restart", "shutdown_station"]),
-            (frozenset({"restart", "shutdown"}), ["restart", "restart_station", "shutdown_station"]),
+            (frozenset(), ["Restart OpenFollow", "Cancel"]),
+            (frozenset({"restart"}), ["Restart OpenFollow", "Restart Station", "Cancel"]),
+            (frozenset({"shutdown"}), ["Restart OpenFollow", "Shut Down Station", "Cancel"]),
+            (
+                frozenset({"restart", "shutdown"}),
+                ["Restart OpenFollow", "Restart Station", "Shut Down Station", "Cancel"],
+            ),
         ],
     )
-    def test_the_menu_lists_only_what_this_station_can_do(self, offered: frozenset[str], rows: list[str]) -> None:
-        from openfollow.runtime.app_modes import _settings_menu_entries
+    def test_the_screen_lists_only_what_this_station_can_do(self, offered: frozenset[str], labels: list[str]) -> None:
+        from openfollow.runtime.app_modes_power import rows
 
         app = self._with_station_power(offered)
-        enter_settings_menu(app)
-        listed = [entry[1] for entry in _settings_menu_entries(app)]
-        assert [a for a in listed if a in {"restart", "restart_station", "shutdown_station"}] == rows
+        self._open_power(app)
+        assert [row[0] for row in rows(app)] == labels
+        assert app._power_menu_index == len(labels) - 1
 
     def test_the_rows_stay_as_they_were_when_the_menu_opened(self) -> None:
-        from openfollow.runtime.app_modes import _settings_menu_entries
+        from openfollow.runtime.app_modes_power import rows
 
         app = self._with_station_power(frozenset())
-        enter_settings_menu(app)
+        self._open_power(app)
         app._runtime_services.station_power.offered = frozenset({"restart", "shutdown"})
-        assert "restart_station" not in [entry[1] for entry in _settings_menu_entries(app)]
+        assert [row[0] for row in rows(app)] == ["Restart OpenFollow", "Cancel"]
 
-    @pytest.mark.parametrize(("row", "action"), [("restart_station", "restart"), ("shutdown_station", "shutdown")])
-    def test_a_station_action_asks_first_then_runs_off_the_frame_clock(self, row: str, action: str) -> None:
+    @pytest.mark.parametrize(("label", "action"), [("Restart Station", "restart"), ("Shut Down Station", "shutdown")])
+    def test_a_station_action_runs_off_the_frame_clock(self, label: str, action: str) -> None:
         import threading as _threading
 
         app = self._with_station_power(frozenset({"restart", "shutdown"}))
-        enter_settings_menu(app)
-        app._settings_menu_index = _row(app, row)
-        handle_key_press(app, "Enter")
+        self._open_power(app)
         assert app.powered == []
-        handle_key_press(app, "ArrowUp")
-        handle_key_press(app, "Enter")
+        self._pick(app, label)
         assert app._settings_menu_active is False
         for thread in _threading.enumerate():
             if thread.name == "StationPower":
@@ -549,11 +561,8 @@ class TestSettingsMenu:
         from openfollow.runtime.station_power import UPDATE_RUNNING
 
         app = self._with_station_power(frozenset({"shutdown"}), refusal=UPDATE_RUNNING)
-        enter_settings_menu(app)
-        app._settings_menu_index = _row(app, "shutdown_station")
-        handle_key_press(app, "Enter")
-        handle_key_press(app, "ArrowDown")
-        handle_key_press(app, "Enter")
+        self._open_power(app)
+        self._pick(app, "Shut Down Station")
         for thread in _threading.enumerate():
             if thread.name == "StationPower":
                 thread.join(2.0)
@@ -568,11 +577,8 @@ class TestSettingsMenu:
 
         app = self._make_app()
         app._web_commands = SimpleNamespace(is_update_busy=lambda: True)
-        enter_settings_menu(app)
-        app._settings_menu_index = _row(app, "restart")
-        handle_key_press(app, "Enter")
-        handle_key_press(app, "ArrowDown")
-        handle_key_press(app, "Enter")
+        self._open_power(app)
+        self._pick(app, "Restart OpenFollow")
         assert app._restart_called is False
         assert app._settings_menu_active is True
         assert (app._settings_menu_banner, app._settings_menu_banner_action) == (
@@ -584,11 +590,8 @@ class TestSettingsMenu:
         import threading as _threading
 
         app = self._with_station_power(frozenset({"restart"}), refusal=refusal)
-        enter_settings_menu(app)
-        app._settings_menu_index = _row(app, "restart_station")
-        handle_key_press(app, "Enter")
-        handle_key_press(app, "ArrowDown")
-        handle_key_press(app, "Enter")
+        self._open_power(app)
+        self._pick(app, "Restart Station")
         for thread in _threading.enumerate():
             if thread.name == "StationPower":
                 thread.join(2.0)
@@ -631,11 +634,8 @@ class TestSettingsMenu:
             raise RuntimeError("boom")
 
         app._runtime_services.power_station = power_station
-        enter_settings_menu(app)
-        app._settings_menu_index = _row(app, "shutdown_station")
-        handle_key_press(app, "Enter")
-        handle_key_press(app, "ArrowDown")
-        handle_key_press(app, "Enter")
+        self._open_power(app)
+        self._pick(app, "Shut Down Station")
         for thread in _threading.enumerate():
             if thread.name == "StationPower":
                 thread.join(2.0)
@@ -646,28 +646,27 @@ class TestSettingsMenu:
             "Details in Logs.",
         )
 
-    def test_the_gamepad_cancel_backs_out_of_the_question_first(self) -> None:
+    def test_the_gamepad_drives_the_screen(self) -> None:
         from openfollow.runtime.app_modes import process_settings_menu_input
 
         app = self._make_app()
-        enter_settings_menu(app)
-        app._settings_menu_index = _row(app, "restart")
-        handle_key_press(app, "Enter")
-        pressed = SimpleNamespace(up_pressed=False, down_pressed=False, confirm_pressed=False, cancel_pressed=True)
+        self._open_power(app)
+        pressed = SimpleNamespace(up_pressed=True, down_pressed=False, confirm_pressed=False, cancel_pressed=False)
         app._input_manager.gamepad_handler.read_settings_menu_input = lambda: pressed
         process_settings_menu_input(app)
-        assert (app._settings_menu_active, app._power_confirm) == (True, None)
+        assert app._power_menu_index == 0
+        pressed.up_pressed, pressed.cancel_pressed = False, True
+        process_settings_menu_input(app)
+        assert (app._settings_menu_active, app._power_menu) == (True, False)
         process_settings_menu_input(app)
         assert app._settings_menu_active is False
 
-    def test_reopening_the_menu_never_reopens_the_question(self) -> None:
+    def test_reopening_the_menu_never_reopens_the_screen(self) -> None:
         app = self._make_app()
-        enter_settings_menu(app)
-        app._settings_menu_index = _row(app, "restart")
-        handle_key_press(app, "Enter")
+        self._open_power(app)
         exit_settings_menu(app)
         enter_settings_menu(app)
-        assert app._power_confirm is None
+        assert app._power_menu is False
         handle_key_press(app, "Escape")
         assert app._settings_menu_active is False
 

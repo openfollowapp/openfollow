@@ -350,9 +350,7 @@ _SETTINGS_MENU_ITEMS: tuple[tuple[str, str, bool], ...] = (
     ("Button Detection", "button_detection", True),
     ("Open Web UI", "web_ui", True),
     ("Export Diagnostics File for Support", "export_diagnostics", True),
-    ("Restart OpenFollow", "restart", False),
-    ("Restart Station", "restart_station", False),
-    ("Shut Down Station", "shutdown_station", False),
+    ("Restart / Shut Down", "power", True),
     # Read-only license/version screen. Reachable without the embedded WebKit
     # browser so the AGPLv3 notice is always available on the device.
     ("About", "about", True),
@@ -425,12 +423,9 @@ _NOT_HIGHLIGHTED_FIRST = frozenset({"remove_pushed_warning", "lock_surface"})
 
 def _settings_menu_entries(app: OpenFollowApp) -> tuple[tuple[str, str, bool], ...]:
     """The menu's rows, fixed while it is open so a push cannot shift the highlight."""
-    from openfollow.runtime.app_modes_power import is_listed
-
-    items = tuple(entry for entry in _SETTINGS_MENU_ITEMS if is_listed(app, entry[1]))
     if getattr(app, "_settings_pushed_upto", None) is not None:
-        return (_REMOVE_PUSHED_WARNING, *items)
-    return items
+        return (_REMOVE_PUSHED_WARNING, *_SETTINGS_MENU_ITEMS)
+    return _SETTINGS_MENU_ITEMS
 
 
 def build_settings_menu_items(
@@ -526,9 +521,9 @@ def enter_settings_menu(app: OpenFollowApp, *, banner: str = "", action: str = "
 
 
 def exit_settings_menu(app: OpenFollowApp) -> None:
-    from openfollow.runtime.app_modes_power import close_confirm
+    from openfollow.runtime.app_modes_power import close_menu
 
-    close_confirm(app)
+    close_menu(app)
     app._settings_menu_active = False
     app._settings_menu_banner = ""
     app._settings_menu_banner_action = ""
@@ -570,8 +565,8 @@ def process_about_input(app: OpenFollowApp) -> None:
 def _settings_menu_move(app: OpenFollowApp, step: int) -> None:
     from openfollow.runtime import app_modes_power
 
-    if app_modes_power.confirming(app) is not None:
-        app_modes_power.move(app)
+    if app_modes_power.is_open(app):
+        app_modes_power.move(app, step)
         return
     _, enabled, _reasons, _opens = build_settings_menu_items(app)
     if not enabled:
@@ -580,7 +575,7 @@ def _settings_menu_move(app: OpenFollowApp, step: int) -> None:
     total = len(enabled)
     # pragma: no branch – the loop-completes-without-finding-enabled
     # arm fires only when every menu entry is False, which the
-    # default settings menu (Network / Restart are always enabled)
+    # default settings menu (Network / Restart / Shut Down are always enabled)
     # cannot produce.
     for _ in range(total):  # pragma: no branch
         idx = (idx + step) % total
@@ -609,7 +604,7 @@ def open_web_ui_external(app: OpenFollowApp) -> None:
 def _settings_menu_confirm(app: OpenFollowApp) -> None:
     from openfollow.runtime import app_modes_power
 
-    if app_modes_power.confirming(app) is not None:
+    if app_modes_power.is_open(app):
         app_modes_power.choose(app)
         return
     _, enabled, _reasons, _opens = build_settings_menu_items(app)
@@ -617,8 +612,8 @@ def _settings_menu_confirm(app: OpenFollowApp) -> None:
     if not 0 <= idx < len(enabled) or not enabled[idx]:
         return
     action = _settings_menu_action(app, idx)
-    if action in app_modes_power.MENU_ACTIONS:
-        app_modes_power.open_confirm(app, action)
+    if action == "power":
+        app_modes_power.open_menu(app)
         return
     upto = getattr(app, "_settings_pushed_upto", None)
     exit_settings_menu(app)
@@ -652,8 +647,8 @@ def _settings_menu_confirm(app: OpenFollowApp) -> None:
         enter_diagnostics_export(app)
     # pragma: no branch – exhaustive elif chain over the action set
     # (remove_pushed_warning / lock_surface / network / change_video_source /
-    # button_detection / web_ui / export_diagnostics / about; the restart and
-    # shutdown rows confirm first, above); the final arm always matches.
+    # button_detection / web_ui / export_diagnostics / about; Restart / Shut Down
+    # opens over the menu, above); the final arm always matches.
     elif action == "about":  # pragma: no branch
         enter_about(app)
 
@@ -679,11 +674,11 @@ def process_settings_menu_input(app: OpenFollowApp) -> None:
 
 
 def _settings_menu_cancel(app: OpenFollowApp) -> None:
-    """Back out one step: from a confirmation to the menu, from the menu to the HUD."""
+    """Back out one step: from Restart / Shut Down to the menu, from the menu to the HUD."""
     from openfollow.runtime import app_modes_power
 
-    if app_modes_power.confirming(app) is not None:
-        app_modes_power.close_confirm(app)
+    if app_modes_power.is_open(app):
+        app_modes_power.close_menu(app)
     else:
         exit_settings_menu(app)
 

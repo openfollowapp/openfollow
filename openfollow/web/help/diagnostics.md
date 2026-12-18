@@ -1,6 +1,6 @@
 # Status & Diagnostics
 
-How this station is doing right now, and the file for a support report. The boxes refresh every second while in view, the station list every 5 seconds, Storage every 10 seconds. Person Detection shows only while its feature is on.
+How this station is doing right now, the file for a support report, and restarting or shutting it down. The boxes refresh every second while in view, the station list every 5 seconds, Storage every 10 seconds. Person Detection shows only while its feature is on.
 
 ### Station Network
 
@@ -84,3 +84,13 @@ The support file, and actions on this station.
 - **Download diagnostics bundle** – one plain-text file, named `ofdiag-<station>-<UTC date and time>.txt`, with whether the platform is supported, the video signal, network, configuration, recent errors and a log tail, versions and power or USB faults. Credentials are always redacted. The station keeps its ten newest.
 - **Save to USB storage device** – the same file, to the top level of a USB stick or SD card reader on this station. A device that can't be written stays in the list, unavailable, with the reason. A file already on the device is never overwritten. A device the station mounted itself is unmounted again before the save reports success. One save runs at a time.
 - **Test peer connectivity** – probes every known station and shows a table: green with a round-trip time when it responded, red with a reason when it was unreachable.
+
+### Restart and shut down
+
+What each one does.
+
+**Restart OpenFollow** restarts the application, not the computer. **Restart Station** restarts the computer and **Shut Down Station** turns it off. The two station actions are listed only where this station may take them without a password, which is a Linux station installed from the OpenFollow package.
+
+On this page each asks first. Video, tracking and every output stop, and a recording in progress is ended and kept. After a restart the page reloads once the station is back. After a shutdown it waits until the station has stopped answering, then says when it is safe to remove power. None of them runs while a software update is running.
+
+On the Operator Screen they are under **Restart / Shut Down** in the Settings menu. That screen opens on Cancel, and an action chosen there starts at once.

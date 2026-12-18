@@ -1133,7 +1133,6 @@ def _build_general_template_data(
         "current_version": openfollow.__version__,
         "update_supported": _deb_update_supported(),
         "startup_supported": _startup_settings_supported(),
-        "station_power": server.station_power_offered(),
     }
     latest = server.get_update_available()
     data["update_available"] = bool(latest)
@@ -6721,6 +6720,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             # index.tpl includes the General partial directly, so the platform
             # gate for the Startup box has to be supplied here too.
             startup_supported=_startup_settings_supported(),
+            # Overview's Restart and shut down group.
             station_power=server.station_power_offered(),
             button_names=sorted(VALID_BUTTON_NAMES),
             keyboard_layout=build_keyboard_layout_view(config),

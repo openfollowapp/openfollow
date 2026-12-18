@@ -391,10 +391,10 @@ class OpenFollowApp:
         # Newest pushed-settings warning pending when the Settings menu opened.
         self._settings_pushed_upto: int | None = None
         self._settings_key_pressed: bool = False
-        # The station actions the menu lists, as found when it opened, and the open confirmation.
+        # The station actions the menu lists, as found when it opened, and its Restart / Shut Down screen.
         self._settings_power_offered: frozenset[str] = frozenset()
-        self._power_confirm: str | None = None
-        self._power_confirm_index: int = 0
+        self._power_menu: bool = False
+        self._power_menu_index: int = 0
         # True while a modal/overlay suspends direct marker control; drives the
         # one-shot keyboard clear when control RETURNS to the marker (the
         # modal->marker-control edge, see app_modes).

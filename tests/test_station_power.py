@@ -182,7 +182,7 @@ def _get(base: str, path: str) -> str:
 
 
 def _power_buttons(html: str) -> list[str]:
-    group = html[html.index('id="general-power"') :]
+    group = html[html.index('id="diagnostics-power"') :]
     # The group's one row holds only buttons, so its first closing tag ends them.
     return re.findall(r">([^<]+)</button>", group[: group.index("</div>")])
 
@@ -251,26 +251,29 @@ class TestRoutes:
             (frozenset({RESTART, SHUTDOWN}), ["Restart OpenFollow", "Restart Station", "Shut Down Station"]),
         ],
     )
-    def test_general_lists_only_what_this_station_can_do(
+    def test_overview_lists_only_what_this_station_can_do(
         self, tmp_path, monkeypatch, offered: frozenset[str], buttons: list[str]
     ) -> None:
         with _serve(tmp_path, monkeypatch, station_power_provider=lambda: offered) as (_server, base):
-            html = _get(base, "/section/general")
+            html = _get(base, "/")
         assert _power_buttons(html) == buttons
-        assert "not available" not in html[html.index('id="general-power"') :][:2000].lower()
+        group = html[html.index('id="diagnostics-power"') : html.index('id="tab-general"')]
+        assert "not available" not in group.lower()
 
-    def test_the_full_page_lists_them_too(self, tmp_path, monkeypatch) -> None:
+    def test_they_sit_on_overview_below_bundle_and_tools(self, tmp_path, monkeypatch) -> None:
         with _serve(tmp_path, monkeypatch, station_power_provider=lambda: frozenset({RESTART, SHUTDOWN})) as (
             _server,
             base,
         ):
             html = _get(base, "/")
-        assert _power_buttons(html) == ["Restart OpenFollow", "Restart Station", "Shut Down Station"]
+        overview = html[html.index('id="tab-overview"') : html.index('id="tab-general"')]
+        assert overview.index("Bundle &amp; tools") < overview.index('id="diagnostics-power"')
+        assert html.count('openfollowStationShutdown()"') == 1
 
     def test_a_provider_that_raises_lists_only_restart_openfollow(self, tmp_path, monkeypatch) -> None:
         def provider() -> frozenset[str]:
             raise RuntimeError("sudo exploded")
 
         with _serve(tmp_path, monkeypatch, station_power_provider=provider) as (_server, base):
-            html = _get(base, "/section/general")
+            html = _get(base, "/")
         assert _power_buttons(html) == ["Restart OpenFollow"]

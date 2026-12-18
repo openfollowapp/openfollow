@@ -1084,23 +1084,23 @@ def _wrap_lines(
 
 def draw_settings_overlay(renderer: Any, cr: Any, state: OverlayState, w: int, h: int) -> None:
     draw_modal_scrim(cr, w, h, alpha=0.56)
-    if state.power_confirm_title:
-        draw_power_confirm(renderer, cr, state, w, h)
+    if state.power_menu_items:
+        draw_power_menu(renderer, cr, state, w, h)
     else:
         draw_settings_menu(renderer, cr, state, w, h)
 
 
-def draw_power_confirm(renderer: Any, cr: Any, state: OverlayState, w: int, h: int) -> None:
-    """The question a restart or shutdown asks first: what stops, then Cancel and the action."""
-    rows = ["Cancel", state.power_confirm_label]
+def draw_power_menu(renderer: Any, cr: Any, state: OverlayState, w: int, h: int) -> None:
+    """Restart / Shut Down: what every action stops, then the actions and Cancel."""
+    rows = state.power_menu_items
     content_w = panel_width(w) - 32.0
     # The box's height decides the panel's, so it is measured off screen first.
     box_h = _draw_settings_notice_box(
         renderer,
         cairo.Context(cairo.ImageSurface(cairo.FORMAT_ARGB32, 1, 1)),
         "caution",
-        state.power_confirm_message,
-        state.power_confirm_action,
+        state.power_menu_message,
+        state.power_menu_action,
         0.0,
         0.0,
         content_w,
@@ -1111,20 +1111,20 @@ def draw_power_confirm(renderer: Any, cr: Any, state: OverlayState, w: int, h: i
         cr,
         w,
         h,
-        title=state.power_confirm_title,
-        subtitle="Confirm or go back.",
+        title="RESTART / SHUT DOWN",
+        subtitle="Choose one or go back.",
         panel_w=panel_width(w),
         panel_h=74.0 + box_h + 14.0 + list_h + 18.0,
     )
     x = panel_x + 16.0
     y = _draw_settings_notice_box(
-        renderer, cr, "caution", state.power_confirm_message, state.power_confirm_action, x, panel_y + 74.0, content_w
+        renderer, cr, "caution", state.power_menu_message, state.power_menu_action, x, panel_y + 74.0, content_w
     )
     draw_selectable_list(
         renderer,
         cr,
         items=rows,
-        selected_idx=state.power_confirm_index,
+        selected_idx=state.power_menu_index,
         x=x,
         y=y + 14.0,
         w=panel_w - 32.0,

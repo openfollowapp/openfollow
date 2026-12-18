@@ -292,7 +292,7 @@ class RecordingService:
         A diagnostics bundle not yet written is dropped, not waited for.
         ``True`` once the rest is on the disk; what is left is cut off when the process exits.
         """
-        files = []
+        files: list[RecordBranch | TrackWriter] = []
         for item in self._finishing:
             if isinstance(item, DiagnosticsWriter):
                 item.cancel()

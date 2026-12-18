@@ -80,9 +80,6 @@ class DiagnosticsWriter:
         """Write nothing that is not written yet: the station is going down, and a bundle now would describe that."""
         self._cancelled.set()
 
-    def wait(self, timeout_s: float) -> None:
-        self._thread.join(timeout_s)
-
     def _run(self) -> None:
         text = self._collection.text()
         if text is None or self._cancelled.is_set():

@@ -10,13 +10,17 @@ any test collected without a suite marker to ``unit`` so it can't silently
 vanish from both ``-m unit`` and ``-m "integration or smoke"`` selections.
 """
 
+import contextlib
 import importlib.metadata
 import os
 import socket
 import sys
+import threading
+import time
 import warnings
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from hypothesis import settings
@@ -69,6 +73,30 @@ def every_feature_on(monkeypatch: pytest.MonkeyPatch) -> None:
     import openfollow.configuration as configuration
 
     monkeypatch.setattr(configuration, "DEFAULT_SHOWN_FEATURES", configuration.FEATURE_KEYS)
+
+
+@pytest.fixture
+def recordings_end(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Every recording a test starts is stopped after it, so its sync thread never flushes into the next test."""
+    from openfollow.recording.service import RecordingService
+
+    made: list[RecordingService] = []
+    init = RecordingService.__init__
+
+    def track(self: RecordingService, *args: Any, **kwargs: Any) -> None:
+        init(self, *args, **kwargs)
+        made.append(self)
+
+    monkeypatch.setattr(RecordingService, "__init__", track)
+    yield
+    with contextlib.ExitStack() as stack:
+        for service in made:
+            stack.callback(service.stop)
+    # A stop only asks the sync thread for a last pass; it ends on its own.
+    end = time.monotonic() + 10.0
+    while any(t.name == "RecordingSync" for t in threading.enumerate()):
+        assert time.monotonic() < end, "a recording's sync thread outlived its stop"
+        time.sleep(0.01)
 
 
 @pytest.fixture(autouse=True)

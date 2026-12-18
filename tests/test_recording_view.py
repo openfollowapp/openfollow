@@ -18,7 +18,7 @@ from openfollow.recording.service import RecordingService
 from openfollow.web import recording_view
 from openfollow.web.recording_view import Notice, RecordingRow, recorder_view, recordings_view
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("recordings_end")]
 
 _GB = 1000**3
 

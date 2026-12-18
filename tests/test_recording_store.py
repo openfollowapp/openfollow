@@ -487,11 +487,23 @@ class TestRecordingZip:
 
 
 class TestStorage:
-    def test_free_and_total_of_the_nearest_folder_that_exists(self, tmp_path: Path) -> None:
+    def test_free_and_total_of_the_nearest_folder_that_exists(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A fixed reading: the real disk is shared with the other test workers and changes between two reads.
+        asked: list[str] = []
+        caller = threading.get_ident()
+
+        def statvfs(path: Any) -> SimpleNamespace:
+            if threading.get_ident() == caller:
+                asked.append(os.fspath(path))
+            return SimpleNamespace(f_bavail=7, f_bfree=9, f_blocks=100, f_frsize=4096, f_bsize=512)
+
+        monkeypatch.setattr(store.os, "statvfs", statvfs)
         found = store.storage(tmp_path / "rec" / "not" / "yet")
-        st = os.statvfs(tmp_path)
-        assert (found.free_bytes, found.total_bytes) == (st.f_bavail * st.f_frsize, st.f_blocks * st.f_frsize)
-        assert found.free_bytes == store.free_bytes(tmp_path / "rec")
+        assert (found.free_bytes, found.total_bytes) == (7 * 4096, 100 * 4096)
+        assert store.free_bytes(tmp_path / "rec") == 7 * 4096
+        assert asked == [str(tmp_path), str(tmp_path)]
 
     def test_the_nvme_recordings_folder_is_on_the_nvme(self) -> None:
         assert store.storage(Path("/mnt/nvme/openfollow/recordings")).kind == store.STORAGE_NVME

@@ -1102,6 +1102,12 @@ class TestRecordingService:
         disk.set()
         assert service.wait_finished(5.0) is True
 
+    def test_a_sync_pass_that_lands_after_the_recording_ended_names_nothing(self, tmp_path: Path) -> None:
+        service = _service(tmp_path)
+        _start(service)
+        service.stop()
+        assert service._sync_paths() == ()
+
     def test_an_app_stop_with_nothing_to_finish_does_not_wait(self, tmp_path: Path) -> None:
         service = _service(tmp_path)
         started = time.monotonic()

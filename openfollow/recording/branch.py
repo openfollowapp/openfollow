@@ -295,6 +295,15 @@ class RecordBranch:
         return bool(closed and closed[0])
 
     def _finish(self, closed: list[bool]) -> None:
+        try:
+            self._close(closed)
+        finally:
+            self._file_closed.set()
+        if self._frames > 0:
+            sync.sync_path(self._path)
+            sync.sync_path(self._path.parent)
+
+    def _close(self, closed: list[bool]) -> None:
         gst = self._gst
         clean = False
         if self._frames > 0:
@@ -313,7 +322,3 @@ class RecordBranch:
                 "Recording %s: %d frames dropped, the disk could not keep up", self._path.name, self._dropped
             )
         closed.append(clean)
-        self._file_closed.set()
-        if self._frames > 0:
-            sync.sync_path(self._path)
-            sync.sync_path(self._path.parent)

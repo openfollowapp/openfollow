@@ -169,8 +169,8 @@ class TrackWriter:
             self._error = str(exc)
             logger.warning("Recording track %s stopped: %s", self._path.name, exc)
             self._dropped += self._queue.qsize()
-            self._file_closed.set()
             return
-        self._file_closed.set()
+        finally:
+            self._file_closed.set()
         sync.sync_path(self._path)
         sync.sync_path(self._path.parent)

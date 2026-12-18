@@ -265,7 +265,7 @@ class RecordingService:
         self._claimed = ""
 
     def wait_finished(self, timeout_s: float = APP_STOP_WAIT_S) -> bool:
-        """App stop: give closed files and the last recording's end up to *timeout_s* to reach the disk.
+        """App stop: give closed files and ended recordings up to *timeout_s* to reach the disk.
 
         ``True`` once all of it has; what is left is cut off when the process exits.
         """
@@ -377,7 +377,7 @@ class RecordingService:
         self._write_meta()
 
     def _sync_paths(self) -> tuple[Path, ...]:
-        """Sync thread: the open file, its track, the metadata and the folder that lists them."""
+        """The open file, its track, the metadata and the folder that lists them."""
         folder, branch = self._folder, self._branch
         if folder is None:
             return ()

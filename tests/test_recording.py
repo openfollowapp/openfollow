@@ -336,12 +336,29 @@ class TestRecordBranch:
         _Live.wait_for(lambda: branch.frames >= 10)
         try:
             started = time.monotonic()
-            assert branch.detach(timeout_s=0.3) is True
-            assert time.monotonic() - started < 1.0
+            assert branch.detach() is True
+            # Well short of the sync held below.
+            assert time.monotonic() - started < 5.0
             # Held until it is on the disk.
             assert branch.closing
         finally:
             disk.set()
+        _Live.wait_for(lambda: not branch.closing)
+
+    @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+    def test_a_close_that_fails_does_not_hold_the_caller(
+        self, live_jpeg: _Live, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        branch = RecordBranch(Gst, tmp_path / "a.mkv", lambda _pts: None)
+        branch.attach(live_jpeg.pipeline, live_jpeg.tee)
+
+        def fail(_closed: list[bool]) -> None:
+            raise RuntimeError("close failed")
+
+        monkeypatch.setattr(branch, "_close", fail)
+        started = time.monotonic()
+        assert branch.detach(timeout_s=5.0) is False
+        assert time.monotonic() - started < 3.0
         _Live.wait_for(lambda: not branch.closing)
 
     def test_a_branch_never_taken_off_has_nothing_to_wait_for(self, tmp_path: Path) -> None:

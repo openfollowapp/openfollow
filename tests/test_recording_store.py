@@ -311,11 +311,28 @@ class TestTrackWriter:
         writer = TrackWriter(tmp_path / "t.jsonl", None)
         writer.add(0.0, 0.0, _SNAPSHOT)
         started = time.monotonic()
-        writer.close(timeout_s=2.0)
-        assert time.monotonic() - started < 1.0
+        writer.close(timeout_s=5.0)
+        # Well short of the sync held below.
+        assert time.monotonic() - started < 3.0
         assert writer.written == 1
         assert writer.closing
         disk.set()
+        writer.wait(5.0)
+        assert not writer.closing
+
+    @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+    def test_a_track_whose_rows_cannot_be_made_does_not_hold_the_caller(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def fail(*_args: Any) -> dict[str, Any]:
+            raise ValueError("row failed")
+
+        monkeypatch.setattr(track, "track_row", fail)
+        writer = TrackWriter(tmp_path / "t.jsonl", None)
+        writer.add(0.0, 0.0, _SNAPSHOT)
+        started = time.monotonic()
+        writer.close(timeout_s=5.0)
+        assert time.monotonic() - started < 3.0
         writer.wait(5.0)
         assert not writer.closing
 

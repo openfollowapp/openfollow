@@ -4273,7 +4273,10 @@ _RESTART_AFTER_UPDATE = "Restart once it has finished."
 
 
 def _update_refused(server: Any) -> str:
-    """Why an update was not queued: a restart under way, or another update."""
+    """Why an update was not queued: a restart or shutdown under way, or another update."""
+    power = server.station_power_action()
+    if power is not None:
+        return station_power.STARTED[power].error
     if server.is_restart_pending():
         return "OpenFollow is restarting. Start the update once it is back."
     return "An update is already running. Please wait for it to finish."

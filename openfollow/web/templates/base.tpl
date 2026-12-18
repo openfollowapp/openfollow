@@ -4485,8 +4485,10 @@
  }
  const ctrl = new AbortController();
  const timer = setTimeout(() => ctrl.abort(), 1500);
- fetch('/api/info', {cache: 'no-store', signal: ctrl.signal}).then(function() {
+ fetch('/api/info', {cache: 'no-store', signal: ctrl.signal}).then(function(r) {
  clearTimeout(timer);
+ // A proxy in front answers for a station that is off.
+ if (!r.ok) throw new Error(String(r.status));
  if (!down) missed = 0;
  }).catch(function() {
  clearTimeout(timer);

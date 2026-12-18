@@ -1641,8 +1641,11 @@ def _video_disconnect_action(app: OpenFollowApp) -> str:
 
 def other_screen_open(app: OpenFollowApp) -> bool:
     """A screen other than the Settings menu is open, which a menu opened by itself would cover."""
+    receiver = getattr(app, "_video_receiver", None)
     return bool(
-        app._source_type_selection_active
+        getattr(app, "_about_active", False)
+        or getattr(receiver, "source_selection_active", False)
+        or app._source_type_selection_active
         or app._url_editor_active
         or app._field_choice_active
         or app._browser_active

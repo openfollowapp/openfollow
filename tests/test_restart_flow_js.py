@@ -980,3 +980,13 @@ def test_a_station_that_keeps_answering_is_reported_as_still_on_after_three_minu
         },
         "after": 0,
     }
+
+
+def test_a_proxy_answering_for_a_station_that_is_off_counts_as_no_answer() -> None:
+    out = _run(
+        "answers['POST /api/station/shutdown'] = { body: { success: true, instance: 'old' } };"
+        "await press(ONCLICK); info = { status: 502 }; for (var i = 0; i < 4; i++) await tick(2000);"
+        "timeouts[timeouts.length - 1](); out.title = shown().title;",
+        "openfollowStationShutdown()",
+    )
+    assert out == {"title": "Station shut down"}

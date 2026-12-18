@@ -1105,6 +1105,10 @@ class ConfigWebServer:
         """True from a restart request until the process goes down."""
         return self._command_queue.is_restart_pending()
 
+    def station_power_action(self) -> str | None:
+        """The station restart or shutdown under way, if any."""
+        return self._command_queue.power_action()
+
     def request_restart_unless_updating(self) -> bool:
         """Request a restart unless an update is queued or running; False when refused."""
         return self._command_queue.request_restart_unless_updating()

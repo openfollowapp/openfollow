@@ -30,7 +30,7 @@ This station's name, web access and display units, plus the settings you set onc
 
 Each action asks first. Video, tracking and every output stop until the station is back, and a recording in progress is ended and kept: its list shows **Station restarted** or **Station shut down**. After **Restart OpenFollow** or **Restart Station**, the page reloads once the station answers again; a station restart allows three minutes for the computer to boot before saying the station has not come back. After **Shut Down Station**, the dialog waits until the station has missed three answers in a row, so one slow answer does not count, waits ten seconds more for the computer to finish, and then says it is safe to remove power. A station that is still answering after three minutes is reported as still on. On a Raspberry Pi, wait until the green light is off.
 
-None of the three runs while a software update is queued or running, and once one has started no update can start.
+None of the three runs while a software update is queued or running, and once a station action has started, no update and no second station action can start. If the system refuses the command after the recording was ended, the recording stays ended and is listed with the action's reason.
 
 The Operator Screen's Settings menu offers the same actions, each with its own confirmation, Cancel highlighted first.
 

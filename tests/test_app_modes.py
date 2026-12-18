@@ -613,6 +613,15 @@ class TestSettingsMenu:
         app = self._refused_after(UPDATE_RUNNING, open_network)
         assert app._settings_menu_active is False
 
+    def test_a_refusal_never_covers_about(self) -> None:
+        from openfollow.runtime.station_power import UPDATE_RUNNING
+
+        def open_about(app: Any) -> None:
+            app._about_active = True
+
+        app = self._refused_after(UPDATE_RUNNING, open_about)
+        assert app._settings_menu_active is False
+
     def test_a_station_action_that_raises_is_reported_as_failed(self) -> None:
         import threading as _threading
 

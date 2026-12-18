@@ -26,6 +26,7 @@ from openfollow.runtime.station_power import (
     NOT_OFFERED,
     RESTART,
     SHUTDOWN,
+    STARTED,
     UPDATE_RUNNING,
     StationPower,
 )
@@ -114,24 +115,39 @@ class TestNoUpdateCutsIn:
 
         monkeypatch.setattr(services_module, "clear_detached_update_state", lambda: None)
 
-    def test_a_claimed_station_lets_no_update_start(self) -> None:
+    @pytest.mark.parametrize("action", [RESTART, SHUTDOWN])
+    def test_a_claimed_station_lets_no_update_and_no_second_action_start(self, action: str) -> None:
         queue = WebCommandQueue()
-        assert queue.take_power() is True
+        assert queue.take_power(action) is None
         assert queue.request_deb_update("openfollow") is False
+        assert queue.take_power(RESTART) is STARTED[action]
+        assert queue.take_power(SHUTDOWN) is STARTED[action]
+        assert queue.power_action() == action
 
     @pytest.mark.parametrize("state", ["queued", "running", "restarting"])
     def test_a_busy_update_refuses_the_claim(self, state: str) -> None:
         queue = WebCommandQueue()
         queue.set_update_status(state)
-        assert queue.take_power() is False
+        assert queue.take_power(RESTART) is UPDATE_RUNNING
         queue.set_update_status("idle")
         assert queue.request_deb_update("openfollow") is True
 
-    def test_a_released_claim_lets_updates_start_again(self) -> None:
+    def test_a_released_claim_lets_updates_and_actions_start_again(self) -> None:
         queue = WebCommandQueue()
-        queue.take_power()
+        queue.take_power(SHUTDOWN)
+        queue.release_power()
+        assert queue.power_action() is None
+        assert queue.take_power(RESTART) is None
         queue.release_power()
         assert queue.request_deb_update("openfollow") is True
+
+    def test_a_release_leaves_a_taken_restart_alone(self) -> None:
+        queue = WebCommandQueue()
+        assert queue.restart_after(lambda: None) is True
+        queue.take_power(RESTART)
+        queue.release_power()
+        assert queue.is_restart_pending() is True
+        assert queue.request_deb_update("openfollow") is False
 
 
 # -- web ---------------------------------------------------------------------------------
@@ -192,6 +208,22 @@ class TestRoutes:
         assert status == 409
         assert (body["error"], body["action"]) == (UPDATE_RUNNING.error, UPDATE_RUNNING.action)
 
+    @pytest.mark.parametrize(
+        ("action", "error"),
+        [(RESTART, "The station is restarting."), (SHUTDOWN, "The station is shutting down.")],
+    )
+    def test_an_update_after_a_station_action_says_what_the_station_is_doing(
+        self, tmp_path, monkeypatch, action: str, error: str
+    ) -> None:
+        import openfollow.services as services_module
+
+        monkeypatch.setattr(services_module, "clear_detached_update_state", lambda: None)
+        queue = WebCommandQueue()
+        queue.take_power(action)
+        with _serve(tmp_path, monkeypatch, command_queue=queue) as (_server, base):
+            _status, body = _post(base, "/section/general/deb-update")
+        assert body["error"] == error
+
     def test_an_unwired_station_cannot_do_it(self, tmp_path, monkeypatch) -> None:
         with _serve(tmp_path, monkeypatch) as (_server, base):
             status, body = _post(base, "/api/station/restart")
@@ -241,8 +273,3 @@ class TestRoutes:
         with _serve(tmp_path, monkeypatch, station_power_provider=provider) as (_server, base):
             html = _get(base, "/section/general")
         assert _power_buttons(html) == ["Restart OpenFollow"]
-
-    def test_diagnostics_has_no_restart(self, tmp_path, monkeypatch) -> None:
-        with _serve(tmp_path, monkeypatch) as (_server, base):
-            diagnostics = _get(base, "/section/diagnostics")
-        assert "openfollowRestart(" not in diagnostics

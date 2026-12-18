@@ -35,6 +35,8 @@ class Refusal:
 
 NOT_OFFERED = Refusal("This station cannot do that.")
 UPDATE_RUNNING = Refusal("An update is running.", "Try again once it has finished.")
+# What a second action says while one has started.
+STARTED = {RESTART: Refusal("The station is restarting."), SHUTDOWN: Refusal("The station is shutting down.")}
 # What a refused or failed command says, beside "Details in Logs.".
 FAILED = {RESTART: "The station could not be restarted.", SHUTDOWN: "The station could not be shut down."}
 

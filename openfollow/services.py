@@ -74,7 +74,15 @@ from openfollow.runtime.services_marker_visuals import (
     build_initial_overlay_state,
     build_marker_visual_state,
 )
-from openfollow.runtime.station_power import FAILED, NOT_OFFERED, RESTART, UPDATE_RUNNING, Refusal, StationPower
+from openfollow.runtime.station_power import (
+    FAILED,
+    NOT_OFFERED,
+    RESTART,
+    STARTED,
+    UPDATE_RUNNING,
+    Refusal,
+    StationPower,
+)
 from openfollow.runtime.still_image import RecoveryNotice
 from openfollow.runtime_metrics import FrameMetrics
 from openfollow.scene.camera import Camera
@@ -266,6 +274,8 @@ class WebCommandQueue:
         self._restart_requested_at: float | None = None
         # Set once a restart is taken: the process is going down, so no update may start.
         self._restart_taken = False
+        # The station restart or shutdown under way, if any: no update and no second one may start.
+        self._power_action: str | None = None
         # Set while a change a restart follows writes the settings, and from then on.
         self._config_replaced = False
         self._update_requested = threading.Event()
@@ -388,22 +398,29 @@ class WebCommandQueue:
             self.request_restart()
             return True
 
-    def take_power(self) -> bool:
-        """Claim the station for a restart or shutdown of the computer; False while an update is queued or running.
+    def take_power(self, action: str) -> Refusal | None:
+        """Claim the station for ``action``, a restart or shutdown of the computer; why not, or ``None``.
 
-        From then on no update may start, as for a restart, until :meth:`release_power`.
+        From then on no update and no second action may start, until :meth:`release_power`.
         """
         with self._update_lock:
             if self._update_status.get("state", "idle") in _UPDATE_BUSY_STATES:
-                return False
+                return UPDATE_RUNNING
             with self._restart_lock:
-                self._restart_taken = True
-            return True
+                if self._power_action is not None:
+                    return STARTED[self._power_action]
+                self._power_action = action
+            return None
 
     def release_power(self) -> None:
-        """The restart or shutdown did not start: updates may start again."""
+        """The claimed action did not start: updates and another action may start again."""
         with self._restart_lock:
-            self._restart_taken = False
+            self._power_action = None
+
+    def power_action(self) -> str | None:
+        """The station restart or shutdown under way, if any."""
+        with self._restart_lock:
+            return self._power_action
 
     def config_replaced(self) -> bool:
         """True from the moment a change a restart follows (Restore defaults, a restore) starts writing."""
@@ -551,7 +568,7 @@ class WebCommandQueue:
         with self._update_lock:
             if self._update_status.get("state", "idle") in _UPDATE_BUSY_STATES:
                 return False
-            if self.is_restart_pending():
+            if self.is_restart_pending() or self.power_action() is not None:
                 return False
             # Clear the detached installer's status file only once we've
             # committed to queueing – a rejected duplicate must not wipe a
@@ -4020,8 +4037,9 @@ class AppRuntimeServices:
         if action not in self.station_power.refresh():
             return NOT_OFFERED
         web_commands = self._app._web_commands
-        if not web_commands.take_power():
-            return UPDATE_RUNNING
+        refusal = web_commands.take_power(action)
+        if refusal is not None:
+            return refusal
         reason = recording_store.END_STATION_RESTART if action == RESTART else recording_store.END_STATION_SHUTDOWN
         try:
             self._answer_from_main_loop(lambda: self._stop_recording_now(reason))

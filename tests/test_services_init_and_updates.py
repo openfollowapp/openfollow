@@ -5783,6 +5783,15 @@ class TestStationPower:
         assert power.ran == [action]
         assert services._app._web_commands.request_deb_update("openfollow") is False
 
+    @pytest.mark.parametrize("second", ["restart", "shutdown"])
+    def test_a_second_action_while_one_runs_changes_nothing(
+        self, services: AppRuntimeServices, power: SimpleNamespace, second: str
+    ) -> None:
+        assert services.power_station("restart") is None
+        assert services.power_station(second) is power.station_power.STARTED["restart"]
+        assert power.ran == ["restart"]
+        assert power.recording.order == ["recording:station_restart"]
+
     def test_an_action_this_station_does_not_offer_runs_nothing(
         self, services: AppRuntimeServices, power: SimpleNamespace
     ) -> None:

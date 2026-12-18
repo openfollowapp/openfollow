@@ -1103,7 +1103,7 @@ class TestBuildMarkerVisualStateTornRead:
             (
                 frozenset({"restart", "shutdown"}),
                 ["Restart OpenFollow", "Restart Station", "Shut Down Station", "Cancel"],
-                "After Shut Down Station, the station stays off until power is restored.",
+                "After Shut Down Station, restore power to start the station again.",
             ),
         ],
     )

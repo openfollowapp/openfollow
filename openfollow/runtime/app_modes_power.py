@@ -23,7 +23,7 @@ APP = "app"
 ACTIONS = (("Restart OpenFollow", APP), ("Restart Station", RESTART), ("Shut Down Station", SHUTDOWN))
 CANCEL = "Cancel"
 MESSAGE = "An action starts as soon as it is chosen. Video, tracking and every output stop."
-SHUTDOWN_NOTE = "After Shut Down Station, the station stays off until power is restored."
+SHUTDOWN_NOTE = "After Shut Down Station, restore power to start the station again."
 
 
 def offered(app: OpenFollowApp) -> frozenset[str]:

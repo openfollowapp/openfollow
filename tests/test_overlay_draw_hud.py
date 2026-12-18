@@ -647,14 +647,14 @@ class TestSelectionMenus:
         state.power_menu_items = ["Restart OpenFollow", "Shut Down Station", "Cancel"]
         state.power_menu_index = 2
         state.power_menu_message = "An action starts as soon as it is chosen."
-        state.power_menu_action = "After Shut Down Station, the station stays off until power is restored."
+        state.power_menu_action = "After Shut Down Station, restore power to start the station again."
         cr = FakeCairo()
         draw_settings_overlay(FakeRenderer(state=state), cr, state, 1600, 900)
         texts = cr.show_text_strings()
         assert "RESTART / SHUT DOWN" in texts
         assert {"Restart OpenFollow", "Shut Down Station", "Cancel"} <= set(texts)
         assert "Network Interfaces" not in texts
-        assert any("until power is restored" in t for t in texts)
+        assert any("restore power" in t for t in texts)
         assert ("rgb", *COLOR_CAUTION_BORDER) in cr.calls
 
     def test_without_restart_shut_down_the_settings_overlay_draws_the_menu(self) -> None:

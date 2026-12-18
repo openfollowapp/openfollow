@@ -257,7 +257,8 @@ class TestRoutes:
         with _serve(tmp_path, monkeypatch, station_power_provider=lambda: offered) as (_server, base):
             html = _get(base, "/")
         assert _power_buttons(html) == buttons
-        assert "not available" not in html[html.index('id="diagnostics-power"') :][:2000].lower()
+        group = html[html.index('id="diagnostics-power"') : html.index('id="tab-general"')]
+        assert "not available" not in group.lower()
 
     def test_they_sit_on_overview_below_bundle_and_tools(self, tmp_path, monkeypatch) -> None:
         with _serve(tmp_path, monkeypatch, station_power_provider=lambda: frozenset({RESTART, SHUTDOWN})) as (

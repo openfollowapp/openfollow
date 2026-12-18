@@ -13,7 +13,7 @@ import pytest
 from openfollow.recording import sync
 from openfollow.recording.sync import FileSyncer, sync_path
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("recordings_end")]
 
 
 def _wait(condition: Any, timeout_s: float = 5.0) -> None:

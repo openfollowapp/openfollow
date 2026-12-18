@@ -114,7 +114,7 @@ class TrackWriter:
 
     @property
     def closing(self) -> bool:
-        """Closed, but the rest of the file is still on its way to a disk that did not take it in time."""
+        """Closed, but the file is not yet on the disk."""
         return self._closing.is_set() and self._thread.is_alive()
 
     @property

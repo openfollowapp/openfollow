@@ -356,10 +356,13 @@ class TestRecordBranch:
             raise RuntimeError("close failed")
 
         monkeypatch.setattr(branch, "_close", fail)
-        started = time.monotonic()
-        assert branch.detach(timeout_s=5.0) is False
-        assert time.monotonic() - started < 3.0
-        _Live.wait_for(lambda: not branch.closing)
+        try:
+            started = time.monotonic()
+            assert branch.detach(timeout_s=5.0) is False
+            assert time.monotonic() - started < 3.0
+            _Live.wait_for(lambda: not branch.closing)
+        finally:
+            branch._writer.set_state(Gst.State.NULL)
 
     def test_a_branch_never_taken_off_has_nothing_to_wait_for(self, tmp_path: Path) -> None:
         branch = RecordBranch(Gst, tmp_path / "a.mkv", lambda _pts: None)

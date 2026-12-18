@@ -20,7 +20,7 @@ import pytest
 from openfollow.recording import store, sync, track
 from openfollow.recording.track import ControlledMarker, MarkerSnapshot, ReceivedMarker, TrackWriter
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("recordings_end")]
 
 
 class TestWhereRecordingsLive:

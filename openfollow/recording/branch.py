@@ -58,7 +58,7 @@ class RecordBranch:
 
     @property
     def closing(self) -> bool:
-        """The end of the file is still on its way to a disk that did not take it in time."""
+        """Closed, but the file is not yet on the disk."""
         closer = self._closer
         return closer is not None and closer.is_alive()
 

@@ -92,8 +92,8 @@ def recordings_end(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     with contextlib.ExitStack() as stack:
         for service in made:
             stack.callback(service.stop)
-    # A stop only asks the sync, close and track threads to finish; they end on their own.
-    names = {"RecordingSync", "RecordingClose", "RecordingTrack"}
+    # A stop only asks a recording's threads to finish; they end on their own.
+    names = {"RecordingSync", "RecordingClose", "RecordingTrack", "RecordingDiagnostics"}
     end = time.monotonic() + 10.0
     while any(t.name in names for t in threading.enumerate()):
         assert time.monotonic() < end, "a recording's thread outlived its stop"

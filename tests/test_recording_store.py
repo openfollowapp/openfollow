@@ -524,6 +524,22 @@ class TestRecordingsOnDisk:
         assert keep.exists()
 
 
+class TestDiagnosticsFile:
+    def test_the_bundle_is_written_whole_beside_the_recording(self, tmp_path: Path) -> None:
+        store.write_diagnostics(tmp_path, "A1. Station\n")
+        assert (tmp_path / store.DIAGNOSTICS_NAME).read_text() == "A1. Station\n"
+        assert [p.name for p in tmp_path.iterdir()] == [store.DIAGNOSTICS_NAME]
+
+    def test_a_write_that_fails_leaves_nothing_behind(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        def refuse(_src: Any, _dst: Any) -> None:
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(store.os, "replace", refuse)
+        with pytest.raises(OSError):
+            store.write_diagnostics(tmp_path, "A1. Station\n")
+        assert list(tmp_path.iterdir()) == []
+
+
 class TestRecordingZip:
     def _unzipped(self, data: bytes) -> dict[str, bytes]:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:

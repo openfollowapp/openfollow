@@ -18,6 +18,7 @@ from typing import Any
 
 from openfollow.recording import store
 from openfollow.recording.branch import RecordBranch
+from openfollow.recording.diagnostics import DiagnosticsWriter
 from openfollow.recording.sync import FileSyncer
 from openfollow.recording.track import EMPTY_SNAPSHOT, MarkerSnapshot, TrackWriter
 
@@ -104,7 +105,7 @@ class RecordingService:
         self._first_frame_s: list[float | None] = [None]
         self._recent: deque[RecordBranch] = deque(maxlen=_RECENT_BRANCHES)
         # Closed files a slow disk is still finishing, kept until it has, however many files came since.
-        self._finishing: tuple[RecordBranch | TrackWriter, ...] = ()
+        self._finishing: tuple[RecordBranch | TrackWriter | DiagnosticsWriter, ...] = ()
         self._track: TrackWriter | None = None
         self._file_index = 0
         self._snapshot: MarkerSnapshot = EMPTY_SNAPSHOT
@@ -200,11 +201,13 @@ class RecordingService:
         config: dict[str, Any],
         tap: tuple[Any, Any] | None,
         recordable: bool,
+        diagnostics: Callable[[], str] | None = None,
     ) -> str:
         """Start a recording named after the browser's *started_at*; return its name.
 
         *tap* is the live pipeline and its record tee, when there is one now;
         *recordable* says whether the current source can be recorded at all.
+        *diagnostics* builds the station's diagnostics bundle, kept in the folder.
         """
         if self.active:
             raise RecordingRefused("A recording is already running.")
@@ -235,6 +238,9 @@ class RecordingService:
         self._free = free
         self._next_space_check = self._started_mono + _SPACE_CHECK_S
         self._syncer = FileSyncer(self._sync_paths)
+        if diagnostics is not None:
+            # Held like a file still closing until it is written.
+            self._finishing = (*self._finishing, DiagnosticsWriter(folder, diagnostics))
         logger.info("Recording %s started (%s)", folder.name, source)
         if tap is not None:
             self._open_file(*tap)

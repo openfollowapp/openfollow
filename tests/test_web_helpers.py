@@ -3667,13 +3667,22 @@ class TestPeerPortAllowlist:
 
         assert all(_is_allowed_peer_port(port, 80) for port in _FALLBACK_PORTS)
 
-    def test_probe_peer_refuses_unexpected_port(self) -> None:
-        from openfollow.web.routes import _probe_peer
+    @pytest.mark.parametrize(
+        ("ip", "port", "refusal"),
+        [
+            ("10.0.0.5", 8080, ""),
+            ("10.0.0.5", 80, ""),
+            ("10.0.0.5", 9000, ""),
+            ("10.0.0.5", 22, "Serves on port 22"),
+            ("8.8.8.8", 9000, "Not a private address"),
+            ("0.0.0.0", 9000, "Not a private address"),
+            ("not-an-ip", 9000, "Not a private address"),
+        ],
+    )
+    def test_a_station_row_checks_only_what_a_broadcast_may_reach(self, ip: str, port: int, refusal: str) -> None:
+        from openfollow.web.routes import _peer_probe_refusal
 
-        out = _probe_peer("10.0.0.5", 22, "rig", expected_port=8080)
-        assert out["ok"] is False
-        assert out["status"] == 0
-        assert "unexpected port" in out["error"]
+        assert _peer_probe_refusal(ip, port, 9000) == refusal
 
     def test_send_config_to_peer_refuses_unexpected_port(self, caplog) -> None:
         from openfollow.web.routes import _send_config_to_peer

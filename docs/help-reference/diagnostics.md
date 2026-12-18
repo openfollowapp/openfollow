@@ -6,13 +6,23 @@ On a wide screen Station Network runs full width, and the boxes below it keep th
 
 ## Station Network
 
-A live view of every OpenFollow station discovered on your LAN. Confirm all stations are online and reachable before a show.
+A live view of every OpenFollow station discovered on your LAN, and whether this station reaches each one's web interface. A row that is not green names what stands between the two stations.
 
 Each row is one station – this one or another discovered by multicast.
 
-- **Status indicator** – a green dot = online and responding; a red ring = seen previously but not currently reachable. The row takes the same colour, and this station's row is blue.
-- **Station name** – the name set under General → Station Settings. This station's row is labelled *(this station)*.
-- **Address** – the IP address and web port the station serves on (e.g. `192.0.2.42:80`). Every other station's row opens its web interface in a new window, an offline one at its last known address; the mark after the name says so.
+- **Status indicator** – a green dot = its discovery beacon is heard; a red ring = its beacon is not heard any more. This station's row is blue.
+- **Station name** – the name set under General → Station Settings. This station's row is labelled *(this station)*. A station running another OpenFollow version shows it beside its name (for example *Version 0.5.0*): pushing settings between stations on different versions is not supported.
+- **Address** – the IP address and web port the station serves on (e.g. `192.0.2.42:80`). Every other station's row opens its web interface in a new window, one no longer heard at its last known address; the mark after the name says so.
+- **Web interface** – when the page loads, then every 5 seconds while the list is in view, this station asks each other station's web interface for one small file, waiting at most 2 seconds, and the right of the row says what came back:
+  - *Answers in … ms* (green row) – it answered, in that round-trip time. A station with a web PIN answers too: every station serves that file without a login.
+  - *Checking* (green row) – a station just heard, or one whose last answer is older than 15 seconds; its answer is on its way.
+  - *Web UI not answering* (orange row) – its beacon is heard, but its web interface did not answer, followed by what this station saw: *Connection refused*, *No answer in 2 s*, an HTTP error, or the network's own reason.
+  - *Not checked* (orange row) – the station advertises a public address, or a web port other than this station's or a usual one (80, 8080, 2010). Settings broadcast refuses such a station too, so it is never asked.
+  - *Not heard* (red row) – its beacon stopped, followed by how long ago. The row stays for 30 minutes, then goes; a station heard again, at the same or a new address, takes its row back.
+
+  The checks stay on the show LAN: no proxy, no redirect followed, and only the addresses and ports a settings broadcast accepts.
+
+Settings broadcast and the station links both need the web interface to answer.
 
 > If no other stations appear, check that the other OpenFollow instances are running and on the same network segment. Multicast discovery does not cross router hops or VLAN boundaries.
 
@@ -110,13 +120,11 @@ State of the optional AI-based person detection engine. The box is shown only wh
 
 ## Bundle & tools
 
-Three actions sit under Bundle & tools.
+Two actions sit under Bundle & tools.
 
 - **Download diagnostics bundle** – produces a single plain-text file and saves it in your browser, named `ofdiag-<station>-<UTC date and time>.txt` (for example `ofdiag-Stage_Left-20260928T101500Z.txt`); the station keeps a copy of its ten newest. It captures what the station is doing: the video signal and its last error, the frame clock, person detection and connected controllers; network interfaces and routes, where each interface's address came from, and which interface each network function is set to use beside the one it is using now; whether the station has internet, and when that was last checked; the configuration, with any values changed from the defaults listed separately; recent errors and a log tail, in the station's local time (the file's first lines name its zone), with repeated blocks folded to one copy and a count; which video inputs this station can offer and why any are missing; the detection models present on disk; the installed package version against the running one; and OS, hardware and dependency versions, including any power or USB faults the kernel has recorded. It also reports whether the camera's address is one this station can reach, which includes one brief connection attempt to it; no stream data is sent. Credentials are always redacted: the web PIN, camera login and SRT passphrase become `***` (or `(empty)` where none is set), and any login inside a stream URL is stripped from the config and every log line.
 
 - **Save to USB storage device** – opens a dialog that saves the same file to the top level of a USB stick or SD card reader attached to this station. It lists the attached devices, read again about once a second while it is open, so a device plugged in now appears. One that can't be written stays in the list, unavailable, with the reason: a format the station can't write (APFS or HFS+ on a Raspberry Pi), a device mounted read-only, `missing a system permission` where the station lacks the permission to mount it (reinstall the OpenFollow package as root), or `sudo is not installed` on a host with no sudo (install it as root with `apt install sudo`). A file already on the device is never overwritten: a name that is taken gets `-1`, `-2`. A device the station mounted itself is unmounted again before the save reports success, so it can be pulled straight away; one that something else mounted stays mounted. After **Save** the dialog shows what the save is doing, then what happened and one next step, as the Operator Screen does; closed while it runs, the save carries on, and the button shows it again. Only one save runs at a time, from here or from **Export Diagnostics File for Support** in the Operator Screen's Settings menu.
-
-- **Test peer connectivity** – probes every known station on its advertised port and displays a small results table. A green chip means the station responded with an HTTP status and a round-trip time; a red chip means it was unreachable, with a reason. If the table shows "No peers known yet", wait for discovery or check **Station network discovery** above.
 
 ## Restart and shut down
 

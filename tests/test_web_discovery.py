@@ -1689,3 +1689,111 @@ def test_a_peer_keeps_the_psn_group_its_beacon_named() -> None:
     receiver._handle_packet(_beacon_bytes(web_port=81), "192.0.2.21")
     by_ip = {peer.ip: peer.psn_group for peer in receiver.get_peers()}
     assert by_ip == {"192.0.2.20": "236.10.10.20", "192.0.2.21": ""}
+
+
+# -- Stations no longer heard ---------------------------------------------------------------------
+
+
+def _peer(name: str, ip: str, age_s: float) -> PeerInfo:
+    return PeerInfo(name, ip, 80, "0.1.0", time.time() - age_s)
+
+
+def _departed(receiver: BeaconReceiver) -> list[PeerInfo]:
+    return receiver.get_peers_and_departed()[1]
+
+
+def test_a_station_no_longer_heard_is_listed_with_its_last_beacon() -> None:
+    receiver = BeaconReceiver()
+    gone = _peer("Gone", "10.0.0.10", 60.0)
+    receiver._peers = {gone.address: gone, "10.0.0.11:80": _peer("Here", "10.0.0.11", 0.0)}
+
+    assert [peer.name for peer in receiver.get_peers()] == ["Here"]
+    assert _departed(receiver) == [gone]
+
+
+def test_a_station_no_longer_heard_is_listed_most_recent_first() -> None:
+    receiver = BeaconReceiver()
+    older, newer = _peer("Older", "10.0.0.10", 600.0), _peer("Newer", "10.0.0.11", 60.0)
+    receiver._peers = {older.address: older, newer.address: newer}
+
+    assert [peer.name for peer in _departed(receiver)] == ["Newer", "Older"]
+
+
+def test_a_station_no_longer_heard_is_forgotten_after_its_keep_time() -> None:
+    receiver = BeaconReceiver()
+    kept = _peer("Kept", "10.0.0.10", discovery_module.DEPARTED_KEEP_S - 60.0)
+    expired = _peer("Expired", "10.0.0.11", discovery_module.DEPARTED_KEEP_S + 60.0)
+    receiver._peers = {kept.address: kept, expired.address: expired}
+
+    assert _departed(receiver) == [kept]
+
+
+def test_the_stations_no_longer_heard_are_capped_keeping_the_newest(monkeypatch) -> None:
+    monkeypatch.setattr(discovery_module, "MAX_PEERS", 2)
+    receiver = BeaconReceiver()
+    peers = [_peer(f"S{i}", f"10.0.0.{10 + i}", 60.0 + i) for i in range(3)]
+    receiver._peers = {peer.address: peer for peer in peers}
+
+    assert [peer.name for peer in _departed(receiver)] == ["S0", "S1"]
+
+
+@pytest.mark.parametrize(
+    ("sender_ip", "name"),
+    [("10.0.0.10", "Elsewhere"), ("10.0.0.99", "Gone")],
+    ids=["same address", "same name at a new address"],
+)
+@pytest.mark.parametrize("listed_first", [True, False], ids=["listed in between", "not listed in between"])
+def test_a_station_heard_again_is_no_longer_departed(sender_ip: str, name: str, listed_first: bool) -> None:
+    receiver = BeaconReceiver()
+    gone = _peer("Gone", "10.0.0.10", 60.0)
+    receiver._peers = {gone.address: gone}
+    if listed_first:
+        assert _departed(receiver) == [gone]
+
+    receiver._handle_packet(BeaconPacket(name=name, web_port=80).to_bytes(), sender_ip)
+
+    assert _departed(receiver) == []
+
+
+def test_another_station_heard_leaves_the_departed_alone() -> None:
+    receiver = BeaconReceiver()
+    gone = _peer("Gone", "10.0.0.10", 60.0)
+    nameless = _peer("", "10.0.0.12", 120.0)
+    receiver._peers = {gone.address: gone, nameless.address: nameless}
+    _departed(receiver)
+
+    receiver._handle_packet(BeaconPacket(name="", web_port=80).to_bytes(), "10.0.0.11")
+
+    assert _departed(receiver) == [gone, nameless]
+
+
+def test_a_station_that_moved_while_its_beacons_kept_coming_leaves_no_departed_row() -> None:
+    receiver = BeaconReceiver()
+    receiver._handle_packet(BeaconPacket(name="Stage Left", web_port=80).to_bytes(), "10.0.0.10")
+    receiver._handle_packet(BeaconPacket(name="Stage Left", web_port=80).to_bytes(), "10.0.0.11")
+    receiver._peers["10.0.0.10:80"].last_seen -= discovery_module.PEER_TIMEOUT + 1.0
+
+    assert [peer.ip for peer in receiver.get_peers()] == ["10.0.0.11"]
+    assert _departed(receiver) == []
+
+
+def test_a_station_that_shares_its_name_with_one_still_heard_stays_departed() -> None:
+    receiver = BeaconReceiver()
+    receiver._handle_packet(BeaconPacket(name="Stage Left", web_port=80).to_bytes(), "10.0.0.11")
+    receiver._first_seen["10.0.0.11:80"] -= 600.0  # heard all along
+    gone = _peer("Stage Left", "10.0.0.10", 60.0)
+    receiver._peers[gone.address] = gone
+    _departed(receiver)
+
+    receiver._handle_packet(BeaconPacket(name="Stage Left", web_port=80).to_bytes(), "10.0.0.11")
+
+    assert _departed(receiver) == [gone]
+
+
+def test_a_nameless_station_that_falls_silent_is_listed_even_as_another_nameless_one_appears() -> None:
+    receiver = BeaconReceiver()
+    receiver._handle_packet(BeaconPacket(name="", web_port=80).to_bytes(), "10.0.0.10")
+    receiver._handle_packet(BeaconPacket(name="", web_port=80).to_bytes(), "10.0.0.11")
+    receiver._peers["10.0.0.10:80"].last_seen -= discovery_module.PEER_TIMEOUT + 1.0
+
+    assert [peer.ip for peer in _departed(receiver)] == ["10.0.0.10"]

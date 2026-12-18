@@ -713,6 +713,10 @@ class ConfigWebServer:
         """Get list of discovered peers."""
         return self._beacon_receiver.get_peers()
 
+    def get_peers_and_departed(self) -> tuple[list[PeerInfo], list[PeerInfo]]:
+        """The peers heard now and, from the same snapshot, those no longer heard."""
+        return self._beacon_receiver.get_peers_and_departed()
+
     def get_privilege_warning(self) -> PrivilegeWarning | None:
         """The banner for privileged actions that can't run; ``None`` when they can or when unwired."""
         if self._privilege_warning_provider is None:

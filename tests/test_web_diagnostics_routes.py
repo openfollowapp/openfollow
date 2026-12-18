@@ -739,139 +739,59 @@ def test_diagnostics_routes_spawn_no_subprocess(
 
 
 # ---------------------------------------------------------------------------
-# /api/diagnostics/test-peers
+# Station Network: each other station's row says whether its web UI answers
 # ---------------------------------------------------------------------------
 
 
-def test_api_test_peers_renders_empty_state_with_no_peers(live_server) -> None:
-    _, base, _ = live_server
-    status, body = _post(base, "/api/diagnostics/test-peers", {})
-    assert status == 200
-    assert "No peers known yet" in body
-
-
-def test_api_test_peers_refuses_non_private_ip(live_server) -> None:
-    """SSRF gate – same allowlist the peer-broadcast helpers use."""
+def test_a_station_row_checks_the_web_ui_while_the_list_is_polled(live_server) -> None:
+    """The station's own web UI stands in for another station's: a check that really completes."""
     server, base, _ = live_server
-    # Inject a fake peer with a public IP. We stash one PeerInfo
-    # directly into the receiver's peer dict to mimic what
-    # discovery would have done.
+    port = int(base.rsplit(":", 1)[1])
+    server.beacon_receiver._peers[f"127.0.0.1:{port}"] = PeerInfo(
+        name="Loopback", ip="127.0.0.1", web_port=port, version="0.1.0", last_seen=time.time()
+    )
+    status, body, _ = _get(base, "/section/overview")
+    assert status == 200
+    assert '<span class="peer-detail">Checking</span>' in body
+    assert '<span class="peer-version">Version 0.1.0</span>' in body
+    deadline = time.monotonic() + 10
+    while '<span class="peer-detail">Answers in ' not in body:
+        assert time.monotonic() < deadline, body
+        time.sleep(0.1)
+        server.beacon_receiver._peers[f"127.0.0.1:{port}"].last_seen = time.time()
+        _, body, _ = _get(base, "/section/overview")
+    assert '<a class="peer-item online"' in body
+
+
+def test_the_check_asks_for_a_file_a_station_with_a_pin_serves_without_a_login(live_server) -> None:
+    """Behind a PIN the check gets the file itself, not the login page: no page is rendered for it."""
+    import urllib.request
+
+    from openfollow.web.peer_reachability import PROBE_PATH, probe
+
+    _, base, cfg_path = live_server
+    cfg = load_config(cfg_path)
+    cfg.web_pin = "1234"
+    save_config(cfg, cfg_path)
+    try:
+        request = urllib.request.Request(base + PROBE_PATH, method="HEAD")
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=5) as response:
+            assert response.status == 200
+            assert response.headers.get("Content-Type", "").startswith("image/svg")
+        assert probe("127.0.0.1", int(base.rsplit(":", 1)[1])).answered
+    finally:
+        cfg.web_pin = ""
+        save_config(cfg, cfg_path)
+
+
+def test_a_station_on_a_public_address_is_never_checked(live_server) -> None:
+    server, base, _ = live_server
     server.beacon_receiver._peers["8.8.8.8:80"] = PeerInfo(
-        name="public",
-        ip="8.8.8.8",
-        web_port=80,
-        version="0.1.0",
-        last_seen=time.time(),
+        name="public", ip="8.8.8.8", web_port=80, version="0.1.0", last_seen=time.time()
     )
-    status, body = _post(base, "/api/diagnostics/test-peers", {})
-    assert status == 200
-    assert "non-private IP refused" in body
-
-
-def test_api_test_peers_escapes_peer_name_in_html(live_server) -> None:
-    server, base, _ = live_server
-    server.beacon_receiver._peers["10.1.1.1:80"] = PeerInfo(
-        name="<img src=x onerror=alert(1)>",
-        ip="10.1.1.1",
-        web_port=80,
-        version="0.1.0",
-        last_seen=time.time(),
-    )
-    status, body = _post(base, "/api/diagnostics/test-peers", {})
-    assert status == 200
-    # Raw script payload never reaches the response – escaped form
-    # does. The literal ``<img src=x`` substring must not appear.
-    assert "<img src=x" not in body
-    assert "&lt;img src=x" in body
-
-
-def test_api_test_peers_renders_status_code_for_5xx(
-    live_server,
-    monkeypatch,
-) -> None:
-    """A peer that responds with ``HTTP 503`` is reachable, just erroring.
-    The UI must surface the status code rather than misreporting "unreachable"."""
-    server, base, _ = live_server
-    server.beacon_receiver._peers["10.1.1.50:80"] = PeerInfo(
-        name="busy-peer",
-        ip="10.1.1.50",
-        web_port=80,
-        version="0.1.0",
-        last_seen=time.time(),
-    )
-    from openfollow.web import routes
-
-    monkeypatch.setattr(
-        routes,
-        "_probe_peer",
-        lambda ip, port, name, **_kw: {  # noqa: ARG005
-            "name": name,
-            "ip": ip,
-            "port": port,
-            "ok": False,
-            "status": 503,
-            "ms": 12,
-            "error": "",
-        },
-    )
-    status, body = _post(base, "/api/diagnostics/test-peers", {})
-    assert status == 200
-    assert "HTTP 503" in body
-    # The misleading "unreachable" fallback isn't used here.
-    assert ">unreachable<" not in body
-
-
-def test_api_test_peers_renders_unreachable_when_neither_error_nor_status(
-    live_server,
-    monkeypatch,
-) -> None:
-    """The "unreachable" fallback applies when the probe couldn't talk to the peer at all."""
-    server, base, _ = live_server
-    server.beacon_receiver._peers["10.1.1.51:80"] = PeerInfo(
-        name="silent-peer",
-        ip="10.1.1.51",
-        web_port=80,
-        version="0.1.0",
-        last_seen=time.time(),
-    )
-    from openfollow.web import routes
-
-    monkeypatch.setattr(
-        routes,
-        "_probe_peer",
-        lambda ip, port, name, **_kw: {  # noqa: ARG005
-            "name": name,
-            "ip": ip,
-            "port": port,
-            "ok": False,
-            "status": 0,
-            "ms": 0,
-            "error": "",
-        },
-    )
-    status, body = _post(base, "/api/diagnostics/test-peers", {})
-    assert status == 200
-    assert ">unreachable<" in body
-
-
-def test_api_test_peers_probes_private_peer(live_server) -> None:
-    """A peer at a private IP is probed (we point it at the live
-    server's own port, so the HEAD request actually completes)."""
-    server, base, _ = live_server
-    addr = base.split("://")[1]
-    host, port_str = addr.split(":")
-    server.beacon_receiver._peers[f"{host}:{port_str}"] = PeerInfo(
-        name="self-probe",
-        ip="127.0.0.1",
-        web_port=int(port_str),
-        version="0.1.0",
-        last_seen=time.time(),
-    )
-    status, body = _post(base, "/api/diagnostics/test-peers", {})
-    assert status == 200
-    assert "self-probe" in body
-    # 127.0.0.1 is private → the row got probed (not the SSRF refusal).
-    assert "non-private IP refused" not in body
+    _, body, _ = _get(base, "/section/overview")
+    assert '<span class="stat-chip warn">Not checked</span>' in body
+    assert '<span class="peer-detail">Not a private address</span>' in body
 
 
 # ---------------------------------------------------------------------------
@@ -889,9 +809,8 @@ def test_index_page_includes_diagnostics_section(live_server) -> None:
     assert 'id="diagnostics-live"' in body
     assert 'hx-get="/section/diagnostics"' in body
     assert 'id="diagnostics-section-wrap"' not in body
-    # The static bundle/probe tools live in the shell, rendered once.
+    # The static tools live in the shell, rendered once.
     assert "/api/diagnostics/bundle" in body
-    assert "/api/diagnostics/test-peers" in body
     # Logs leave the station through the bundle only.
     assert "/api/diagnostics/log-tail" not in body
     assert 'id="diagnostics-log-tail"' not in body
@@ -936,11 +855,8 @@ def test_diagnostics_routes_require_pin_when_set(
             # The auth hook redirects to ``/login`` (302/303) for HTML
             # GETs without a session, or 401s an API call.
             assert status in (302, 303, 401), f"{path} not pin-gated (got {status})"
-        # ``/api/diagnostics/test-peers`` is the POST route that returns
-        # operator-visible data and performs outbound HTTP requests.
-        for path in ("/api/diagnostics/test-peers", "/api/diagnostics/export"):
-            post_status, _ = _post(base, path, {})
-            assert post_status in (302, 303, 401), f"{path} not pin-gated (got {post_status})"
+        post_status, _ = _post(base, "/api/diagnostics/export", {})
+        assert post_status in (302, 303, 401), f"/api/diagnostics/export not pin-gated (got {post_status})"
     finally:
         # Reset PIN so the fixture's teardown isn't fighting auth.
         cfg.web_pin = ""

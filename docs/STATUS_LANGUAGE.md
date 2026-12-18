@@ -126,7 +126,9 @@ solid `--<level>-line` border, off-white text, **no icon**. "Starting" and
 Experimental badge (caution) are chips too, and so are the state words in a
 table row: "Conflict" (error) and "Not controlled" (caution) in the marker
 catalog, and "Not connected" / "Interface down" (error) in the Network
-Interface Assignment Address column for a function that cannot send; a
+Interface Assignment Address column for a function that cannot send, and in a
+Station Network row "Web UI not answering" and "Not checked" (caution) and
+"Not heard" (error), each followed by what the check saw; a
 labelled adapter that is not plugged in reads "Not connected" in the neutral
 chip on the Network Interface card, where nothing is failing. A row places a
 chip, it never restyles one.
@@ -148,7 +150,9 @@ its input with a gamepad or keyboard action carries a caution row pill naming
 that action in its summary. A MIDI fader strip whose fader has not picked up the
 stored value carries a "not picked up" caution row pill under its value: moving
 the fader changes nothing until it crosses that value. Caution text would miss
-AA over a light fader tint; the pill holds it over every one.
+AA over a light fader tint; the pill holds it over every one. A Station Network
+row for a station on another version carries a caution row pill after its name,
+"Version 0.5.0": pushing settings between versions is not supported.
 
 ### Park
 
@@ -224,8 +228,9 @@ holds the line.
 |---|---|
 | A fault row (missing controller slot, marker conflict) | `--error-row` tint, the state in error colours, no outline |
 | Station list: this station | Info box colours: `--info-fill` and `--info-border` |
-| Station list: online | Success box colours |
-| Station list: offline | `--error-row` tint with an `--error-line` border; never faded |
+| Station list: its web UI answers, or its first check is running | Success box colours, how fast it answered in `--muted` |
+| Station list: heard, but its web UI does not answer or may not be checked | Caution box colours: `--caution-fill` and `--caution-border` |
+| Station list: no longer heard (kept for 30 minutes) | `--error-row` tint with an `--error-line` border; never faded |
 | A broken OSC binding | `--error-line` outline, no fill |
 | An OSC binding marker the station does not control | Red `--error-mark` dot, `--error-text` text |
 | A settings backup the station cannot restore (written by a newer version) | Its cells in `--muted`, its Restore button disabled, and under the version the reason in `--caution-text` (`.backup-note`), no fill |

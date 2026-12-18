@@ -1,18 +1,18 @@
 % # Status & Diagnostics. Two layers: (1) the live boxes (polled every second on
 % # their own, see ``#diagnostics-live`` below) show live state without
 % # leaving the Overview tab; (2) action buttons
-% # (Download bundle / Test peers / restart and shut down) trigger one-shot endpoints.
+% # (Download bundle / Save to USB / restart and shut down) trigger one-shot endpoints.
 % # Avoids JS on debug surface (network/discovery broken → htmx broken too);
 % # Download button is plain <a> that works without JS; output in <pre>
 % # slots survives partial degradation.
 % #
 % # Only the live boxes poll/swap (see ``#diagnostics-live`` below + the
 % # ``partials/diagnostics_cards`` fragment); the section shell and the
-% # bundle/probe tools stay put across the 1 s tick.
+% # tools stay put across the 1 s tick.
 % #
 % # Threaded from the route handler: ``stats`` (the runtime snapshot),
 % # ``cards`` (web port, uptime, beacon health, peer count),
-% # ``local`` / ``peers`` / ``station_down`` for the Station Network box,
+% # ``local`` / ``peer_rows`` / ``station_down`` for the Station Network box,
 % # and ``station_power`` (the station actions this station may take).
 
 %# The Overview tab's only section: always open, so it has no fold key.
@@ -21,7 +21,7 @@
         <h2>Status &amp; Diagnostics</h2>
     </div>
 
-    %# Read-only peer discovery. Only its rows poll, every 5 s, apart from the boxes'
+    %# Every station heard, and whether its web UI answers. Only its rows poll, every 5 s, apart from the boxes'
     %# 1 s swap: each swap rebuilds the station links and drops keyboard focus.
     <section class="stat-panel stations-box">
         <div class="stat-panel-head">
@@ -31,7 +31,7 @@
              hx-get="/section/overview"
              hx-trigger="every 5s [pollShown(this)], poll-shown[pollShown(this)] from:body"
              hx-swap="innerHTML">
-            % include('partials/overview_peers.tpl', local=local, peers=peers, station_down=station_down)
+            % include('partials/overview_peers.tpl', local=local, rows=peer_rows, station_down=station_down)
         </div>
     </section>
 
@@ -65,17 +65,7 @@
             <button type="button" class="secondary" onclick="openfollowSaveToDrive()">
                 Save to USB storage device
             </button>
-            <button type="button" class="secondary"
-                    hx-post="/api/diagnostics/test-peers"
-                    hx-target="#diagnostics-probe-results"
-                    hx-swap="innerHTML">
-                Test peer connectivity
-            </button>
         </div>
-        %# Operator-loaded peer probe results. The 1 s poll only swaps
-        %# ``#diagnostics-live`` above, so this slot keeps whatever the
-        %# operator loaded without needing ``hx-preserve``.
-        <div id="diagnostics-probe-results" class="row" style="margin-top: 0.6rem;"></div>
     </div>
 
     %# A station action this station cannot take is left out, not shown as unavailable.

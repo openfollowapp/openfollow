@@ -173,8 +173,11 @@ included, must work with the WAN cable unplugged.
 - Never a silent fallback when a resource is unreachable: a page whose Save
   no-ops offline is the worst failure mode.
 
-LAN traffic (multicast beacon, PSN, OSC, RTSP/SRT/RTP/NDI) is fine. CI runs
-offline.
+LAN traffic (multicast beacon, PSN, OSC, RTSP/SRT/RTP/NDI) is fine, and so is
+the Station Network check (`web/peer_reachability.py`): one bounded HEAD of a
+static file per discovered station, only to the private addresses and ports a
+settings broadcast accepts, only while the station list is loaded or polled.
+CI runs offline.
 
 ## Config changes (REQUIRED)
 

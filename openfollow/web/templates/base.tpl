@@ -1404,6 +1404,8 @@
  .peer-item.local { border: 1px solid var(--info-border); background: var(--info-fill); }
  .peer-item.online { border: 1px solid var(--success-border); background: var(--success-fill); }
  .peer-item.offline { border: 1px solid var(--error-line); background: var(--error-row); }
+ /* Heard, but its web UI does not answer or may not be checked. */
+ .peer-item.caution { border: 1px solid var(--caution-border); background: var(--caution-fill); }
  /* The state dot; the ● / ○ glyph stays in the markup for text readers. */
  .peer-status {
  flex: none; box-sizing: content-box; width: 10px; height: 10px; margin: 0 3px;
@@ -1495,7 +1497,16 @@
  a.peer-item:hover .peer-name::after { background: var(--text); }
  a.peer-item:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
  .peer-name em { color: var(--muted); font-style: italic; font-weight: 400; }
- .peer-address { color: var(--muted); font-size: 0.84rem; }
+ .peer-address { min-width: 8.5rem; color: var(--muted); font-size: 0.84rem; font-variant-numeric: tabular-nums; }
+ /* Whether its web UI answers: a fixed width, so every row's address lines up. */
+ .peer-state { flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 0.5rem; width: 19.5rem; }
+ .peer-detail { color: var(--muted); font-size: 0.84rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+ .peer-item.caution .peer-detail { color: var(--text); }
+ .peer-version {
+ margin-left: 0.5rem; border-radius: 0.2rem; --pill-pad-y: 0.1rem; padding-inline: 0.45rem; vertical-align: 1px;
+ font-size: 0.7rem; font-weight: 500; white-space: nowrap;
+ color: var(--text); background: var(--caution-chip); border: 1px solid var(--caution-line);
+ }
  .no-peers { color: var(--muted); padding: 14px; text-align: center; font-style: italic; }
  .ndi-row { align-items: flex-end; }
  /* A setting shown, not edited here: sized like an input beside it. */
@@ -2087,6 +2098,8 @@
  .actions > form { width: 100%; }
  .peer-item { flex-wrap: wrap; }
  .peer-address { width: 100%; }
+ .peer-state { width: 100%; justify-content: flex-start; }
+ .peer-state:empty { display: none; }
  .tab-btn { padding: 0.45rem 0.7rem; font-size: 0.78rem; }
  .network-state-grid { grid-template-columns: 1fr; }
  }
@@ -2463,13 +2476,15 @@
  height and baseline centres the label whatever the fallback font's ascent. */
  .stat-chip, .diag-status-pill, .slot-state, .slot-note, .badge-experimental, .net-iface-method-badge,
  .osc-binding-fault, .osc-binding-caution, .modal-list-item-badge, .update-flag, .osc-pill:not([data-invalid="true"]),
- .osc-pill[data-invalid="true"][data-unresolved="true"], .midi-fader-strip-not-picked-up {
+ .osc-pill[data-invalid="true"][data-unresolved="true"], .midi-fader-strip-not-picked-up,
+ .peer-version {
  padding-block: var(--pill-pad-y);
  }
  @supports (text-box: trim-both cap alphabetic) {
  .stat-chip, .diag-status-pill, .slot-state, .slot-note, .badge-experimental, .net-iface-method-badge,
  .osc-binding-fault, .osc-binding-caution, .modal-list-item-badge, .update-flag, .osc-pill:not([data-invalid="true"]),
- .osc-pill[data-invalid="true"][data-unresolved="true"], .midi-fader-strip-not-picked-up {
+ .osc-pill[data-invalid="true"][data-unresolved="true"], .midi-fader-strip-not-picked-up,
+ .peer-version {
  text-box: trim-both cap alphabetic;
  padding-block: calc((1lh - 1cap) / 2 + var(--pill-pad-y));
  }

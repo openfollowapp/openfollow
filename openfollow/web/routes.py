@@ -204,6 +204,7 @@ from openfollow.web.keyboard_layout_view import build_keyboard_layout_view, stat
 from openfollow.web.latency_view import latency_dialog_view, latency_row_view, latency_unavailable
 from openfollow.web.live_alerts import diagnostics_alerts
 from openfollow.web.login_throttle import LoginThrottle
+from openfollow.web.peer_reachability import PeerReachability
 from openfollow.web.recording_view import RecordingControl, recorder_view, recordings_view, rows_key
 from openfollow.web.whats_new import load_backup_note, load_whats_new
 from openfollow.zones.faults import zone_faults, zone_in_use, zone_usage
@@ -4561,71 +4562,6 @@ def _format_uptime(seconds: float) -> str:
     return f"{hours}h {mins}m"
 
 
-def _probe_peer(ip: str, port: int, name: str, *, expected_port: int) -> dict[str, Any]:
-    """One HTTP-HEAD probe to a peer's advertised web port (2 s timeout).
-    Caller is responsible for the private-IP allowlist check; this helper
-    assumes ``ip`` has already been vetted. The beacon-advertised ``port`` is
-    untrusted, so it is checked against the expected-port allowlist here."""
-    if not _is_allowed_peer_port(port, expected_port):
-        return {
-            "name": name,
-            "ip": ip,
-            "port": port,
-            "ok": False,
-            "status": 0,
-            "ms": 0.0,
-            "error": "unexpected port refused",
-        }
-    url = f"http://{ip}:{port}/"
-    started = time.monotonic()
-    try:
-        req = urllib.request.Request(url, method="HEAD")
-        with urllib.request.urlopen(req, timeout=2.0) as resp:  # nosec B310
-            elapsed_ms = (time.monotonic() - started) * 1000.0
-            return {
-                "name": name,
-                "ip": ip,
-                "port": port,
-                "ok": resp.status < 500,
-                "status": resp.status,
-                "ms": elapsed_ms,
-                "error": "",
-            }
-    except urllib.error.HTTPError as exc:
-        return {
-            "name": name,
-            "ip": ip,
-            "port": port,
-            "ok": exc.code < 500,
-            "status": exc.code,
-            "ms": (time.monotonic() - started) * 1000.0,
-            "error": "",
-        }
-    except Exception as exc:  # noqa: BLE001
-        # ``URLError`` (refused / unreachable / DNS), ``TimeoutError``,
-        # or anything else – surface a single line so the operator
-        # sees the failure mode without parsing a stack trace.
-        return {
-            "name": name,
-            "ip": ip,
-            "port": port,
-            "ok": False,
-            "status": 0,
-            "ms": (time.monotonic() - started) * 1000.0,
-            "error": _short_probe_error(exc),
-        }
-
-
-def _short_probe_error(exc: BaseException) -> str:
-    """Render a peer-probe exception as a one-liner suitable for the
-    inline result row. Strips the stdlib's verbose wrapper text so
-    "[Errno 61] Connection refused" reads as "Connection refused"."""
-    msg = str(exc) or exc.__class__.__name__
-    if "] " in msg:
-        msg = msg.split("] ", 1)[1]
-    return msg.split("\n", 1)[0][:120]
-
-
 def _is_private_peer_ip(ip: str) -> bool:
     """Return True iff ``ip`` is safe to target for peer broadcast.
 
@@ -4669,6 +4605,15 @@ def _is_allowed_peer_port(port: int, expected_port: int) -> bool:
     """True iff ``port`` is one a real OpenFollow peer plausibly serves on:
     this device's configured ``web_port`` or a conventional default."""
     return port == expected_port or port in _DEFAULT_PEER_PORTS
+
+
+def _peer_probe_refusal(ip: str, port: int, expected_port: int) -> str:
+    """Why the Station Network row may not check a station's web UI, or ``""``: the broadcast's own gates."""
+    if not _is_private_peer_ip(ip):
+        return "Not a private address"
+    if not _is_allowed_peer_port(port, expected_port):
+        return f"Serves on port {port}"
+    return ""
 
 
 def _peer_auth_headers(
@@ -6247,6 +6192,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
     # signature path so an attacker can't sidestep the lockout by alternating
     # vectors. Per-IP keyed.
     login_throttle = LoginThrottle()
+    peer_reachability = PeerReachability(lambda ip, port: _peer_probe_refusal(ip, port, server.display_port))
     # Rejects a captured signed peer request replayed within the timestamp
     # window (the signature alone is valid + recent but single-use here).
     peer_replay_cache = peer_auth.ReplayCache()
@@ -6686,7 +6632,6 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
     def index() -> Any:
         """Main configuration page."""
         config = _request_scoped_config()
-        peers = server.get_peers()
         local = server.get_local_peer_info()
         # ``index.tpl`` includes the detection partial directly (no HTMX
         # kick), so the initial render must supply the same context as
@@ -6700,7 +6645,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         return template(
             "index",
             config=config,
-            peers=peers,
+            peer_rows=peer_reachability.rows(server.get_peers(), local.version),
             local=local,
             station_down=server.station_interface_down,
             stats=server.get_runtime_stats(),
@@ -6765,17 +6710,14 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
 
     @app.get("/section/overview")
     def get_overview() -> Any:
-        """The Station Network rows: read-only peer discovery; the network-interface
-        block lives on the General tab.
-        """
-        peers = server.get_peers()
+        """The Station Network rows: every station heard, and whether its web UI answers this one."""
         local = server.get_local_peer_info()
         # Poll returns only the peer rows – the box around them is rendered once
         # at page load (partials/diagnostics) and never re-swapped, so it can't
         # flicker.
         return template(
             "partials/overview_peers",
-            peers=peers,
+            rows=peer_reachability.rows(server.get_peers(), local.version),
             local=local,
             station_down=server.station_interface_down,
             surface_locked=_surface_locked(server),
@@ -7839,72 +7781,6 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             )
         response.status = 202
         return _export_status(export.status())
-
-    @app.post("/api/diagnostics/test-peers")
-    def api_diagnostics_test_peers() -> Any:
-        """HTTP-HEAD probe to every known peer's advertised port.
-        Refuses non-private IPs (``_is_private_peer_ip`` allowlist)
-        – same SSRF gate the peer-broadcast helpers use."""
-        results: list[dict[str, Any]] = []
-        # A legit peer serves on the port this device serves on (homogeneous
-        # fleet); the beacon-advertised port is otherwise untrusted.
-        expected_port = server.display_port
-        for peer in server.get_peers():
-            if not _is_private_peer_ip(peer.ip):
-                results.append(
-                    {
-                        "name": peer.name,
-                        "ip": peer.ip,
-                        "port": peer.web_port,
-                        "ok": False,
-                        "status": 0,
-                        "ms": 0,
-                        "error": "non-private IP refused",
-                    }
-                )
-                continue
-            results.append(_probe_peer(peer.ip, peer.web_port, peer.name, expected_port=expected_port))
-        # Compact HTML fragment for the results div. Every interpolated field
-        # is HTML-escaped: ``peer.name`` comes from beacon broadcasts and
-        # ``error`` carries probe exception text – neither is HTML-safe.
-        # Numeric fields escape too, guarding future shape changes.
-        esc = html_mod.escape
-        rows: list[str] = [
-            "<table class='data-table'><thead><tr><th>Peer</th><th>Address</th><th>Result</th></tr></thead><tbody>"
-        ]
-        for r in results:
-            if r["ok"]:
-                # Format ``ms`` then escape. Today ``ms`` is a float so escape
-                # is a no-op, but a future string shape ("12.4ms (timeout)")
-                # would otherwise sneak HTML through unfiltered.
-                ms_text = esc(f"{r['ms']:.0f}")
-                cell = f"<span class='stat-chip ok'>{esc(str(r['status']))} OK in {ms_text} ms</span>"
-            else:
-                # ``_probe_peer`` returns ``ok=False`` for any non-2xx,
-                # including 5xx with an empty ``error``. Prefer the status
-                # code when non-zero so a reachable peer returning 503 isn't
-                # mislabelled "unreachable".
-                if r.get("error"):
-                    detail = str(r["error"])
-                elif r.get("status"):
-                    detail = f"HTTP {r['status']}"
-                else:
-                    detail = "unreachable"
-                cell = f"<span class='stat-chip off'>{esc(detail)}</span>"
-            rows.append(
-                f"<tr><td>{esc(str(r['name']))}</td>"
-                f"<td>{esc(str(r['ip']))}:{esc(str(r['port']))}</td>"
-                f"<td>{cell}</td></tr>"
-            )
-        if not results:
-            rows.append(
-                "<tr><td colspan='3'>"
-                "<span class='field-note'>No peers known yet – "
-                "wait for discovery or check Station network discovery above.</span>"
-                "</td></tr>"
-            )
-        rows.append("</tbody></table>")
-        return "".join(rows)
 
     @app.get("/section/<name>")
     def get_section(name: str) -> Any:

@@ -1,0 +1,289 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 OpenFollow Project
+# Copyright (C) 2026 Michel Honold and Paul Hermann
+"""Station Network: whether each heard station's web UI answers, and the stations no longer heard."""
+
+from __future__ import annotations
+
+import http.server
+import socket
+import threading
+from collections.abc import Callable, Iterator
+from typing import Any
+
+import pytest
+
+from openfollow.web import peer_reachability as reach
+from openfollow.web.discovery import PeerInfo
+from openfollow.web.peer_reachability import (
+    ANSWERS,
+    CHECKING,
+    FORGET_AFTER_S,
+    NOT_ANSWERING,
+    NOT_CHECKED,
+    NOT_HEARD,
+    PROBE_EVERY_S,
+    RESULT_STALE_S,
+    PeerReachability,
+    Probe,
+    probe,
+)
+
+_VERSION = "0.6.0"
+
+
+class _Station:
+    """A PeerReachability on fake clocks, whose checks run only when the test says so."""
+
+    def __init__(self, answers: dict[str, Probe | Exception] | None = None, refused: dict[str, str] | None = None):
+        self.now = 1000.0
+        self.wall = 50_000.0
+        self.answers = answers if answers is not None else {}
+        self.refused = refused or {}
+        self.checked: list[str] = []
+        self.pending: list[Callable[[], None]] = []
+        self.reach = PeerReachability(
+            lambda ip, _port: self.refused.get(ip, ""),
+            check=self._check,
+            spawn=self.pending.append,
+            clock=lambda: self.now,
+            wall=lambda: self.wall,
+        )
+
+    def _check(self, ip: str, _port: int) -> Probe:
+        self.checked.append(ip)
+        answer = self.answers.get(ip, Probe(True, 3.2))
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def run(self) -> None:
+        pending, self.pending[:] = list(self.pending), []
+        for work in pending:
+            work()
+
+    def rows(self, *peers: PeerInfo) -> list[tuple[str, str, str]]:
+        return [(row.peer.name, row.state, row.detail) for row in self.reach.rows(peers, _VERSION)]
+
+    def heard(self, name: str = "Stage Right", ip: str = "192.0.2.11", version: str = _VERSION) -> PeerInfo:
+        return PeerInfo(name=name, ip=ip, web_port=80, version=version, last_seen=self.wall)
+
+
+pytestmark = pytest.mark.unit
+
+
+class TestRows:
+    def test_a_station_just_heard_is_being_checked(self) -> None:
+        station = _Station()
+        assert station.rows(station.heard()) == [("Stage Right", CHECKING, "Checking")]
+        assert len(station.pending) == 1
+
+    def test_a_station_that_answered_shows_how_fast(self) -> None:
+        station = _Station()
+        peer = station.heard()
+        station.rows(peer)
+        station.run()
+        assert station.rows(peer) == [("Stage Right", ANSWERS, "Answers in 3 ms")]
+
+    def test_an_answer_under_a_millisecond_reads_as_one(self) -> None:
+        station = _Station({"192.0.2.11": Probe(True, 0.2)})
+        peer = station.heard()
+        station.rows(peer)
+        station.run()
+        assert station.rows(peer)[0][2] == "Answers in 1 ms"
+
+    @pytest.mark.parametrize(
+        ("answer", "detail"),
+        [
+            (Probe(False, error="Connection refused"), "Connection refused"),
+            (Probe(False, 12.0, "HTTP 503"), "HTTP 503"),
+            (OSError("[Errno 65] No route to host"), "No route to host"),
+        ],
+    )
+    def test_a_station_whose_web_ui_does_not_answer_says_what_was_seen(
+        self, answer: Probe | Exception, detail: str
+    ) -> None:
+        station = _Station({"192.0.2.11": answer})
+        peer = station.heard()
+        station.rows(peer)
+        station.run()
+        assert station.rows(peer) == [("Stage Right", NOT_ANSWERING, detail)]
+
+    def test_a_station_a_broadcast_may_not_reach_is_never_checked(self) -> None:
+        station = _Station(refused={"203.0.113.5": "Not a private address"})
+        peer = station.heard(ip="203.0.113.5")
+        assert station.rows(peer) == [("Stage Right", NOT_CHECKED, "Not a private address")]
+        station.run()
+        assert station.checked == []
+
+    def test_a_station_is_checked_again_only_once_the_last_check_is_due(self) -> None:
+        station = _Station()
+        peer = station.heard()
+        station.rows(peer)
+        station.rows(peer)
+        assert len(station.pending) == 1  # one in flight is not doubled
+        station.run()
+        station.now += PROBE_EVERY_S - 0.1
+        station.rows(peer)
+        assert station.pending == []
+        station.now += 0.1
+        station.rows(peer)
+        assert len(station.pending) == 1
+
+    def test_an_answer_from_before_the_list_was_last_shown_is_checked_again_first(self) -> None:
+        station = _Station()
+        peer = station.heard()
+        station.rows(peer)
+        station.run()
+        station.now += RESULT_STALE_S
+        assert station.rows(peer)[0][1] == ANSWERS
+        station.now += 0.1
+        assert station.rows(peer)[0][1] == CHECKING
+
+    def test_a_check_that_ends_after_the_station_left_is_dropped(self) -> None:
+        station = _Station()
+        peer = station.heard()
+        station.rows(peer)
+        station.rows()
+        station.run()
+        assert station.rows(peer) == [("Stage Right", CHECKING, "Checking")]
+
+    def test_a_station_on_another_version_says_which(self) -> None:
+        station = _Station()
+        rows = station.reach.rows(
+            [
+                station.heard("A", "192.0.2.11", "0.5.0"),
+                station.heard("B", "192.0.2.12"),
+                station.heard("C", "192.0.2.13", ""),
+            ],
+            _VERSION,
+        )
+        assert [row.other_version for row in rows] == ["0.5.0", "", ""]
+
+
+class TestNotHeard:
+    def test_a_station_that_left_says_for_how_long(self) -> None:
+        station = _Station()
+        peer = station.heard()
+        station.rows(peer)
+        station.wall += 10
+        assert station.rows() == [("Stage Right", NOT_HEARD, "for 10 s")]
+        station.wall += 110
+        assert station.rows() == [("Stage Right", NOT_HEARD, "for 2 min")]
+
+    def test_a_station_that_left_goes_after_thirty_minutes(self) -> None:
+        station = _Station()
+        station.rows(station.heard())
+        station.wall += FORGET_AFTER_S
+        assert [state for _, state, _ in station.rows()] == [NOT_HEARD]
+        station.wall += 1
+        assert station.rows() == []
+
+    def test_a_station_heard_again_is_checked_again(self) -> None:
+        station = _Station()
+        peer = station.heard()
+        station.rows(peer)
+        station.run()
+        station.rows()
+        assert station.rows(peer) == [("Stage Right", CHECKING, "Checking")]
+
+    def test_a_station_heard_at_a_new_address_takes_its_row_back(self) -> None:
+        station = _Station()
+        station.rows(station.heard(ip="192.0.2.11"))
+        station.rows()
+        assert station.rows(station.heard(ip="192.0.2.21")) == [("Stage Right", CHECKING, "Checking")]
+
+    def test_the_stations_heard_come_first_then_the_latest_to_leave(self) -> None:
+        station = _Station()
+        first = station.heard("First", "192.0.2.11")
+        station.wall += 5
+        second = station.heard("Second", "192.0.2.12")
+        station.rows(first, second)
+        station.rows(station.heard("Now", "192.0.2.13"))
+        assert [name for name, _, _ in station.rows(station.heard("Now", "192.0.2.13"))] == ["Now", "Second", "First"]
+
+    def test_the_stations_no_longer_heard_are_bounded(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(reach, "MAX_PEERS", 2)
+        station = _Station()
+        peers = []
+        for index in range(3):
+            station.wall += 1
+            peers.append(station.heard(f"S{index}", f"192.0.2.{20 + index}"))
+        station.rows(*peers)
+        assert [name for name, _, _ in station.rows()] == ["S2", "S1"]
+
+
+# -- One request to a real web server on this host ------------------------------------------------
+
+
+class _Handler(http.server.BaseHTTPRequestHandler):
+    status = 200
+    seen: list[str] = []
+
+    def do_HEAD(self) -> None:  # noqa: N802 - the stdlib's name
+        type(self).seen.append(self.path)
+        self.send_response(self.status)
+        if self.status in (301, 302, 303):
+            self.send_header("Location", "/login")
+        self.end_headers()
+
+    def log_message(self, *_args: Any) -> None:
+        return None
+
+
+@pytest.fixture
+def web() -> Iterator[Callable[[int], tuple[int, list[str]]]]:
+    servers: list[http.server.ThreadingHTTPServer] = []
+
+    def serve(status: int) -> tuple[int, list[str]]:
+        handler = type("Handler", (_Handler,), {"status": status, "seen": []})
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        servers.append(server)
+        return server.server_address[1], handler.seen
+
+    yield serve
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.integration
+class TestProbe:
+    @pytest.mark.parametrize("status", [200, 401, 404])
+    def test_any_answer_below_500_counts(self, web: Any, status: int) -> None:
+        port, _ = web(status)
+        result = probe("127.0.0.1", port)
+        assert result.answered and result.error == ""
+        assert result.ms > 0
+
+    def test_a_redirect_is_an_answer_and_is_not_followed(self, web: Any) -> None:
+        port, seen = web(303)
+        assert probe("127.0.0.1", port).answered
+        assert seen == ["/"]
+
+    def test_a_server_error_is_no_answer(self, web: Any) -> None:
+        port, _ = web(503)
+        result = probe("127.0.0.1", port)
+        assert not result.answered and result.error == "HTTP 503"
+
+    def test_a_proxy_from_the_environment_is_never_used(self, web: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        port, seen = web(200)
+        monkeypatch.setenv("http_proxy", "http://192.0.2.99:3128")
+        monkeypatch.setenv("no_proxy", "")
+        assert probe("127.0.0.1", port, timeout_s=1.0).answered
+        assert seen == ["/"]
+
+    def test_a_closed_port_is_refused(self) -> None:
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        result = probe("127.0.0.1", port)
+        assert result == Probe(False, error="Connection refused")
+
+    def test_a_server_that_never_answers_runs_out_of_time(self) -> None:
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            sock.listen(1)
+            result = probe("127.0.0.1", sock.getsockname()[1], timeout_s=0.3)
+        assert result == Probe(False, error="No answer in 0.3 s")

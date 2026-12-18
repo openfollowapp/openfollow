@@ -4,13 +4,19 @@ How this station is doing right now, the file for a support report, and restarti
 
 ### Station Network
 
-Every OpenFollow station discovered on your LAN, this one and the others.
+Every OpenFollow station discovered on your LAN, this one and the others, and whether this station reaches each one's web UI.
 
-- **Status indicator** – a green dot is online; a red ring was seen before but is not reachable now. This station's row is blue and labelled *(this station)*.
-- **Station name** – the name set under General → Station Settings.
-- **Address** – the IP address and web port. Other stations' rows open their web interface in a new window; an offline one opens at its last known address.
+- **Status indicator** – a green dot: its discovery beacon is heard; a red ring: it is not heard any more. This station's row is blue and labelled *(this station)*.
+- **Station name** – the name set under General → Station Settings. A station on another version shows it beside the name: settings pushed between versions are not supported.
+- **Address** – the IP address and web port. Other stations' rows open their web interface in a new window; one no longer heard opens at its last known address.
+- **Web UI** – asked every 5 seconds while the list is in view:
+  - *Answers in … ms* – it answered, in that time.
+  - *Checking* – the first answer is on its way.
+  - *Web UI not answering* (orange) – its beacon is heard, its web UI did not answer; what this station saw follows.
+  - *Not checked* (orange) – a public address, or a port other than this station's.
+  - *Not heard* (red) – its beacon stopped that long ago. The row goes after 30 minutes.
 
-Discovery does not cross router hops or VLAN boundaries.
+Settings broadcast and the station links need the web UI to answer. Discovery does not cross router hops or VLAN boundaries.
 
 ### Video
 
@@ -95,7 +101,6 @@ The support file, and actions on this station.
 - **Download diagnostics bundle** – one plain-text file, named `ofdiag-<station>-<UTC date and time>.txt`, with whether the platform is supported, the video signal, network, configuration, recent errors and a log tail, versions and USB faults. Credentials are always redacted. The station keeps its ten newest.
 :::
 - **Save to USB storage device** – the same file, to the top level of a USB stick or SD card reader on this station. A device that can't be written stays in the list, unavailable, with the reason. A file already on the device is never overwritten. A device the station mounted itself is unmounted again before the save reports success. One save runs at a time.
-- **Test peer connectivity** – probes every known station and shows a table: green with a round-trip time when it responded, red with a reason when it was unreachable.
 
 ### Restart and shut down
 

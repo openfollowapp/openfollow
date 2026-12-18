@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 from openfollow.recording import branch as branch_module
+from openfollow.recording import diagnostics as diagnostics_module
 from openfollow.recording import service as service_module
 from openfollow.recording import store
 from openfollow.recording import sync as sync_module
@@ -1395,13 +1396,48 @@ def test_a_start_that_cannot_write_its_folder_claims_nothing(tmp_path: Path, mon
     assert [e.meta.name for e in service.recordings()] == ["Stage-Left-20261217-193005"]
 
 
+class _Bundle:
+    """A diagnostics builder that counts its runs and, once held, waits for ``release``."""
+
+    def __init__(self, *, held: bool = False) -> None:
+        self.runs = 0
+        self._released = threading.Event()
+        if not held:
+            self._released.set()
+
+    def release(self) -> None:
+        self._released.set()
+
+    def __call__(self) -> str:
+        self.runs += 1
+        assert self._released.wait(10.0)
+        return f"A1. Station, run {self.runs}\n"
+
+
+def _no_diagnostics_threads() -> None:
+    _Live.wait_for(lambda: not any(t.name == "RecordingDiagnostics" for t in threading.enumerate()))
+
+
+def _start_at(service: RecordingService, started_at: str, diagnostics: Any) -> str:
+    return service.start(
+        started_at,
+        station="Stage Left",
+        source_type="rtsp",
+        source="rtsp://198.51.100.7/stream",
+        config=_CONFIG,
+        tap=None,
+        recordable=True,
+        diagnostics=diagnostics,
+    )
+
+
 class TestDiagnosticsInARecording:
     def test_a_recording_keeps_the_stations_diagnostics_from_its_start(self, tmp_path: Path) -> None:
         service = _service(tmp_path)
-        name = _start(service, diagnostics=lambda: "A1. Station\n")
+        name = _start(service, diagnostics=_Bundle())
         service.stop()
         _finished(service, name)
-        assert (service.root / name / store.DIAGNOSTICS_NAME).read_text() == "A1. Station\n"
+        assert (service.root / name / store.DIAGNOSTICS_NAME).read_text() == "A1. Station, run 1\n"
         chunks = service.download(name)
         assert chunks is not None
         with zipfile.ZipFile(io.BytesIO(b"".join(chunks))) as archive:
@@ -1414,14 +1450,9 @@ class TestDiagnosticsInARecording:
         assert not (service.root / name / store.DIAGNOSTICS_NAME).exists()
 
     def test_a_recording_is_held_until_its_diagnostics_are_written(self, tmp_path: Path) -> None:
-        collected = threading.Event()
-
-        def build() -> str:
-            collected.wait(10.0)
-            return "A1. Station\n"
-
+        bundle = _Bundle(held=True)
         service = _service(tmp_path)
-        name = _start(service, diagnostics=build)
+        name = _start(service, diagnostics=bundle)
         # The recording runs on while the bundle is collected.
         assert service.status().state == PAUSED
         service.stop()
@@ -1432,13 +1463,39 @@ class TestDiagnosticsInARecording:
             with pytest.raises(RecordingRefused, match="still being written"):
                 service.download(name)
         finally:
-            collected.set()
+            bundle.release()
         _finished(service, name)
         assert sorted(p.name for p in (service.root / name).iterdir()) == [
             store.CONFIG_NAME,
             store.DIAGNOSTICS_NAME,
             store.META_NAME,
         ]
+
+    def test_recordings_started_while_a_bundle_is_collected_share_it(self, tmp_path: Path) -> None:
+        bundle = _Bundle(held=True)
+        service = _service(tmp_path)
+        names = []
+        try:
+            for second in ("05", "06", "07"):
+                names.append(_start_at(service, f"2026-12-17T19:30:{second}+01:00", bundle))
+                service.stop()
+        finally:
+            bundle.release()
+        for name in names:
+            _finished(service, name)
+            assert (service.root / name / store.DIAGNOSTICS_NAME).read_text() == "A1. Station, run 1\n"
+        assert bundle.runs == 1
+
+    def test_a_recording_started_after_a_bundle_was_collected_gets_its_own(self, tmp_path: Path) -> None:
+        bundle = _Bundle()
+        service = _service(tmp_path)
+        first = _start_at(service, "2026-12-17T19:30:05+01:00", bundle)
+        service.stop()
+        _finished(service, first)
+        second = _start_at(service, "2026-12-17T19:31:05+01:00", bundle)
+        service.stop()
+        _finished(service, second)
+        assert (service.root / second / store.DIAGNOSTICS_NAME).read_text() == "A1. Station, run 2\n"
 
     def test_a_bundle_that_cannot_be_built_leaves_the_recording_as_it_is(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
@@ -1453,7 +1510,53 @@ class TestDiagnosticsInARecording:
             _finished(service, name)
         assert not (service.root / name / store.DIAGNOSTICS_NAME).exists()
         assert _meta(service, name).end_reason == store.END_OPERATOR
-        assert "no diagnostics bundle" in caplog.text
+        assert "could not be collected" in caplog.text
+
+    def test_a_bundle_that_cannot_be_written_leaves_the_recording_as_it_is(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        def refuse(_folder: Path, _text: str) -> None:
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(store, "write_diagnostics", refuse)
+        service = _service(tmp_path)
+        with caplog.at_level("WARNING", logger="openfollow.recording.diagnostics"):
+            name = _start(service, diagnostics=_Bundle())
+            service.stop()
+            _finished(service, name)
+        assert not (service.root / name / store.DIAGNOSTICS_NAME).exists()
+        assert "could not be written" in caplog.text
+
+    def test_a_bundle_that_never_arrives_releases_the_recording(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        monkeypatch.setattr(diagnostics_module, "_COLLECT_WAIT_S", 0.1)
+        bundle = _Bundle(held=True)
+        service = _service(tmp_path)
+        try:
+            with caplog.at_level("WARNING", logger="openfollow.recording.diagnostics"):
+                name = _start(service, diagnostics=bundle)
+                service.stop()
+                _finished(service, name)
+            assert not (service.root / name / store.DIAGNOSTICS_NAME).exists()
+            assert "not collected in time" in caplog.text
+        finally:
+            bundle.release()
+
+    def test_a_bundle_whose_thread_cannot_start_leaves_the_recording_running(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        def no_thread(_build: Any) -> None:
+            raise RuntimeError("can't start new thread")
+
+        monkeypatch.setattr(service_module, "DiagnosticsCollection", no_thread)
+        service = _service(tmp_path)
+        with caplog.at_level("WARNING", logger="openfollow.recording.service"):
+            name = _start(service, diagnostics=_Bundle())
+        assert service.status().name == name
+        assert "its thread did not start" in caplog.text
+        service.stop()
+        assert [e.meta.name for e in service.recordings()] == [name]
 
     def test_the_diagnostics_folder_entry_reaches_the_disk(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1463,38 +1566,37 @@ class TestDiagnosticsInARecording:
         monkeypatch.setattr(
             sync_module, "sync_path", lambda path: flushed.append((path / store.DIAGNOSTICS_NAME).exists())
         )
-        collected = threading.Event()
-
-        def build() -> str:
-            collected.wait(10.0)
-            return "A1. Station\n"
-
+        bundle = _Bundle(held=True)
         service = _service(tmp_path)
-        name = _start(service, diagnostics=build)
+        name = _start(service, diagnostics=bundle)
         service.stop()
         # The recording's own last flush has passed before the bundle lands.
         _Live.wait_for(lambda: not any(t.name == "RecordingSync" for t in threading.enumerate()))
-        collected.set()
+        bundle.release()
         _finished(service, name)
         assert flushed[-1] is True
 
-    def test_an_app_stop_waits_a_bounded_time_for_the_diagnostics(self, tmp_path: Path) -> None:
-        collected = threading.Event()
-
-        def build() -> str:
-            collected.wait(10.0)
-            return "A1. Station\n"
-
+    def test_an_app_stop_drops_a_bundle_not_yet_written_without_waiting(self, tmp_path: Path) -> None:
+        bundle = _Bundle(held=True)
         service = _service(tmp_path)
-        name = _start(service, diagnostics=build)
+        name = _start(service, diagnostics=bundle)
         service.stop(store.END_APP_STOP)
         try:
-            assert service.wait_finished(0.2) is False
-            threading.Timer(0.2, collected.set).start()
+            started = time.monotonic()
             assert service.wait_finished(5.0) is True
+            assert time.monotonic() - started < 1.0
         finally:
-            collected.set()
-        assert (service.root / name / store.DIAGNOSTICS_NAME).exists()
+            bundle.release()
+        _no_diagnostics_threads()
+        assert not (service.root / name / store.DIAGNOSTICS_NAME).exists()
+
+    def test_finished_diagnostics_are_not_kept_track_of(self, tmp_path: Path) -> None:
+        service = _service(tmp_path)
+        for minute in range(30, 35):
+            name = _start_at(service, f"2026-12-17T19:{minute}:05+01:00", _Bundle())
+            service.stop()
+            _finished(service, name)
+        assert len(service._finishing) <= 1
 
 
 class TestARecordingInUse:

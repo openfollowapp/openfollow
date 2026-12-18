@@ -359,13 +359,15 @@ class TestTrackWriter:
         monkeypatch.setattr(track, "_QUEUE_ROWS", 3)
         path = tmp_path / "t.jsonl"
         os.mkfifo(path)
-        # Opened, never read: the writer stalls on its first row.
+        # A reader, so the writer's open does not block.
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
         try:
             writer = TrackWriter(path, None)
             for _ in range(2000):
                 writer.add(0.0, 0.0, _SNAPSHOT)
             assert writer.dropped > 0
+            writer.close(timeout_s=5.0)
+            writer.wait(5.0)
         finally:
             os.close(fd)
 

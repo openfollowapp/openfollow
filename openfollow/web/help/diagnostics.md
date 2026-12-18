@@ -11,7 +11,7 @@ Every OpenFollow station discovered on your LAN, this one and the others, and wh
 - **Address** – the IP address and web port. Other stations' rows open their web interface in a new window; one no longer heard opens at its last known address.
 - **Web UI** – asked when the page loads, then every 5 seconds while the list is in view:
   - *Answers in … ms* – it answered, in that time.
-  - *Checking* – the first answer is on its way.
+  - *Checking* – a station just heard, or one whose last answer is older than 15 seconds.
   - *Web UI not answering* (orange) – its beacon is heard, its web UI did not answer; what this station saw follows.
   - *Not checked* (orange) – a public address, or a web port other than this station's or a usual one (80, 8080, 2010).
   - *Not heard* (red) – its beacon stopped that long ago. The row goes after 30 minutes.

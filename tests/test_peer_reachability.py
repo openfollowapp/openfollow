@@ -21,6 +21,7 @@ from openfollow.web.discovery import PeerInfo
 from openfollow.web.peer_reachability import (
     ANSWERS,
     CHECKING,
+    DUE_SLACK_S,
     NOT_ANSWERING,
     NOT_CHECKED,
     NOT_HEARD,
@@ -131,7 +132,7 @@ class TestRows:
         station.rows(peer)
         assert len(station.pending) == 1  # one in flight is not doubled
         station.run()
-        station.now += PROBE_EVERY_S - 0.1
+        station.now += PROBE_EVERY_S - DUE_SLACK_S - 0.1
         station.rows(peer)
         assert station.pending == []
         station.now += 0.1
@@ -326,13 +327,27 @@ class TestProbe:
         monkeypatch.setattr(socket, "create_connection", time_out)
         assert probe("192.0.2.11", 80) == Probe(False, error="No answer in 2 s")
 
-    def test_a_connection_still_being_made_at_the_deadline_says_so(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        def slow_connect(*_args: Any, **_kwargs: Any) -> None:
-            time.sleep(0.4)
-            raise TimeoutError("timed out")
+    @pytest.mark.filterwarnings("error::pytest.PytestUnhandledThreadExceptionWarning")
+    def test_a_connection_made_only_after_the_deadline_is_no_answer(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        connect = socket.create_connection
+        accepted: list[socket.socket] = []
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
 
-        monkeypatch.setattr(socket, "create_connection", slow_connect)
-        assert probe("192.0.2.11", 80, timeout_s=0.1) == Probe(False, error="No answer in 0.1 s")
+            def late_connect(*_args: Any, **_kwargs: Any) -> socket.socket:
+                time.sleep(0.4)
+                sock = connect(listener.getsockname(), timeout=1.0)
+                far, _ = listener.accept()
+                accepted.append(far)
+                return sock
+
+            monkeypatch.setattr(socket, "create_connection", late_connect)
+            result = probe("192.0.2.11", 80, timeout_s=0.1)
+        with accepted[0] as far:
+            far.settimeout(1.0)
+            assert far.recv(1024) == b""  # nothing asked once the deadline had passed
+        assert result == Probe(False, error="No answer in 0.1 s")
 
     def test_a_closed_port_is_refused(self) -> None:
         with socket.socket() as sock:

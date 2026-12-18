@@ -23,6 +23,8 @@ NOT_CHECKED = "not_checked"
 NOT_HEARD = "not_heard"
 
 PROBE_EVERY_S = 5.0
+# The list's polls arrive one period apart give or take request latency, so a check is due a little early.
+DUE_SLACK_S = 0.5
 PROBE_TIMEOUT_S = 2.0
 # A result older than this is from before the list was last in view, so it is checked again first.
 RESULT_STALE_S = 15.0
@@ -76,12 +78,17 @@ def probe(ip: str, port: int, timeout_s: float = PROBE_TIMEOUT_S) -> Probe:
     deadline.daemon = True
     started = time.monotonic()
     deadline.start()
+    no_answer = Probe(False, error=f"No answer in {timeout_s:g} s")
     try:
+        conn.connect()
+        # Past the deadline before the socket existed, the timer had nothing to cut.
+        if expired.is_set():
+            return no_answer
         conn.request("HEAD", PROBE_PATH)
         status = conn.getresponse().status
     except (OSError, http.client.HTTPException) as exc:
         if expired.is_set() or isinstance(exc, TimeoutError):
-            return Probe(False, error=f"No answer in {timeout_s:g} s")
+            return no_answer
         return Probe(False, error=_short_error(exc))
     finally:
         deadline.cancel()
@@ -146,7 +153,7 @@ class PeerReachability:
                     continue
                 result = self._results.get(key)
                 age = now - result[1] if result is not None else None
-                if key not in self._in_flight and (age is None or age >= PROBE_EVERY_S):
+                if key not in self._in_flight and (age is None or age >= PROBE_EVERY_S - DUE_SLACK_S):
                     candidates.append((result[1] if result is not None else float("-inf"), peer))
                 if result is None or age is None or age > RESULT_STALE_S:
                     rows.append(self._row(peer, CHECKING, "Checking", local_version))

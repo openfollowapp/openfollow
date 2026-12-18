@@ -9,7 +9,7 @@ Every OpenFollow station discovered on your LAN, this one and the others, and wh
 - **Status indicator** – a green dot: its discovery beacon is heard; a red ring: it is not heard any more. This station's row is blue and labelled *(this station)*.
 - **Station name** – the name set under General → Station Settings. A station on another version shows it beside the name: settings pushed between versions are not supported.
 - **Address** – the IP address and web port. Other stations' rows open their web interface in a new window; one no longer heard opens at its last known address.
-- **Web UI** – asked every 5 seconds while the list is in view:
+- **Web UI** – asked when the page loads, then every 5 seconds while the list is in view:
   - *Answers in … ms* – it answered, in that time.
   - *Checking* – the first answer is on its way.
   - *Web UI not answering* (orange) – its beacon is heard, its web UI did not answer; what this station saw follows.

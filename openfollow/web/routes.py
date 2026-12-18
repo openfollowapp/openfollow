@@ -204,7 +204,7 @@ from openfollow.web.keyboard_layout_view import build_keyboard_layout_view, stat
 from openfollow.web.latency_view import latency_dialog_view, latency_row_view, latency_unavailable
 from openfollow.web.live_alerts import diagnostics_alerts
 from openfollow.web.login_throttle import LoginThrottle
-from openfollow.web.peer_reachability import PeerReachability
+from openfollow.web.peer_reachability import PeerReachability, PeerRow
 from openfollow.web.recording_view import RecordingControl, recorder_view, recordings_view, rows_key
 from openfollow.web.whats_new import load_backup_note, load_whats_new
 from openfollow.zones.faults import zone_faults, zone_in_use, zone_usage
@@ -6193,6 +6193,12 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
     # vectors. Per-IP keyed.
     login_throttle = LoginThrottle()
     peer_reachability = PeerReachability(lambda ip, port: _peer_probe_refusal(ip, port, server.display_port))
+
+    def _station_rows(local_version: str) -> list[PeerRow]:
+        # The departed first: a station heard again in between is then in both lists, never in neither.
+        departed = server.get_departed_peers()
+        return peer_reachability.rows(server.get_peers(), departed, local_version)
+
     # Rejects a captured signed peer request replayed within the timestamp
     # window (the signature alone is valid + recent but single-use here).
     peer_replay_cache = peer_auth.ReplayCache()
@@ -6645,7 +6651,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         return template(
             "index",
             config=config,
-            peer_rows=peer_reachability.rows(server.get_peers(), server.get_departed_peers(), local.version),
+            peer_rows=_station_rows(local.version),
             local=local,
             station_down=server.station_interface_down,
             stats=server.get_runtime_stats(),
@@ -6717,7 +6723,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         # flicker.
         return template(
             "partials/overview_peers",
-            rows=peer_reachability.rows(server.get_peers(), server.get_departed_peers(), local.version),
+            rows=_station_rows(local.version),
             local=local,
             station_down=server.station_interface_down,
             surface_locked=_surface_locked(server),

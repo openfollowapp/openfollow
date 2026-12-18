@@ -13,14 +13,14 @@ Each row is one station – this one or another discovered by multicast.
 - **Status indicator** – a green dot = its discovery beacon is heard; a red ring = its beacon is not heard any more. This station's row is blue.
 - **Station name** – the name set under General → Station Settings. This station's row is labelled *(this station)*. A station running another OpenFollow version shows it beside its name (for example *Version 0.5.0*): pushing settings between stations on different versions is not supported.
 - **Address** – the IP address and web port the station serves on (e.g. `192.0.2.42:80`). Every other station's row opens its web interface in a new window, one no longer heard at its last known address; the mark after the name says so.
-- **Web interface** – while the list is in view, this station asks each other station's web interface for one small file every 5 seconds, waiting at most 2 seconds, and the right of the row says what came back:
+- **Web interface** – when the page loads, then every 5 seconds while the list is in view, this station asks each other station's web interface for one small file, waiting at most 2 seconds, and the right of the row says what came back:
   - *Answers in … ms* (green row) – it answered, in that round-trip time. A station with a web PIN answers too: every station serves that file without a login.
   - *Checking* (green row) – a station just heard, or one whose last answer is older than 15 seconds; its answer is on its way.
   - *Web UI not answering* (orange row) – its beacon is heard, but its web interface did not answer, followed by what this station saw: *Connection refused*, *No answer in 2 s*, an HTTP error, or the network's own reason.
   - *Not checked* (orange row) – the station advertises a public address, or a web port other than this station's or a usual one (80, 8080, 2010). Settings broadcast refuses such a station too, so it is never asked.
   - *Not heard* (red row) – its beacon stopped, followed by how long ago. The row stays for 30 minutes, then goes; a station heard again, at the same or a new address, takes its row back.
 
-  The checks run only while the list is in view, and only on the show LAN: no proxy, no redirect followed.
+  The checks stay on the show LAN: no proxy, no redirect followed, and only the addresses and ports a settings broadcast accepts.
 
 Settings broadcast and the station links both need the web interface to answer.
 

@@ -5,12 +5,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import http.client
+import socket
 import threading
 import time
-import urllib.error
-import urllib.request
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
@@ -51,16 +51,6 @@ class PeerRow:
     other_version: str = ""
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *_args: object, **_kwargs: object) -> None:
-        return None
-
-
-def _opener() -> urllib.request.OpenerDirector:
-    """Never through a proxy from the environment: the request stays on the show LAN."""
-    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
-
-
 def _short_error(exc: object) -> str:
     """``[Errno 61] Connection refused`` as ``Connection refused``: one line, no errno."""
     text = str(exc) or type(exc).__name__
@@ -69,25 +59,32 @@ def _short_error(exc: object) -> str:
     return text.split("\n", 1)[0][:120]
 
 
+def _cut(conn: http.client.HTTPConnection, expired: threading.Event) -> None:
+    expired.set()
+    if conn.sock is not None:
+        with contextlib.suppress(OSError):
+            conn.sock.shutdown(socket.SHUT_RDWR)
+
+
 def probe(ip: str, port: int, timeout_s: float = PROBE_TIMEOUT_S) -> Probe:
-    """One HEAD of ``PROBE_PATH``, redirects not followed, so the time is one request; any answer below 500
-    counts."""
-    host = f"[{ip}]" if ":" in ip else ip
-    request = urllib.request.Request(f"http://{host}:{port}{PROBE_PATH}", method="HEAD")
+    """One HEAD of ``PROBE_PATH`` over plain HTTP, so no proxy and no redirect followed, ended after *timeout_s*
+    however slowly the station answers; any answer below 500 counts."""
+    conn = http.client.HTTPConnection(ip, port, timeout=timeout_s)
+    expired = threading.Event()
+    deadline = threading.Timer(timeout_s, _cut, (conn, expired))
+    deadline.daemon = True
     started = time.monotonic()
+    deadline.start()
     try:
-        with _opener().open(request, timeout=timeout_s) as response:
-            status = int(response.status)
-    except urllib.error.HTTPError as exc:
-        status = exc.code
-    except urllib.error.URLError as exc:
-        if isinstance(exc.reason, TimeoutError):
-            return Probe(False, error=f"No answer in {timeout_s:g} s")
-        return Probe(False, error=_short_error(exc.reason))
-    except TimeoutError:
-        return Probe(False, error=f"No answer in {timeout_s:g} s")
+        conn.request("HEAD", PROBE_PATH)
+        status = conn.getresponse().status
     except (OSError, http.client.HTTPException) as exc:
+        if expired.is_set() or isinstance(exc, TimeoutError):
+            return Probe(False, error=f"No answer in {timeout_s:g} s")
         return Probe(False, error=_short_error(exc))
+    finally:
+        deadline.cancel()
+        conn.close()
     ms = (time.monotonic() - started) * 1000.0
     if status >= 500:
         return Probe(False, ms, f"HTTP {status}")
@@ -182,6 +179,8 @@ class PeerReachability:
 
     def _run(self, peer: PeerInfo) -> None:
         key = peer.address
+        # Aged from when it was asked, so a poll one period later finds it due.
+        asked = self._clock()
         try:
             result = self._check(peer.ip, peer.web_port)
         except Exception as exc:  # noqa: BLE001 - a check that fails reads as no answer, never kills the thread
@@ -189,4 +188,4 @@ class PeerReachability:
         with self._lock:
             self._in_flight.discard(key)
             if key in self._heard:
-                self._results[key] = (result, self._clock())
+                self._results[key] = (result, asked)

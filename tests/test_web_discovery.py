@@ -1759,3 +1759,15 @@ def test_another_station_heard_leaves_the_departed_alone() -> None:
     receiver._handle_packet(BeaconPacket(name="", web_port=80).to_bytes(), "10.0.0.11")
 
     assert receiver.get_departed_peers() == [gone, nameless]
+
+
+def test_a_station_that_shares_its_name_with_one_still_heard_stays_departed() -> None:
+    receiver = BeaconReceiver()
+    receiver._handle_packet(BeaconPacket(name="Stage Left", web_port=80).to_bytes(), "10.0.0.11")
+    gone = _peer("Stage Left", "10.0.0.10", 60.0)
+    receiver._peers[gone.address] = gone
+    receiver.get_departed_peers()
+
+    receiver._handle_packet(BeaconPacket(name="Stage Left", web_port=80).to_bytes(), "10.0.0.11")
+
+    assert receiver.get_departed_peers() == [gone]

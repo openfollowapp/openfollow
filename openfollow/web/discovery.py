@@ -593,9 +593,10 @@ class BeaconReceiver:
                 psn_group=packet.psn_group,
             )
             peer = self._peers[key]
-            # Heard again, here or under its name at another address (it moved): no longer departed.
+            # Heard again, here or newly under its name at another address (it moved): no longer departed.
+            # A station already heard that shares the name is a different one and clears nothing.
             for gone_key, gone in list(self._departed.items()):
-                if gone_key == key or (packet.name and gone.name == packet.name):
+                if gone_key == key or (is_new and packet.name and gone.name == packet.name):
                     del self._departed[gone_key]
 
         if is_new and self._on_peer_discovered:

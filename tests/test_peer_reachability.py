@@ -5,13 +5,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import http.server
 import socket
 import threading
-import urllib.error
-import urllib.request
+import time
 from collections.abc import Callable, Iterator
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -44,6 +43,7 @@ class _Station:
         self.answers = answers if answers is not None else {}
         self.refused = refused or {}
         self.checked: list[str] = []
+        self.check_s = 0.0
         self.pending: list[Callable[[], None]] = []
         self.reach = PeerReachability(
             lambda ip, _port: self.refused.get(ip, ""),
@@ -55,6 +55,7 @@ class _Station:
 
     def _check(self, ip: str, _port: int) -> Probe:
         self.checked.append(ip)
+        self.now += self.check_s
         answer = self.answers.get(ip, Probe(True, 3.2))
         if isinstance(answer, Exception):
             raise answer
@@ -132,6 +133,16 @@ class TestRows:
         station.rows(peer)
         assert station.pending == []
         station.now += 0.1
+        station.rows(peer)
+        assert len(station.pending) == 1
+
+    def test_a_list_polled_every_period_checks_on_every_poll(self) -> None:
+        station = _Station()
+        station.check_s = 0.05  # a check takes time; the next poll comes one period after the last
+        peer = station.heard()
+        station.rows(peer)
+        station.run()
+        station.now = 1000.0 + PROBE_EVERY_S
         station.rows(peer)
         assert len(station.pending) == 1
 
@@ -286,17 +297,16 @@ class TestProbe:
         port, seen = web(200)
         proxy_port, through_proxy = web(200)
         monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{proxy_port}")
-        # Whatever the host's own proxy exceptions say about loopback.
-        monkeypatch.setattr(urllib.request, "proxy_bypass", lambda _host: False)
+        monkeypatch.setenv("no_proxy", "")
         assert probe("127.0.0.1", port, timeout_s=1.0).answered
         assert seen == [PROBE_PATH]
         assert through_proxy == []
 
     def test_a_connection_that_runs_out_of_time_says_so(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def time_out(*_args: Any, **_kwargs: Any) -> None:
-            raise urllib.error.URLError(TimeoutError("timed out"))
+            raise TimeoutError("timed out")
 
-        monkeypatch.setattr(reach, "_opener", lambda: SimpleNamespace(open=time_out))
+        monkeypatch.setattr(socket, "create_connection", time_out)
         assert probe("192.0.2.11", 80) == Probe(False, error="No answer in 2 s")
 
     def test_a_closed_port_is_refused(self) -> None:
@@ -305,6 +315,33 @@ class TestProbe:
             port = sock.getsockname()[1]
         result = probe("127.0.0.1", port)
         assert result == Probe(False, error="Connection refused")
+
+    def test_an_answer_that_trickles_in_is_cut_off_at_the_timeout(self) -> None:
+        stop = threading.Event()
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+
+            def trickle() -> None:
+                conn, _ = listener.accept()
+                with conn:
+                    conn.recv(1024)
+                    # One byte at a time, each well inside the per-read timeout, for longer than the test allows.
+                    for _ in range(40):
+                        if stop.wait(0.1):
+                            return
+                        with contextlib.suppress(OSError):
+                            conn.sendall(b"H")
+
+            thread = threading.Thread(target=trickle, daemon=True)
+            thread.start()
+            started = time.monotonic()
+            result = probe("127.0.0.1", listener.getsockname()[1], timeout_s=0.5)
+            elapsed = time.monotonic() - started
+            stop.set()
+            thread.join(5)
+        assert result == Probe(False, error="No answer in 0.5 s")
+        assert elapsed < 2.0
 
     def test_a_server_that_never_answers_runs_out_of_time(self) -> None:
         with socket.socket() as sock:

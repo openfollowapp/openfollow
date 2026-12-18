@@ -99,7 +99,9 @@ class RecordingService:
         self._tap: tuple[Any, Any] | None = None
         self._first_frame_s: list[float | None] = [None]
         self._recent: deque[RecordBranch] = deque(maxlen=_RECENT_BRANCHES)
-        self._recent_tracks: deque[TrackWriter] = deque(maxlen=_RECENT_BRANCHES)
+        # Closed files a slow disk is still finishing, kept until it has, however many files came since.
+        self._finishing: tuple[RecordBranch | TrackWriter, ...] = ()
+        self._finishing_lock = threading.Lock()
         self._track: TrackWriter | None = None
         self._file_index = 0
         self._snapshot: MarkerSnapshot = EMPTY_SNAPSHOT
@@ -136,9 +138,7 @@ class RecordingService:
         return store.list_recordings(self._root, skip=[self._claimed, *self._closing_names()])
 
     def _closing_names(self) -> list[str]:
-        branches = [b.path for b in list(self._recent) if b.closing]
-        tracks = [t.path for t in list(self._recent_tracks) if t.closing]
-        return [path.parent.name for path in (*branches, *tracks)]
+        return [f.path.parent.name for f in self._finishing if f.closing]
 
     def download(self, name: str) -> Iterator[bytes] | None:
         """Recording *name* as a ZIP, held from deletion until the download ends; ``None`` when there is none."""
@@ -327,7 +327,7 @@ class RecordingService:
         assert self._folder is not None and self._meta is not None
         self._file_index += 1
         # A dropped empty file's number is taken again only once its closer has removed it.
-        while any(b.closing and b.path == self._file_path(self._file_index) for b in self._recent):
+        while any(f.closing and f.path == self._file_path(self._file_index) for f in self._finishing):
             self._file_index += 1
         video = self._file_path(self._file_index)
         track_path = video.with_suffix(".jsonl")
@@ -353,7 +353,6 @@ class RecordingService:
         self._branch, self._track = branch, track
         self._tap, self._first_frame_s = (pipeline, tee), first
         self._recent.append(branch)
-        self._recent_tracks.append(track)
         recorded = store.RecordedFile(video.name, track_path.name, None)
         self._meta = self._meta.with_file(recorded)
         self._write_meta()
@@ -378,6 +377,8 @@ class RecordingService:
         branch.detach()
         self._note_first_frame(branch)
         track.close()
+        with self._finishing_lock:
+            self._finishing = tuple(f for f in (*self._finishing, branch, track) if f.closing)
         if branch.frames == 0 and self._meta is not None:
             # Nothing reached the file: the feed went down before a keyframe.
             branch.path.with_suffix(".jsonl").unlink(missing_ok=True)

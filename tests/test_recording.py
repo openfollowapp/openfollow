@@ -965,8 +965,8 @@ class TestRecordingService:
     def test_a_number_still_being_closed_is_not_taken_again(self, live_jpeg: _Live, tmp_path: Path) -> None:
         service = _service(tmp_path)
         name = _start(service)
-        held = SimpleNamespace(closing=True, path=service.root / name / f"{name}-01.mkv", owns=lambda _e: False)
-        service._recent.append(held)  # type: ignore[arg-type]
+        held = SimpleNamespace(closing=True, path=service.root / name / f"{name}-01.mkv")
+        service._finishing = (held,)  # type: ignore[assignment]
         service.pipeline_built(live_jpeg.pipeline, live_jpeg.tee)
         _Live.wait_for(lambda: (service.poll(), service.status().frames)[1] >= 5)
         service.stop()
@@ -1216,13 +1216,13 @@ class TestARecordingInUse:
                 service.delete(other)
         assert (service.root / name).is_dir()
 
-    @pytest.mark.parametrize(("recent", "suffix"), [("_recent", ".mkv"), ("_recent_tracks", ".jsonl")])
-    def test_a_recording_whose_file_is_still_closing_is_held(self, tmp_path: Path, recent: str, suffix: str) -> None:
+    @pytest.mark.parametrize("suffix", [".mkv", ".jsonl"])
+    def test_a_recording_whose_file_is_still_closing_is_held(self, tmp_path: Path, suffix: str) -> None:
         service = _service(tmp_path)
         name = _start(service)
         service.stop()
         closing = SimpleNamespace(closing=True, path=service.root / name / f"{name}-01{suffix}")
-        getattr(service, recent).append(closing)
+        service._finishing = (closing,)  # type: ignore[assignment]
         for other in (name, name.lower()):
             with pytest.raises(RecordingRefused, match="still being written"):
                 service.download(other)
@@ -1255,6 +1255,33 @@ class TestARecordingInUse:
             service.delete(name)
         lagging[0] = False
         assert [e.meta.name for e in service.recordings()] == [name]
+
+    def test_a_file_a_slow_disk_is_still_finishing_holds_its_recording_through_later_files(
+        self, live_jpeg: _Live, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        lagging: list[str] = []
+
+        class LaggingBranch(service_module.RecordBranch):
+            @property
+            def closing(self) -> bool:
+                return self.path.parent.name in lagging
+
+        monkeypatch.setattr(service_module, "RecordBranch", LaggingBranch)
+        service = _service(tmp_path)
+        first = _start(service, (live_jpeg.pipeline, live_jpeg.tee))
+        _Live.wait_for(lambda: (service.poll(), service.status().frames)[1] >= 5)
+        lagging.append(first)
+        service.stop()
+        # The next recording reconnects again and again while it does.
+        _start(service)
+        for _ in range(6):
+            service.pipeline_built(live_jpeg.pipeline, live_jpeg.tee)
+            service.pipeline_closing()
+        assert first not in [e.meta.name for e in service.recordings()]
+        with pytest.raises(RecordingRefused, match="still being written"):
+            service.delete(first)
+        lagging.clear()
+        assert first in [e.meta.name for e in service.recordings()]
 
     def test_a_recording_being_downloaded_is_not_deleted(self, tmp_path: Path) -> None:
         service = _service(tmp_path)

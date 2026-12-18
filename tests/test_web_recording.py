@@ -24,7 +24,7 @@ from openfollow.recording.service import RecordingRefused, RecordingService
 from openfollow.web.server import ConfigWebServer
 from tests._ports import live_on_free_port
 
-pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("every_feature_on")]
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("every_feature_on", "recordings_end")]
 
 _GB = 1000**3
 _STARTED = "2026-12-17T19:30:05.250+01:00"

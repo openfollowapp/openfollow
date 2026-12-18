@@ -29,6 +29,7 @@ from openfollow.video.receiver import gst_runtime_available
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.skipif(not gst_runtime_available(), reason="GStreamer runtime not available"),
+    pytest.mark.usefixtures("recordings_end"),
 ]
 
 if gst_runtime_available():
@@ -94,6 +95,31 @@ class _Live:
 
     def close(self) -> None:
         self.pipeline.set_state(Gst.State.NULL)
+
+
+class _SlowDisk:
+    """Gst for a branch whose file sink stops taking data once, for ``stall`` seconds, as a slow disk does."""
+
+    def __init__(self) -> None:
+        self.ElementFactory = self
+        self._stall_s = 0.0
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(Gst, name)
+
+    def stall(self, seconds: float) -> None:
+        self._stall_s = seconds
+
+    def make(self, factory: str, name: str) -> Any:
+        element = Gst.ElementFactory.make(factory, name)
+        if factory == "filesink":
+            element.get_static_pad("sink").add_probe(Gst.PadProbeType.BUFFER, self._take)
+        return element
+
+    def _take(self, _pad: Any, _info: Any) -> Any:
+        stall, self._stall_s = self._stall_s, 0.0
+        time.sleep(stall)
+        return Gst.PadProbeReturn.OK
 
 
 @pytest.fixture
@@ -235,6 +261,21 @@ class TestRecordBranch:
         assert time.monotonic() - started < 1.5
         assert live_jpeg.pipeline.get_by_name("recorder") is None
         assert _read_back(tmp_path / "held.mkv") == branch.frames
+
+    def test_a_slow_disk_still_gets_every_frame_and_the_end_of_the_file(self, live_jpeg: _Live, tmp_path: Path) -> None:
+        disk = _SlowDisk()
+        branch = RecordBranch(disk, tmp_path / "slow.mkv", lambda _pts: None)
+        branch.attach(live_jpeg.pipeline, live_jpeg.tee)
+        _Live.wait_for(lambda: branch.frames >= 20)
+        # Frames pile up behind a disk that stops taking them for longer than the caller waits.
+        disk.stall(2.0)
+        held = branch.frames
+        _Live.wait_for(lambda: branch.frames >= held + 8)
+        started = time.monotonic()
+        branch.detach(timeout_s=0.5)
+        assert time.monotonic() - started < 1.5
+        _Live.wait_for(lambda: not branch.closing)
+        assert _read_back(tmp_path / "slow.mkv") == branch.frames
 
     def test_a_file_that_cannot_be_opened_is_refused_before_it_touches_the_video(
         self, live_jpeg: _Live, tmp_path: Path
@@ -717,6 +758,8 @@ class TestRecordingService:
         _Live.wait_for(lambda: (service.poll(), service.status().frames)[1] >= max(10, noted + 3))
 
         service.stop()
+        # Listed once its files are on the disk, however long a loaded host took to finish them.
+        _Live.wait_for(lambda: [e.meta.name for e in service.recordings()] == [name], timeout_s=35.0)
 
         folder = service.root / name
         meta = _meta(service, name)

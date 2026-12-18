@@ -17,6 +17,7 @@ import sys
 import warnings
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from hypothesis import settings
@@ -69,6 +70,24 @@ def every_feature_on(monkeypatch: pytest.MonkeyPatch) -> None:
     import openfollow.configuration as configuration
 
     monkeypatch.setattr(configuration, "DEFAULT_SHOWN_FEATURES", configuration.FEATURE_KEYS)
+
+
+@pytest.fixture
+def recordings_end(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Every recording a test starts is stopped after it, so its sync thread never flushes into the next test."""
+    from openfollow.recording.service import RecordingService
+
+    made: list[RecordingService] = []
+    init = RecordingService.__init__
+
+    def track(self: RecordingService, *args: Any, **kwargs: Any) -> None:
+        init(self, *args, **kwargs)
+        made.append(self)
+
+    monkeypatch.setattr(RecordingService, "__init__", track)
+    yield
+    for service in made:
+        service.stop()
 
 
 @pytest.fixture(autouse=True)

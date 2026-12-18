@@ -20,6 +20,8 @@ logger = logging.getLogger(__name__)
 
 # Encoded video held while the disk or the main loop lags, before frames are dropped.
 _QUEUE_TIME_NS = 2_000_000_000
+# How long a slow disk may take the end of a file, on its own thread; the caller does not wait for it.
+_FINISH_S = 30.0
 # parsebin hands these over in the form they came in; a parser of our own converts them for Matroska.
 _CONVERTERS = {"video/x-h264": "h264parse", "video/x-h265": "h265parse"}
 
@@ -246,9 +248,9 @@ class RecordBranch:
     def detach(self, timeout_s: float = 1.0) -> bool:
         """Take the branch off the pipeline and close the file; ``True`` once it was closed cleanly.
 
-        Returns within about twice *timeout_s*: a disk that hangs leaves its
-        file to a thread rather than the caller. A file that never got a frame
-        is removed, since it holds nothing to play.
+        Returns within about twice *timeout_s*: a slow disk takes the end of the
+        file on a thread, for up to ``_FINISH_S``, while ``closing`` is true. A
+        file that never got a frame is removed, since it holds nothing to play.
         """
         gst = self._gst
         if self._pipeline is None:
@@ -273,22 +275,22 @@ class RecordBranch:
 
         closed: list[bool] = []
         closer = self._closer = threading.Thread(
-            target=self._finish, args=(timeout_s, closed), daemon=True, name="RecordingClose"
+            target=self._finish, args=(closed,), daemon=True, name="RecordingClose"
         )
         closer.start()
         closer.join(timeout_s + 0.5)
         if closer.is_alive():
-            logger.warning("Recording %s: the disk did not take the end of the file in time", self._path.name)
+            logger.warning("Recording %s: the end of the file is still on its way to the disk", self._path.name)
             return False
         return bool(closed and closed[0])
 
-    def _finish(self, timeout_s: float, closed: list[bool]) -> None:
+    def _finish(self, closed: list[bool]) -> None:
         gst = self._gst
         clean = False
         if self._frames > 0:
             self._src.emit("end-of-stream")
             message = self._writer.get_bus().timed_pop_filtered(
-                int(timeout_s * 1e9), gst.MessageType.EOS | gst.MessageType.ERROR
+                int(_FINISH_S * 1e9), gst.MessageType.EOS | gst.MessageType.ERROR
             )
             clean = message is not None and message.type == gst.MessageType.EOS
             if not clean:

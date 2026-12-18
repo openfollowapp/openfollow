@@ -10,6 +10,7 @@ any test collected without a suite marker to ``unit`` so it can't silently
 vanish from both ``-m unit`` and ``-m "integration or smoke"`` selections.
 """
 
+import contextlib
 import importlib.metadata
 import os
 import socket
@@ -86,8 +87,9 @@ def recordings_end(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
     monkeypatch.setattr(RecordingService, "__init__", track)
     yield
-    for service in made:
-        service.stop()
+    with contextlib.ExitStack() as stack:
+        for service in made:
+            stack.callback(service.stop)
 
 
 @pytest.fixture(autouse=True)

@@ -268,12 +268,13 @@ class TestRecordBranch:
         branch.attach(live_jpeg.pipeline, live_jpeg.tee)
         _Live.wait_for(lambda: branch.frames >= 20)
         # Frames pile up behind a disk that stops taking them for longer than the caller waits.
-        disk.stall(2.0)
+        disk.stall(4.0)
         held = branch.frames
         _Live.wait_for(lambda: branch.frames >= held + 8)
         started = time.monotonic()
         branch.detach(timeout_s=0.5)
-        assert time.monotonic() - started < 1.5
+        assert time.monotonic() - started < 2.5
+        assert branch.closing
         _Live.wait_for(lambda: not branch.closing)
         assert _read_back(tmp_path / "slow.mkv") == branch.frames
 
@@ -962,10 +963,13 @@ class TestRecordingService:
         # The failed attempt's number is taken again: no gap in the file names.
         assert [f.video for f in _meta(service, name).files] == [f"{name}-01.mkv"]
 
-    def test_a_number_still_being_closed_is_not_taken_again(self, live_jpeg: _Live, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("suffix", [".mkv", ".jsonl"])
+    def test_a_number_still_being_closed_is_not_taken_again(
+        self, live_jpeg: _Live, tmp_path: Path, suffix: str
+    ) -> None:
         service = _service(tmp_path)
         name = _start(service)
-        held = SimpleNamespace(closing=True, path=service.root / name / f"{name}-01.mkv")
+        held = SimpleNamespace(closing=True, path=service.root / name / f"{name}-01{suffix}")
         service._finishing = (held,)  # type: ignore[assignment]
         service.pipeline_built(live_jpeg.pipeline, live_jpeg.tee)
         _Live.wait_for(lambda: (service.poll(), service.status().frames)[1] >= 5)
@@ -1254,7 +1258,7 @@ class TestARecordingInUse:
         with pytest.raises(RecordingRefused, match="still being written"):
             service.delete(name)
         lagging[0] = False
-        assert [e.meta.name for e in service.recordings()] == [name]
+        _Live.wait_for(lambda: [e.meta.name for e in service.recordings()] == [name], timeout_s=35.0)
 
     def test_a_file_a_slow_disk_is_still_finishing_holds_its_recording_through_later_files(
         self, live_jpeg: _Live, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

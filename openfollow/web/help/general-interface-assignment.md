@@ -29,9 +29,11 @@ Every picker but **Web UI** also offers **Loopback (lo0)**, for a desk or media 
 It reaches grandMA3 onPC with its PSN interface on `lo0 (127.0.0.1)`, for example, without a network. PSN, OTP and discovery stay on this Mac. An RTTrPM or OSC destination on another machine cannot be reached through loopback: it gets nothing, and the Address column reads **Loopback reaches only this Mac**. The Web UI is never pinned to loopback: no browser on the network could reach it.
 :::
 
+::: linux
 ## USB Ethernet adapters
 
 A USB Ethernet adapter is named after its hardware address, like `enx88a29edf04e3`, so the name stays with that adapter. A replacement adapter gets a new name: re-pick the rows. Give each adapter a label under **Network Interface Settings** to tell long names apart.
+:::
 
 ## Saving
 

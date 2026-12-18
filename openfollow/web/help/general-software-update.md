@@ -1,5 +1,6 @@
 # Software Update
 
+::: linux
 Install a newer OpenFollow release and restart the service – no SSH session needed.
 
 **Installed** shows the version currently running.
@@ -31,3 +32,8 @@ Every update, online or offline, is refused on any failure of these checks:
 ## Offline install
 
 **Install .ofupdate File** opens a file picker for an `openfollow_<version>_<arch>.ofupdate` bundle, downloaded from the release on a machine with internet. Choosing the file starts the install straight away, after the same verification. Unlike the online path, it does not gate on version: you can reinstall the same version or downgrade. Only a bundle signed for an OpenFollow release installs.
+:::
+
+::: macos
+This section appears only on a Linux station.
+:::

@@ -1,5 +1,6 @@
 # 3D Mouse Input
 
+::: linux
 Steer the selected marker with a 6DOF 3D Mouse – a spring-centred puck. Off by default; turn it on with **Steer markers with a 3D Mouse**.
 
 It shares one numbering with gamepads, ordered by USB socket; its marker carries a controller badge (`C1`, `C2`, …).
@@ -42,3 +43,8 @@ An index another action already uses moves over; the field it left turns red, si
 Actions: **Reset marker**, **Next / Previous marker**, **Speed up / Speed down**, **Toggle help**, **Toggle zones**, and the experimental **Pathfinder** and **Toggle paths**.
 
 **Save** – changes apply immediately, but are lost on restart unless you save.
+:::
+
+::: macos
+3D Mouse input is not supported on macOS.
+:::

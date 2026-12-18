@@ -14,7 +14,13 @@ A recording is named after the station and the time on the browser's clock when 
 
 ## Storage
 
-Recordings go to the NVMe when one is mounted at `/mnt/nvme`, otherwise to a `recordings` folder on the station's own disk. An SD card is slow and small for video, so a caution shows when recordings land there. 2 GB always stay free for the rest of the station: a recording stops before it would use them, and **Start Recording** stays unavailable until there is room again.
+::: linux
+Recordings go to the NVMe when one is mounted at `/mnt/nvme`, otherwise to a `recordings` folder on the station's own disk. An SD card is slow and small for video, so a caution shows when recordings land there.
+:::
+::: macos
+Recordings go to a `recordings` folder on this Mac's own disk.
+:::
+2 GB always stay free for the rest of the station: a recording stops before it would use them, and **Start Recording** stays unavailable until there is room again.
 
 ## Recordings
 

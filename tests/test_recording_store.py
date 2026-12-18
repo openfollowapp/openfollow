@@ -275,6 +275,7 @@ class TestTrackWriter:
         for i in range(50):
             writer.add(i / 30, i / 30, _SNAPSHOT)
         writer.close()
+        writer.wait(5.0)
         assert not writer.closing
         path = tmp_path / "t.jsonl"
         assert synced == [(path, path.stat().st_size), (tmp_path, -1)]
@@ -302,6 +303,22 @@ class TestTrackWriter:
         assert not writer.closing
         assert writer.written == 1
 
+    def test_a_close_does_not_wait_for_the_disk_to_sync_the_track(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        disk = threading.Event()
+        monkeypatch.setattr(sync, "sync_path", lambda _path: disk.wait(5.0))
+        writer = TrackWriter(tmp_path / "t.jsonl", None)
+        writer.add(0.0, 0.0, _SNAPSHOT)
+        started = time.monotonic()
+        writer.close(timeout_s=2.0)
+        assert time.monotonic() - started < 1.0
+        assert writer.written == 1
+        assert writer.closing
+        disk.set()
+        writer.wait(5.0)
+        assert not writer.closing
+
     def test_a_track_that_waited_for_rows_still_writes_the_next_one(self, tmp_path: Path) -> None:
         writer = TrackWriter(tmp_path / "t.jsonl", None)
         # Longer than the writer waits for a row before it looks again.
@@ -317,7 +334,7 @@ class TestTrackWriter:
         started = time.monotonic()
         for _ in range(5):
             writer.add(0.0, 0.0, track.EMPTY_SNAPSHOT)
-        writer.close()
+        writer.close(timeout_s=5.0)
         assert time.monotonic() - started < 1.0
         assert (writer.written, writer.dropped) == (0, 5)
 

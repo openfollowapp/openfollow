@@ -326,6 +326,24 @@ class TestRecordBranch:
         path = tmp_path / "slow.mkv"
         assert synced == [(path, path.stat().st_size), (tmp_path, -1)]
 
+    def test_a_close_does_not_wait_for_the_disk_to_sync_the_file(
+        self, live_jpeg: _Live, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        disk = threading.Event()
+        monkeypatch.setattr(sync_module, "sync_path", lambda _path: disk.wait(10.0))
+        branch = RecordBranch(Gst, tmp_path / "a.mkv", lambda _pts: None)
+        branch.attach(live_jpeg.pipeline, live_jpeg.tee)
+        _Live.wait_for(lambda: branch.frames >= 10)
+        try:
+            started = time.monotonic()
+            assert branch.detach(timeout_s=0.3) is True
+            assert time.monotonic() - started < 1.0
+            # Held until it is on the disk.
+            assert branch.closing
+        finally:
+            disk.set()
+        _Live.wait_for(lambda: not branch.closing)
+
     def test_a_branch_never_taken_off_has_nothing_to_wait_for(self, tmp_path: Path) -> None:
         branch = RecordBranch(Gst, tmp_path / "a.mkv", lambda _pts: None)
         started = time.monotonic()
@@ -1016,7 +1034,7 @@ class TestRecordingService:
         assert _read_back(service.root / name / f"{name}-01.mkv") == branch.frames
 
     def test_an_app_stop_waits_for_the_recordings_end_to_reach_the_disk(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
         synced: list[Path] = []
         slow, disk = threading.Event(), threading.Event()
@@ -1031,10 +1049,41 @@ class TestRecordingService:
         name = _start(service)
         slow.set()
         service.stop(store.END_APP_STOP)
-        assert service.wait_finished(0.2) is False
+        with caplog.at_level("WARNING", logger="openfollow.recording.service"):
+            assert service.wait_finished(0.2) is False
+        assert store.META_NAME in caplog.text
         threading.Timer(0.2, disk.set).start()
         assert service.wait_finished(5.0) is True
         assert synced[-2:] == [service.root / name / store.META_NAME, service.root / name]
+
+    def test_an_app_stop_waits_for_the_end_of_every_recording_still_reaching_the_disk(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        held: list[str] = []
+        disk = threading.Event()
+
+        def sync(path: Path) -> None:
+            if any(name in path.parts for name in held):
+                disk.wait(5.0)
+
+        monkeypatch.setattr(sync_module, "sync_path", sync)
+        service = _service(tmp_path)
+        held.append(_start(service))
+        service.stop()
+        # A second recording starts and ends while the first one's end is still on its way.
+        service.start(
+            "2026-12-17T19:31:05.250+01:00",
+            station="Stage Left",
+            source_type="rtsp",
+            source="rtsp://198.51.100.7/stream",
+            config=_CONFIG,
+            tap=None,
+            recordable=True,
+        )
+        service.stop()
+        assert service.wait_finished(0.2) is False
+        disk.set()
+        assert service.wait_finished(5.0) is True
 
     def test_an_app_stop_with_nothing_to_finish_does_not_wait(self, tmp_path: Path) -> None:
         service = _service(tmp_path)

@@ -103,6 +103,8 @@ class TrackWriter:
         self._written = 0
         self._error = ""
         self._closing = threading.Event()
+        # Set once the file is closed, before it is synced.
+        self._file_closed = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True, name="RecordingTrack")
         self._thread.start()
 
@@ -139,7 +141,7 @@ class TrackWriter:
     def close(self, timeout_s: float = 0.5) -> None:
         """Write what is queued, then close the file; a disk that lags finishes it after this returns."""
         self._closing.set()
-        self._thread.join(timeout=timeout_s)
+        self._file_closed.wait(timeout_s)
         if self._dropped:
             logger.warning("Recording track %s dropped %d rows", self._path.stem, self._dropped)
 
@@ -167,6 +169,8 @@ class TrackWriter:
             self._error = str(exc)
             logger.warning("Recording track %s stopped: %s", self._path.name, exc)
             self._dropped += self._queue.qsize()
+            self._file_closed.set()
             return
+        self._file_closed.set()
         sync.sync_path(self._path)
         sync.sync_path(self._path.parent)

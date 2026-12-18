@@ -93,8 +93,8 @@ class RecordingService:
         self._free_bytes = free_bytes
         self._folder: Path | None = None
         self._syncer: FileSyncer | None = None
-        # The last recording's sync thread, still putting its end on the disk.
-        self._ending: FileSyncer | None = None
+        # Sync threads of ended recordings, still putting their end on the disk.
+        self._ending: tuple[FileSyncer, ...] = ()
         self._meta: store.RecordingMeta | None = None
         self._started_mono = 0.0
         self._started_at: datetime | None = None
@@ -254,7 +254,8 @@ class RecordingService:
         logger.info("Recording %s ended: %s%s", meta.name, reason, f" ({detail})" if detail else "")
         assert self._syncer is not None
         self._syncer.stop()
-        self._ending, self._syncer = self._syncer, None
+        self._ending = (*(s for s in self._ending if s.running), self._syncer)
+        self._syncer = None
         self._folder = self._meta = None
         self._started_at = None
         self._snapshot = EMPTY_SNAPSHOT
@@ -269,15 +270,14 @@ class RecordingService:
         ``True`` once all of it has; what is left is cut off when the process exits.
         """
         deadline = time.monotonic() + timeout_s
-        pending: tuple[RecordBranch | TrackWriter | FileSyncer, ...] = self._finishing
-        if self._ending is not None:
-            pending = (*pending, self._ending)
-        for item in pending:
+        for item in (*self._finishing, *self._ending):
             item.wait(max(0.0, deadline - time.monotonic()))
         left = [f.path.name for f in self._finishing if f.closing]
+        if any(s.running for s in self._ending):
+            left.append(store.META_NAME)
         if left:
             logger.warning("Recording files still being written as OpenFollow stops: %s", ", ".join(left))
-        return not left and not (self._ending is not None and self._ending.running)
+        return not left
 
     def poll(self) -> None:
         """Housekeeping: stop before the disk runs out, and refresh the status."""

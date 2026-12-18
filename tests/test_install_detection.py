@@ -178,7 +178,10 @@ def _run_main(
     pip_fail: str = "",
     fail_msg: str = "simulated failure",
     extra_env: dict[str, str] | None = None,
+    space_gates: bool = False,
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    """Run the script against stubs. Its space gates measure the test host's disk, so they are off unless
+    *space_gates* (or *extra_env*) asks for them."""
     venv_bin = tmp_path / "venv" / "bin"
     venv_bin.mkdir(parents=True)
     py = venv_bin / "python"
@@ -201,6 +204,8 @@ def _run_main(
         "STUB_PIP_FAIL": pip_fail,
         "STUB_FAIL_MSG": fail_msg,
     }
+    if not space_gates:
+        env.update({"OPENFOLLOW_BACKEND_MIN_MB": "0", "OPENFOLLOW_EXPORT_MIN_MB": "0"})
     if extra_env:
         env.update(extra_env)
     proc = subprocess.run(["bash", str(_script()), *args], text=True, capture_output=True, env=env)
@@ -318,6 +323,44 @@ def test_export_min_gate_blocks_with_export_when_short(tmp_path: Path) -> None:
     assert proc.returncode != 0
     assert "not enough space" in proc.stderr
     assert installs == []
+
+
+def _full_disk(tmp_path: Path, free_mib: int) -> dict[str, str]:
+    """A ``df`` on PATH that reports *free_mib* free on every filesystem."""
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir()
+    df = fake_bin / "df"
+    df.write_text(
+        "#!/bin/sh\n"
+        'echo "Filesystem 1024-blocks Used Available Capacity Mounted on"\n'
+        f'echo "/dev/fake 99999999 0 {free_mib * 1024} 1% /"\n'
+    )
+    df.chmod(0o755)
+    return {"PATH": f"{fake_bin}:{os.environ.get('PATH', '')}"}
+
+
+@_skip_if_root
+@pytest.mark.parametrize("args", [["--no-restart"], ["--with-export", "--no-restart"]])
+def test_the_install_checks_pass_whatever_the_test_hosts_disk_holds(tmp_path: Path, args: list[str]) -> None:
+    proc, _ = _run_main(tmp_path, args, extra_env=_full_disk(tmp_path, 1))
+    assert proc.returncode == 0, proc.stderr
+
+
+@_skip_if_root
+@pytest.mark.parametrize(
+    ("args", "free_mib", "refused"),
+    [
+        (["--no-restart"], 511, True),
+        (["--no-restart"], 512, False),
+        (["--with-export", "--no-restart"], 4095, True),
+        (["--with-export", "--no-restart"], 4096, False),
+    ],
+)
+def test_the_default_space_gates(tmp_path: Path, args: list[str], free_mib: int, refused: bool) -> None:
+    proc, installs = _run_main(tmp_path, args, extra_env=_full_disk(tmp_path, free_mib), space_gates=True)
+    assert (proc.returncode != 0) == refused, proc.stderr
+    assert ("not enough space" in proc.stderr) == refused
+    assert (installs == []) == refused
 
 
 # --- clock-skew diagnostics -------------------------------------------------

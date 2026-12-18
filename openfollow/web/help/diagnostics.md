@@ -93,4 +93,4 @@ What each one does.
 
 On this page each asks first. Video, tracking and every output stop, and a recording in progress is ended and kept. After a restart the page reloads once the station is back. After a shutdown it waits until the station has stopped answering, then says when it is safe to remove power. None of them runs while a software update is running.
 
-On the Operator Screen they are under **Restart / Shut Down** in the Settings menu, which opens on Cancel; an action chosen there starts at once.
+On the Operator Screen they are under **Restart / Shut Down** in the Settings menu. That screen opens on Cancel, and an action chosen there starts at once.

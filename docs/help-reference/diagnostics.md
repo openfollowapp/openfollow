@@ -110,7 +110,7 @@ State of the optional AI-based person detection engine. The box is shown only wh
 
 ## Bundle & tools
 
-Three actions sit below the boxes.
+Three actions sit under Bundle & tools.
 
 - **Download diagnostics bundle** – produces a single plain-text file and saves it in your browser, named `ofdiag-<station>-<UTC date and time>.txt` (for example `ofdiag-Stage_Left-20260928T101500Z.txt`); the station keeps a copy of its ten newest. It captures what the station is doing: the video signal and its last error, the frame clock, person detection and connected controllers; network interfaces and routes, where each interface's address came from, and which interface each network function is set to use beside the one it is using now; whether the station has internet, and when that was last checked; the configuration, with any values changed from the defaults listed separately; recent errors and a log tail, in the station's local time (the file's first lines name its zone), with repeated blocks folded to one copy and a count; which video inputs this station can offer and why any are missing; the detection models present on disk; the installed package version against the running one; and OS, hardware and dependency versions, including any power or USB faults the kernel has recorded. It also reports whether the camera's address is one this station can reach, which includes one brief connection attempt to it; no stream data is sent. Credentials are always redacted: the web PIN, camera login and SRT passphrase become `***` (or `(empty)` where none is set), and any login inside a stream URL is stripped from the config and every log line.
 

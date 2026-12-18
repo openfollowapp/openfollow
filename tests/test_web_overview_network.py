@@ -25,7 +25,7 @@ def _render_overview():
         stats={},
         cards=CARDS,
         station_down=False,
-        peers=[],
+        peer_rows=[],
         local=PeerInfo(
             name="local",
             ip="127.0.0.1",

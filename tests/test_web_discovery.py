@@ -1788,3 +1788,12 @@ def test_a_station_that_shares_its_name_with_one_still_heard_stays_departed() ->
     receiver._handle_packet(BeaconPacket(name="Stage Left", web_port=80).to_bytes(), "10.0.0.11")
 
     assert _departed(receiver) == [gone]
+
+
+def test_a_nameless_station_that_falls_silent_is_listed_even_as_another_nameless_one_appears() -> None:
+    receiver = BeaconReceiver()
+    receiver._handle_packet(BeaconPacket(name="", web_port=80).to_bytes(), "10.0.0.10")
+    receiver._handle_packet(BeaconPacket(name="", web_port=80).to_bytes(), "10.0.0.11")
+    receiver._peers["10.0.0.10:80"].last_seen -= discovery_module.PEER_TIMEOUT + 1.0
+
+    assert [peer.ip for peer in _departed(receiver)] == ["10.0.0.10"]

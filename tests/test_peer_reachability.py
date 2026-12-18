@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import http.server
+import itertools
 import socket
 import threading
 import time
@@ -141,6 +142,7 @@ class TestRows:
         station.check_s = 0.05  # a check takes time; the next poll comes one period after the last
         peer = station.heard()
         station.rows(peer)
+        station.now += 0.02  # and its thread starts a little after the poll
         station.run()
         station.now = 1000.0 + PROBE_EVERY_S
         station.rows(peer)
@@ -188,6 +190,20 @@ class TestRows:
         assert len(station.pending) == 1
         station.run()
         assert station.checked == ["192.0.2.20", "192.0.2.21", "192.0.2.22"]
+
+    def test_past_the_limit_every_station_takes_its_turn(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(reach, "MAX_IN_FLIGHT", 2)
+        station = _Station()
+        peers = [station.heard(f"S{index}", f"192.0.2.{20 + index}") for index in range(3)]
+        polls: list[set[str]] = []
+        for _ in range(6):
+            before = len(station.checked)
+            station.rows(*peers)
+            station.run()
+            polls.append(set(station.checked[before:]))
+            station.now += PROBE_EVERY_S
+        # Three stations, two at a time: each is checked at least every other poll.
+        assert all(first | second == {peer.ip for peer in peers} for first, second in itertools.pairwise(polls))
 
     def test_a_station_on_another_version_says_which(self) -> None:
         station = _Station()

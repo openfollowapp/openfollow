@@ -61,9 +61,10 @@ def _short_error(exc: object) -> str:
 
 def _cut(conn: http.client.HTTPConnection, expired: threading.Event) -> None:
     expired.set()
-    if conn.sock is not None:
+    sock = conn.sock  # read once: the caller's close() may clear it meanwhile
+    if sock is not None:
         with contextlib.suppress(OSError):
-            conn.sock.shutdown(socket.SHUT_RDWR)
+            sock.shutdown(socket.SHUT_RDWR)
 
 
 def probe(ip: str, port: int, timeout_s: float = PROBE_TIMEOUT_S) -> Probe:
@@ -132,7 +133,7 @@ class PeerReachability:
         """The rows for the stations heard now, then those no longer heard; starts the checks that are due."""
         now, wall = self._clock(), self._wall()
         heard = {peer.address: peer for peer in peers}
-        due: list[PeerInfo] = []
+        candidates: list[tuple[float, PeerInfo]] = []
         rows: list[PeerRow] = []
         with self._lock:
             # A station that left loses its answer: heard again, it is checked again first.
@@ -145,19 +146,18 @@ class PeerReachability:
                     continue
                 result = self._results.get(key)
                 age = now - result[1] if result is not None else None
-                if (
-                    key not in self._in_flight
-                    and len(self._in_flight) < MAX_IN_FLIGHT
-                    and (age is None or age >= PROBE_EVERY_S)
-                ):
-                    self._in_flight.add(key)
-                    due.append(peer)
+                if key not in self._in_flight and (age is None or age >= PROBE_EVERY_S):
+                    candidates.append((result[1] if result is not None else float("-inf"), peer))
                 if result is None or age is None or age > RESULT_STALE_S:
                     rows.append(self._row(peer, CHECKING, "Checking", local_version))
                 elif result[0].answered:
                     rows.append(self._row(peer, ANSWERS, f"Answers in {max(1, round(result[0].ms))} ms", local_version))
                 else:
                     rows.append(self._row(peer, NOT_ANSWERING, result[0].error, local_version))
+            # The longest unchecked first, so past MAX_IN_FLIGHT every station still gets its turn.
+            candidates.sort(key=lambda item: item[0])
+            due = [peer for _, peer in candidates[: max(0, MAX_IN_FLIGHT - len(self._in_flight))]]
+            self._in_flight.update(peer.address for peer in due)
         rows.extend(
             self._row(peer, NOT_HEARD, _since(wall - peer.last_seen), local_version)
             for peer in departed
@@ -165,7 +165,7 @@ class PeerReachability:
         )
         for peer in due:
             try:
-                self._spawn(functools.partial(self._run, peer))
+                self._spawn(functools.partial(self._run, peer, now))
             except RuntimeError:
                 # No thread to run it on: the next poll tries again.
                 with self._lock:
@@ -177,10 +177,9 @@ class PeerReachability:
         other = peer.version if peer.version and peer.version != local_version else ""
         return PeerRow(peer, state, detail, other)
 
-    def _run(self, peer: PeerInfo) -> None:
+    def _run(self, peer: PeerInfo, asked: float) -> None:
+        """*asked* is the poll that started the check: the next poll one period later finds it due."""
         key = peer.address
-        # Aged from when it was asked, so a poll one period later finds it due.
-        asked = self._clock()
         try:
             result = self._check(peer.ip, peer.web_port)
         except Exception as exc:  # noqa: BLE001 - a check that fails reads as no answer, never kills the thread

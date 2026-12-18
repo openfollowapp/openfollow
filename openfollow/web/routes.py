@@ -6195,9 +6195,8 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
     peer_reachability = PeerReachability(lambda ip, port: _peer_probe_refusal(ip, port, server.display_port))
 
     def _station_rows(local_version: str) -> list[PeerRow]:
-        # The departed first: a station heard again in between is then in both lists, never in neither.
-        departed = server.get_departed_peers()
-        return peer_reachability.rows(server.get_peers(), departed, local_version)
+        peers, departed = server.get_peers_and_departed()
+        return peer_reachability.rows(peers, departed, local_version)
 
     # Rejects a captured signed peer request replayed within the timestamp
     # window (the signature alone is valid + recent but single-use here).

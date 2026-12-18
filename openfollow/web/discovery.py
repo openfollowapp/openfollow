@@ -388,6 +388,7 @@ class BeaconReceiver:
     ) -> None:
         self._peers: dict[str, PeerInfo] = {}  # ip:port -> PeerInfo
         self._departed: dict[str, PeerInfo] = {}  # ip:port -> its last beacon, for DEPARTED_KEEP_S
+        self._first_seen: dict[str, float] = {}  # ip:port -> its first beacon, wall clock
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -470,25 +471,39 @@ class BeaconReceiver:
             self._prune_stale_locked(now)
             return list(self._peers.values())
 
-    def get_departed_peers(self) -> list[PeerInfo]:
-        """The stations no longer heard, most recently heard first, each with its last beacon."""
+    def get_peers_and_departed(self) -> tuple[list[PeerInfo], list[PeerInfo]]:
+        """The peers heard now, and in one snapshot those no longer heard, most recently heard first."""
         now = time.time()
         with self._lock:
             self._prune_stale_locked(now)
-            return sorted(self._departed.values(), key=lambda peer: peer.last_seen, reverse=True)
+            departed = sorted(self._departed.values(), key=lambda peer: peer.last_seen, reverse=True)
+            return list(self._peers.values()), departed
 
     def _prune_stale_locked(self, now: float) -> None:
         """Move peers not seen within ``PEER_TIMEOUT`` to the departed, and forget departed ones past
         ``DEPARTED_KEEP_S``. Caller holds ``self._lock``."""
         stale = [k for k, v in self._peers.items() if (now - v.last_seen) > PEER_TIMEOUT]
-        for k in stale:
-            self._departed[k] = self._peers.pop(k)
+        gone = {k: self._peers.pop(k) for k in stale}
+        for k, peer in gone.items():
+            self._first_seen.pop(k, None)
+            if not self._moved_locked(peer):
+                self._departed[k] = peer
         expired = [k for k, v in self._departed.items() if (now - v.last_seen) > DEPARTED_KEEP_S]
         for k in expired:
             del self._departed[k]
         if len(self._departed) > MAX_PEERS:
             newest = sorted(self._departed.items(), key=lambda item: item[1].last_seen, reverse=True)
             self._departed = dict(newest[:MAX_PEERS])
+
+    def _moved_locked(self, peer: PeerInfo) -> bool:
+        """Whether a station heard now under *peer*'s name was first heard only as *peer* fell silent: the
+        same station at a new address. One heard all along under the same name is another station."""
+        if not peer.name:
+            return False
+        since = peer.last_seen - PEER_TIMEOUT
+        return any(
+            other.name == peer.name and self._first_seen.get(key, 0.0) >= since for key, other in self._peers.items()
+        )
 
     def _setup_socket(self) -> socket.socket:
         """Create, bind, and join the multicast group.
@@ -593,6 +608,8 @@ class BeaconReceiver:
                 psn_group=packet.psn_group,
             )
             peer = self._peers[key]
+            if is_new:
+                self._first_seen[key] = now
             # Heard again, here or newly under its name at another address (it moved): no longer departed.
             # A station already heard that shares the name is a different one and clears nothing.
             for gone_key, gone in list(self._departed.items()):

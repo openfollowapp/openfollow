@@ -2,7 +2,16 @@
 
 Which controller holds which slot (`C1`, `C2`, …) and which marker each slot drives. Gamepads and 3D Mice share one numbering. The table refreshes every second while open.
 
-Slots follow the **USB socket** each controller is plugged into, so the same cables give the same order after a restart. Slot `C1` drives the first entry of **Controlled Marker IDs**, `C2` the second. With exactly one slot, that controller drives whichever marker is selected, and the marker-cycle buttons switch it. A **pinned** slot belongs to whatever is plugged into its socket.
+::: linux
+Slots follow the **USB socket** each controller is plugged into, so the same cables give the same order after a restart.
+:::
+::: macos
+macOS reports no USB socket, so slots cannot follow it: the order can differ after a restart.
+:::
+Slot `C1` drives the first entry of **Controlled Marker IDs**, `C2` the second. With exactly one slot, that controller drives whichever marker is selected, and the marker-cycle buttons switch it.
+::: linux
+A **pinned** slot belongs to whatever is plugged into its socket.
+:::
 
 ## Columns
 
@@ -14,7 +23,9 @@ Slots follow the **USB socket** each controller is plugged into, so the same cab
   - **Connected** – plugged in and driving the slot's marker.
   - **Missing** – unplugged, dropped out, or its kind was switched off. Slot and marker stay put, so nobody else changes marker. The marker card turns red on the Operator Screen, and the status corner and Status & Diagnostics name it.
   - **Reserved** – a missing slot that was forgotten. It keeps its place in the numbering but drives no marker and raises no warning.
+::: linux
   - **Empty** – a free slot below a pinned one; the next controller plugged in takes it.
+:::
 - **Marker** – the marker this slot drives, by name and ID, with a dot in its colour. A blue **P** means the marker is parked: the controller stays connected but moves and resets nothing until the marker is unparked (Marker Control & Visibility). On a connected or missing slot it is a picker of the controlled markers; a lone controller shows **All markers**.
 
 ### Picking a slot's marker
@@ -34,10 +45,17 @@ Picking a marker another slot drives swaps the two; if this slot had none, the o
 ::: macos
   macOS gives a controller no stable port, so it can't be pinned.
 :::
+::: linux
 - **Unpin** – drops the pin. Slots renumber by socket at the next restart.
+:::
 
 ### When a controller comes back
 
 Which slot it takes.
 
+::: linux
 A controller plugged into a pinned socket takes that slot. One plugged back into its own socket takes its own slot again. A different controller of the same kind takes the lowest missing or reserved slot. Anything else joins at the end. A restart numbers everything by socket again.
+:::
+::: macos
+A controller of the same kind takes the lowest missing or reserved slot. Anything else joins at the end. A restart numbers everything again.
+:::

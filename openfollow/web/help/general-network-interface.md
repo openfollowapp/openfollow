@@ -4,6 +4,10 @@ The station's network adapters and their IPv4 settings. If this page is unreacha
 
 **Read only** – the station cannot set addresses.
 
+::: macos
+On a Mac the list is always read only: the addresses are the ones macOS's own network settings give.
+:::
+
 ::: linux
 A caution box, here and on the Operator Screen, names a missing NetworkManager and its install article.
 :::
@@ -11,7 +15,12 @@ A caution box, here and on the Operator Screen, names a missing NetworkManager a
 ## Network mode
 
 - **Simple** – one interface carries everything: PSN, discovery, marker sync, OTP, RTTrPM, OSC and network video.
+::: linux
 - **Advanced** – each function can be pinned to its own interface under **Network Interface Assignment**, and VLANs can be added.
+:::
+::: macos
+- **Advanced** – each function can be pinned to its own interface under **Network Interface Assignment**.
+:::
 
 **Switching to Simple** asks first: every interface pin is cleared and every VLAN is removed except the station interface's own and the one carrying this browser session. **Switching to Advanced** changes nothing.
 
@@ -36,9 +45,16 @@ An unplugged adapter with saved settings stays listed as **Not connected**. Open
 ## Adapter
 
 - **Label** – your name for the adapter, up to 20 characters, unique. Shown in every interface picker. Its **Save** stores only the label. Empty removes it.
+::: linux
 - **Port** – the USB socket, or `Built-in Ethernet` / `Wi-Fi`.
 - **Model**, **MAC address**, **VLAN** (ID and parent) – as reported.
+:::
+::: macos
+- **Port** – the hardware port's name in macOS's network settings, such as `Wi-Fi`.
+- **MAC address** – as reported.
+:::
 
+::: linux
 ## Settings
 
 - **Method** – `DHCP (automatic)`: the network assigns everything. `DHCP with manual address`: DHCP gives subnet and router, the address is fixed. `Static`: you enter address, subnet mask and router.
@@ -60,3 +76,4 @@ In Advanced, **+ Add VLAN** creates a sub-interface for one 802.1Q tag: **Parent
 - **Remove VLAN** – anything pinned to it stops sending. Refused for the interface answering your browser.
 - **Forget** – on an unplugged adapter: deletes its settings, VLANs and labels, after asking.
 - **Cancel** – discards edits.
+:::

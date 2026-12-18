@@ -72,7 +72,14 @@ The chip: green **Running** (processing frames), blue **Idle** (enabled, waiting
 
 ### Storage
 
-Every storage device the station can use: the system disk (SD card, eMMC or NVMe), an NVMe, and each USB storage device. A row shows free space, total size and the share free. A USB storage device that is not mounted shows its size only.
+Every storage device the station can use.
+::: linux
+These are the system disk (SD card, eMMC or NVMe), an NVMe, and each USB storage device.
+:::
+::: macos
+These are the system disk and each USB storage device.
+:::
+A row shows free space, total size and the share free. A USB storage device that is not mounted shows its size only.
 
 - **Stores** – what OpenFollow keeps on that device: the Media Gallery and the detection models.
 - **Low space** (orange) – under 10 % free. **Almost full** (red, with a red box) – under 2 GB free. Only the system disk and a device OpenFollow stores on carry them.
@@ -81,6 +88,11 @@ Every storage device the station can use: the system disk (SD card, eMMC or NVMe
 
 The support file, and actions on this station.
 
+::: linux
 - **Download diagnostics bundle** – one plain-text file, named `ofdiag-<station>-<UTC date and time>.txt`, with whether the platform is supported, the video signal, network, configuration, recent errors and a log tail, versions and power or USB faults. Credentials are always redacted. The station keeps its ten newest.
+:::
+::: macos
+- **Download diagnostics bundle** – one plain-text file, named `ofdiag-<station>-<UTC date and time>.txt`, with whether the platform is supported, the video signal, network, configuration, recent errors and a log tail, versions and USB faults. Credentials are always redacted. The station keeps its ten newest.
+:::
 - **Save to USB storage device** – the same file, to the top level of a USB stick or SD card reader on this station. A device that can't be written stays in the list, unavailable, with the reason. A file already on the device is never overwritten. A device the station mounted itself is unmounted again before the save reports success. One save runs at a time.
 - **Test peer connectivity** – probes every known station and shows a table: green with a round-trip time when it responded, red with a reason when it was unreachable.

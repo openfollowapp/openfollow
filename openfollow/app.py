@@ -391,6 +391,10 @@ class OpenFollowApp:
         # Newest pushed-settings warning pending when the Settings menu opened.
         self._settings_pushed_upto: int | None = None
         self._settings_key_pressed: bool = False
+        # The station actions the menu lists, as found when it opened, and the open confirmation.
+        self._settings_power_offered: frozenset[str] = frozenset()
+        self._power_confirm: str | None = None
+        self._power_confirm_index: int = 0
         # True while a modal/overlay suspends direct marker control; drives the
         # one-shot keyboard clear when control RETURNS to the marker (the
         # modal->marker-control edge, see app_modes).
@@ -591,6 +595,7 @@ class OpenFollowApp:
             (self._sync_system_hostname, "hostname sync"),
             (self._reconcile_station_fqdn, "station FQDN reconcile"),
             (svc.init_online_sync, "online sync"),
+            (svc.init_station_power, "station power"),
         ):
             if name in server_dependent and self._server is None:
                 logger.error("Skipping %s – PSN output unavailable.", name)

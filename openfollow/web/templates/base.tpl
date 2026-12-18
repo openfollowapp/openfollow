@@ -4342,29 +4342,37 @@
  const NET_MOVED_NOTE = 'This page reloads when the station is back. If it does not, the web UI has moved'
  + ' - the station\'s Network screen lists the address that reaches it.';
  const NET_MOVED_STEP = 'The web UI may have moved: the station\'s Network screen lists the address that reaches it.';
- function openfollowRestartProgress(note) {
+ // A whole station restart also waits for the computer to boot.
+ const STATION_RESTART_WAIT_MS = 180000;
+ // How long after the station stops answering its shutdown counts as finished.
+ const SHUTDOWN_SETTLE_MS = 10000;
+ function openfollowProgress(title, status, note) {
  openModal({
- title: 'Restart OpenFollow',
+ title: title,
  dismissable: false,
  bodyHTML: '<div class="modal-progress"><div class="modal-spinner"></div>'
- + '<p role="status" aria-live="polite" tabindex="-1">Restarting OpenFollow\u2026</p></div>'
- + '<p>' + escapeHTML(note || 'This page reloads when the station is back.') + '</p>',
+ + '<p role="status" aria-live="polite" tabindex="-1">' + escapeHTML(status) + '</p></div>'
+ + '<p>' + escapeHTML(note) + '</p>',
  footerButtons: [],
  });
  }
+ function openfollowRestartProgress(note) {
+ openfollowProgress('Restart OpenFollow', 'Restarting OpenFollow\u2026', note || 'This page reloads when the station is back.');
+ }
  // Reloads once a process other than ``before`` answers; the old one keeps answering while it
  // shuts down. After RESTART_WAIT_MS it says the station has not answered, ``step`` the next step.
- function openfollowAwaitRestart(before, step) {
+ function openfollowAwaitRestart(before, step, waitMs) {
+ const wait = waitMs || RESTART_WAIT_MS;
  // Elapsed time, not poll counts: a poll can hang on a station half way up.
  const began = performance.now();
  let back = false;
  const p = setInterval(function() {
- if (performance.now() - began >= RESTART_WAIT_MS) {
+ if (performance.now() - began >= wait) {
  clearInterval(p);
  openModal({
  title: 'Station not back',
  bodyHTML: '<div class="notice error">The station has not answered for '
- + Math.round(RESTART_WAIT_MS / 1000) + ' s.<div class="notice-sub">'
+ + Math.round(wait / 1000) + ' s.<div class="notice-sub">'
  + escapeHTML(step || 'Check that it is switched on and on this network, then reload this page.')
  + '</div></div>',
  footerButtons: [{label: 'Close', kind: 'primary', onClick: () => closeModal()}],
@@ -4410,6 +4418,74 @@
  let before = '';
  try { before = (await res.json()).instance || ''; } catch (e) { /* any instance then counts */ }
  openfollowAwaitRestart(before, opts.step);
+ }
+ // Restart Station / Shut Down Station: confirm, then the progress view. A restart reloads
+ // once the station is back; a shutdown says when power may be removed.
+ async function _openfollowStationAction(path, verb) {
+ const saveError = window.OpenFollow.saveError;
+ const box = saveError.origin();
+ const res = await fetch(path, {method: 'POST'}).catch(() => null);
+ if (!res) {
+ closeModal();
+ saveError.show(box, saveError.UNREACHABLE, verb);
+ return null;
+ }
+ if (!res.ok) {
+ const info = await saveError.fromResponse(res);
+ closeModal();
+ saveError.show(box, info, verb);
+ return null;
+ }
+ return res;
+ }
+ async function openfollowStationRestart() {
+ const ok = await modalConfirm({
+ title: 'Restart station?',
+ message: 'The computer restarts. Video, tracking and every output stop until the station is back,'
+ + ' usually within a minute. A recording in progress is ended and kept.',
+ confirmLabel: 'Restart Station',
+ danger: true,
+ });
+ if (!ok) return;
+ openfollowProgress('Restart Station', 'Restarting the station\u2026', 'This page reloads when the station is back.');
+ const res = await _openfollowStationAction('/api/station/restart', 'Not restarted.');
+ if (!res) return;
+ let before = '';
+ try { before = (await res.json()).instance || ''; } catch (e) { /* any instance then counts */ }
+ openfollowAwaitRestart(before, '', STATION_RESTART_WAIT_MS);
+ }
+ async function openfollowStationShutdown() {
+ const ok = await modalConfirm({
+ title: 'Shut down station?',
+ message: 'The computer shuts down. Video, tracking and every output stop until someone restores power.'
+ + ' A recording in progress is ended and kept.',
+ confirmLabel: 'Shut Down Station',
+ danger: true,
+ });
+ if (!ok) return;
+ openfollowProgress('Shut Down Station', 'Shutting down\u2026', 'Keep power connected until this says it is safe.');
+ if (!await _openfollowStationAction('/api/station/shutdown', 'Not shut down.')) return;
+ // Down once /api/info stops answering; the computer finishes after OpenFollow has stopped.
+ let down = false;
+ const p = setInterval(function() {
+ const ctrl = new AbortController();
+ const timer = setTimeout(() => ctrl.abort(), 1500);
+ fetch('/api/info', {cache: 'no-store', signal: ctrl.signal}).then(function() {
+ clearTimeout(timer);
+ }).catch(function() {
+ clearTimeout(timer);
+ if (down) return;
+ down = true;
+ clearInterval(p);
+ setTimeout(function() {
+ openModal({
+ title: 'Station shut down',
+ bodyHTML: '<p>It is safe to remove power. On a Raspberry Pi, wait until the green light is off.</p>',
+ footerButtons: [{label: 'Close', kind: 'primary', onClick: () => closeModal()}],
+ });
+ }, SHUTDOWN_SETTLE_MS);
+ });
+ }, 2000);
  }
  // Save to USB storage device (a Diagnostics tools button): the Operator Screen's steps in
  // the shared modal. Pick a device, follow the export, then read what happened and the next

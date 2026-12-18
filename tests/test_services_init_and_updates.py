@@ -5752,3 +5752,86 @@ class TestOutputAxes:
         services.apply_psn_axes_change()
         services.apply_output_axes_change()
         services.advertise_psn_group()
+
+
+class TestStationPower:
+    """Restarting or shutting down the computer from the web or the Operator Screen."""
+
+    @pytest.fixture
+    def power(self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+        from openfollow.runtime import station_power
+
+        monkeypatch.setattr(services_module, "clear_detached_update_state", lambda: None)
+        ran: list[str] = []
+        offered = {station_power.RESTART, station_power.SHUTDOWN}
+        services.station_power = SimpleNamespace(refresh=lambda: frozenset(offered), run=ran.append)  # type: ignore[assignment]
+        services._app._web_commands = services_module.WebCommandQueue()
+        services._on_main_thread = lambda work: work()  # type: ignore[assignment]
+        recording = _FakeRecording()
+        services._recording = recording  # type: ignore[assignment]
+        return SimpleNamespace(ran=ran, offered=offered, recording=recording, station_power=station_power)
+
+    @pytest.mark.parametrize(
+        ("action", "reason"),
+        [("restart", "recording:station_restart"), ("shutdown", "recording:station_shutdown")],
+    )
+    def test_a_recording_ends_with_the_action_as_its_reason_then_systemd_is_asked(
+        self, services: AppRuntimeServices, power: SimpleNamespace, action: str, reason: str
+    ) -> None:
+        assert services.power_station(action) is None
+        assert power.recording.order == [reason]
+        assert power.ran == [action]
+        assert services._app._web_commands.request_deb_update("openfollow") is False
+
+    def test_an_action_this_station_does_not_offer_runs_nothing(
+        self, services: AppRuntimeServices, power: SimpleNamespace
+    ) -> None:
+        power.offered.discard("shutdown")
+        assert services.power_station("shutdown") is power.station_power.NOT_OFFERED
+        assert power.ran == []
+        assert power.recording.order == []
+
+    def test_a_running_update_refuses_it_and_keeps_the_recording(
+        self, services: AppRuntimeServices, power: SimpleNamespace
+    ) -> None:
+        services._app._web_commands.set_update_status("running")
+        assert services.power_station("restart") is power.station_power.UPDATE_RUNNING
+        assert power.ran == []
+        assert power.recording.order == []
+
+    def test_an_update_that_starts_while_the_recording_ends_still_refuses_it(
+        self, services: AppRuntimeServices, power: SimpleNamespace
+    ) -> None:
+        queue = services._app._web_commands
+        services._on_main_thread = lambda work: (queue.set_update_status("queued"), work())  # type: ignore[assignment,func-returns-value]
+        assert services.power_station("restart") is power.station_power.UPDATE_RUNNING
+        assert power.ran == []
+
+    def test_a_main_loop_that_does_not_answer_does_not_stop_it(
+        self, services: AppRuntimeServices, power: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(services_module, "_RECORDING_ANSWER_S", 0.01)
+        services._on_main_thread = lambda work: None  # type: ignore[assignment]
+        assert services.power_station("shutdown") is None
+        assert power.ran == ["shutdown"]
+
+    def test_a_refused_command_says_why_and_lets_updates_start_again(
+        self, services: AppRuntimeServices, power: SimpleNamespace
+    ) -> None:
+        from openfollow.privilege.broker import PrivilegeError
+
+        def refused(_action: str) -> None:
+            raise PrivilegeError("sudo: a password is required")
+
+        services.station_power.run = refused  # type: ignore[attr-defined]
+        refusal = services.power_station("restart")
+        assert refusal is not None
+        assert refusal.action == "Details in Logs."
+        assert refusal.error
+        assert services._app._web_commands.request_deb_update("openfollow") is True
+
+    def test_the_probe_runs_off_the_main_loop(self, services: AppRuntimeServices) -> None:
+        probed = threading.Event()
+        services.station_power = SimpleNamespace(refresh=probed.set)  # type: ignore[assignment]
+        services.init_station_power()
+        assert probed.wait(2.0)

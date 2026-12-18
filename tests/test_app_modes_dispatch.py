@@ -1071,7 +1071,7 @@ def test_build_settings_menu_items_disables_controller_dependent_items(
         "Button Detection",
         "Open Web UI",
         "Export Diagnostics File for Support",
-        "Restart",
+        "Restart OpenFollow",
         "About",
     ]
     assert enabled == [
@@ -1081,7 +1081,7 @@ def test_build_settings_menu_items_disables_controller_dependent_items(
         False,  # Button Detection – no controller
         True,  # Open Web UI – WebKit mocked True
         False,  # Export Diagnostics – no export wired
-        True,  # Restart
+        True,  # Restart OpenFollow
         True,  # About – always available (no prerequisites)
     ]
 
@@ -1223,7 +1223,6 @@ def test_settings_menu_confirm_no_op_on_disabled_row() -> None:
         (2, "_enter_source_type_selection"),
         (3, "_enter_button_detection"),
         (4, "_enter_browser"),
-        (6, "_restart_app"),
     ],
 )
 def test_settings_menu_confirm_dispatches_to_correct_app_callback(

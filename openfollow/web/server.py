@@ -35,6 +35,7 @@ import openfollow
 from openfollow import net_utils
 from openfollow.axes import IDENTITY
 from openfollow.net_utils import get_local_ipv4_addresses, get_primary_local_ipv4, offered_loopback
+from openfollow.runtime.station_power import NOT_OFFERED, Refusal
 from openfollow.services import WebCommandQueue
 from openfollow.web.discovery import BeaconReceiver, BeaconSender, PeerInfo
 from openfollow.web.pushed_settings import PushedSettings
@@ -73,6 +74,7 @@ _AUTOSTART_UNREADABLE = "Could not read whether this service starts at boot."
 _CAMERA_SETUP_UNAVAILABLE = "Camera setup is not available on this build."
 _CAMERA_SETUP_UNREADABLE = "Could not read this station's camera configuration."
 _CAMERA_SETUP_FAILED = "The camera setting could not be changed."
+_STATION_POWER_FAILED = "The station could not be restarted or shut down."
 _AUTOSTART_CHANGE_FAILED = "The setting could not be changed."
 
 
@@ -453,6 +455,8 @@ class ConfigWebServer:
         camera_setup_state_provider: Callable[[], dict[str, Any]] | None = None,
         camera_setup_apply_handler: Callable[[str], dict[str, Any]] | None = None,
         camera_setup_restart_handler: Callable[[], dict[str, Any]] | None = None,
+        station_power_provider: Callable[[], frozenset[str]] | None = None,
+        station_power_handler: Callable[[str], Refusal | None] | None = None,
         # Shared marker catalog (id/name/color) + multicast sync.
         # The inline catalog UI in the Markers & Zones tab (rendered
         # via the ``/api/markers/catalog`` poll) and the ``/api/markers/*``
@@ -570,6 +574,8 @@ class ConfigWebServer:
         self._camera_setup_state_provider = camera_setup_state_provider
         self._camera_setup_apply_handler = camera_setup_apply_handler
         self._camera_setup_restart_handler = camera_setup_restart_handler
+        self._station_power_provider = station_power_provider
+        self._station_power_handler = station_power_handler
         self._marker_catalog_provider = marker_catalog_provider
         self._marker_catalog_sync_provider = marker_catalog_sync_provider
         self._marker_rename_handler = marker_rename_handler
@@ -864,6 +870,26 @@ class ConfigWebServer:
         except Exception:  # noqa: BLE001
             logger.exception("Camera setup restart handler raised")
             return {"ok": False, "error": _CAMERA_SETUP_FAILED}
+
+    def station_power_offered(self) -> frozenset[str]:
+        """The station actions this station can take; none when unwired or unreadable."""
+        if self._station_power_provider is None:
+            return frozenset()
+        try:
+            return self._station_power_provider()
+        except Exception:  # noqa: BLE001
+            logger.exception("Station power provider raised")
+            return frozenset()
+
+    def power_station(self, action: str) -> Refusal | None:
+        """Restart or shut down the computer; why it did not, or ``None`` once started."""
+        if self._station_power_handler is None:
+            return NOT_OFFERED
+        try:
+            return self._station_power_handler(action)
+        except Exception:  # noqa: BLE001
+            logger.exception("Station power handler raised")
+            return Refusal(_STATION_POWER_FAILED, "Details in Logs.")
 
     def get_network_vlans(self) -> dict[str, Any]:
         """Return ``{"supported": bool, "vlans": [{name, parent, vlan_id}]}``.

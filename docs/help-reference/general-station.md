@@ -22,6 +22,18 @@ This station's name, web access and display units, plus the settings you set onc
 
 **Save** – saves the station name, PIN, custom domain name and features. No restart is needed.
 
+## Restart and shut down
+
+**Restart OpenFollow** restarts the OpenFollow application, not the computer.
+
+**Restart Station** restarts the computer and **Shut Down Station** turns it off. Both run `systemctl` through the station's own sudoers grants, so they are listed only where those grants allow them without a password: a Raspberry Pi installed from the OpenFollow package (the `.deb` or the image). On macOS, and on a station where the grant is missing, they are not shown at all.
+
+Each action asks first. Video, tracking and every output stop until the station is back, and a recording in progress is ended and kept: its list shows **Station restarted** or **Station shut down**. After **Restart OpenFollow** or **Restart Station**, the page reloads once the station answers again; a station restart allows three minutes for the computer to boot before saying the station has not come back. After **Shut Down Station**, the dialog waits until the station stops answering, waits ten seconds more for the computer to finish, and then says it is safe to remove power. On a Raspberry Pi, wait until the green light is off.
+
+None of the three runs while a software update is queued or running, and once one has started no update can start.
+
+The Operator Screen's Settings menu offers the same actions, each with its own confirmation, Cancel highlighted first.
+
 ## Features
 
 The table at the end of **Advanced Settings** lists what this station uses: one row per feature, with its title and a short description. A change applies on **Save**, with the station name. A Save that switches a feature off first lists what stops with each one: **Turn off** saves, **Cancel** saves nothing. A feature that is off is hidden in the web UI and does not run, but its settings are kept: ticking it again brings it back as it was. Its own switch (such as **Enabled** under RTTrPM Output) still applies on top. Those marked *Experimental* are off on a new station.

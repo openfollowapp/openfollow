@@ -24,6 +24,7 @@ Recordings go to the NVMe when one is mounted at `/mnt/nvme`, otherwise to a `re
 
 - **Stopped** – with **Stop Recording**, or by switching the feature off.
 - **OpenFollow stopped** – a restart or shutdown ended it.
+- **Station restarted** / **Station shut down** – **Restart Station** or **Shut Down Station** ended it.
 - **Disk full** – it stopped to keep 2 GB free.
 - **Write error** – the storage refused the video.
 - **Interrupted** – it never ended, for example after a power loss. Its files hold what was written until about two seconds before.

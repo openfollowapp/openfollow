@@ -4,9 +4,7 @@
 % # (Download bundle / Test peers) trigger one-shot endpoints.
 % # Avoids JS on debug surface (network/discovery broken → htmx broken too);
 % # Download button is plain <a> that works without JS; output in <pre>
-% # slots survives partial degradation. Restart button is operator action
-% # (confirm dialog + reload poll) through the shared ``openfollowRestart()``
-% # in ``base.tpl``.
+% # slots survives partial degradation.
 % #
 % # Only the live boxes poll/swap (see ``#diagnostics-live`` below + the
 % # ``partials/diagnostics_cards`` fragment); the section shell and the
@@ -62,7 +60,7 @@
             <a class="save-btn btn-link" href="/api/diagnostics/bundle" download>
                 Download diagnostics bundle
             </a>
-            %# Its dialog's steps live in ``base.tpl``, like Restart's confirm below.
+            %# Its dialog's steps live in ``base.tpl``.
             <button type="button" class="secondary" onclick="openfollowSaveToDrive()">
                 Save to USB storage device
             </button>
@@ -71,12 +69,6 @@
                     hx-target="#diagnostics-probe-results"
                     hx-swap="innerHTML">
                 Test peer connectivity
-            </button>
-            %# Restart lives here (not the top chrome) – it's rare-use
-            %# and shouldn't take a permanent action slot.
-            <button type="button" class="danger"
-                    onclick="openfollowRestart({title: 'Restart application?', message: 'Video and tracking stop until the station is back.'})">
-                Restart application
             </button>
         </div>
         %# Operator-loaded peer probe results. The 1 s poll only swaps

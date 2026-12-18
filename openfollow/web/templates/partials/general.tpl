@@ -86,6 +86,22 @@
 
     % include('partials/surface_lock_switch.tpl', surface_locked=get('surface_locked', False))
 
+    %# A station action this station cannot take is left out, not shown as unavailable.
+    % _power = get('station_power', frozenset())
+    <div class="group" id="general-power">
+        <h3 class="group-title">Restart and shut down</h3>
+        <div class="row">
+            <button type="button" class="secondary"
+                    onclick="openfollowRestart({title: 'Restart OpenFollow?', message: 'Outputs pause until OpenFollow is back.'})">Restart OpenFollow</button>
+            % if 'restart' in _power:
+            <button type="button" class="secondary" onclick="openfollowStationRestart()">Restart Station</button>
+            % end
+            % if 'shutdown' in _power:
+            <button type="button" class="secondary" onclick="openfollowStationShutdown()">Shut Down Station</button>
+            % end
+        </div>
+    </div>
+
     %# Advanced Settings: the controls an operator sets once and then leaves
     %# alone. Deliberately carries no ``data-adv-key`` - that attribute is what
     %# persists a disclosure's open state, and this one opens closed on every load.

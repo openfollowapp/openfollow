@@ -1084,7 +1084,53 @@ def _wrap_lines(
 
 def draw_settings_overlay(renderer: Any, cr: Any, state: OverlayState, w: int, h: int) -> None:
     draw_modal_scrim(cr, w, h, alpha=0.56)
-    draw_settings_menu(renderer, cr, state, w, h)
+    if state.power_confirm_title:
+        draw_power_confirm(renderer, cr, state, w, h)
+    else:
+        draw_settings_menu(renderer, cr, state, w, h)
+
+
+def draw_power_confirm(renderer: Any, cr: Any, state: OverlayState, w: int, h: int) -> None:
+    """The question a restart or shutdown asks first: what stops, then Cancel and the action."""
+    rows = ["Cancel", state.power_confirm_label]
+    content_w = panel_width(w) - 32.0
+    # The box's height decides the panel's, so it is measured off screen first.
+    box_h = _draw_settings_notice_box(
+        renderer,
+        cairo.Context(cairo.ImageSurface(cairo.FORMAT_ARGB32, 1, 1)),
+        "caution",
+        state.power_confirm_message,
+        state.power_confirm_action,
+        0.0,
+        0.0,
+        content_w,
+    )
+    list_h = len(rows) * _LIST_ITEM_H + _LIST_PADDING
+    panel_x, panel_y, panel_w, _panel_h = draw_modal_shell(
+        renderer,
+        cr,
+        w,
+        h,
+        title=state.power_confirm_title,
+        subtitle="Confirm or go back.",
+        panel_w=panel_width(w),
+        panel_h=74.0 + box_h + 14.0 + list_h + 18.0,
+    )
+    x = panel_x + 16.0
+    y = _draw_settings_notice_box(
+        renderer, cr, "caution", state.power_confirm_message, state.power_confirm_action, x, panel_y + 74.0, content_w
+    )
+    draw_selectable_list(
+        renderer,
+        cr,
+        items=rows,
+        selected_idx=state.power_confirm_index,
+        x=x,
+        y=y + 14.0,
+        w=panel_w - 32.0,
+        h=list_h,
+        empty_message="",
+    )
 
 
 def draw_about_screen(renderer: Any, cr: Any, state: OverlayState, w: int, h: int) -> None:

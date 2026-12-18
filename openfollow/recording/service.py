@@ -106,7 +106,7 @@ class RecordingService:
         self._recent: deque[RecordBranch] = deque(maxlen=_RECENT_BRANCHES)
         # Closed files a slow disk is still finishing, kept until it has, however many files came since.
         self._finishing: tuple[RecordBranch | TrackWriter | DiagnosticsWriter, ...] = ()
-        # The diagnostics bundle being collected, shared by recordings started meanwhile.
+        # The latest diagnostics collection; recordings started before it begins share it.
         self._collection: DiagnosticsCollection | None = None
         self._track: TrackWriter | None = None
         self._file_index = 0
@@ -251,10 +251,15 @@ class RecordingService:
 
     def _keep_diagnostics(self, folder: Path, build: Callable[[], str]) -> None:
         try:
-            if self._collection is None or not self._collection.running:
-                self._collection = DiagnosticsCollection(build)
+            current = self._collection
+            if current is None or not current.running:
+                current = DiagnosticsCollection(build)
+            elif current.begun:
+                # One at a time, and none from before this start.
+                current = DiagnosticsCollection(build, after=current)
+            self._collection = current
             # Held like a file still closing until it is written.
-            self._finishing = (*self._finishing, DiagnosticsWriter(folder, self._collection))
+            self._finishing = (*self._finishing, DiagnosticsWriter(folder, current))
         except RuntimeError:
             logger.warning("Recording %s: no diagnostics bundle, its thread did not start", folder.name)
 

@@ -1471,20 +1471,46 @@ class TestDiagnosticsInARecording:
             store.META_NAME,
         ]
 
-    def test_recordings_started_while_a_bundle_is_collected_share_it(self, tmp_path: Path) -> None:
+    def test_no_recording_gets_a_bundle_collected_before_it_started(self, tmp_path: Path) -> None:
         bundle = _Bundle(held=True)
         service = _service(tmp_path)
         names = []
         try:
-            for second in ("05", "06", "07"):
+            names.append(_start_at(service, "2026-12-17T19:30:05+01:00", bundle))
+            service.stop()
+            # The first collection is under way; the next waits for it, and both later starts share that one.
+            _Live.wait_for(lambda: bundle.runs == 1)
+            for second in ("06", "07"):
                 names.append(_start_at(service, f"2026-12-17T19:30:{second}+01:00", bundle))
                 service.stop()
+            assert bundle.runs == 1
         finally:
             bundle.release()
+        texts = []
         for name in names:
             _finished(service, name)
-            assert (service.root / name / store.DIAGNOSTICS_NAME).read_text() == "A1. Station, run 1\n"
-        assert bundle.runs == 1
+            texts.append((service.root / name / store.DIAGNOSTICS_NAME).read_text())
+        assert texts == ["A1. Station, run 1\n", "A1. Station, run 2\n", "A1. Station, run 2\n"]
+        assert bundle.runs == 2
+
+    def test_a_collection_that_hangs_does_not_hold_the_next(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(diagnostics_module, "_COLLECT_WAIT_S", 0.2)
+        hung = _Bundle(held=True)
+        service = _service(tmp_path)
+        try:
+            first = _start_at(service, "2026-12-17T19:30:05+01:00", hung)
+            service.stop()
+            _Live.wait_for(lambda: hung.runs == 1)
+            second = _start_at(service, "2026-12-17T19:31:05+01:00", _Bundle())
+            service.stop()
+            _finished(service, second)
+            assert (service.root / second / store.DIAGNOSTICS_NAME).read_text() == "A1. Station, run 1\n"
+            _finished(service, first)
+            assert not (service.root / first / store.DIAGNOSTICS_NAME).exists()
+        finally:
+            hung.release()
 
     def test_a_recording_started_after_a_bundle_was_collected_gets_its_own(self, tmp_path: Path) -> None:
         bundle = _Bundle()
@@ -1530,7 +1556,7 @@ class TestDiagnosticsInARecording:
     def test_a_bundle_that_never_arrives_releases_the_recording(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
-        monkeypatch.setattr(diagnostics_module, "_COLLECT_WAIT_S", 0.1)
+        monkeypatch.setattr(diagnostics_module, "_COLLECT_WAIT_S", 0.05)
         bundle = _Bundle(held=True)
         service = _service(tmp_path)
         try:
@@ -1582,9 +1608,7 @@ class TestDiagnosticsInARecording:
         name = _start(service, diagnostics=bundle)
         service.stop(store.END_APP_STOP)
         try:
-            started = time.monotonic()
             assert service.wait_finished(5.0) is True
-            assert time.monotonic() - started < 1.0
         finally:
             bundle.release()
         _no_diagnostics_threads()

@@ -398,7 +398,8 @@ def iter_zip(folder: Path) -> Iterator[bytes]:
     """Every file of a recording as an uncompressed ZIP, produced as it is read, never held whole."""
     out = _Chunks()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED, allowZip64=True) as archive:
-        for path in sorted(p for p in folder.iterdir() if p.is_file()):
+        # A hidden file is a write cut short.
+        for path in sorted(p for p in folder.iterdir() if p.is_file() and not p.name.startswith(".")):
             info = zipfile.ZipInfo.from_file(path, f"{folder.name}/{path.name}")
             with path.open("rb") as src, archive.open(info, "w", force_zip64=True) as dst:
                 while chunk := src.read(_ZIP_CHUNK):

@@ -11,18 +11,27 @@ from openfollow.recording import store, sync
 
 logger = logging.getLogger(__name__)
 
-# The bundle's own collection stops itself well before this; past it a recording is released without one.
+# Longer than a collection takes, which stops itself well before; past it, it is not waited for.
 _COLLECT_WAIT_S = 60.0
 
 
 class DiagnosticsCollection:
-    """One run of *build* on a thread of its own; every recording started while it runs shares its bundle."""
+    """One run of *build* on a thread of its own, begun once the collection *after* has finished.
 
-    def __init__(self, build: Callable[[], str]) -> None:
+    Recordings started before it begins share its bundle, which then still describes the station as they started.
+    """
+
+    def __init__(self, build: Callable[[], str], after: DiagnosticsCollection | None = None) -> None:
         self._build = build
+        self._after = after
         self._text: str | None = None
+        self._begun = threading.Event()
         self._done = threading.Event()
         threading.Thread(target=self._run, daemon=True, name="RecordingDiagnostics").start()
+
+    @property
+    def begun(self) -> bool:
+        return self._begun.is_set()
 
     @property
     def running(self) -> bool:
@@ -30,11 +39,16 @@ class DiagnosticsCollection:
 
     def text(self) -> str | None:
         """The bundle once collected; ``None`` when it could not be, or not in time."""
-        if not self._done.wait(_COLLECT_WAIT_S):
+        # It may first wait for the collection before it.
+        if not self._done.wait(2 * _COLLECT_WAIT_S):
             logger.warning("The diagnostics bundle for a recording was not collected in time")
         return self._text
 
     def _run(self) -> None:
+        after, self._after = self._after, None
+        if after is not None:
+            after._done.wait(_COLLECT_WAIT_S)
+        self._begun.set()
         try:
             self._text = self._build()
         except Exception:  # noqa: BLE001 - the recording goes on without it

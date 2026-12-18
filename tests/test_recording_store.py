@@ -556,6 +556,12 @@ class TestRecordingZip:
         assert list(files) == ["r/r-01.jsonl", "r/r-01.mkv", f"r/{store.META_NAME}"]
         assert files["r/r-01.mkv"] == (path / "r-01.mkv").read_bytes()
 
+    def test_a_write_cut_short_is_left_out(self, tmp_path: Path) -> None:
+        path = _recorded(tmp_path, "r")
+        (path / f".{store.DIAGNOSTICS_NAME}.tmp").write_text("half")
+        files = self._unzipped(b"".join(store.iter_zip(path)))
+        assert list(files) == [f"r/{store.META_NAME}"]
+
     def test_a_large_file_streams_in_pieces(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(store, "_ZIP_CHUNK", 1000)
         path = tmp_path / "r"

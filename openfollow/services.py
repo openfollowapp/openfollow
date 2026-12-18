@@ -1698,10 +1698,24 @@ class AppRuntimeServices:
                 config=asdict(cfg),
                 tap=receiver.record_tap(),
                 recordable=receiver.recordable,
+                diagnostics=self._recording_diagnostics(),
             )
         except OSError as exc:
             logger.warning("Recording not started: %s", exc)
             raise RecordingRefused("The recording folder could not be written.") from None
+
+    def _recording_diagnostics(self) -> Callable[[], str] | None:
+        """What builds the diagnostics bundle a recording keeps, when there is a web server to build it from."""
+        server = self._app._web_server
+        if server is None:
+            return None
+
+        def build() -> str:
+            from openfollow.web.routes import build_diagnostics_bundle
+
+            return build_diagnostics_bundle(server)[1]
+
+        return build
 
     def _stop_recording_now(self, reason: str = recording_store.END_OPERATOR) -> None:
         if self._recording is not None:

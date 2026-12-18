@@ -2394,6 +2394,15 @@ def test_write_bundle_to_disk_round_trip(tmp_path) -> None:
     assert re.fullmatch(r"ofdiag-Rig_One-\d{8}T\d{6}Z\.txt", path.name)
 
 
+def test_the_station_keeps_its_fifty_newest_bundles(tmp_path) -> None:
+    base = datetime(2026, 9, 28, 10, 0, 0, tzinfo=UTC)
+    stamps = [base + timedelta(minutes=i) for i in range(51)]
+    for ts in stamps:
+        diag.write_bundle_to_disk("x", system_name="rig", root=tmp_path, ts=ts)
+    kept = sorted(p.name for p in tmp_path.iterdir())
+    assert kept == [diag.bundle_filename("rig", ts) for ts in stamps[1:]]
+
+
 def test_write_bundle_to_disk_uses_the_timestamp_it_is_given(tmp_path) -> None:
     ts = datetime(2026, 9, 28, 10, 15, 0, tzinfo=UTC)
     path = diag.write_bundle_to_disk("x", system_name="rig", root=tmp_path, ts=ts)

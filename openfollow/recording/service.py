@@ -18,6 +18,7 @@ from typing import Any
 
 from openfollow.recording import store
 from openfollow.recording.branch import RecordBranch
+from openfollow.recording.diagnostics import DiagnosticsCollection, DiagnosticsWriter
 from openfollow.recording.sync import FileSyncer
 from openfollow.recording.track import EMPTY_SNAPSHOT, MarkerSnapshot, TrackWriter
 
@@ -104,7 +105,9 @@ class RecordingService:
         self._first_frame_s: list[float | None] = [None]
         self._recent: deque[RecordBranch] = deque(maxlen=_RECENT_BRANCHES)
         # Closed files a slow disk is still finishing, kept until it has, however many files came since.
-        self._finishing: tuple[RecordBranch | TrackWriter, ...] = ()
+        self._finishing: tuple[RecordBranch | TrackWriter | DiagnosticsWriter, ...] = ()
+        # The latest diagnostics collection; recordings started before it begins share it.
+        self._collection: DiagnosticsCollection | None = None
         self._track: TrackWriter | None = None
         self._file_index = 0
         self._snapshot: MarkerSnapshot = EMPTY_SNAPSHOT
@@ -200,11 +203,13 @@ class RecordingService:
         config: dict[str, Any],
         tap: tuple[Any, Any] | None,
         recordable: bool,
+        diagnostics: Callable[[], str] | None = None,
     ) -> str:
         """Start a recording named after the browser's *started_at*; return its name.
 
         *tap* is the live pipeline and its record tee, when there is one now;
         *recordable* says whether the current source can be recorded at all.
+        *diagnostics* builds the station's diagnostics bundle, kept in the folder.
         """
         if self.active:
             raise RecordingRefused("A recording is already running.")
@@ -235,11 +240,28 @@ class RecordingService:
         self._free = free
         self._next_space_check = self._started_mono + _SPACE_CHECK_S
         self._syncer = FileSyncer(self._sync_paths)
+        self._finishing = tuple(f for f in self._finishing if f.closing)
+        if diagnostics is not None:
+            self._keep_diagnostics(folder, diagnostics)
         logger.info("Recording %s started (%s)", folder.name, source)
         if tap is not None:
             self._open_file(*tap)
         self._publish()
         return folder.name
+
+    def _keep_diagnostics(self, folder: Path, build: Callable[[], str]) -> None:
+        try:
+            current = self._collection
+            if current is None or not current.running:
+                current = DiagnosticsCollection(build)
+            elif current.begun:
+                # One at a time, and none from before this start.
+                current = DiagnosticsCollection(build, previous=current)
+            self._collection = current
+            # Held like a file still closing until it is written.
+            self._finishing = (*self._finishing, DiagnosticsWriter(folder, current))
+        except RuntimeError:
+            logger.warning("Recording %s: no diagnostics bundle, its thread did not start", folder.name)
 
     def stop(self, reason: str = store.END_OPERATOR, detail: str = "") -> None:
         if self._meta is None or self._folder is None:
@@ -267,12 +289,19 @@ class RecordingService:
     def wait_finished(self, timeout_s: float = APP_STOP_WAIT_S) -> bool:
         """App stop: give closed files and ended recordings up to *timeout_s* to reach the disk.
 
-        ``True`` once all of it has; what is left is cut off when the process exits.
+        A diagnostics bundle not yet written is dropped, not waited for.
+        ``True`` once the rest is on the disk; what is left is cut off when the process exits.
         """
+        files: list[RecordBranch | TrackWriter] = []
+        for item in self._finishing:
+            if isinstance(item, DiagnosticsWriter):
+                item.cancel()
+            else:
+                files.append(item)
         deadline = time.monotonic() + timeout_s
-        for item in (*self._finishing, *self._ending):
-            item.wait(max(0.0, deadline - time.monotonic()))
-        left = [f.path.name for f in self._finishing if f.closing]
+        for waiting in (*files, *self._ending):
+            waiting.wait(max(0.0, deadline - time.monotonic()))
+        left = [f.path.name for f in files if f.closing]
         if any(s.running for s in self._ending):
             left.append(store.META_NAME)
         if left:

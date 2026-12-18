@@ -38,6 +38,7 @@ RESERVE_BYTES = RESERVE_GB * 1000**3
 
 META_NAME = "recording.json"
 CONFIG_NAME = "config.json"
+DIAGNOSTICS_NAME = "diagnostics.txt"
 _META_VERSION = 1
 
 STATE_RECORDING = "recording"
@@ -222,14 +223,22 @@ def _optional_float(value: Any) -> float | None:
         return None
 
 
-def _write_json_atomic(path: Path, data: Any) -> None:
+def _write_atomic(path: Path, text: str) -> None:
     tmp = path.with_name(f".{path.name}.tmp")
-    with tmp.open("w", encoding="utf-8") as fh:
-        json.dump(data, fh, indent=2)
-        fh.write("\n")
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path)
+    try:
+        with tmp.open("w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        # A half-written copy would otherwise go out with the recording's download.
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _write_json_atomic(path: Path, data: Any) -> None:
+    _write_atomic(path, json.dumps(data, indent=2) + "\n")
 
 
 def write_meta(folder: Path, meta: RecordingMeta) -> None:
@@ -273,6 +282,10 @@ def mark_interrupted(root: Path) -> list[str]:
 
 def write_config_snapshot(folder: Path, config_dict: dict[str, Any]) -> None:
     _write_json_atomic(folder / CONFIG_NAME, redact_config_dict(config_dict))
+
+
+def write_diagnostics(folder: Path, text: str) -> None:
+    _write_atomic(folder / DIAGNOSTICS_NAME, text)
 
 
 @dataclass(frozen=True)
@@ -385,7 +398,8 @@ def iter_zip(folder: Path) -> Iterator[bytes]:
     """Every file of a recording as an uncompressed ZIP, produced as it is read, never held whole."""
     out = _Chunks()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED, allowZip64=True) as archive:
-        for path in sorted(p for p in folder.iterdir() if p.is_file()):
+        # A hidden file is a write cut short.
+        for path in sorted(p for p in folder.iterdir() if p.is_file() and not p.name.startswith(".")):
             info = zipfile.ZipInfo.from_file(path, f"{folder.name}/{path.name}")
             with path.open("rb") as src, archive.open(info, "w", force_zip64=True) as dst:
                 while chunk := src.read(_ZIP_CHUNK):

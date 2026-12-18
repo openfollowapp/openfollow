@@ -1885,7 +1885,28 @@ class TestRecordingWiring:
             "config": asdict(cfg),
             "tap": ("pipe", "tee"),
             "recordable": True,
+            "diagnostics": None,
         }
+
+    def test_a_recording_keeps_the_bundle_the_web_server_builds(
+        self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from openfollow.web import routes
+
+        built: list[Any] = []
+        monkeypatch.setattr(
+            routes, "build_diagnostics_bundle", lambda server: (built.append(server), ("d.txt", "A1. Station\n"))[1]
+        )
+        services._on_main_thread = lambda work: work()  # type: ignore[assignment]
+        recording = _FakeRecording()
+        services._recording = recording  # type: ignore[assignment]
+        services._app._video_receiver = self._receiver()
+        server = object()
+        services._app._web_server = server  # type: ignore[assignment]
+        services.start_recording("2026-12-17T19:30:05+01:00")
+        build = recording.started[0][1]["diagnostics"]
+        assert build() == "A1. Station\n"
+        assert built == [server]
 
     @pytest.mark.parametrize(
         ("error", "message"),

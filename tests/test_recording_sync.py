@@ -44,6 +44,13 @@ class TestSyncPath:
     def test_a_path_that_is_gone_is_passed_over(self, tmp_path: Path) -> None:
         sync_path(tmp_path / "gone.mkv")
 
+    def test_a_pipe_in_a_files_place_does_not_hold_the_thread(self, tmp_path: Path) -> None:
+        os.mkfifo(tmp_path / "a.mkv")
+        done = threading.Thread(target=sync_path, args=(tmp_path / "a.mkv",), daemon=True)
+        done.start()
+        done.join(2.0)
+        assert not done.is_alive()
+
     def test_a_disk_that_refuses_closes_what_it_opened(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         def refuse(_fd: int) -> None:
             raise OSError(5, "I/O error")
@@ -75,6 +82,33 @@ class TestFileSyncer:
         syncer.stop()
         _wait(lambda: not syncer.running)
         assert synced[before:][-2:] == [Path("a.mkv"), Path("recording.json")]
+
+    def test_a_stop_flushes_the_paths_named_as_it_is_asked(
+        self, synced: list[Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # No pass of its own before the stop.
+        monkeypatch.setattr(sync, "SYNC_S", 60.0)
+        named = [(Path("a.mkv"), Path("recording.json"))]
+        syncer = FileSyncer(lambda: named[0])
+        syncer.stop()
+        # The caller lets go of them before the thread has woken.
+        named[0] = ()
+        syncer.wait(5.0)
+        assert not syncer.running
+        assert synced == [Path("a.mkv"), Path("recording.json")]
+
+    def test_a_stop_can_be_waited_for_a_bounded_time(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        disk = threading.Event()
+        monkeypatch.setattr(sync, "sync_path", lambda _path: disk.wait(5.0))
+        syncer = FileSyncer(lambda: (Path("a.mkv"),))
+        syncer.stop()
+        started = time.monotonic()
+        syncer.wait(0.2)
+        assert time.monotonic() - started < 1.0
+        assert syncer.running
+        threading.Timer(0.2, disk.set).start()
+        syncer.wait(5.0)
+        assert not syncer.running
 
     def test_a_stop_never_waits_for_a_disk_that_hangs(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(sync, "SYNC_S", 0.01)

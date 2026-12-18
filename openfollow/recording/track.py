@@ -11,6 +11,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from openfollow.recording import sync
+
 logger = logging.getLogger(__name__)
 
 Vec3 = tuple[float, float, float]
@@ -141,6 +143,10 @@ class TrackWriter:
         if self._dropped:
             logger.warning("Recording track %s dropped %d rows", self._path.stem, self._dropped)
 
+    def wait(self, timeout_s: float) -> None:
+        """Wait up to *timeout_s* for a closed track to be finished."""
+        self._thread.join(timeout_s)
+
     def _run(self) -> None:
         try:
             with self._path.open("w", encoding="utf-8") as fh:
@@ -161,3 +167,6 @@ class TrackWriter:
             self._error = str(exc)
             logger.warning("Recording track %s stopped: %s", self._path.name, exc)
             self._dropped += self._queue.qsize()
+            return
+        sync.sync_path(self._path)
+        sync.sync_path(self._path.parent)

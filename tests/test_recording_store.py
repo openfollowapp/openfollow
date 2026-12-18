@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from openfollow.recording import store, track
+from openfollow.recording import store, sync, track
 from openfollow.recording.track import ControlledMarker, MarkerSnapshot, ReceivedMarker, TrackWriter
 
 pytestmark = pytest.mark.unit
@@ -265,6 +265,42 @@ class TestTrackWriter:
         assert [json.loads(line)["pts"] for line in lines] == [round(i / 30, 4) for i in range(50)]
         assert (writer.written, writer.dropped, writer.error) == (50, 0, "")
         assert " " not in lines[0]
+
+    def test_a_closed_track_is_synced_whole_with_its_folder_entry(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        synced: list[tuple[Path, int]] = []
+        monkeypatch.setattr(sync, "sync_path", lambda p: synced.append((p, p.stat().st_size if p.is_file() else -1)))
+        writer = TrackWriter(tmp_path / "t.jsonl", None)
+        for i in range(50):
+            writer.add(i / 30, i / 30, _SNAPSHOT)
+        writer.close()
+        assert not writer.closing
+        path = tmp_path / "t.jsonl"
+        assert synced == [(path, path.stat().st_size), (tmp_path, -1)]
+
+    def test_a_track_a_slow_disk_is_finishing_can_be_waited_for(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        disk = threading.Event()
+
+        def slow_row(*_args: Any) -> dict[str, Any]:
+            disk.wait(5.0)
+            return {}
+
+        monkeypatch.setattr(track, "track_row", slow_row)
+        writer = TrackWriter(tmp_path / "t.jsonl", None)
+        writer.add(0.0, 0.0, _SNAPSHOT)
+        writer.close(timeout_s=0.05)
+        assert writer.closing
+        started = time.monotonic()
+        writer.wait(0.2)
+        assert time.monotonic() - started < 1.0
+        assert writer.closing
+        threading.Timer(0.2, disk.set).start()
+        writer.wait(5.0)
+        assert not writer.closing
+        assert writer.written == 1
 
     def test_a_track_that_waited_for_rows_still_writes_the_next_one(self, tmp_path: Path) -> None:
         writer = TrackWriter(tmp_path / "t.jsonl", None)

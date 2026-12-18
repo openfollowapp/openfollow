@@ -31,6 +31,8 @@ PAUSED = "paused"
 _SPACE_CHECK_S = 1.0
 # Closed branches whose late bus messages are still the recording's.
 _RECENT_BRANCHES = 4
+# How long an app stop waits for files a slow disk is still finishing; within systemd's 15 s stop timeout.
+APP_STOP_WAIT_S = 5.0
 
 
 @dataclass(frozen=True)
@@ -91,6 +93,8 @@ class RecordingService:
         self._free_bytes = free_bytes
         self._folder: Path | None = None
         self._syncer: FileSyncer | None = None
+        # The last recording's sync thread, still putting its end on the disk.
+        self._ending: FileSyncer | None = None
         self._meta: store.RecordingMeta | None = None
         self._started_mono = 0.0
         self._started_at: datetime | None = None
@@ -250,7 +254,7 @@ class RecordingService:
         logger.info("Recording %s ended: %s%s", meta.name, reason, f" ({detail})" if detail else "")
         assert self._syncer is not None
         self._syncer.stop()
-        self._syncer = None
+        self._ending, self._syncer = self._syncer, None
         self._folder = self._meta = None
         self._started_at = None
         self._snapshot = EMPTY_SNAPSHOT
@@ -258,6 +262,22 @@ class RecordingService:
             free_bytes=self._free, last_name=meta.name, last_end_reason=reason, last_end_detail=detail
         )
         self._claimed = ""
+
+    def wait_finished(self, timeout_s: float = APP_STOP_WAIT_S) -> bool:
+        """App stop: give closed files and the last recording's end up to *timeout_s* to reach the disk.
+
+        ``True`` once all of it has; what is left is cut off when the process exits.
+        """
+        deadline = time.monotonic() + timeout_s
+        pending: tuple[RecordBranch | TrackWriter | FileSyncer, ...] = self._finishing
+        if self._ending is not None:
+            pending = (*pending, self._ending)
+        for item in pending:
+            item.wait(max(0.0, deadline - time.monotonic()))
+        left = [f.path.name for f in self._finishing if f.closing]
+        if left:
+            logger.warning("Recording files still being written as OpenFollow stops: %s", ", ".join(left))
+        return not left and not (self._ending is not None and self._ending.running)
 
     def poll(self) -> None:
         """Housekeeping: stop before the disk runs out, and refresh the status."""

@@ -5040,6 +5040,7 @@ class AppRuntimeServices:
         if recording is not None:
             # Ended with its reason before the receiver closes the file.
             self._safe_stop("recording", lambda: recording.stop(recording_store.END_APP_STOP))
+            self._safe_stop("recording files", recording.wait_finished)
         online_sync = getattr(self, "_online_sync", None)
         if online_sync is not None:
             self._safe_stop("online sync", online_sync.stop)

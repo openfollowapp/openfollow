@@ -16,6 +16,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from openfollow.recording import sync
+
 logger = logging.getLogger(__name__)
 
 # Encoded video held while the disk or the main loop lags, before frames are dropped.
@@ -57,6 +59,12 @@ class RecordBranch:
         """The end of the file is still on its way to a disk that did not take it in time."""
         closer = self._closer
         return closer is not None and closer.is_alive()
+
+    def wait(self, timeout_s: float) -> None:
+        """Wait up to *timeout_s* for a file still closing to be finished."""
+        closer = self._closer
+        if closer is not None:
+            closer.join(timeout_s)
 
     @property
     def frames(self) -> int:
@@ -299,6 +307,9 @@ class RecordBranch:
         self._writer.set_state(gst.State.NULL)
         if self._frames == 0:
             self._path.unlink(missing_ok=True)
+        else:
+            sync.sync_path(self._path)
+            sync.sync_path(self._path.parent)
         if self._dropped:
             logger.warning(
                 "Recording %s: %d frames dropped, the disk could not keep up", self._path.name, self._dropped

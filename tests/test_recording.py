@@ -127,6 +127,19 @@ class _SlowDisk:
         return Gst.PadProbeReturn.OK
 
 
+def _sizes_synced(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Path, int]]:
+    """Each path flushed to the disk, with a file's size as it was flushed (-1 for a folder)."""
+    synced: list[tuple[Path, int]] = []
+    real = sync_module.sync_path
+
+    def note(path: Path) -> None:
+        synced.append((path, path.stat().st_size if path.is_file() else -1))
+        real(path)
+
+    monkeypatch.setattr(sync_module, "sync_path", note)
+    return synced
+
+
 def _finished(service: RecordingService, name: str) -> None:
     """Listed once its files are on the disk, however long a loaded host took to finish them."""
     _Live.wait_for(lambda: name in [e.meta.name for e in service.recordings()], timeout_s=35.0)
@@ -292,6 +305,26 @@ class TestRecordBranch:
             disk.release()
         _Live.wait_for(lambda: not branch.closing, timeout_s=35.0)
         assert _read_back(tmp_path / "slow.mkv") == branch.frames
+
+    def test_the_end_a_slow_disk_takes_late_is_synced_with_the_files_folder_entry(
+        self, live_jpeg: _Live, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        synced = _sizes_synced(monkeypatch)
+        disk = _SlowDisk()
+        branch = RecordBranch(disk, tmp_path / "slow.mkv", lambda _pts: None)
+        branch.attach(live_jpeg.pipeline, live_jpeg.tee)
+        _Live.wait_for(lambda: branch.frames >= 20)
+        disk.stall()
+        try:
+            held = branch.frames
+            _Live.wait_for(lambda: branch.frames >= held + 8)
+            branch.detach(timeout_s=0.5)
+            assert branch.closing
+        finally:
+            disk.release()
+        _Live.wait_for(lambda: not branch.closing, timeout_s=35.0)
+        path = tmp_path / "slow.mkv"
+        assert synced == [(path, path.stat().st_size), (tmp_path, -1)]
 
     def test_a_file_that_cannot_be_opened_is_refused_before_it_touches_the_video(
         self, live_jpeg: _Live, tmp_path: Path
@@ -950,6 +983,58 @@ class TestRecordingService:
         _Live.wait_for(lambda: files <= set(synced))
         service.stop()
         _Live.wait_for(lambda: not any(t.name == "RecordingSync" for t in threading.enumerate()))
+
+    def test_an_app_stop_waits_a_bounded_time_for_a_file_a_slow_disk_is_finishing(
+        self, live_jpeg: _Live, tmp_path: Path
+    ) -> None:
+        disk = _SlowDisk()
+        service = RecordingService(disk, root=tmp_path / "rec", free_bytes=_Disk(), clock=_Clock())
+        name = _start(service, (live_jpeg.pipeline, live_jpeg.tee))
+        branch = service._branch
+        assert branch is not None
+        _Live.wait_for(lambda: branch.frames >= 20)
+        disk.stall()
+        try:
+            held = branch.frames
+            _Live.wait_for(lambda: branch.frames >= held + 8)
+            service.stop(store.END_APP_STOP)
+            started = time.monotonic()
+            assert service.wait_finished(0.3) is False
+            assert time.monotonic() - started < 1.0
+            threading.Timer(0.3, disk.release).start()
+            assert service.wait_finished(30.0) is True
+        finally:
+            disk.release()
+        # Done when the wait returns, not some time after it.
+        assert not branch.closing
+        assert _read_back(service.root / name / f"{name}-01.mkv") == branch.frames
+
+    def test_an_app_stop_waits_for_the_recordings_end_to_reach_the_disk(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        synced: list[Path] = []
+        slow, disk = threading.Event(), threading.Event()
+
+        def sync(path: Path) -> None:
+            if slow.is_set():
+                disk.wait(5.0)
+            synced.append(path)
+
+        monkeypatch.setattr(sync_module, "sync_path", sync)
+        service = _service(tmp_path)
+        name = _start(service)
+        slow.set()
+        service.stop(store.END_APP_STOP)
+        assert service.wait_finished(0.2) is False
+        threading.Timer(0.2, disk.set).start()
+        assert service.wait_finished(5.0) is True
+        assert synced[-2:] == [service.root / name / store.META_NAME, service.root / name]
+
+    def test_an_app_stop_with_nothing_to_finish_does_not_wait(self, tmp_path: Path) -> None:
+        service = _service(tmp_path)
+        started = time.monotonic()
+        assert service.wait_finished(5.0) is True
+        assert time.monotonic() - started < 0.5
 
     def test_a_pipeline_that_delivers_no_frame_leaves_it_paused(self, tmp_path: Path) -> None:
         service = _service(tmp_path)

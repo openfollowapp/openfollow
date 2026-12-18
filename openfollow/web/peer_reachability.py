@@ -14,7 +14,7 @@ import urllib.request
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
-from openfollow.web.discovery import MAX_PEERS, PeerInfo
+from openfollow.web.discovery import PeerInfo
 
 ANSWERS = "answers"
 CHECKING = "checking"
@@ -26,7 +26,10 @@ PROBE_EVERY_S = 5.0
 PROBE_TIMEOUT_S = 2.0
 # A result older than this is from before the list was last in view, so it is checked again first.
 RESULT_STALE_S = 15.0
-FORGET_AFTER_S = 30 * 60.0
+# Checks running at once; a station past it is checked on a later poll.
+MAX_IN_FLIGHT = 16
+# A file every station serves without a login and without rendering a page: the check costs it nothing.
+PROBE_PATH = "/assets/icon.svg"
 
 
 @dataclass(frozen=True)
@@ -67,9 +70,10 @@ def _short_error(exc: object) -> str:
 
 
 def probe(ip: str, port: int, timeout_s: float = PROBE_TIMEOUT_S) -> Probe:
-    """One HEAD of ``/``, redirects not followed, so the time is one request; any answer below 500 counts."""
+    """One HEAD of ``PROBE_PATH``, redirects not followed, so the time is one request; any answer below 500
+    counts."""
     host = f"[{ip}]" if ":" in ip else ip
-    request = urllib.request.Request(f"http://{host}:{port}/", method="HEAD")
+    request = urllib.request.Request(f"http://{host}:{port}{PROBE_PATH}", method="HEAD")
     started = time.monotonic()
     try:
         with _opener().open(request, timeout=timeout_s) as response:
@@ -102,8 +106,7 @@ def _spawn(work: Callable[[], None]) -> None:
 
 
 class PeerReachability:
-    """Checks each heard station's web UI in the background while its rows are asked for, and remembers
-    the stations no longer heard for ``FORGET_AFTER_S``.
+    """Checks each heard station's web UI in the background while its rows are asked for.
 
     ``refusal(ip, port)`` returns why a station may not be checked (an address or port outside what a
     station may dial), or ``""``. Thread-safe: the web threads read, the probe threads write.
@@ -124,19 +127,20 @@ class PeerReachability:
         self._clock = clock
         self._wall = wall
         self._lock = threading.Lock()
-        self._heard: dict[str, PeerInfo] = {}
-        self._gone: dict[str, PeerInfo] = {}
+        self._heard: set[str] = set()
         self._results: dict[str, tuple[Probe, float]] = {}
         self._in_flight: set[str] = set()
 
-    def rows(self, peers: Iterable[PeerInfo], local_version: str) -> list[PeerRow]:
+    def rows(self, peers: Iterable[PeerInfo], departed: Iterable[PeerInfo], local_version: str) -> list[PeerRow]:
         """The rows for the stations heard now, then those no longer heard; starts the checks that are due."""
         now, wall = self._clock(), self._wall()
         heard = {peer.address: peer for peer in peers}
         due: list[PeerInfo] = []
         rows: list[PeerRow] = []
         with self._lock:
-            self._remember(heard, wall)
+            # A station that left loses its answer: heard again, it is checked again first.
+            self._heard = set(heard)
+            self._results = {key: result for key, result in self._results.items() if key in heard}
             for key, peer in heard.items():
                 refusal = self._refusal(peer.ip, peer.web_port)
                 if refusal:
@@ -144,7 +148,11 @@ class PeerReachability:
                     continue
                 result = self._results.get(key)
                 age = now - result[1] if result is not None else None
-                if key not in self._in_flight and (age is None or age >= PROBE_EVERY_S):
+                if (
+                    key not in self._in_flight
+                    and len(self._in_flight) < MAX_IN_FLIGHT
+                    and (age is None or age >= PROBE_EVERY_S)
+                ):
                     self._in_flight.add(key)
                     due.append(peer)
                 if result is None or age is None or age > RESULT_STALE_S:
@@ -153,27 +161,19 @@ class PeerReachability:
                     rows.append(self._row(peer, ANSWERS, f"Answers in {max(1, round(result[0].ms))} ms", local_version))
                 else:
                     rows.append(self._row(peer, NOT_ANSWERING, result[0].error, local_version))
-            gone = sorted(self._gone.values(), key=lambda peer: peer.last_seen, reverse=True)
-            rows.extend(self._row(peer, NOT_HEARD, _since(wall - peer.last_seen), local_version) for peer in gone)
+        rows.extend(
+            self._row(peer, NOT_HEARD, _since(wall - peer.last_seen), local_version)
+            for peer in departed
+            if peer.address not in heard
+        )
         for peer in due:
-            self._spawn(functools.partial(self._run, peer))
+            try:
+                self._spawn(functools.partial(self._run, peer))
+            except RuntimeError:
+                # No thread to run it on: the next poll tries again.
+                with self._lock:
+                    self._in_flight.discard(peer.address)
         return rows
-
-    def _remember(self, heard: dict[str, PeerInfo], wall: float) -> None:
-        """Caller holds the lock. A station that left joins ``_gone``; one heard again, by address or by
-        name (it moved), or gone too long, leaves it."""
-        for key, peer in self._heard.items():
-            if key not in heard:
-                self._gone[key] = peer
-                self._results.pop(key, None)
-        self._heard = heard
-        names = {peer.name for peer in heard.values()}
-        for key, peer in list(self._gone.items()):
-            if key in heard or peer.name in names or wall - peer.last_seen > FORGET_AFTER_S:
-                del self._gone[key]
-        if len(self._gone) > MAX_PEERS:
-            keep = sorted(self._gone.items(), key=lambda item: item[1].last_seen, reverse=True)[:MAX_PEERS]
-            self._gone = dict(keep)
 
     @staticmethod
     def _row(peer: PeerInfo, state: str, detail: str, local_version: str) -> PeerRow:

@@ -21,11 +21,11 @@ from openfollow.web.discovery import PeerInfo
 from openfollow.web.peer_reachability import (
     ANSWERS,
     CHECKING,
-    FORGET_AFTER_S,
     NOT_ANSWERING,
     NOT_CHECKED,
     NOT_HEARD,
     PROBE_EVERY_S,
+    PROBE_PATH,
     RESULT_STALE_S,
     PeerReachability,
     Probe,
@@ -65,11 +65,13 @@ class _Station:
         for work in pending:
             work()
 
-    def rows(self, *peers: PeerInfo) -> list[tuple[str, str, str]]:
-        return [(row.peer.name, row.state, row.detail) for row in self.reach.rows(peers, _VERSION)]
+    def rows(self, *peers: PeerInfo, departed: tuple[PeerInfo, ...] = ()) -> list[tuple[str, str, str]]:
+        return [(row.peer.name, row.state, row.detail) for row in self.reach.rows(peers, departed, _VERSION)]
 
-    def heard(self, name: str = "Stage Right", ip: str = "192.0.2.11", version: str = _VERSION) -> PeerInfo:
-        return PeerInfo(name=name, ip=ip, web_port=80, version=version, last_seen=self.wall)
+    def heard(
+        self, name: str = "Stage Right", ip: str = "192.0.2.11", version: str = _VERSION, age_s: float = 0.0
+    ) -> PeerInfo:
+        return PeerInfo(name=name, ip=ip, web_port=80, version=version, last_seen=self.wall - age_s)
 
 
 pytestmark = pytest.mark.unit
@@ -151,6 +153,31 @@ class TestRows:
         station.run()
         assert station.rows(peer) == [("Stage Right", CHECKING, "Checking")]
 
+    def test_a_check_that_could_not_start_is_tried_again_on_the_next_poll(self) -> None:
+        station = _Station()
+        peer = station.heard()
+
+        def no_thread(_work: Callable[[], None]) -> None:
+            raise RuntimeError("can't start new thread")
+
+        station.reach._spawn = no_thread
+        assert station.rows(peer) == [("Stage Right", CHECKING, "Checking")]
+        station.reach._spawn = station.pending.append
+        station.rows(peer)
+        assert len(station.pending) == 1
+
+    def test_only_so_many_checks_run_at_once(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(reach, "MAX_IN_FLIGHT", 2)
+        station = _Station()
+        peers = [station.heard(f"S{index}", f"192.0.2.{20 + index}") for index in range(3)]
+        station.rows(*peers)
+        assert len(station.pending) == 2
+        station.run()
+        station.rows(*peers)
+        assert len(station.pending) == 1
+        station.run()
+        assert station.checked == ["192.0.2.20", "192.0.2.21", "192.0.2.22"]
+
     def test_a_station_on_another_version_says_which(self) -> None:
         station = _Station()
         rows = station.reach.rows(
@@ -159,61 +186,46 @@ class TestRows:
                 station.heard("B", "192.0.2.12"),
                 station.heard("C", "192.0.2.13", ""),
             ],
+            [station.heard("D", "192.0.2.14", "0.4.0", age_s=60)],
             _VERSION,
         )
-        assert [row.other_version for row in rows] == ["0.5.0", "", ""]
+        assert [row.other_version for row in rows] == ["0.5.0", "", "", "0.4.0"]
 
 
 class TestNotHeard:
-    def test_a_station_that_left_says_for_how_long(self) -> None:
+    @pytest.mark.parametrize(
+        ("age_s", "detail"),
+        [(10.4, "for 10 s"), (59.9, "for 59 s"), (60.0, "for 1 min"), (130.0, "for 2 min"), (-3.0, "for 0 s")],
+    )
+    def test_a_station_that_left_says_since_when_it_was_last_heard(self, age_s: float, detail: str) -> None:
         station = _Station()
-        peer = station.heard()
-        station.rows(peer)
-        station.wall += 10
-        assert station.rows() == [("Stage Right", NOT_HEARD, "for 10 s")]
-        station.wall += 110
-        assert station.rows() == [("Stage Right", NOT_HEARD, "for 2 min")]
+        assert station.rows(departed=(station.heard(age_s=age_s),)) == [("Stage Right", NOT_HEARD, detail)]
 
-    def test_a_station_that_left_goes_after_thirty_minutes(self) -> None:
+    def test_a_station_that_left_is_never_checked(self) -> None:
         station = _Station()
-        station.rows(station.heard())
-        station.wall += FORGET_AFTER_S
-        assert [state for _, state, _ in station.rows()] == [NOT_HEARD]
-        station.wall += 1
-        assert station.rows() == []
+        station.rows(departed=(station.heard(age_s=60),))
+        assert station.pending == []
+
+    def test_the_stations_heard_come_first_then_those_that_left_in_their_order(self) -> None:
+        station = _Station()
+        rows = station.rows(
+            station.heard("Now", "192.0.2.13"),
+            departed=(station.heard("Second", "192.0.2.12", age_s=10), station.heard("First", "192.0.2.11", age_s=20)),
+        )
+        assert [name for name, _, _ in rows] == ["Now", "Second", "First"]
+
+    def test_a_station_heard_again_at_the_same_address_has_one_row(self) -> None:
+        station = _Station()
+        rows = station.rows(station.heard(), departed=(station.heard(age_s=60),))
+        assert rows == [("Stage Right", CHECKING, "Checking")]
 
     def test_a_station_heard_again_is_checked_again(self) -> None:
         station = _Station()
         peer = station.heard()
         station.rows(peer)
         station.run()
-        station.rows()
+        station.rows(departed=(peer,))
         assert station.rows(peer) == [("Stage Right", CHECKING, "Checking")]
-
-    def test_a_station_heard_at_a_new_address_takes_its_row_back(self) -> None:
-        station = _Station()
-        station.rows(station.heard(ip="192.0.2.11"))
-        station.rows()
-        assert station.rows(station.heard(ip="192.0.2.21")) == [("Stage Right", CHECKING, "Checking")]
-
-    def test_the_stations_heard_come_first_then_the_latest_to_leave(self) -> None:
-        station = _Station()
-        first = station.heard("First", "192.0.2.11")
-        station.wall += 5
-        second = station.heard("Second", "192.0.2.12")
-        station.rows(first, second)
-        station.rows(station.heard("Now", "192.0.2.13"))
-        assert [name for name, _, _ in station.rows(station.heard("Now", "192.0.2.13"))] == ["Now", "Second", "First"]
-
-    def test_the_stations_no_longer_heard_are_bounded(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(reach, "MAX_PEERS", 2)
-        station = _Station()
-        peers = []
-        for index in range(3):
-            station.wall += 1
-            peers.append(station.heard(f"S{index}", f"192.0.2.{20 + index}"))
-        station.rows(*peers)
-        assert [name for name, _, _ in station.rows()] == ["S2", "S1"]
 
 
 # -- One request to a real web server on this host ------------------------------------------------
@@ -263,7 +275,7 @@ class TestProbe:
     def test_a_redirect_is_an_answer_and_is_not_followed(self, web: Any) -> None:
         port, seen = web(303)
         assert probe("127.0.0.1", port).answered
-        assert seen == ["/"]
+        assert seen == [PROBE_PATH]
 
     def test_a_server_error_is_no_answer(self, web: Any) -> None:
         port, _ = web(503)
@@ -277,7 +289,7 @@ class TestProbe:
         # Whatever the host's own proxy exceptions say about loopback.
         monkeypatch.setattr(urllib.request, "proxy_bypass", lambda _host: False)
         assert probe("127.0.0.1", port, timeout_s=1.0).answered
-        assert seen == ["/"]
+        assert seen == [PROBE_PATH]
         assert through_proxy == []
 
     def test_a_connection_that_runs_out_of_time_says_so(self, monkeypatch: pytest.MonkeyPatch) -> None:

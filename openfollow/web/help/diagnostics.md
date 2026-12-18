@@ -13,7 +13,7 @@ Every OpenFollow station discovered on your LAN, this one and the others, and wh
   - *Answers in … ms* – it answered, in that time.
   - *Checking* – the first answer is on its way.
   - *Web UI not answering* (orange) – its beacon is heard, its web UI did not answer; what this station saw follows.
-  - *Not checked* (orange) – a public address, or a port other than this station's.
+  - *Not checked* (orange) – a public address, or a web port other than this station's or a usual one (80, 8080, 2010).
   - *Not heard* (red) – its beacon stopped that long ago. The row goes after 30 minutes.
 
 Settings broadcast and the station links need the web UI to answer. Discovery does not cross router hops or VLAN boundaries.

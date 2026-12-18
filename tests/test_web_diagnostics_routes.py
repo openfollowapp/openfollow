@@ -763,6 +763,27 @@ def test_a_station_row_checks_the_web_ui_while_the_list_is_polled(live_server) -
     assert '<a class="peer-item online"' in body
 
 
+def test_the_check_asks_for_a_file_a_station_with_a_pin_serves_without_a_login(live_server) -> None:
+    """Behind a PIN the check gets the file itself, not the login page: no page is rendered for it."""
+    import urllib.request
+
+    from openfollow.web.peer_reachability import PROBE_PATH, probe
+
+    _, base, cfg_path = live_server
+    cfg = load_config(cfg_path)
+    cfg.web_pin = "1234"
+    save_config(cfg, cfg_path)
+    try:
+        request = urllib.request.Request(base + PROBE_PATH, method="HEAD")
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=5) as response:
+            assert response.status == 200
+            assert response.headers.get("Content-Type", "").startswith("image/svg")
+        assert probe("127.0.0.1", int(base.rsplit(":", 1)[1])).answered
+    finally:
+        cfg.web_pin = ""
+        save_config(cfg, cfg_path)
+
+
 def test_a_station_on_a_public_address_is_never_checked(live_server) -> None:
     server, base, _ = live_server
     server.beacon_receiver._peers["8.8.8.8:80"] = PeerInfo(

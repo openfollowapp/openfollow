@@ -6645,7 +6645,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         return template(
             "index",
             config=config,
-            peer_rows=peer_reachability.rows(server.get_peers(), local.version),
+            peer_rows=peer_reachability.rows(server.get_peers(), server.get_departed_peers(), local.version),
             local=local,
             station_down=server.station_interface_down,
             stats=server.get_runtime_stats(),
@@ -6717,7 +6717,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         # flicker.
         return template(
             "partials/overview_peers",
-            rows=peer_reachability.rows(server.get_peers(), local.version),
+            rows=peer_reachability.rows(server.get_peers(), server.get_departed_peers(), local.version),
             local=local,
             station_down=server.station_interface_down,
             surface_locked=_surface_locked(server),

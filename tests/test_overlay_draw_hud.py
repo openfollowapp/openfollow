@@ -646,7 +646,7 @@ class TestSelectionMenus:
         )
         state.power_menu_items = ["Restart OpenFollow", "Shut Down Station", "Cancel"]
         state.power_menu_index = 2
-        state.power_menu_message = "Each one starts as soon as it is chosen."
+        state.power_menu_message = "An action starts as soon as it is chosen."
         state.power_menu_action = "After Shut Down Station, the station stays off until power is restored."
         cr = FakeCairo()
         draw_settings_overlay(FakeRenderer(state=state), cr, state, 1600, 900)

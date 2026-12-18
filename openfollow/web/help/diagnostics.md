@@ -91,6 +91,6 @@ What each one does.
 
 **Restart OpenFollow** restarts the application, not the computer. **Restart Station** restarts the computer and **Shut Down Station** turns it off. The two station actions are listed only where this station may take them without a password, which is a Linux station installed from the OpenFollow package.
 
-Here each asks first. Video, tracking and every output stop, and a recording in progress is ended and kept. After a restart the page reloads once the station is back. After a shutdown it waits until the station has stopped answering, then says when it is safe to remove power. None of them runs while a software update is running.
+On this page each asks first. Video, tracking and every output stop, and a recording in progress is ended and kept. After a restart the page reloads once the station is back. After a shutdown it waits until the station has stopped answering, then says when it is safe to remove power. None of them runs while a software update is running.
 
 On the Operator Screen they are under **Restart / Shut Down** in the Settings menu, which opens on Cancel; an action chosen there starts at once.

@@ -22,7 +22,7 @@ APP = "app"
 # The screen's action rows, in order; a station action is listed only where this station can take it.
 ACTIONS = (("Restart OpenFollow", APP), ("Restart Station", RESTART), ("Shut Down Station", SHUTDOWN))
 CANCEL = "Cancel"
-MESSAGE = "Each one starts as soon as it is chosen. Video, tracking and every output stop."
+MESSAGE = "An action starts as soon as it is chosen. Video, tracking and every output stop."
 SHUTDOWN_NOTE = "After Shut Down Station, the station stays off until power is restored."
 
 
@@ -34,7 +34,7 @@ def offered(app: OpenFollowApp) -> frozenset[str]:
 
 def rows(app: OpenFollowApp) -> tuple[tuple[str, str | None], ...]:
     """``(label, action)`` per row, Cancel last with no action; fixed while the Settings menu is open."""
-    listed = getattr(app, "_settings_power_offered", frozenset())
+    listed: frozenset[str] = getattr(app, "_settings_power_offered", frozenset())
     return (*((label, action) for label, action in ACTIONS if action == APP or action in listed), (CANCEL, None))
 
 

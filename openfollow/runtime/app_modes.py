@@ -575,7 +575,7 @@ def _settings_menu_move(app: OpenFollowApp, step: int) -> None:
     total = len(enabled)
     # pragma: no branch – the loop-completes-without-finding-enabled
     # arm fires only when every menu entry is False, which the
-    # default settings menu (Network / Restart are always enabled)
+    # default settings menu (Network / Restart / Shut Down are always enabled)
     # cannot produce.
     for _ in range(total):  # pragma: no branch
         idx = (idx + step) % total

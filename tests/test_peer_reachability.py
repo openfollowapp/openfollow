@@ -105,6 +105,7 @@ class TestRows:
             (Probe(False, error="Connection refused"), "Connection refused"),
             (Probe(False, 12.0, "HTTP 503"), "HTTP 503"),
             (OSError("[Errno 65] No route to host"), "No route to host"),
+            (OSError("Remote end closed connection\nwithout response"), "Remote end closed connection"),
         ],
     )
     def test_a_station_whose_web_ui_does_not_answer_says_what_was_seen(
@@ -324,6 +325,14 @@ class TestProbe:
 
         monkeypatch.setattr(socket, "create_connection", time_out)
         assert probe("192.0.2.11", 80) == Probe(False, error="No answer in 2 s")
+
+    def test_a_connection_still_being_made_at_the_deadline_says_so(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def slow_connect(*_args: Any, **_kwargs: Any) -> None:
+            time.sleep(0.4)
+            raise TimeoutError("timed out")
+
+        monkeypatch.setattr(socket, "create_connection", slow_connect)
+        assert probe("192.0.2.11", 80, timeout_s=0.1) == Probe(False, error="No answer in 0.1 s")
 
     def test_a_closed_port_is_refused(self) -> None:
         with socket.socket() as sock:

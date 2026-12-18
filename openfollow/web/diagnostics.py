@@ -3498,6 +3498,8 @@ _NAME_SAFE_RE = re.compile(r"[^A-Za-z0-9._-]")
 _TIMESTAMP_FORMAT = "%Y%m%dT%H%M%SZ"
 # The timestamp is the last field, so a station name with dashes still parses.
 _BUNDLE_NAME_RE = re.compile(r"ofdiag-[A-Za-z0-9._-]+-(\d{8}T\d{6}Z)\.txt")
+# Copies the station keeps; every recording start adds one.
+BUNDLE_RETENTION = 50
 
 
 def _sanitise_name(name: str) -> str:
@@ -3534,7 +3536,7 @@ def write_bundle_to_disk(
     *,
     system_name: str = "openfollow",
     root: Path | None = None,
-    retention: int = 10,
+    retention: int = BUNDLE_RETENTION,
     ts: datetime | None = None,
 ) -> Path | None:
     """Write the bundle to disk and prune older copies to retention limit.

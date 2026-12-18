@@ -89,12 +89,10 @@ def move(app: OpenFollowApp) -> None:
 
 
 def choose(app: OpenFollowApp) -> None:
-    """Confirm on the highlighted row: Cancel goes back to the menu, the other row acts."""
+    """Confirm on the highlighted row, while a question is open: Cancel goes back to the menu, the other row acts."""
     from openfollow.runtime.app_modes import exit_settings_menu
 
     target = app._power_confirm
-    if target is None:
-        return
     close_confirm(app)
     if app._power_confirm_index == CANCEL:
         return

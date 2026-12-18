@@ -74,7 +74,7 @@ from openfollow.runtime.services_marker_visuals import (
     build_initial_overlay_state,
     build_marker_visual_state,
 )
-from openfollow.runtime.station_power import NOT_OFFERED, RESTART, UPDATE_RUNNING, Refusal, StationPower
+from openfollow.runtime.station_power import FAILED, NOT_OFFERED, RESTART, UPDATE_RUNNING, Refusal, StationPower
 from openfollow.runtime.still_image import RecoveryNotice
 from openfollow.runtime_metrics import FrameMetrics
 from openfollow.scene.camera import Camera
@@ -388,23 +388,22 @@ class WebCommandQueue:
             self.request_restart()
             return True
 
-    def power_unless_updating(self, act: Callable[[], None]) -> bool:
-        """Run ``act``, a restart or shutdown of the computer, unless an update is queued or running.
+    def take_power(self) -> bool:
+        """Claim the station for a restart or shutdown of the computer; False while an update is queued or running.
 
-        From then on no update may start, as for a restart, unless ``act`` raises.
+        From then on no update may start, as for a restart, until :meth:`release_power`.
         """
         with self._update_lock:
             if self._update_status.get("state", "idle") in _UPDATE_BUSY_STATES:
                 return False
             with self._restart_lock:
                 self._restart_taken = True
-            try:
-                act()
-            except BaseException:
-                with self._restart_lock:
-                    self._restart_taken = False
-                raise
             return True
+
+    def release_power(self) -> None:
+        """The restart or shutdown did not start: updates may start again."""
+        with self._restart_lock:
+            self._restart_taken = False
 
     def config_replaced(self) -> bool:
         """True from the moment a change a restart follows (Restore defaults, a restore) starts writing."""
@@ -4021,7 +4020,7 @@ class AppRuntimeServices:
         if action not in self.station_power.refresh():
             return NOT_OFFERED
         web_commands = self._app._web_commands
-        if web_commands.is_update_busy():
+        if not web_commands.take_power():
             return UPDATE_RUNNING
         reason = recording_store.END_STATION_RESTART if action == RESTART else recording_store.END_STATION_SHUTDOWN
         try:
@@ -4029,12 +4028,19 @@ class AppRuntimeServices:
         except RecordingRefused:
             # A main loop that does not answer is a reason to restart, not to refuse it.
             logger.warning("Recording not ended before the station %s: the main loop did not answer", action)
+        except BaseException:
+            web_commands.release_power()
+            raise
         try:
-            if not web_commands.power_unless_updating(lambda: self.station_power.run(action)):
-                return UPDATE_RUNNING
+            # Outside every queue lock: the main loop takes them too, and sudo can take seconds.
+            self.station_power.run(action)
         except PrivilegeError as exc:
+            web_commands.release_power()
             logger.warning("Station %s refused: %s", action, exc)
-            return Refusal(_autostart_failure_text(exc), "Details in Logs.")
+            return Refusal(FAILED[action], "Details in Logs.")
+        except BaseException:
+            web_commands.release_power()
+            raise
         logger.info("Station %s started", action)
         return None
 

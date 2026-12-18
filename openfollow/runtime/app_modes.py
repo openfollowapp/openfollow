@@ -1639,6 +1639,20 @@ def _video_disconnect_action(app: OpenFollowApp) -> str:
     return failure_action(failure, kind=kind, simple=is_simple_mode(app._config))
 
 
+def other_screen_open(app: OpenFollowApp) -> bool:
+    """A screen other than the Settings menu is open, which a menu opened by itself would cover."""
+    return bool(
+        app._source_type_selection_active
+        or app._url_editor_active
+        or app._field_choice_active
+        or app._browser_active
+        or app._button_detection is not None
+        or getattr(app, "_pi_network_active", False)
+        or getattr(app, "_media_picker_active", False)
+        or getattr(app, "_media_export_active", False)
+    )
+
+
 def check_video_disconnect_banner(app: OpenFollowApp) -> None:
     """Startup-only Settings-menu auto-open for a video source that
     never comes up. Replaces the standalone "No Signal" overlay;
@@ -1695,17 +1709,7 @@ def check_video_disconnect_banner(app: OpenFollowApp) -> None:
         return
     if time.monotonic() < app._video_disconnect_deadline:
         return
-    if (
-        app._settings_menu_active
-        or app._source_type_selection_active
-        or app._url_editor_active
-        or app._field_choice_active
-        or app._browser_active
-        or app._button_detection is not None
-        or getattr(app, "_pi_network_active", False)
-        or getattr(app, "_media_picker_active", False)
-        or getattr(app, "_media_export_active", False)
-    ):
+    if app._settings_menu_active or other_screen_open(app):
         return
 
     app._video_disconnect_banner_shown = True

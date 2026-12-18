@@ -24,9 +24,9 @@ This station's name, web access and display units, plus the settings you set onc
 
 What each one does.
 
-**Restart OpenFollow** restarts the application, not the computer. **Restart Station** restarts the computer and **Shut Down Station** turns it off. The two station actions are listed only where this station may take them, which is a Raspberry Pi installed from the OpenFollow package.
+**Restart OpenFollow** restarts the application, not the computer. **Restart Station** restarts the computer and **Shut Down Station** turns it off. The two station actions are listed only where this station may take them without a password, which is a Linux station installed from the OpenFollow package.
 
-Each asks first. Video, tracking and every output stop until the station is back, and a recording in progress is ended and kept. The page reloads once the station answers again. After a shutdown it waits until the station has stopped answering, then says when it is safe to remove power. None of them runs while a software update is running.
+Each asks first. Video, tracking and every output stop, and a recording in progress is ended and kept. After a restart the page reloads once the station is back. After a shutdown it waits until the station has stopped answering, then says when it is safe to remove power. None of them runs while a software update is running.
 
 The Operator Screen's Settings menu offers the same actions.
 

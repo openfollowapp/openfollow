@@ -4346,6 +4346,8 @@
  const STATION_RESTART_WAIT_MS = 180000;
  // How long after the station stops answering its shutdown counts as finished.
  const SHUTDOWN_SETTLE_MS = 10000;
+ // Polls in a row without an answer before the station counts as off: one slow answer is not.
+ const SHUTDOWN_DOWN_POLLS = 3;
  function openfollowProgress(title, status, note) {
  openModal({
  title: title,
@@ -4427,7 +4429,7 @@
  const res = await fetch(path, {method: 'POST'}).catch(() => null);
  if (!res) {
  closeModal();
- saveError.show(box, saveError.UNREACHABLE, verb);
+ saveError.show(box, saveError.UNREACHABLE_ACTION, verb);
  return null;
  }
  if (!res.ok) {
@@ -4466,15 +4468,29 @@
  openfollowProgress('Shut Down Station', 'Shutting down\u2026', 'Keep power connected until this says it is safe.');
  if (!await _openfollowStationAction('/api/station/shutdown', 'Not shut down.')) return;
  // Down once /api/info stops answering; the computer finishes after OpenFollow has stopped.
+ const began = performance.now();
+ let missed = 0;
  let down = false;
  const p = setInterval(function() {
+ if (performance.now() - began >= STATION_RESTART_WAIT_MS) {
+ clearInterval(p);
+ openModal({
+ title: 'Station still on',
+ bodyHTML: '<div class="notice error">The station has kept answering for '
+ + Math.round(STATION_RESTART_WAIT_MS / 1000) + ' s.<div class="notice-sub">'
+ + 'Check it on its own screen before removing power.</div></div>',
+ footerButtons: [{label: 'Close', kind: 'primary', onClick: () => closeModal()}],
+ });
+ return;
+ }
  const ctrl = new AbortController();
  const timer = setTimeout(() => ctrl.abort(), 1500);
  fetch('/api/info', {cache: 'no-store', signal: ctrl.signal}).then(function() {
  clearTimeout(timer);
+ if (!down) missed = 0;
  }).catch(function() {
  clearTimeout(timer);
- if (down) return;
+ if (down || ++missed < SHUTDOWN_DOWN_POLLS) return;
  down = true;
  clearInterval(p);
  setTimeout(function() {

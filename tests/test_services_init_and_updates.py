@@ -5799,13 +5799,52 @@ class TestStationPower:
         assert power.ran == []
         assert power.recording.order == []
 
-    def test_an_update_that_starts_while_the_recording_ends_still_refuses_it(
+    def test_no_update_starts_while_the_recording_ends(
         self, services: AppRuntimeServices, power: SimpleNamespace
     ) -> None:
         queue = services._app._web_commands
-        services._on_main_thread = lambda work: (queue.set_update_status("queued"), work())  # type: ignore[assignment,func-returns-value]
-        assert services.power_station("restart") is power.station_power.UPDATE_RUNNING
+        started: list[bool] = []
+        services._on_main_thread = lambda work: (started.append(queue.request_deb_update("openfollow")), work())  # type: ignore[assignment,func-returns-value]
+        assert services.power_station("restart") is None
+        assert started == [False]
+        assert power.ran == ["restart"]
+
+    def test_the_command_runs_outside_the_queue_locks(
+        self, services: AppRuntimeServices, power: SimpleNamespace
+    ) -> None:
+        queue = services._app._web_commands
+        free: list[bool] = []
+
+        def run(_action: str) -> None:
+            free.append(queue._update_lock.acquire(blocking=False))
+            queue._update_lock.release()
+
+        services.station_power.run = run  # type: ignore[attr-defined]
+        services.power_station("shutdown")
+        assert free == [True]
+
+    def test_a_recording_end_that_fails_releases_the_station(
+        self, services: AppRuntimeServices, power: SimpleNamespace
+    ) -> None:
+        def stop(reason: str = "operator", detail: str = "") -> None:
+            raise RuntimeError("disk gone")
+
+        power.recording.stop = stop
+        with pytest.raises(RuntimeError):
+            services.power_station("restart")
         assert power.ran == []
+        assert services._app._web_commands.request_deb_update("openfollow") is True
+
+    def test_a_command_that_raises_otherwise_releases_the_station(
+        self, services: AppRuntimeServices, power: SimpleNamespace
+    ) -> None:
+        def run(_action: str) -> None:
+            raise OSError("no sudo")
+
+        services.station_power.run = run  # type: ignore[attr-defined]
+        with pytest.raises(OSError):
+            services.power_station("restart")
+        assert services._app._web_commands.request_deb_update("openfollow") is True
 
     def test_a_main_loop_that_does_not_answer_does_not_stop_it(
         self, services: AppRuntimeServices, power: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
@@ -5824,10 +5863,9 @@ class TestStationPower:
             raise PrivilegeError("sudo: a password is required")
 
         services.station_power.run = refused  # type: ignore[attr-defined]
-        refusal = services.power_station("restart")
-        assert refusal is not None
-        assert refusal.action == "Details in Logs."
-        assert refusal.error
+        assert services.power_station("restart") == power.station_power.Refusal(
+            "The station could not be restarted.", "Details in Logs."
+        )
         assert services._app._web_commands.request_deb_update("openfollow") is True
 
     def test_the_probe_runs_off_the_main_loop(self, services: AppRuntimeServices) -> None:

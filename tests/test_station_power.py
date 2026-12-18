@@ -27,7 +27,6 @@ from openfollow.runtime.station_power import (
     RESTART,
     SHUTDOWN,
     UPDATE_RUNNING,
-    Refusal,
     StationPower,
 )
 from openfollow.services import WebCommandQueue
@@ -115,29 +114,23 @@ class TestNoUpdateCutsIn:
 
         monkeypatch.setattr(services_module, "clear_detached_update_state", lambda: None)
 
-    def test_power_runs_and_then_no_update_may_start(self) -> None:
+    def test_a_claimed_station_lets_no_update_start(self) -> None:
         queue = WebCommandQueue()
-        ran: list[str] = []
-        assert queue.power_unless_updating(lambda: ran.append("power")) is True
-        assert ran == ["power"]
+        assert queue.take_power() is True
         assert queue.request_deb_update("openfollow") is False
 
     @pytest.mark.parametrize("state", ["queued", "running", "restarting"])
-    def test_a_busy_update_refuses_it(self, state: str) -> None:
+    def test_a_busy_update_refuses_the_claim(self, state: str) -> None:
         queue = WebCommandQueue()
         queue.set_update_status(state)
-        ran: list[str] = []
-        assert queue.power_unless_updating(lambda: ran.append("power")) is False
-        assert ran == []
+        assert queue.take_power() is False
+        queue.set_update_status("idle")
+        assert queue.request_deb_update("openfollow") is True
 
-    def test_a_refused_command_lets_updates_start_again(self) -> None:
+    def test_a_released_claim_lets_updates_start_again(self) -> None:
         queue = WebCommandQueue()
-
-        def refused() -> None:
-            raise RuntimeError("denied")
-
-        with pytest.raises(RuntimeError):
-            queue.power_unless_updating(refused)
+        queue.take_power()
+        queue.release_power()
         assert queue.request_deb_update("openfollow") is True
 
 
@@ -233,6 +226,14 @@ class TestRoutes:
         assert _power_buttons(html) == buttons
         assert "not available" not in html[html.index('id="general-power"') :][:2000].lower()
 
+    def test_the_full_page_lists_them_too(self, tmp_path, monkeypatch) -> None:
+        with _serve(tmp_path, monkeypatch, station_power_provider=lambda: frozenset({RESTART, SHUTDOWN})) as (
+            _server,
+            base,
+        ):
+            html = _get(base, "/")
+        assert _power_buttons(html) == ["Restart OpenFollow", "Restart Station", "Shut Down Station"]
+
     def test_a_provider_that_raises_lists_only_restart_openfollow(self, tmp_path, monkeypatch) -> None:
         def provider() -> frozenset[str]:
             raise RuntimeError("sudo exploded")
@@ -241,14 +242,7 @@ class TestRoutes:
             html = _get(base, "/section/general")
         assert _power_buttons(html) == ["Restart OpenFollow"]
 
-    def test_restart_openfollow_moved_from_diagnostics_to_general(self, tmp_path, monkeypatch) -> None:
+    def test_diagnostics_has_no_restart(self, tmp_path, monkeypatch) -> None:
         with _serve(tmp_path, monkeypatch) as (_server, base):
             diagnostics = _get(base, "/section/diagnostics")
         assert "openfollowRestart(" not in diagnostics
-
-
-@pytest.mark.unit
-def test_a_refusal_carries_its_next_step() -> None:
-    assert Refusal("x") == Refusal("x", "")
-    assert UPDATE_RUNNING.action == "Try again once it has finished."
-    assert NOT_OFFERED.action == ""

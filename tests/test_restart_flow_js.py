@@ -912,7 +912,7 @@ def test_a_refused_station_action_closes_the_dialog_and_says_why(onclick: str, p
     assert out == {
         "error": f"{lead} An update is running. Restart once it has finished.",
         "modal": None,
-        "unreachable": _UNREACHABLE.replace("Not restarted.", lead),
+        "unreachable": _UNREACHABLE.replace("Not restarted.", lead).replace("save again", "try again"),
     }
 
 
@@ -921,7 +921,10 @@ def test_a_shutdown_says_it_is_safe_only_after_the_station_stopped_answering() -
         "answers['POST /api/station/shutdown'] = { body: { success: true, instance: 'old' } };"
         "info = { body: { instance: 'old' } };"
         "await press(ONCLICK); await tick(2000); await tick(2000); out.answering = shown();"
-        "info = 'unreachable'; await tick(2000); out.down = shown();"
+        # One poll without an answer is a slow station, not one that is off.
+        "info = 'unreachable'; await tick(2000); info = { body: { instance: 'old' } }; await tick(2000);"
+        "info = 'unreachable'; await tick(2000); await tick(2000); out.down = shown();"
+        "await tick(2000); out.settling = shown();"
         "timeouts[timeouts.length - 1](); out.safe = shown();"
         "var polls = urls().length; await tick(2000); out.after = urls().length - polls;"
         "modal.press('Close'); out.closed = shown();",
@@ -930,6 +933,7 @@ def test_a_shutdown_says_it_is_safe_only_after_the_station_stopped_answering() -
     assert out == {
         "answering": _SHUTTING_DOWN,
         "down": _SHUTTING_DOWN,
+        "settling": _SHUTTING_DOWN,
         "safe": {
             "title": "Station shut down",
             "body": "<p>It is safe to remove power. On a Raspberry Pi, wait until the green light is off.</p>",
@@ -944,12 +948,34 @@ def test_a_shutdown_says_it_is_safe_only_after_the_station_stopped_answering() -
 def test_two_polls_that_find_the_station_gone_say_it_is_safe_once() -> None:
     out = _run(
         "answers['POST /api/station/shutdown'] = { body: { success: true, instance: 'old' } };"
-        "await press(ONCLICK); holdWhen = function (r) { return r.url === '/api/info'; };"
+        "await press(ONCLICK); info = 'unreachable'; await tick(2000); await tick(2000);"
+        "holdWhen = function (r) { return r.url === '/api/info'; };"
         "now += 2000; tickIntervals(); now += 2000; tickIntervals(); await settle();"
-        "info = 'unreachable'; release(); await settle();"
+        "release(); await settle();"
         "out.safe = 0;"
         "for (var fn of timeouts.slice()) { fn(); if (modal && modal.title === 'Station shut down') {"
         " out.safe++; modal.press('Close'); } }",
         "openfollowStationShutdown()",
     )
     assert out == {"safe": 1}
+
+
+def test_a_station_that_keeps_answering_is_reported_as_still_on_after_three_minutes() -> None:
+    out = _run(
+        "answers['POST /api/station/shutdown'] = { body: { success: true, instance: 'old' } };"
+        "info = { body: { instance: 'old' } };"
+        "await press(ONCLICK); await tick(179999); out.waiting = shown(); await tick(1); out.still = shown();"
+        "var polls = urls().length; await tick(2000); out.after = urls().length - polls;",
+        "openfollowStationShutdown()",
+    )
+    assert out == {
+        "waiting": _SHUTTING_DOWN,
+        "still": {
+            "title": "Station still on",
+            "body": '<div class="notice error">The station has kept answering for 180 s.<div class="notice-sub">'
+            "Check it on its own screen before removing power.</div></div>",
+            "locked": False,
+            "buttons": ["Close"],
+        },
+        "after": 0,
+    }

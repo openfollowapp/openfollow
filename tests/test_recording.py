@@ -1496,7 +1496,7 @@ class TestDiagnosticsInARecording:
     def test_a_collection_that_hangs_does_not_hold_the_next(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(diagnostics_module, "_COLLECT_WAIT_S", 0.2)
+        monkeypatch.setattr(diagnostics_module, "_COLLECT_WAIT_S", 1.0)
         hung = _Bundle(held=True)
         service = _service(tmp_path)
         try:

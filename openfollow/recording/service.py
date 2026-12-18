@@ -256,7 +256,7 @@ class RecordingService:
                 current = DiagnosticsCollection(build)
             elif current.begun:
                 # One at a time, and none from before this start.
-                current = DiagnosticsCollection(build, after=current)
+                current = DiagnosticsCollection(build, previous=current)
             self._collection = current
             # Held like a file still closing until it is written.
             self._finishing = (*self._finishing, DiagnosticsWriter(folder, current))

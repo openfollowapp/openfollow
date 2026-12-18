@@ -16,14 +16,14 @@ _COLLECT_WAIT_S = 60.0
 
 
 class DiagnosticsCollection:
-    """One run of *build* on a thread of its own, begun once the collection *after* has finished.
+    """One run of *build* on a thread of its own, begun once the *previous* collection has finished.
 
     Recordings started before it begins share its bundle, which then still describes the station as they started.
     """
 
-    def __init__(self, build: Callable[[], str], after: DiagnosticsCollection | None = None) -> None:
+    def __init__(self, build: Callable[[], str], previous: DiagnosticsCollection | None = None) -> None:
         self._build = build
-        self._after = after
+        self._previous = previous
         self._text: str | None = None
         self._begun = threading.Event()
         self._done = threading.Event()
@@ -45,9 +45,9 @@ class DiagnosticsCollection:
         return self._text
 
     def _run(self) -> None:
-        after, self._after = self._after, None
-        if after is not None:
-            after._done.wait(_COLLECT_WAIT_S)
+        previous, self._previous = self._previous, None
+        if previous is not None:
+            previous._done.wait(_COLLECT_WAIT_S)
         self._begun.set()
         try:
             self._text = self._build()

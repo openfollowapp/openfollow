@@ -496,8 +496,8 @@ class BeaconReceiver:
             self._departed = dict(newest[:MAX_PEERS])
 
     def _moved_locked(self, peer: PeerInfo) -> bool:
-        """Whether a station heard now under *peer*'s name was first heard only as *peer* fell silent: the
-        same station at a new address. One heard all along under the same name is another station."""
+        """Whether a station heard now under *peer*'s name was first heard after *peer*'s last beacon (less
+        ``PEER_TIMEOUT``): the same station at a new address. One heard since before is another station."""
         if not peer.name:
             return False
         since = peer.last_seen - PEER_TIMEOUT

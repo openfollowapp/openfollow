@@ -141,7 +141,7 @@ class TestRows:
 
     def test_a_list_polled_every_period_checks_on_every_poll(self) -> None:
         station = _Station()
-        station.check_s = 0.05  # a check takes time; the next poll comes one period after the last
+        station.check_s = 1.0  # a slow answer; the next poll still comes one period after the last
         peer = station.heard()
         station.rows(peer)
         station.now += 0.02  # and its thread starts a little after the poll

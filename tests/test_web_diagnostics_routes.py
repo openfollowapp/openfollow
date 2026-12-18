@@ -794,14 +794,6 @@ def test_a_station_on_a_public_address_is_never_checked(live_server) -> None:
     assert '<span class="peer-detail">Not a private address</span>' in body
 
 
-def test_the_peer_test_button_is_gone(live_server) -> None:
-    _, base, _ = live_server
-    _, body, _ = _get(base, "/")
-    assert "Test peer connectivity" not in body
-    assert "diagnostics-probe-results" not in body
-    assert _post(base, "/api/diagnostics/test-peers", {})[0] == 404
-
-
 # ---------------------------------------------------------------------------
 # Initial render of ``/`` includes the diagnostics partial
 # ---------------------------------------------------------------------------

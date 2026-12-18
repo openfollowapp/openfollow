@@ -326,6 +326,12 @@ class TestRecordBranch:
         path = tmp_path / "slow.mkv"
         assert synced == [(path, path.stat().st_size), (tmp_path, -1)]
 
+    def test_a_branch_never_taken_off_has_nothing_to_wait_for(self, tmp_path: Path) -> None:
+        branch = RecordBranch(Gst, tmp_path / "a.mkv", lambda _pts: None)
+        started = time.monotonic()
+        branch.wait(5.0)
+        assert time.monotonic() - started < 0.5
+
     def test_a_file_that_cannot_be_opened_is_refused_before_it_touches_the_video(
         self, live_jpeg: _Live, tmp_path: Path
     ) -> None:

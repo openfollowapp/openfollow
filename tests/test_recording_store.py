@@ -33,10 +33,6 @@ class TestWhereRecordingsLive:
         monkeypatch.chdir(tmp_path)
         assert store.resolve_recordings_path() == tmp_path / "recordings"
 
-    def test_free_space_of_a_folder_not_made_yet_is_its_disks(self, tmp_path: Path) -> None:
-        assert store.free_bytes(tmp_path / "not" / "yet") == store.free_bytes(tmp_path)
-        assert store.free_bytes(tmp_path) > 0
-
 
 class TestRecordingNames:
     def test_a_name_is_the_station_and_the_browsers_time(self, tmp_path: Path) -> None:

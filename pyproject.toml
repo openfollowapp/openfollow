@@ -216,6 +216,8 @@ skips = ["B101", "B104", "B105", "B110", "B112", "B404", "B603", "B607"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Only the last run's tmp_path stays on a small gate disk.
+tmp_path_retention_count = 1
 markers = [
     "unit: fast deterministic unit tests",
     "integration: integration tests with mocks/fakes",

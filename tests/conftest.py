@@ -77,7 +77,7 @@ def every_feature_on(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def recordings_end(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Every recording a test starts is stopped after it, so its sync thread never flushes into the next test."""
+    """Every recording a test starts is stopped after it, and its threads end, so none syncs into the next test."""
     from openfollow.recording.service import RecordingService
 
     made: list[RecordingService] = []
@@ -92,10 +92,11 @@ def recordings_end(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     with contextlib.ExitStack() as stack:
         for service in made:
             stack.callback(service.stop)
-    # A stop only asks the sync thread for a last pass; it ends on its own.
+    # A stop only asks the sync, close and track threads to finish; they end on their own.
+    names = {"RecordingSync", "RecordingClose", "RecordingTrack"}
     end = time.monotonic() + 10.0
-    while any(t.name == "RecordingSync" for t in threading.enumerate()):
-        assert time.monotonic() < end, "a recording's sync thread outlived its stop"
+    while any(t.name in names for t in threading.enumerate()):
+        assert time.monotonic() < end, "a recording's thread outlived its stop"
         time.sleep(0.01)
 
 

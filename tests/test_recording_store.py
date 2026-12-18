@@ -17,10 +17,10 @@ from typing import Any
 
 import pytest
 
-from openfollow.recording import store, track
+from openfollow.recording import store, sync, track
 from openfollow.recording.track import ControlledMarker, MarkerSnapshot, ReceivedMarker, TrackWriter
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("recordings_end")]
 
 
 class TestWhereRecordingsLive:
@@ -266,6 +266,76 @@ class TestTrackWriter:
         assert (writer.written, writer.dropped, writer.error) == (50, 0, "")
         assert " " not in lines[0]
 
+    def test_a_closed_track_is_synced_whole_with_its_folder_entry(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        synced: list[tuple[Path, int]] = []
+        monkeypatch.setattr(sync, "sync_path", lambda p: synced.append((p, p.stat().st_size if p.is_file() else -1)))
+        writer = TrackWriter(tmp_path / "t.jsonl", None)
+        for i in range(50):
+            writer.add(i / 30, i / 30, _SNAPSHOT)
+        writer.close()
+        writer.wait(5.0)
+        assert not writer.closing
+        path = tmp_path / "t.jsonl"
+        assert synced == [(path, path.stat().st_size), (tmp_path, -1)]
+
+    def test_a_track_a_slow_disk_is_finishing_can_be_waited_for(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        disk = threading.Event()
+
+        def slow_row(*_args: Any) -> dict[str, Any]:
+            disk.wait(5.0)
+            return {}
+
+        monkeypatch.setattr(track, "track_row", slow_row)
+        writer = TrackWriter(tmp_path / "t.jsonl", None)
+        writer.add(0.0, 0.0, _SNAPSHOT)
+        writer.close(timeout_s=0.05)
+        assert writer.closing
+        started = time.monotonic()
+        writer.wait(0.2)
+        assert time.monotonic() - started < 1.0
+        assert writer.closing
+        threading.Timer(0.2, disk.set).start()
+        writer.wait(5.0)
+        assert not writer.closing
+        assert writer.written == 1
+
+    def test_a_close_does_not_wait_for_the_disk_to_sync_the_track(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        disk = threading.Event()
+        monkeypatch.setattr(sync, "sync_path", lambda _path: disk.wait(5.0))
+        writer = TrackWriter(tmp_path / "t.jsonl", None)
+        writer.add(0.0, 0.0, _SNAPSHOT)
+        started = time.monotonic()
+        writer.close(timeout_s=5.0)
+        # Well short of the sync held below.
+        assert time.monotonic() - started < 3.0
+        assert writer.written == 1
+        assert writer.closing
+        disk.set()
+        writer.wait(5.0)
+        assert not writer.closing
+
+    @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+    def test_a_track_whose_rows_cannot_be_made_does_not_hold_the_caller(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def fail(*_args: Any) -> dict[str, Any]:
+            raise ValueError("row failed")
+
+        monkeypatch.setattr(track, "track_row", fail)
+        writer = TrackWriter(tmp_path / "t.jsonl", None)
+        writer.add(0.0, 0.0, _SNAPSHOT)
+        started = time.monotonic()
+        writer.close(timeout_s=5.0)
+        assert time.monotonic() - started < 3.0
+        writer.wait(5.0)
+        assert not writer.closing
+
     def test_a_track_that_waited_for_rows_still_writes_the_next_one(self, tmp_path: Path) -> None:
         writer = TrackWriter(tmp_path / "t.jsonl", None)
         # Longer than the writer waits for a row before it looks again.
@@ -281,7 +351,7 @@ class TestTrackWriter:
         started = time.monotonic()
         for _ in range(5):
             writer.add(0.0, 0.0, track.EMPTY_SNAPSHOT)
-        writer.close()
+        writer.close(timeout_s=5.0)
         assert time.monotonic() - started < 1.0
         assert (writer.written, writer.dropped) == (0, 5)
 
@@ -289,13 +359,15 @@ class TestTrackWriter:
         monkeypatch.setattr(track, "_QUEUE_ROWS", 3)
         path = tmp_path / "t.jsonl"
         os.mkfifo(path)
-        # Opened, never read: the writer stalls on its first row.
+        # A reader, so the writer's open does not block.
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
         try:
             writer = TrackWriter(path, None)
             for _ in range(2000):
                 writer.add(0.0, 0.0, _SNAPSHOT)
             assert writer.dropped > 0
+            writer.close(timeout_s=5.0)
+            writer.wait(5.0)
         finally:
             os.close(fd)
 

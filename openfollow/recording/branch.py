@@ -16,6 +16,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from openfollow.recording import sync
+
 logger = logging.getLogger(__name__)
 
 # Encoded video held while the disk or the main loop lags, before frames are dropped.
@@ -33,6 +35,8 @@ class RecordBranch:
         self._gst = gst
         self._path = video_path
         self._closer: threading.Thread | None = None
+        # Set once the writer has let go of the file, before it is synced.
+        self._file_closed = threading.Event()
         self._on_frame = on_frame
         self._tee: Any = None
         self._tee_pad: Any = None
@@ -54,9 +58,15 @@ class RecordBranch:
 
     @property
     def closing(self) -> bool:
-        """The end of the file is still on its way to a disk that did not take it in time."""
+        """Closed, but the file is not yet on the disk."""
         closer = self._closer
         return closer is not None and closer.is_alive()
+
+    def wait(self, timeout_s: float) -> None:
+        """Wait up to *timeout_s* for a file still closing to be finished."""
+        closer = self._closer
+        if closer is not None:
+            closer.join(timeout_s)
 
     @property
     def frames(self) -> int:
@@ -249,9 +259,9 @@ class RecordBranch:
         """Take the branch off the pipeline and close the file; ``True`` once it was closed cleanly.
 
         Returns within about twice *timeout_s*. A thread waits up to ``_FINISH_S``
-        for the end of the file to reach a slow disk, then stops the writer;
-        ``closing`` is true until it has. A file that never got a frame is
-        removed, since it holds nothing to play.
+        for the end of the file to reach a slow disk, then stops the writer and
+        syncs the file; ``closing`` is true until it has. A file that never got
+        a frame is removed, since it holds nothing to play.
         """
         gst = self._gst
         if self._pipeline is None:
@@ -279,13 +289,21 @@ class RecordBranch:
             target=self._finish, args=(closed,), daemon=True, name="RecordingClose"
         )
         closer.start()
-        closer.join(timeout_s + 0.5)
-        if closer.is_alive():
+        if not self._file_closed.wait(timeout_s + 0.5):
             logger.warning("Recording %s: the end of the file is still on its way to the disk", self._path.name)
             return False
         return bool(closed and closed[0])
 
     def _finish(self, closed: list[bool]) -> None:
+        try:
+            self._close(closed)
+        finally:
+            self._file_closed.set()
+        if self._frames > 0:
+            sync.sync_path(self._path)
+            sync.sync_path(self._path.parent)
+
+    def _close(self, closed: list[bool]) -> None:
         gst = self._gst
         clean = False
         if self._frames > 0:

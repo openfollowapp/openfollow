@@ -1812,6 +1812,10 @@ class _FakeRecording:
     def stop(self, reason: str = "operator", detail: str = "") -> None:
         self.order.append(f"recording:{reason}")
 
+    def wait_finished(self) -> bool:
+        self.order.append("recording:finished")
+        return True
+
     def poll(self) -> None:
         self.order.append("poll")
 
@@ -1979,14 +1983,14 @@ class TestRecordingWiring:
         services._recording = None
         services.stop_recording()
 
-    def test_shutdown_ends_the_recording_with_its_reason_before_the_video_stops(
+    def test_shutdown_ends_the_recording_and_lets_its_files_finish_before_the_video_stops(
         self, services: AppRuntimeServices
     ) -> None:
         order: list[str] = []
         services._recording = _FakeRecording(order)  # type: ignore[assignment]
         services._app._video_receiver = SimpleNamespace(stop=lambda: order.append("video"))
         services.shutdown()
-        assert order == ["recording:app_stop", "video"]
+        assert order == ["recording:app_stop", "recording:finished", "video"]
 
 
 class TestShutdown:

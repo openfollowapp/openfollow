@@ -1,13 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 OpenFollow Project
 # Copyright (C) 2026 Paul Hermann, Michel Honold, and Vinzenz Schultz
-"""The Settings menu's restart and shutdown rows, and the confirmation each asks first."""
+"""The Settings menu's Restart / Shut Down screen: each action starts when chosen, Cancel goes back."""
 
 from __future__ import annotations
 
 import logging
 import threading
-from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from openfollow.runtime.station_power import FAILED, RESTART, SHUTDOWN, UPDATE_RUNNING, Refusal
@@ -20,41 +19,11 @@ logger = logging.getLogger(__name__)
 # Restarting OpenFollow alone; the station actions are station_power's.
 APP = "app"
 
-# Settings menu action -> what its confirmation does.
-MENU_ACTIONS = {"restart": APP, "restart_station": RESTART, "shutdown_station": SHUTDOWN}
-
-
-@dataclass(frozen=True)
-class Confirm:
-    title: str
-    message: str
-    action: str
-    label: str
-
-
-CONFIRMS = {
-    APP: Confirm(
-        "RESTART OPENFOLLOW?",
-        "Video, tracking and every output stop until OpenFollow is back.",
-        "",
-        "Restart OpenFollow",
-    ),
-    RESTART: Confirm(
-        "RESTART STATION?",
-        "Video, tracking and every output stop until the station is back.",
-        "This usually takes about a minute.",
-        "Restart Station",
-    ),
-    SHUTDOWN: Confirm(
-        "SHUT DOWN STATION?",
-        "Video, tracking and every output stop. The station stays off.",
-        "Restore power to start it again.",
-        "Shut Down Station",
-    ),
-}
-# The rows under the question; Cancel first, so the press that opened it cannot act.
-CANCEL = 0
-GO = 1
+# The screen's action rows, in order; a station action is listed only where this station can take it.
+ACTIONS = (("Restart OpenFollow", APP), ("Restart Station", RESTART), ("Shut Down Station", SHUTDOWN))
+CANCEL = "Cancel"
+MESSAGE = "Each one starts as soon as it is chosen. Video, tracking and every output stop."
+SHUTDOWN_NOTE = "After Shut Down Station, the station stays off until power is restored."
 
 
 def offered(app: OpenFollowApp) -> frozenset[str]:
@@ -63,38 +32,42 @@ def offered(app: OpenFollowApp) -> frozenset[str]:
     return power.offered if power is not None else frozenset()
 
 
-def is_listed(app: OpenFollowApp, menu_action: str) -> bool:
-    """False for a station action this station cannot take: the menu leaves it out."""
-    target = MENU_ACTIONS.get(menu_action)
-    return target in (None, APP) or target in getattr(app, "_settings_power_offered", frozenset())
+def rows(app: OpenFollowApp) -> tuple[tuple[str, str | None], ...]:
+    """``(label, action)`` per row, Cancel last with no action; fixed while the Settings menu is open."""
+    listed = getattr(app, "_settings_power_offered", frozenset())
+    return (*((label, action) for label, action in ACTIONS if action == APP or action in listed), (CANCEL, None))
 
 
-def open_confirm(app: OpenFollowApp, menu_action: str) -> None:
-    app._power_confirm = MENU_ACTIONS[menu_action]
-    app._power_confirm_index = CANCEL
+def notice(app: OpenFollowApp) -> tuple[str, str]:
+    """The caution above the rows: what every action stops, and what a shutdown leaves behind."""
+    return MESSAGE, SHUTDOWN_NOTE if SHUTDOWN in getattr(app, "_settings_power_offered", frozenset()) else ""
 
 
-def close_confirm(app: OpenFollowApp) -> None:
-    app._power_confirm = None
+def open_menu(app: OpenFollowApp) -> None:
+    """Cancel highlighted, so the press that opened the screen cannot act."""
+    app._power_menu = True
+    app._power_menu_index = len(rows(app)) - 1
 
 
-def confirming(app: OpenFollowApp) -> Confirm | None:
-    target = getattr(app, "_power_confirm", None)
-    return CONFIRMS[target] if target is not None else None
+def close_menu(app: OpenFollowApp) -> None:
+    app._power_menu = False
 
 
-def move(app: OpenFollowApp) -> None:
-    """Up or down: two rows, so either way flips the highlight."""
-    app._power_confirm_index = GO if app._power_confirm_index == CANCEL else CANCEL
+def is_open(app: OpenFollowApp) -> bool:
+    return bool(getattr(app, "_power_menu", False))
+
+
+def move(app: OpenFollowApp, step: int) -> None:
+    app._power_menu_index = (app._power_menu_index + step) % len(rows(app))
 
 
 def choose(app: OpenFollowApp) -> None:
-    """Confirm on the highlighted row, while a question is open: Cancel goes back to the menu, the other row acts."""
+    """Confirm on the highlighted row: Cancel goes back to the Settings menu, an action starts."""
     from openfollow.runtime.app_modes import exit_settings_menu
 
-    target = app._power_confirm
-    close_confirm(app)
-    if app._power_confirm_index == CANCEL:
+    _label, target = rows(app)[app._power_menu_index]
+    close_menu(app)
+    if target is None:
         return
     exit_settings_menu(app)
     if target == APP:

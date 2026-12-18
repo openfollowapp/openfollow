@@ -1071,7 +1071,7 @@ def test_build_settings_menu_items_disables_controller_dependent_items(
         "Button Detection",
         "Open Web UI",
         "Export Diagnostics File for Support",
-        "Restart OpenFollow",
+        "Restart / Shut Down",
         "About",
     ]
     assert enabled == [
@@ -1081,7 +1081,7 @@ def test_build_settings_menu_items_disables_controller_dependent_items(
         False,  # Button Detection – no controller
         True,  # Open Web UI – WebKit mocked True
         False,  # Export Diagnostics – no export wired
-        True,  # Restart OpenFollow
+        True,  # Restart / Shut Down
         True,  # About – always available (no prerequisites)
     ]
 
@@ -1180,7 +1180,7 @@ def test_settings_menu_move_skips_disabled_items(
     # WebKit unavailable disables Open Web UI (4) – Linux-only gating (macOS
     # opens the default browser, so its row is always enabled there).
     # No export wired disables Export Diagnostics (5).
-    # ArrowDown from Network (1) lands on Restart (6).
+    # ArrowDown from Network (1) lands on Restart / Shut Down (6).
     import sys as _sys
 
     from openfollow.runtime import webkit_browser

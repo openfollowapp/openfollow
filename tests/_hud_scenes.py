@@ -178,7 +178,7 @@ def cones(t: float) -> OverlayState:
 
 
 def menu(t: float) -> OverlayState:
-    items = ["Video Source", "Edit Video URL", "Network", "Export Diagnostics", "About", "Restart OpenFollow"]
+    items = ["Video Source", "Edit Video URL", "Network", "Export Diagnostics", "About", "Restart / Shut Down"]
     return _base(
         t,
         markers=2,

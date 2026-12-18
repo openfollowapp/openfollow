@@ -1096,15 +1096,19 @@ class TestBuildMarkerVisualStateTornRead:
         assert state.lens == (-0.15, 0.04, 0.03, -0.02)
 
     @pytest.mark.parametrize(
-        ("menu_action", "title", "label", "action"),
+        ("offered", "items", "action"),
         [
-            ("restart", "RESTART OPENFOLLOW?", "Restart OpenFollow", ""),
-            ("restart_station", "RESTART STATION?", "Restart Station", "This usually takes about a minute."),
-            ("shutdown_station", "SHUT DOWN STATION?", "Shut Down Station", "Restore power to start it again."),
+            (frozenset(), ["Restart OpenFollow", "Cancel"], ""),
+            (frozenset({"restart"}), ["Restart OpenFollow", "Restart Station", "Cancel"], ""),
+            (
+                frozenset({"restart", "shutdown"}),
+                ["Restart OpenFollow", "Restart Station", "Shut Down Station", "Cancel"],
+                "After Shut Down Station, the station stays off until power is restored.",
+            ),
         ],
     )
-    def test_the_question_a_restart_or_shutdown_asks_reaches_the_overlay_state(
-        self, menu_action: str, title: str, label: str, action: str
+    def test_restart_shut_down_reaches_the_overlay_state(
+        self, offered: frozenset[str], items: list[str], action: str
     ) -> None:
         from openfollow.runtime import app_modes_power
 
@@ -1112,8 +1116,9 @@ class TestBuildMarkerVisualStateTornRead:
         app._settings_menu_active = True
         app._settings_menu_index = 0
         app._settings_menu_banner = app._settings_menu_banner_action = ""
-        app_modes_power.open_confirm(app, menu_action)
-        app_modes_power.move(app)
+        app._settings_power_offered = offered
+        app_modes_power.open_menu(app)
+        app_modes_power.move(app, -1)
 
         def build() -> object:
             return build_marker_visual_state(
@@ -1121,16 +1126,16 @@ class TestBuildMarkerVisualStateTornRead:
             )
 
         state = build()
-        assert (state.power_confirm_title, state.power_confirm_label) == (title, label)
-        assert state.power_confirm_action == action
-        assert state.power_confirm_message.startswith("Video, tracking and every output stop")
-        assert state.power_confirm_index == app_modes_power.GO
+        assert state.power_menu_items == items
+        assert state.power_menu_index == len(items) - 2
+        assert state.power_menu_message.endswith("Video, tracking and every output stop.")
+        assert state.power_menu_action == action
 
-        app_modes_power.close_confirm(app)
-        assert build().power_confirm_title == ""
-        app_modes_power.open_confirm(app, menu_action)
+        app_modes_power.close_menu(app)
+        assert build().power_menu_items == []
+        app_modes_power.open_menu(app)
         app._settings_menu_active = False
-        assert build().power_confirm_title == ""
+        assert build().power_menu_items == []
 
     def test_the_surface_lock_and_its_hold_reach_the_overlay_state(self) -> None:
         from openfollow.surface_lock import UNLOCK_HOLD_S, SurfaceLock

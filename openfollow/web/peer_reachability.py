@@ -53,8 +53,9 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-# Never through a proxy from the environment: the request stays on the show LAN.
-_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+def _opener() -> urllib.request.OpenerDirector:
+    """Never through a proxy from the environment: the request stays on the show LAN."""
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
 
 
 def _short_error(exc: object) -> str:
@@ -71,7 +72,7 @@ def probe(ip: str, port: int, timeout_s: float = PROBE_TIMEOUT_S) -> Probe:
     request = urllib.request.Request(f"http://{host}:{port}/", method="HEAD")
     started = time.monotonic()
     try:
-        with _OPENER.open(request, timeout=timeout_s) as response:
+        with _opener().open(request, timeout=timeout_s) as response:
             status = int(response.status)
     except urllib.error.HTTPError as exc:
         status = exc.code

@@ -8,7 +8,10 @@ from __future__ import annotations
 import http.server
 import socket
 import threading
+import urllib.error
+import urllib.request
 from collections.abc import Callable, Iterator
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -269,10 +272,20 @@ class TestProbe:
 
     def test_a_proxy_from_the_environment_is_never_used(self, web: Any, monkeypatch: pytest.MonkeyPatch) -> None:
         port, seen = web(200)
-        monkeypatch.setenv("http_proxy", "http://192.0.2.99:3128")
-        monkeypatch.setenv("no_proxy", "")
+        proxy_port, through_proxy = web(200)
+        monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{proxy_port}")
+        # Whatever the host's own proxy exceptions say about loopback.
+        monkeypatch.setattr(urllib.request, "proxy_bypass", lambda _host: False)
         assert probe("127.0.0.1", port, timeout_s=1.0).answered
         assert seen == ["/"]
+        assert through_proxy == []
+
+    def test_a_connection_that_runs_out_of_time_says_so(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def time_out(*_args: Any, **_kwargs: Any) -> None:
+            raise urllib.error.URLError(TimeoutError("timed out"))
+
+        monkeypatch.setattr(reach, "_opener", lambda: SimpleNamespace(open=time_out))
+        assert probe("192.0.2.11", 80) == Probe(False, error="No answer in 2 s")
 
     def test_a_closed_port_is_refused(self) -> None:
         with socket.socket() as sock:

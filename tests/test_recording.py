@@ -188,6 +188,7 @@ class TestRecordBranch:
             time.sleep(0.2)
             assert branch.detach() is False
             assert branch.frames == 0
+            _Live.wait_for(lambda: not branch.closing, timeout_s=35.0)
             assert not (tmp_path / "empty.mkv").exists()
         finally:
             live.close()
@@ -961,7 +962,8 @@ class TestRecordingService:
             service.pipeline_closing()
         finally:
             failed.set_state(Gst.State.NULL)
-        _Live.wait_for(lambda: not (service.root / name / f"{name}-01.mkv").exists())
+        # Its number is taken again once nothing of the empty file is still closing.
+        _Live.wait_for(lambda: not any(f.closing for f in service._finishing), timeout_s=35.0)
         silent = Gst.parse_launch(_RTP_JPEG)
         try:
             silent.set_state(Gst.State.PAUSED)
@@ -1120,6 +1122,7 @@ class TestRecordingService:
             service.pipeline_closing()
         finally:
             live.close()
+        _Live.wait_for(lambda: not any(f.closing for f in service._finishing), timeout_s=35.0)
         assert _meta(service, name).files == ()
         assert sorted(p.name for p in (service.root / name).iterdir()) == [store.CONFIG_NAME, store.META_NAME]
 
@@ -1284,7 +1287,7 @@ class TestARecordingInUse:
         class LaggingBranch(service_module.RecordBranch):
             @property
             def closing(self) -> bool:
-                return self.path.parent.name in lagging
+                return self.path.parent.name in lagging or super().closing
 
         monkeypatch.setattr(service_module, "RecordBranch", LaggingBranch)
         service = _service(tmp_path)

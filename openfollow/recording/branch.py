@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 
 # Encoded video held while the disk or the main loop lags, before frames are dropped.
 _QUEUE_TIME_NS = 2_000_000_000
-# How long a slow disk may take the end of a file, on its own thread; the caller does not wait for it.
+# How long the end of a file may take to reach a slow disk, on its own thread; the caller does not wait for it.
 _FINISH_S = 30.0
 # parsebin hands these over in the form they came in; a parser of our own converts them for Matroska.
 _CONVERTERS = {"video/x-h264": "h264parse", "video/x-h265": "h265parse"}
@@ -248,9 +248,10 @@ class RecordBranch:
     def detach(self, timeout_s: float = 1.0) -> bool:
         """Take the branch off the pipeline and close the file; ``True`` once it was closed cleanly.
 
-        Returns within about twice *timeout_s*: a slow disk takes the end of the
-        file on a thread, for up to ``_FINISH_S``, while ``closing`` is true. A
-        file that never got a frame is removed, since it holds nothing to play.
+        Returns within about twice *timeout_s*. A thread waits up to ``_FINISH_S``
+        for the end of the file to reach a slow disk, then stops the writer;
+        ``closing`` is true until it has. A file that never got a frame is
+        removed, since it holds nothing to play.
         """
         gst = self._gst
         if self._pipeline is None:

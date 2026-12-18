@@ -94,7 +94,8 @@ def recordings_end(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
             stack.callback(service.stop)
     # A stop only asks the sync thread for a last pass; it ends on its own.
     end = time.monotonic() + 10.0
-    while any(t.name == "RecordingSync" for t in threading.enumerate()) and time.monotonic() < end:
+    while any(t.name == "RecordingSync" for t in threading.enumerate()):
+        assert time.monotonic() < end, "a recording's sync thread outlived its stop"
         time.sleep(0.01)
 
 

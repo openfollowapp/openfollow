@@ -508,11 +508,10 @@ def enter_settings_menu(app: OpenFollowApp, *, banner: str = "", action: str = "
     """
     if app._settings_menu_active:
         return
-    from openfollow.runtime.app_modes_power import close_confirm, offered
+    from openfollow.runtime.app_modes_power import offered
     from openfollow.runtime.pushed_settings_hud import newest_pending
 
     app._settings_power_offered = offered(app)
-    close_confirm(app)
     app._settings_menu_active = True
     app._settings_menu_banner = banner
     app._settings_menu_banner_action = action

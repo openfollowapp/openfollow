@@ -939,3 +939,17 @@ def test_a_shutdown_says_it_is_safe_only_after_the_station_stopped_answering() -
         "after": 0,
         "closed": None,
     }
+
+
+def test_two_polls_that_find_the_station_gone_say_it_is_safe_once() -> None:
+    out = _run(
+        "answers['POST /api/station/shutdown'] = { body: { success: true, instance: 'old' } };"
+        "await press(ONCLICK); holdWhen = function (r) { return r.url === '/api/info'; };"
+        "now += 2000; tickIntervals(); now += 2000; tickIntervals(); await settle();"
+        "info = 'unreachable'; release(); await settle();"
+        "out.safe = 0;"
+        "for (var fn of timeouts.slice()) { fn(); if (modal && modal.title === 'Station shut down') {"
+        " out.safe++; modal.press('Close'); } }",
+        "openfollowStationShutdown()",
+    )
+    assert out == {"safe": 1}

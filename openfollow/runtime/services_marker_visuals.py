@@ -683,7 +683,6 @@ def build_marker_visual_state(
         state.settings_selected_index = 0
         state.settings_menu_banner = ""
         state.settings_menu_banner_action = ""
-        state.power_confirm_title = ""
 
     state.about_active = getattr(app, "_about_active", False)
     _populate_media_overlay(app, state)
@@ -1092,8 +1091,8 @@ def _populate_power_confirm(app: Any, state: OverlayState) -> None:
     from openfollow.runtime.app_modes_power import confirming
 
     confirm = confirming(app)
-    state.power_confirm_title = confirm.title if confirm is not None else ""
     if confirm is not None:
+        state.power_confirm_title = confirm.title
         state.power_confirm_message = confirm.message
         state.power_confirm_action = confirm.action
         state.power_confirm_label = confirm.label

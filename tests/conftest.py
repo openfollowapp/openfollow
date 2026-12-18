@@ -15,6 +15,8 @@ import importlib.metadata
 import os
 import socket
 import sys
+import threading
+import time
 import warnings
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -90,6 +92,10 @@ def recordings_end(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     with contextlib.ExitStack() as stack:
         for service in made:
             stack.callback(service.stop)
+    # A stop only asks the sync thread for a last pass; it ends on its own.
+    end = time.monotonic() + 10.0
+    while any(t.name == "RecordingSync" for t in threading.enumerate()) and time.monotonic() < end:
+        time.sleep(0.01)
 
 
 @pytest.fixture(autouse=True)

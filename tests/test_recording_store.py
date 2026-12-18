@@ -492,9 +492,11 @@ class TestStorage:
     ) -> None:
         # A fixed reading: the real disk is shared with the other test workers and changes between two reads.
         asked: list[str] = []
+        caller = threading.get_ident()
 
         def statvfs(path: Any) -> SimpleNamespace:
-            asked.append(os.fspath(path))
+            if threading.get_ident() == caller:
+                asked.append(os.fspath(path))
             return SimpleNamespace(f_bavail=7, f_bfree=9, f_blocks=100, f_frsize=4096, f_bsize=512)
 
         monkeypatch.setattr(store.os, "statvfs", statvfs)

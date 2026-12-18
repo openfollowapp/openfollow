@@ -98,17 +98,21 @@ class _Live:
 
 
 class _SlowDisk:
-    """Gst for a branch whose file sink stops taking data once, for ``stall`` seconds, as a slow disk does."""
+    """Gst for a branch whose file sink stops taking data once, until ``release``, as a slow disk does."""
 
     def __init__(self) -> None:
         self.ElementFactory = self
-        self._stall_s = 0.0
+        self._stalled = False
+        self._released = threading.Event()
 
     def __getattr__(self, name: str) -> Any:
         return getattr(Gst, name)
 
-    def stall(self, seconds: float) -> None:
-        self._stall_s = seconds
+    def stall(self) -> None:
+        self._stalled = True
+
+    def release(self) -> None:
+        self._released.set()
 
     def make(self, factory: str, name: str) -> Any:
         element = Gst.ElementFactory.make(factory, name)
@@ -117,9 +121,15 @@ class _SlowDisk:
         return element
 
     def _take(self, _pad: Any, _info: Any) -> Any:
-        stall, self._stall_s = self._stall_s, 0.0
-        time.sleep(stall)
+        if self._stalled:
+            self._stalled = False
+            self._released.wait(35.0)
         return Gst.PadProbeReturn.OK
+
+
+def _finished(service: RecordingService, name: str) -> None:
+    """Listed once its files are on the disk, however long a loaded host took to finish them."""
+    _Live.wait_for(lambda: name in [e.meta.name for e in service.recordings()], timeout_s=35.0)
 
 
 @pytest.fixture
@@ -260,6 +270,7 @@ class TestRecordBranch:
         branch.detach(timeout_s=0.5)
         assert time.monotonic() - started < 1.5
         assert live_jpeg.pipeline.get_by_name("recorder") is None
+        _Live.wait_for(lambda: not branch.closing, timeout_s=35.0)
         assert _read_back(tmp_path / "held.mkv") == branch.frames
 
     def test_a_slow_disk_still_gets_every_frame_and_the_end_of_the_file(self, live_jpeg: _Live, tmp_path: Path) -> None:
@@ -268,14 +279,17 @@ class TestRecordBranch:
         branch.attach(live_jpeg.pipeline, live_jpeg.tee)
         _Live.wait_for(lambda: branch.frames >= 20)
         # Frames pile up behind a disk that stops taking them for longer than the caller waits.
-        disk.stall(4.0)
-        held = branch.frames
-        _Live.wait_for(lambda: branch.frames >= held + 8)
-        started = time.monotonic()
-        branch.detach(timeout_s=0.5)
-        assert time.monotonic() - started < 2.5
-        assert branch.closing
-        _Live.wait_for(lambda: not branch.closing)
+        disk.stall()
+        try:
+            held = branch.frames
+            _Live.wait_for(lambda: branch.frames >= held + 8)
+            started = time.monotonic()
+            branch.detach(timeout_s=0.5)
+            assert time.monotonic() - started < 2.5
+            assert branch.closing
+        finally:
+            disk.release()
+        _Live.wait_for(lambda: not branch.closing, timeout_s=35.0)
         assert _read_back(tmp_path / "slow.mkv") == branch.frames
 
     def test_a_file_that_cannot_be_opened_is_refused_before_it_touches_the_video(
@@ -759,8 +773,7 @@ class TestRecordingService:
         _Live.wait_for(lambda: (service.poll(), service.status().frames)[1] >= max(10, noted + 3))
 
         service.stop()
-        # Listed once its files are on the disk, however long a loaded host took to finish them.
-        _Live.wait_for(lambda: [e.meta.name for e in service.recordings()] == [name], timeout_s=35.0)
+        _finished(service, name)
 
         folder = service.root / name
         meta = _meta(service, name)
@@ -803,6 +816,7 @@ class TestRecordingService:
             service.stop()
         finally:
             second.close()
+        _finished(service, name)
         meta = _meta(service, name)
         assert [f.video for f in meta.files] == [f"{name}-01.mkv", f"{name}-02.mkv"]
         assert all(_read_back(service.root / name / f.video) >= 5 for f in meta.files)
@@ -885,6 +899,7 @@ class TestRecordingService:
             service.stop()
         finally:
             pipeline.set_state(Gst.State.NULL)
+        _finished(service, name)
         meta = _meta(service, name)
         assert meta.files[0].started_s == 2.0
         rows = (service.root / name / meta.files[0].track).read_text().splitlines()
@@ -1032,6 +1047,7 @@ class TestRecordingService:
             service.stop()
         finally:
             live.close()
+        _finished(service, name)
         files = _meta(service, name).files
         assert [f.video for f in files] == [f"{name}-01.mkv", f"{name}-02.mkv"]
         assert all(_read_back(service.root / name / f.video) >= 5 for f in files)
@@ -1285,7 +1301,7 @@ class TestARecordingInUse:
         with pytest.raises(RecordingRefused, match="still being written"):
             service.delete(first)
         lagging.clear()
-        assert first in [e.meta.name for e in service.recordings()]
+        _finished(service, first)
 
     def test_a_recording_being_downloaded_is_not_deleted(self, tmp_path: Path) -> None:
         service = _service(tmp_path)

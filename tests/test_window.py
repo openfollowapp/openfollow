@@ -43,6 +43,7 @@ class FakeGdkEventMask:
     BUTTON_PRESS_MASK = 16
     BUTTON_RELEASE_MASK = 32
     POINTER_MOTION_MASK = 64
+    ENTER_NOTIFY_MASK = 128
 
 
 class FakeGdkScrollDirection:
@@ -1069,6 +1070,62 @@ class TestOverlayWidget:
         calls_after_first = len(window._window._gdk_window.cursor_calls)
         window.set_pointer_base_visible(False)
         assert len(window._window._gdk_window.cursor_calls) == calls_after_first
+
+    def test_pointer_enter_reasserts_hidden_cursor(self, window) -> None:
+        """A pointer that appears after the cursor was set is drawn with the
+        compositor's arrow; entering the window must set the hidden cursor
+        again even though the stored intent did not change."""
+        window.set_pointer_base_visible(False)
+        cursor_calls = window._window._gdk_window.cursor_calls
+        before = len(cursor_calls)
+        assert window._window.fire("enter-notify-event", object()) is False
+        assert len(cursor_calls) == before + 1
+        assert cursor_calls[-1].name == "none"
+
+    def test_pointer_enter_keeps_arrow_while_mouse_enabled(self, window) -> None:
+        window.set_pointer_base_visible(True)
+        FakeGdkCursor.name_calls.clear()
+        window._window.fire("enter-notify-event", object())
+        assert FakeGdkCursor.name_calls[0] == "default"
+
+    def test_pointer_enter_before_intent_is_known_does_nothing(self, window) -> None:
+        window._window.fire("enter-notify-event", object())
+        assert window._window._gdk_window.cursor_calls == []
+
+    def test_pointer_enter_shows_arrow_while_overlay_mounted(self, window) -> None:
+        window.set_pointer_base_visible(False)
+        window.add_overlay_widget(_FakeVideoWidget())
+        FakeGdkCursor.name_calls.clear()
+        window._reapply_pointer()
+        assert FakeGdkCursor.name_calls[0] == "default"
+
+    @pytest.mark.parametrize("signal", ["device-added", "device-removed"])
+    def test_seat_device_change_reasserts_hidden_cursor(self, window, monkeypatch, signal) -> None:
+        """A gamepad that also registers a mouse device joins the seat on
+        every (re)connect; the hidden cursor must be set again then."""
+        handlers: dict[str, Any] = {}
+
+        class _Seat:
+            def connect(self, name: str, cb: Any) -> int:
+                handlers[name] = cb
+                return 1
+
+        class _Display:
+            @staticmethod
+            def get_default() -> Any:
+                return SimpleNamespace(get_default_seat=lambda: _Seat())
+
+        monkeypatch.setattr(window._Gdk, "Display", _Display, raising=False)
+        window._watch_seat()
+        window.set_pointer_base_visible(False)
+        cursor_calls = window._window._gdk_window.cursor_calls
+        before = len(cursor_calls)
+        handlers[signal](None, object())
+        assert len(cursor_calls) == before + 1
+        assert cursor_calls[-1].name == "none"
+
+    def test_watch_seat_tolerates_a_display_without_a_seat(self, window) -> None:
+        window._watch_seat()  # the fake Gdk has no Display: must not raise
 
     def test_set_pointer_base_visible_defers_while_overlay_mounted(
         self,

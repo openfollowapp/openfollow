@@ -62,7 +62,7 @@ detection = ["onnxruntime>=1.32.0", "opencv-python>=5.1.0.95"]
 # detector runs. Pulls torch, so it's a workstation-only extra, never required
 # at show time. Used by ``scripts/export_onnx.py`` and the web model-export
 # action; installed on demand from the detection UI.
-export = ["ultralytics>=8.4.234"]
+export = ["ultralytics>=8.4.249"]
 
 [project.scripts]
 openfollow = "openfollow.main:main"
@@ -99,7 +99,7 @@ include = [
 # This is the only ruff version in the repo: the pre-commit hook runs it out of
 # the poetry env rather than fetching its own at a ``rev``, so a second pin
 # cannot drift from this one.
-ruff = "0.17.6"
+ruff = "0.17.7"
 pytest = "^9.2.0"
 pytest-cov = "^7.1"
 coverage = { extras = ["toml"], version = "^7.18" }
@@ -109,7 +109,7 @@ mypy = "^2.4"
 # Static type checking: mypy --strict for all openfollow.* modules.
 # Third-party stubs without type info use ignore_missing_imports.
 # openfollow.web.routes carves out disallow_untyped_decorators (Bottle decorators return Any).
-pytest-xdist = "^3.6"
+pytest-xdist = "^3.9"
 hypothesis = "^6"
 bandit = {extras = ["toml"], version = "^1.9.4"}
 pip-audit = "^2.10.1"

@@ -43,7 +43,6 @@ class FakeGdkEventMask:
     BUTTON_PRESS_MASK = 16
     BUTTON_RELEASE_MASK = 32
     POINTER_MOTION_MASK = 64
-    ENTER_NOTIFY_MASK = 128
 
 
 class FakeGdkScrollDirection:
@@ -1071,61 +1070,83 @@ class TestOverlayWidget:
         window.set_pointer_base_visible(False)
         assert len(window._window._gdk_window.cursor_calls) == calls_after_first
 
-    def test_pointer_enter_reasserts_hidden_cursor(self, window) -> None:
-        """A pointer that appears after the cursor was set is drawn with the
-        compositor's arrow; entering the window must set the hidden cursor
-        again even though the stored intent did not change."""
+    @staticmethod
+    def _tick_at(window, now: float) -> None:
+        window._clock = lambda: now
+        window._window.tick()
+
+    @pytest.fixture(autouse=True)
+    def _reassert_everywhere(self, window) -> None:
+        """The platform gate is its own test; the rest run as on Linux."""
+        window._reassert_pointer = True
+
+    def test_tick_sends_the_blank_cursor_again_while_hidden(self, window) -> None:
+        """The compositor resets its cursor when a pointer-capable device
+        joins and tells the client nothing, so the blank cursor goes out on a
+        timer, not on an event."""
         window.set_pointer_base_visible(False)
+        window.start_hud_tick()
         cursor_calls = window._window._gdk_window.cursor_calls
         before = len(cursor_calls)
-        assert window._window.fire("enter-notify-event", object()) is False
+        self._tick_at(window, 100.0)
         assert len(cursor_calls) == before + 1
         assert cursor_calls[-1].name == "none"
 
-    def test_pointer_enter_keeps_arrow_while_mouse_enabled(self, window) -> None:
-        window.set_pointer_base_visible(True)
-        FakeGdkCursor.name_calls.clear()
-        window._window.fire("enter-notify-event", object())
-        assert FakeGdkCursor.name_calls[0] == "default"
+    def test_tick_reasserts_at_most_every_interval(self, window) -> None:
+        from openfollow.window import _POINTER_REASSERT_S
 
-    def test_pointer_enter_before_intent_is_known_does_nothing(self, window) -> None:
-        window._window.fire("enter-notify-event", object())
+        window.set_pointer_base_visible(False)
+        window.start_hud_tick()
+        cursor_calls = window._window._gdk_window.cursor_calls
+        self._tick_at(window, 100.0)
+        sent = len(cursor_calls)
+        self._tick_at(window, 100.0 + _POINTER_REASSERT_S / 2)
+        assert len(cursor_calls) == sent
+        self._tick_at(window, 100.0 + _POINTER_REASSERT_S)
+        assert len(cursor_calls) == sent + 1
+
+    def test_tick_leaves_the_arrow_alone_while_mouse_is_enabled(self, window) -> None:
+        window.set_pointer_base_visible(True)
+        window.start_hud_tick()
+        cursor_calls = window._window._gdk_window.cursor_calls
+        before = len(cursor_calls)
+        self._tick_at(window, 100.0)
+        assert len(cursor_calls) == before
+
+    def test_tick_sends_nothing_before_the_intent_is_known(self, window) -> None:
+        window.start_hud_tick()
+        self._tick_at(window, 100.0)
         assert window._window._gdk_window.cursor_calls == []
 
-    def test_pointer_enter_shows_arrow_while_overlay_mounted(self, window) -> None:
+    def test_tick_leaves_the_pointer_to_an_open_overlay(self, window) -> None:
         window.set_pointer_base_visible(False)
         window.add_overlay_widget(_FakeVideoWidget())
-        FakeGdkCursor.name_calls.clear()
-        window._reapply_pointer()
-        assert FakeGdkCursor.name_calls[0] == "default"
-
-    @pytest.mark.parametrize("signal", ["device-added", "device-removed"])
-    def test_seat_device_change_reasserts_hidden_cursor(self, window, monkeypatch, signal) -> None:
-        """A gamepad that also registers a mouse device joins the seat on
-        every (re)connect; the hidden cursor must be set again then."""
-        handlers: dict[str, Any] = {}
-
-        class _Seat:
-            def connect(self, name: str, cb: Any) -> int:
-                handlers[name] = cb
-                return 1
-
-        class _Display:
-            @staticmethod
-            def get_default() -> Any:
-                return SimpleNamespace(get_default_seat=lambda: _Seat())
-
-        monkeypatch.setattr(window._Gdk, "Display", _Display, raising=False)
-        window._watch_seat()
-        window.set_pointer_base_visible(False)
+        window.start_hud_tick()
         cursor_calls = window._window._gdk_window.cursor_calls
         before = len(cursor_calls)
-        handlers[signal](None, object())
-        assert len(cursor_calls) == before + 1
-        assert cursor_calls[-1].name == "none"
+        self._tick_at(window, 100.0)
+        assert len(cursor_calls) == before
 
-    def test_watch_seat_tolerates_a_display_without_a_seat(self, window) -> None:
-        window._watch_seat()  # the fake Gdk has no Display: must not raise
+    def test_tick_does_not_reassert_where_the_os_keeps_the_cursor(self, window) -> None:
+        """macOS has no compositor reset to undo."""
+        window._reassert_pointer = False
+        window.set_pointer_base_visible(False)
+        window.start_hud_tick()
+        cursor_calls = window._window._gdk_window.cursor_calls
+        before = len(cursor_calls)
+        self._tick_at(window, 100.0)
+        assert len(cursor_calls) == before
+
+    def test_reassert_failure_does_not_stop_the_tick(self, window, monkeypatch) -> None:
+        window.set_pointer_base_visible(False)
+        window.start_hud_tick()
+
+        def boom(_visible: bool) -> None:
+            raise RuntimeError("no cursor")
+
+        monkeypatch.setattr(window, "_set_pointer_visible", boom)
+        window._clock = lambda: 100.0
+        assert window._window.tick() is True
 
     def test_set_pointer_base_visible_defers_while_overlay_mounted(
         self,

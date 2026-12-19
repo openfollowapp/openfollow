@@ -47,7 +47,7 @@ dependencies = [
     "mistune>=3.4.0",
     # The GL Operator Screen's OpenGL ES calls. Pure Python over the system libEGL and
     # libGLESv2 (both .deb Depends); imported only when the GL display starts.
-    "PyOpenGL>=3.1.7",
+    "PyOpenGL>=4.0.0",
     # The Operator Screen's keyboard state on Linux (``EVIOCGKEY``). C extension
     # built from sdist against the kernel's ``linux/input.h`` (``linux-libc-dev``).
     "evdev>=1.6; sys_platform == 'linux'",

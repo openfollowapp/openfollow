@@ -60,3 +60,8 @@ def test_an_outline_button_fills_with_its_own_colour_on_hover() -> None:
 
 def test_a_filled_button_lightens_on_hover() -> None:
     assert _rule("button:hover, a.btn-link:hover") == "filter: brightness(1.1);"
+
+
+def test_a_link_styled_as_a_secondary_button_keeps_its_outline() -> None:
+    # ``a.btn-link`` sets ``border: 0`` and the dark ink, and outranks ``.btn-secondary`` alone.
+    assert _rule("a.btn-link.btn-secondary") == "border: 1px solid var(--btn-secondary-border); color: var(--text);"

@@ -932,6 +932,8 @@
  color: var(--text);
  font-weight: 600;
  }
+ /* ``a.btn-link`` outranks the single class above. */
+ a.btn-link.btn-secondary { border: 1px solid var(--btn-secondary-border); color: var(--text); }
  /* Danger – destructive (Delete, Discard). */
  .btn-danger, button.danger {
  background: transparent;
@@ -1440,8 +1442,6 @@
  .rec-lines { color: var(--muted); font-size: 0.9rem; font-variant-numeric: tabular-nums; }
  .rec-acts { display: inline-flex; gap: 0.4rem; white-space: nowrap; }
  .rec-acts .small + .small { margin-left: 0; }
- /* A link styled as a secondary button: ``a.btn-link`` would otherwise take its border and colour. */
- .rec-acts a.btn-link.btn-secondary { border: 1px solid var(--btn-secondary-border); color: var(--text); }
  #recording-notices .notice, #recording-list .notice { margin: 0.5rem 0; }
  /* Controller Slots table (Input tab). */
  .slot-row.slot-missing { background: var(--error-row); }

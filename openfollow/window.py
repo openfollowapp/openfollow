@@ -320,6 +320,35 @@ class GtkNativeSinkWindow:
         if self._overlay_widget is None:
             self._set_pointer_visible(visible)
 
+    def _watch_seat(self) -> None:
+        """Re-assert the pointer state when an input device joins or leaves the seat."""
+        try:
+            seat = self._Gdk.Display.get_default().get_default_seat()
+            seat.connect("device-added", self._on_seat_changed)
+            seat.connect("device-removed", self._on_seat_changed)
+        except Exception:  # noqa: BLE001
+            logger.debug("Seat device signals unavailable; pointer state is not re-applied on hotplug", exc_info=True)
+
+    def _on_seat_changed(self, _seat: Any, _device: Any) -> None:
+        self._reapply_pointer()
+
+    def _on_pointer_enter(self, _widget: Any, _event: Any) -> bool:
+        self._reapply_pointer()
+        return False
+
+    def _reapply_pointer(self) -> None:
+        """Set the cursor again from the stored intent.
+
+        A pointer that appears after the cursor was set (a gamepad that
+        also registers a mouse device, a mouse plugged in later) is drawn
+        by the compositor with its default arrow until the client sets a
+        cursor for it; the base-visibility guard would skip that call.
+        """
+        if self._overlay_widget is not None:
+            self._set_pointer_visible(True)
+        elif self._base_pointer_visible is not None:
+            self._set_pointer_visible(self._base_pointer_visible)
+
     def _set_pointer_visible(self, visible: bool) -> None:
         """Show or hide the mouse pointer."""
         gdk_window = self._window.get_window()
@@ -565,6 +594,7 @@ class GtkNativeSinkWindow:
             | Gdk.EventMask.BUTTON_PRESS_MASK
             | Gdk.EventMask.BUTTON_RELEASE_MASK
             | Gdk.EventMask.POINTER_MOTION_MASK
+            | Gdk.EventMask.ENTER_NOTIFY_MASK
         )
         self._window.connect("key-press-event", self._on_key_press)
         self._window.connect("key-release-event", self._on_key_release)
@@ -575,6 +605,8 @@ class GtkNativeSinkWindow:
         self._window.connect("configure-event", self._on_configure)
         self._window.connect("delete-event", self._on_delete)
         self._window.connect("focus-out-event", self._on_focus_out)
+        self._window.connect("enter-notify-event", self._on_pointer_enter)
+        self._watch_seat()
 
     @staticmethod
     def _translate_key(event: Any) -> str:

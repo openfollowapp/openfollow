@@ -79,7 +79,8 @@ class Marker:
     X/Y shift output prediction adds to everything sent, kept apart the same way.
     ``smoothed`` is the point output smoothing sends instead of all three, ``None``
     while it is off. Setting any of them is not a data write: it neither stamps nor
-    marks the marker valid.
+    marks the marker valid. ``operator`` is where the operator steers the marker when
+    that is not ``pos`` (the AI Assisted anchor), ``None`` otherwise.
     """
 
     __slots__ = (
@@ -95,6 +96,7 @@ class Marker:
         "_lift",
         "_prediction",
         "_smoothed",
+        "_operator",
         "_remote",
         "_clock",
         "_lock",
@@ -127,6 +129,7 @@ class Marker:
         self._lift: float = 0.0
         self._prediction: tuple[float, float] = (0.0, 0.0)
         self._smoothed: Vec3 | None = None
+        self._operator: Vec3 | None = None
         self._remote: bool = bool(remote)
         self._clock = clock
         self._lock = threading.Lock()
@@ -219,12 +222,21 @@ class Marker:
         with self._lock:
             self._lift = float(lift)
 
-    def set_motion(self, speed: Vec3, prediction: tuple[float, float], smoothed: Vec3 | None) -> None:
+    def set_motion(
+        self,
+        speed: Vec3,
+        prediction: tuple[float, float],
+        smoothed: Vec3 | None,
+        *,
+        operator: Vec3 | None = None,
+    ) -> None:
         """Write a frame's speed, prediction and smoothed point (``None``: send the position) in one stamp.
 
         One write, so no packet pairs one frame's speed with another frame's point.
+        *operator* is the operator position when it is not ``pos``, unlifted.
         """
         with self._lock:
+            self._operator = None if operator is None else (float(operator[0]), float(operator[1]), float(operator[2]))
             self._speed = (float(speed[0]), float(speed[1]), float(speed[2]))
             self._prediction = (float(prediction[0]), float(prediction[1]))
             self._smoothed = None if smoothed is None else (float(smoothed[0]), float(smoothed[1]), float(smoothed[2]))
@@ -303,6 +315,24 @@ class Marker:
                 ori=pypsn.PsnVector3(*axes.orientation_to_wire(self._ori)),
                 accel=pypsn.PsnVector3(*axes.to_wire(self._accel)),
                 trgtpos=pypsn.PsnVector3(*axes.to_wire(self._trgtpos)),
+                status=_INVALID if stale or self._status is None else self._status,
+                timestamp=self._timestamp,
+            )
+
+    def to_viewer_tracker(self, *, stale: bool = False) -> pypsn.PsnTracker:
+        """The viewer stream's tracker: ``sent_pos`` as position, the operator position as target, stage frame.
+
+        Both positions are read under one lock, so they never come from two frames.
+        """
+        with self._lock:
+            ox, oy, oz = self._pos if self._operator is None else self._operator
+            return pypsn.PsnTracker(
+                tracker_id=self.marker_id,
+                pos=pypsn.PsnVector3(*self._sent_pos_locked()),
+                speed=pypsn.PsnVector3(*self._speed),
+                ori=pypsn.PsnVector3(*self._ori),
+                accel=pypsn.PsnVector3(*self._accel),
+                trgtpos=pypsn.PsnVector3(ox, oy, oz + self._lift),
                 status=_INVALID if stale or self._status is None else self._status,
                 timestamp=self._timestamp,
             )

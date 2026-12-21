@@ -12,6 +12,10 @@ On managed switches, PSN multicast needs IGMP snooping with a querier on the VLA
 
 **Save** applies the multicast IP and the axes immediately; no restart needed.
 
+## Viewer Stream
+
+For OpenFollow stations only, each station also sends a second PSN stream to group `239.255.50.51`, port `50507`, named after the station with ` Viewer` appended (`Stage Left Viewer`). Per controlled marker it carries the output position and, as target position, where the operator steers it, in the stage frame. A station that only views the marker draws its card at the operator position, with the ghost at the output position under its own **Sent position** setting. It shows the output position alone when the stream has said nothing for a second, when more than one station controls the marker, or when the controlling station does not send the stream. Consoles see it only when pointed at its group and port.
+
 ## Axes (Advanced)
 
 The PSN specification describes X right, Y up and Z depth; receivers differ in the frame they expect.

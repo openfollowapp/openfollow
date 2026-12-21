@@ -1426,16 +1426,16 @@ class TestRecvLoopOneIteration:
         def recv_or_stop(_size):
             calls[0] += 1
             if calls[0] == 1:
-                return (data, ("239.255.50.50", 50506))
+                return (data, ("192.0.2.21", 50506))
             sync._stop_event.set()
             raise TimeoutError()
 
         sock.recvfrom.side_effect = recv_or_stop
         with patch.object(_socket, "socket", return_value=sock):
             sync._recv_loop()
-        # The peer beacon registered in the peer table.
+        # The peer beacon registered in the peer table, with the address it came from.
         peers = sync.get_peer_selections()
-        assert any(p.station_id == "station-B" for p in peers)
+        assert [(p.station_id, p.address) for p in peers] == [("station-B", "192.0.2.21")]
 
 
 class TestHandlePacketEdges:

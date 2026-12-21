@@ -50,3 +50,17 @@ def find_control_conflicts(
         if len(names) + mine > 1:
             conflicts.append(ControlConflict(marker_id, tuple(sorted(names, key=str.casefold)), mine))
     return tuple(conflicts)
+
+
+def single_remote_controllers(controlled_ids: Iterable[int], peers: Iterable[PeerSelection]) -> dict[int, str]:
+    """Each marker exactly one peer and not this station controls, mapped to that peer's address."""
+    controllers: dict[int, list[str]] = {}
+    for peer in peers:
+        for marker_id in set(peer.controlled_ids):
+            controllers.setdefault(marker_id, []).append(peer.address)
+    own = set(controlled_ids)
+    return {
+        marker_id: addresses[0]
+        for marker_id, addresses in controllers.items()
+        if len(addresses) == 1 and addresses[0] and marker_id not in own
+    }

@@ -156,7 +156,7 @@ def _no_loopback_interface(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def _no_host_libndi_lookup(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    """No diagnostics bundle may search the host for libndi.
+    """No test may search the host's disk for libndi.
 
     The lookup can run ``ldconfig`` and a linker, and its answer is whatever
     NDI install the runner has. Tests of the lookup itself opt out with

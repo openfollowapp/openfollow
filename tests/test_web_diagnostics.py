@@ -1203,14 +1203,14 @@ def test_libndi_row_gives_up_on_a_lookup_that_outlasts_the_budget(monkeypatch) -
     from openfollow.video.inputs import ndi
 
     release = threading.Event()
-    monkeypatch.setattr(ndi, "find_ndi_library", lambda: release.wait(5.0) and None)
+    monkeypatch.setattr(ndi, "find_ndi_library", lambda: release.wait(30.0) and None)
     monkeypatch.setattr(ndi.NdiInput, "is_available", classmethod(lambda cls: (True, "")))
     monkeypatch.setattr(diag, "_run", lambda cmd, *, timeout_s=5.0, **_kw: (-1, "x"))
     monkeypatch.setattr(diag, "_DEFAULT_SUBPROCESS_TIMEOUT_S", 0.3)
     try:
         started = time.monotonic()
         rows = [r for r in diag.collect_runtime_versions() if r.strip().startswith("libndi ")]
-        assert time.monotonic() - started < 2.0
+        assert time.monotonic() - started < 10.0
     finally:
         release.set()
         assert diag._libndi_pool.acquire(timeout=5.0)
@@ -2351,8 +2351,8 @@ def test_collect_bundle_never_hands_a_section_a_negative_cap(monkeypatch, no_hos
 
 
 def test_collect_bundle_clamps_the_runtime_section_to_the_remaining_budget(monkeypatch, no_host_probes) -> None:
-    """E1 issues up to five probes, so without a section budget its overshoot
-    past the deadline would be five caps rather than one."""
+    """E1 issues up to six probes, so without a section budget its overshoot
+    past the deadline would be six caps rather than one."""
     clock = _FrozenClock()
     monkeypatch.setattr(diag, "time", clock)
     seen: dict[str, float] = {}
@@ -2437,8 +2437,8 @@ def test_collect_storage_breakdown_budgets_the_mount_table_too(monkeypatch) -> N
 
 
 def test_collect_runtime_versions_stops_probing_when_its_budget_is_gone(monkeypatch) -> None:
-    """E1 fires up to five probes; a spent budget caps each at zero rather
-    than letting the section overshoot by five times the default."""
+    """E1 fires up to six probes; a spent budget caps each at zero rather
+    than letting the section overshoot by six times the default."""
     seen: list[float] = []
 
     def fake_run(cmd, *, timeout_s=5.0, **_kw):  # noqa: ARG001

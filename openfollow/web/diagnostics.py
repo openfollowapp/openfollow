@@ -1731,10 +1731,11 @@ def collect_runtime_versions(
     rc, out = _run(["gst-launch-1.0", "--version"], timeout_s=cap())
     rows.append(f"  GStreamer                    {out.splitlines()[0] if rc == 0 and out else '[unavailable]'}")
     rows.append(f"  GTK 3                        {_gtk3_version(cap())}")
-    if cap() > 0:
+    ndi_cap = cap()
+    if ndi_cap > 0:
         ndi = _bounded_probe(
             _libndi_state,
-            cap(),
+            ndi_cap,
             "[unavailable: libndi lookup timed out]",
             pool=_libndi_pool,
             busy_value="[unavailable: an earlier bundle's libndi lookup has not finished]",

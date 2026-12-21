@@ -1829,7 +1829,11 @@ class TestRecordingWiring:
     ) -> None:
         monkeypatch.setattr(services_module, "build_marker_visual_state", lambda app, **kw: object())
         snapshot = object()
-        monkeypatch.setattr(services_module, "marker_snapshot", lambda app: snapshot)
+        controllers = {4: "192.0.2.20"}
+        services._remote_controllers = controllers
+        monkeypatch.setattr(
+            services_module, "marker_snapshot", lambda app, remote: snapshot if remote is controllers else None
+        )
         recording = _FakeRecording(writing=writing)
         services._recording = recording  # type: ignore[assignment]
         services.update_marker_visuals(1 / 60)

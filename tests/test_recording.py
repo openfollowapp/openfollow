@@ -863,7 +863,14 @@ class TestRecordingService:
         rows = [json.loads(line) for line in (folder / f"{name}-01.jsonl").read_text().splitlines()]
         assert len(rows) == frames
         assert rows[-1]["controlled"] == [
-            {"id": 3, "pos": [1.2346, 2.0, 0.0], "sent": [1.2, 2.0, 0.0], "speed": [0.5, 0.0, 0.0], "status": 1.0}
+            {
+                "id": 3,
+                "pos": [1.2346, 2.0, 0.0],
+                "sent": [1.2, 2.0, 0.0],
+                "speed": [0.5, 0.0, 0.0],
+                "status": 1.0,
+                "profile": "off",
+            }
         ]
         assert rows[0]["time"].startswith("2026-12-17T19:30:05.250")
         settings = json.loads((folder / store.CONFIG_NAME).read_text())

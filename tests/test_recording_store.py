@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from openfollow.psn.receiver import ViewerPositions
 from openfollow.recording import store, sync, track
 from openfollow.recording.track import ControlledMarker, MarkerSnapshot, ReceivedMarker, TrackWriter
 
@@ -203,15 +204,32 @@ def _marker(pos: tuple[float, float, float], **extra: Any) -> SimpleNamespace:
     )
 
 
+def _config(profiles: dict[int, str] | None = None, *, prediction: bool = True) -> SimpleNamespace:
+    features = ["output_prediction"] if prediction else []
+    return SimpleNamespace(marker_prediction_profiles=profiles or {}, ui=SimpleNamespace(shown_features=features))
+
+
+_PEER = "192.0.2.20"
+
+
+def _viewer_positions(entries: dict[tuple[int, str], ViewerPositions]) -> Any:
+    return lambda marker_id, source: entries.get((marker_id, source))
+
+
 class TestMarkerSnapshot:
     def test_controlled_and_received_markers_as_they_are_this_frame(self) -> None:
         server_markers = {2: _marker((1.0, 2.0, 0.0), sent=(0.9, 2.0, 0.0)), 1: _marker((0.0, 0.0, 1.0))}
         received = {5: _marker((3.0, 3.0, 0.0), speed=(0.1, 0.0, 0.0)), 2: _marker((9.0, 9.0, 9.0))}
         app = SimpleNamespace(
+            _config=_config(),
             _controlled_ids=[2, 1, 7],
             _viewer_ids=[5, 2, 8, 1],
             _server=SimpleNamespace(get_marker=server_markers.get),
-            _psn_receiver=SimpleNamespace(get_marker=received.get, is_marker_online=lambda marker_id: marker_id == 5),
+            _psn_receiver=SimpleNamespace(
+                get_marker=received.get,
+                is_marker_online=lambda marker_id: marker_id == 5,
+                viewer_positions=_viewer_positions({}),
+            ),
         )
         snapshot = track.marker_snapshot(app)
         # Sorted; a controlled marker is never also listed as received; an unknown id is skipped.
@@ -220,13 +238,55 @@ class TestMarkerSnapshot:
         assert snapshot.received == (ReceivedMarker(5, (3.0, 3.0, 0.0), (0.1, 0.0, 0.0), True),)
 
     def test_no_psn_services_means_no_markers(self) -> None:
-        app = SimpleNamespace(_controlled_ids=[1], _viewer_ids=[1, 2], _server=None, _psn_receiver=None)
+        app = SimpleNamespace(
+            _config=_config(), _controlled_ids=[1], _viewer_ids=[1, 2], _server=None, _psn_receiver=None
+        )
         assert track.marker_snapshot(app) == track.EMPTY_SNAPSHOT
+
+    @pytest.mark.parametrize(("prediction", "want"), [(True, ["off", "fast"]), (False, ["off", "off"])])
+    def test_each_controlled_marker_carries_the_profile_it_runs_on(self, prediction: bool, want: list[str]) -> None:
+        markers = {1: _marker((0.0, 0.0, 0.0)), 2: _marker((1.0, 0.0, 0.0))}
+        app = SimpleNamespace(
+            _config=_config({2: "fast"}, prediction=prediction),
+            _controlled_ids=[1, 2],
+            _viewer_ids=[],
+            _server=SimpleNamespace(get_marker=markers.get),
+            _psn_receiver=None,
+        )
+        assert [m.profile for m in track.marker_snapshot(app).controlled] == want
+
+    @pytest.mark.parametrize(
+        ("controllers", "entries", "want"),
+        [
+            ({5: _PEER}, {(5, _PEER): ViewerPositions((3.0, 3.0, 0.0), (2.5, 3.0, 0.0))}, (2.5, 3.0, 0.0)),
+            ({5: _PEER}, {}, None),
+            ({}, {(5, _PEER): ViewerPositions((3.0, 3.0, 0.0), (2.5, 3.0, 0.0))}, None),
+            (None, {(5, _PEER): ViewerPositions((3.0, 3.0, 0.0), (2.5, 3.0, 0.0))}, None),
+        ],
+    )
+    def test_a_received_marker_carries_its_operator_position_where_its_stream_gives_one(
+        self, controllers: dict[int, str] | None, entries: dict[tuple[int, str], ViewerPositions], want: Any
+    ) -> None:
+        received = {5: _marker((3.0, 3.0, 0.0))}
+        app = SimpleNamespace(
+            _config=_config(),
+            _controlled_ids=[],
+            _viewer_ids=[5],
+            _server=None,
+            _psn_receiver=SimpleNamespace(
+                get_marker=received.get, is_marker_online=lambda _: True, viewer_positions=_viewer_positions(entries)
+            ),
+        )
+        (marker,) = track.marker_snapshot(app, controllers).received
+        assert (marker.pos, marker.operator) == ((3.0, 3.0, 0.0), want)
 
 
 _SNAPSHOT = MarkerSnapshot(
-    controlled=(ControlledMarker(1, (1.000049, 2.5, -0.00004), (1.0, 2.5, 0.0), (0.12345, 0.0, 0.0), 0.5),),
-    received=(ReceivedMarker(4, (0.0, 1.0, 2.0), (0.0, 0.0, 0.0), False),),
+    controlled=(ControlledMarker(1, (1.000049, 2.5, -0.00004), (1.0, 2.5, 0.0), (0.12345, 0.0, 0.0), 0.5, "slow"),),
+    received=(
+        ReceivedMarker(4, (0.0, 1.0, 2.0), (0.0, 0.0, 0.0), False),
+        ReceivedMarker(6, (1.0, 1.0, 0.0), (0.0, 0.0, 0.0), True, (0.900049, 1.0, 0.0)),
+    ),
 )
 
 
@@ -239,9 +299,25 @@ class TestTrackRows:
             "t": 12.0005,
             "time": "2026-12-17T19:30:17.250+01:00",
             "controlled": [
-                {"id": 1, "pos": [1.0, 2.5, -0.0], "sent": [1.0, 2.5, 0.0], "speed": [0.1235, 0.0, 0.0], "status": 0.5}
+                {
+                    "id": 1,
+                    "pos": [1.0, 2.5, -0.0],
+                    "sent": [1.0, 2.5, 0.0],
+                    "speed": [0.1235, 0.0, 0.0],
+                    "status": 0.5,
+                    "profile": "slow",
+                }
             ],
-            "received": [{"id": 4, "pos": [0.0, 1.0, 2.0], "speed": [0.0, 0.0, 0.0], "online": False}],
+            "received": [
+                {"id": 4, "pos": [0.0, 1.0, 2.0], "speed": [0.0, 0.0, 0.0], "online": False},
+                {
+                    "id": 6,
+                    "pos": [1.0, 1.0, 0.0],
+                    "speed": [0.0, 0.0, 0.0],
+                    "online": True,
+                    "operator": [0.9, 1.0, 0.0],
+                },
+            ],
         }
 
     def test_without_a_start_time_a_row_has_no_clock_time(self) -> None:

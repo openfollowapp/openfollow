@@ -30,7 +30,7 @@ _SPLITS_TO_HOLD = 4
 _SPLIT_MEMORY_S = 1.0
 
 
-# Park and profile requests held between two frames.
+# Park and profile requests held between two frames: at most one per marker, so only a flood of ids reaches it.
 _MAX_PENDING_REQUESTS = 256
 # In place of a marker id: every marker this station controls.
 ALL_MARKERS = "all"
@@ -319,8 +319,7 @@ class OscMarkerAdapter:
         except ValueError:
             return
         with self._lock:
-            self._pending_parks.append((marker_id, parked))
-            del self._pending_parks[:-_MAX_PENDING_REQUESTS]
+            _enqueue(self._pending_parks, marker_id, parked)
         logger.debug("OSC → %s %s", _target_name(marker_id), parts[2])
 
     def _handle_surface(self, locked: bool, address: str, *_args: Any) -> None:
@@ -341,9 +340,7 @@ class OscMarkerAdapter:
             logger.debug("OSC %s: %r is no prediction profile - ignoring", address, args[0])
             return
         with self._lock:
-            self._pending_profiles.append((marker_id, profile))
-            # A flood between two frames keeps the latest requests; the earliest are overridden anyway.
-            del self._pending_profiles[:-_MAX_PENDING_REQUESTS]
+            _enqueue(self._pending_profiles, marker_id, profile)
         logger.debug("OSC → %s prediction=%s", _target_name(marker_id), profile)
 
 
@@ -353,6 +350,16 @@ def marker_target(segment: str) -> int | None:
     Raises :class:`ValueError` for any other segment.
     """
     return None if segment == ALL_MARKERS else int(segment)
+
+
+def _enqueue[T](queue: list[tuple[int | None, T]], marker_id: int | None, value: T) -> None:
+    """Append a request to *queue*, dropping the requests it supersedes: all of them for every marker."""
+    if marker_id is None:
+        queue.clear()
+    else:
+        queue[:] = [entry for entry in queue if entry[0] != marker_id]
+    queue.append((marker_id, value))
+    del queue[:-_MAX_PENDING_REQUESTS]
 
 
 def _target_name(marker_id: int | None) -> str:

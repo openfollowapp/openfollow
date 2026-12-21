@@ -430,19 +430,36 @@ def test_park_commands_come_out_once_in_arrival_order() -> None:
     a._handle_park(True, "/marker/2/park", 1)
     a._handle_park(False, "/marker/all/unpark", 1)
     a._handle_park(True, "/marker/3/park", 0)
-    a._handle_park(True, "/marker/all/park")
-    assert a.flush_parks() == [(2, True), (None, False), (3, True), (None, True)]
+    assert a.flush_parks() == [(None, False), (3, True)]
     assert a.flush_parks() == []
 
 
-def test_a_park_flood_between_two_frames_keeps_the_latest_requests() -> None:
+def test_a_park_flood_between_two_frames_keeps_every_marker_s_latest_request() -> None:
+    """A stalled frame loop must not lose a park for one marker under a burst for others."""
     a = _adapter()
-    for _ in range(300):
-        a._handle_park(True, "/marker/all/park")
-    a._handle_park(False, "/marker/2/unpark")
-    parks = a.flush_parks()
-    assert len(parks) == 256
-    assert parks[-1] == (2, False)
+    a._handle_park(True, "/marker/5/park")
+    for i in range(300):
+        a._handle_park(i % 2 == 0, f"/marker/{1 + i % 4}/{'park' if i % 2 == 0 else 'unpark'}")
+    assert sorted(a.flush_parks(), key=str) == [(1, True), (2, False), (3, True), (4, False), (5, True)]
+
+
+@pytest.mark.parametrize(
+    ("requests", "expected"),
+    [
+        # A later message for every marker supersedes everything before it.
+        ([("2", True), ("all", False), ("3", True), ("all", True)], [(None, True)]),
+        # A later message for one marker supersedes that marker's earlier one only.
+        ([("2", True), ("all", False), ("2", False)], [(None, False), (2, False)]),
+        ([("2", True), ("3", True), ("2", False)], [(3, True), (2, False)]),
+    ],
+)
+def test_park_requests_keep_only_what_a_later_one_does_not_supersede(
+    requests: list[tuple[str, bool]], expected: list[tuple[int | None, bool]]
+) -> None:
+    a = _adapter()
+    for target, parked in requests:
+        a._handle_park(parked, f"/marker/{target}/{'park' if parked else 'unpark'}")
+    assert a.flush_parks() == expected
 
 
 @pytest.mark.parametrize(
@@ -554,14 +571,22 @@ def test_all_addresses_every_marker_in_arrival_order() -> None:
     assert a.flush_profiles() == [(None, "slow"), (3, "fast")]
 
 
-def test_a_flood_between_two_frames_keeps_the_latest_requests() -> None:
+def test_a_flood_between_two_frames_keeps_every_marker_s_latest_request() -> None:
+    """A stalled frame loop must not lose a profile for one marker under a burst for others."""
     a = _adapter()
-    for _ in range(300):
-        a._handle_prediction("/marker/2/prediction", "slow")
+    a._handle_prediction("/marker/5/prediction", "fast")
+    for i in range(300):
+        a._handle_prediction(f"/marker/{1 + i % 4}/prediction", i % 4)
+    assert sorted(a.flush_profiles(), key=str) == [(1, "off"), (2, "slow"), (3, "medium"), (4, "fast"), (5, "fast")]
+
+
+def test_a_profile_for_every_marker_supersedes_the_requests_before_it() -> None:
+    a = _adapter()
     a._handle_prediction("/marker/2/prediction", "fast")
-    profiles = a.flush_profiles()
-    assert len(profiles) == 256
-    assert profiles[-1] == (2, "fast")
+    a._handle_prediction("/marker/all/prediction", "slow")
+    a._handle_prediction("/marker/3/prediction", "medium")
+    a._handle_prediction("/marker/3/prediction", "off")
+    assert a.flush_profiles() == [(None, "slow"), (3, "off")]
 
 
 @pytest.mark.parametrize(

@@ -82,6 +82,13 @@ def smoothed_sent_point(
     return sent, clamped_speed(sent_rate)
 
 
+def land_sent_point(state: MarkerVelocityState, target: Vec3, velocity: Vec3) -> None:
+    """Put the sent point on *target* at once, at the marker's speed: a jump is sent as it is, not eased."""
+    state.fade = None
+    if state.sent is not None:
+        state.sent, state.sent_rate = target, clamped_speed(velocity)
+
+
 def _fade_out(state: MarkerVelocityState, target: Vec3, seconds: float, velocity: Vec3) -> tuple[Vec3, Vec3] | None:
     """Switched off, ease the point's offset from the target out at the last smoothing, so it never steps."""
     moving = clamped_speed(velocity)

@@ -5164,7 +5164,6 @@ _RESTORED_BY_A_FILE_ONLY = (
     "ui.developer_mode",
     "paths.show_paths",
     "marker.predicted_position_visible",
-    "marker.prediction_return_ms",
     "network.backend",
     "update_include_prereleases",
     "auto_update_check",
@@ -8129,117 +8128,91 @@ def test_marker_visuals_renders_the_predicted_position_group(live_server, shown:
     assert "Show as a ghost marker" in group.group(1)
 
 
-@pytest.mark.parametrize(("raw", "want"), [("900", 900), ("0", 0), ("-20", 0), ("99999", 2000)])
-def test_movement_save_sets_the_prediction_return_time(live_server, raw: str, want: int) -> None:
+_PROFILE_TIMES = [
+    (f"{profile}_{key}", hi)
+    for profile in ("slow", "medium", "fast")
+    for key, hi in (("prediction_ms", 1000), ("return_ms", 2000), ("smoothing_ms", 1000))
+]
+
+
+@pytest.mark.parametrize(("field", "hi"), _PROFILE_TIMES)
+@pytest.mark.parametrize(("raw", "want"), [("120", 120), ("0", 0), ("-20", 0), ("99999", None)])
+def test_movement_save_sets_a_profile_time(live_server, field: str, hi: int, raw: str, want: int | None) -> None:
     server, base = live_server
 
-    status, _ = _post_form(base, "/section/movement", {"prediction_return_ms": raw})
+    status, _ = _post_form(base, "/section/movement", {field: raw})
 
     assert status == 200
-    assert load_config(server.config_path).marker.prediction_return_ms == want
+    assert getattr(load_config(server.config_path).marker, field) == (hi if want is None else want)
 
 
-def test_movement_save_keeps_the_prediction_return_time_on_a_bad_value(live_server) -> None:
+@pytest.mark.parametrize(("field", "hi"), _PROFILE_TIMES)
+def test_movement_save_keeps_a_profile_time_on_a_bad_value(live_server, field: str, hi: int) -> None:
     server, base = live_server
     cfg = load_config(server.config_path)
-    cfg.marker.prediction_return_ms = 650
+    setattr(cfg.marker, field, 77)
     save_config(cfg, server.config_path)
 
-    _post_form(base, "/section/movement", {"prediction_return_ms": "soon"})
+    _post_form(base, "/section/movement", {field: "soon"})
 
-    assert load_config(server.config_path).marker.prediction_return_ms == 650
+    assert getattr(load_config(server.config_path).marker, field) == 77
 
 
-def test_marker_movement_renders_the_prediction_return_time(live_server) -> None:
+@pytest.mark.parametrize(("raw", "want"), [("ahead", "ahead"), ("Marker", "marker"), ("jump", "glide")])
+def test_movement_save_sets_a_reversal(live_server, raw: str, want: str) -> None:
+    server, base = live_server
+
+    _post_form(base, "/section/movement", {"slow_reversal": raw})
+
+    assert load_config(server.config_path).marker.slow_reversal == want
+
+
+def test_marker_movement_renders_the_profile_table_with_the_feature(live_server) -> None:
     server, base = live_server
     cfg = load_config(server.config_path)
-    cfg.marker.prediction_return_ms = 1250
+    cfg.marker.medium_return_ms, cfg.marker.fast_reversal = 1250, "marker"
     save_config(cfg, server.config_path)
 
     status, body = _get(base, "/section/movement")
 
     assert status == 200
-    field = re.search(r'data-feature="output_prediction">.*?(<input[^>]*name="prediction_return_ms"[^>]*>)', body, re.S)
-    assert field is not None
-    assert 'value="1250"' in field.group(1)
-    assert 'name="prediction_return_ms"' not in _get(base, "/section/marker")[1]
-
-
-def test_marker_movement_renders_the_station_prediction_with_the_feature(live_server) -> None:
-    server, base = live_server
-    cfg = load_config(server.config_path)
-    cfg.marker.prediction_ms = 180
-    save_config(cfg, server.config_path)
-
-    status, body = _get(base, "/section/movement")
-
-    assert status == 200
-    field = re.search(r'data-feature="output_prediction">.*?(<input[^>]*name="prediction_ms"[^>]*>)', body, re.S)
-    assert field is not None
-    assert 'value="180"' in field.group(1)
-
-
-@pytest.mark.parametrize(("raw", "want"), [("150", 150), ("0", 0), ("-20", 0), ("99999", 1000)])
-def test_movement_save_sets_the_station_prediction(live_server, raw: str, want: int) -> None:
-    server, base = live_server
-    cfg = load_config(server.config_path)
-    cfg.marker.prediction_ms = 400
-    save_config(cfg, server.config_path)
-
-    status, _ = _post_form(base, "/section/movement", {"prediction_ms": raw})
-
-    assert status == 200
-    assert load_config(server.config_path).marker.prediction_ms == want
-
-
-def test_movement_save_keeps_the_station_prediction_on_a_bad_value(live_server) -> None:
-    server, base = live_server
-    cfg = load_config(server.config_path)
-    cfg.marker.prediction_ms = 250
-    save_config(cfg, server.config_path)
-
-    _post_form(base, "/section/movement", {"prediction_ms": "soon"})
-
-    assert load_config(server.config_path).marker.prediction_ms == 250
-
-
-@pytest.mark.parametrize(("raw", "want"), [("300", 300), ("0", 0), ("-20", 0), ("99999", 1000)])
-def test_movement_save_sets_the_output_smoothing(live_server, raw: str, want: int) -> None:
-    server, base = live_server
-
-    status, _ = _post_form(base, "/section/movement", {"output_smoothing_ms": raw})
-
-    assert status == 200
-    assert load_config(server.config_path).marker.output_smoothing_ms == want
-
-
-def test_movement_save_keeps_the_output_smoothing_on_a_bad_value(live_server) -> None:
-    server, base = live_server
-    cfg = load_config(server.config_path)
-    cfg.marker.output_smoothing_ms = 650
-    save_config(cfg, server.config_path)
-
-    _post_form(base, "/section/movement", {"output_smoothing_ms": "soon"})
-
-    assert load_config(server.config_path).marker.output_smoothing_ms == 650
-
-
-def test_marker_movement_renders_the_output_smoothing_outside_any_feature(live_server) -> None:
-    server, base = live_server
-    cfg = load_config(server.config_path)
-    cfg.marker.output_smoothing_ms = 450
-    save_config(cfg, server.config_path)
-
-    status, body = _get(base, "/section/movement")
-
-    assert status == 200
-    group = re.search(
-        r'<div class="group">\s*<h3 class="group-title">Smoothing</h3>(.*?)</div>\s*</div>\s*</div>', body, re.S
-    )
+    group = re.search(r'<div class="group" data-feature="output_prediction">(.*?)</table>', body, re.S)
     assert group is not None
-    field = re.search(r'<input[^>]*name="output_smoothing_ms"[^>]*>', group.group(1))
+    rows = re.findall(r'<th scope="row">(\w+)</th>', group.group(1))
+    assert rows == ["Off", "Slow", "Medium", "Fast"]
+    field = re.search(r'<input[^>]*name="medium_return_ms"[^>]*>', group.group(1))
     assert field is not None
-    assert 'value="450"' in field.group(0)
+    assert 'value="1250"' in field.group(0)
+    assert 'data-suggested="150"' in field.group(0)
+    reversal = re.search(r'<select name="fast_reversal".*?</select>', group.group(1), re.S)
+    assert reversal is not None
+    assert re.search(r'<option value="marker" selected>Jump to marker</option>', reversal.group(0))
+    # Off is a row of text: nothing in it is saved.
+    assert 'name="off_' not in body
+    assert 'name="medium_return_ms"' not in _get(base, "/section/marker")[1]
+
+
+def test_restore_suggested_values_fills_every_profile_field_from_its_suggestion(live_server) -> None:
+    _, base = live_server
+
+    body = _get(base, "/section/movement")[1]
+
+    suggested = dict(re.findall(r'name="(\w+)"[^>]*data-suggested="(\w+)"', body))
+    assert suggested == {
+        "slow_prediction_ms": "200",
+        "slow_return_ms": "250",
+        "slow_smoothing_ms": "150",
+        "slow_reversal": "glide",
+        "medium_prediction_ms": "300",
+        "medium_return_ms": "150",
+        "medium_smoothing_ms": "100",
+        "medium_reversal": "marker",
+        "fast_prediction_ms": "300",
+        "fast_return_ms": "150",
+        "fast_smoothing_ms": "50",
+        "fast_reversal": "ahead",
+    }
+    assert re.search(r'<button type="button" class="secondary small"[^>]*>Restore suggested values</button>', body)
 
 
 def test_marker_save_preserves_the_control_frame(live_server) -> None:

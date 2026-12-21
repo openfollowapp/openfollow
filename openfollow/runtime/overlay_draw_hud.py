@@ -1711,6 +1711,8 @@ def draw_marker_card(
         # Per-marker gamepad fader appended to speed line; only when marker_fader is provisioned.
         if t.marker_fader is not None:
             stxt = f"{stxt}   F {t.marker_fader:.2f}"
+        if t.prediction_profile:
+            stxt = f"{stxt}   {t.prediction_profile.capitalize()}"
         ext = cr.text_extents(stxt)
         cr.move_to(x + (w - ext.width) / 2, y + 47)
         cr.show_text(stxt)

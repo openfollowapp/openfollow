@@ -204,6 +204,20 @@
                 <span id="keyboard-key-toggle-paths-error" class="field-error"></span>
                         </div>
                     </div>
+                    <div class="row" data-feature="output_prediction">
+                        % for _name in ('key_prediction_up', 'key_prediction_down'):
+                        % _id = 'keyboard-' + _name.replace('_', '-')
+                        <div class="field">
+                            <label for="{{_id}}">{{kb_labels[_name]}}</label>
+                            <input id="{{_id}}" type="text" name="{{_name}}"
+                                   value="{{getattr(config.controller, _name)}}"
+                       hx-get="/api/validate/keyboard/{{_name}}" hx-trigger="blur changed delay:200ms"
+                       hx-target="#{{_id}}-error" hx-swap="innerHTML" hx-include="closest form"
+                       aria-describedby="{{_id}}-error" aria-invalid="false">
+                <span id="{{_id}}-error" class="field-error"></span>
+                        </div>
+                        % end
+                    </div>
                 </div>
             </div>
         </details>

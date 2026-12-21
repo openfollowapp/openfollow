@@ -22,13 +22,7 @@ In both shapes `{id}` is the integer marker ID (1 or higher). Coordinates follow
 
 Two more addresses park and unpark a marker this station controls: `/marker/{id}/park` and `/marker/{id}/unpark`. Their arguments are ignored: a console button that sends `/marker/{id}/park` with 1 on press and 0 on release leaves the marker parked. A parked marker still follows the position messages above; only the keyboard, gamepads and 3D mice leave it alone. Messages for a marker this station does not control are ignored.
 
-`/marker/{id}/prediction` with one number sets the marker's output prediction in milliseconds, as the Prediction (ms) column in Markers & Zones does: `0` turns it off, a value above `1000` is capped at `1000`, and a negative value empties the field, so the marker follows the station's prediction. It is ignored for a marker this station does not control.
-
-`/output/prediction` with one number sets the station's prediction in milliseconds, as Prediction (ms) under Marker Movement does: every controlled marker whose own field is empty is sent that far ahead. A value outside `0` to `1000` is moved to the nearer end.
-
-`/prediction/return` with one number sets how long every marker's prediction takes to come back after a stop, in milliseconds, as Return time under Marker Movement does: `0` returns at once, a value outside `0` to `2000` is moved to the nearer end, and a value that is not a number is ignored.
-
-`/output/smoothing` with one number sets the output smoothing in milliseconds, as Output smoothing under Marker Movement does: `0` sends the position as it is, a value outside `0` to `1000` is moved to the nearer end, and a value that is not a number is ignored.
+`/marker/{id}/prediction` chooses the marker's prediction profile, as the Prediction column in Markers & Zones does. The argument is the profile's name, `off`, `slow`, `medium` or `fast` in any case, or its number, `0` to `3` in that order (`2.0` counts as `2`). `/marker/all/prediction` sets every marker this station controls. A value that names no profile (`1.5`, `4`, `turbo`, `T`) and a marker this station does not control are ignored. The choice is saved at once. The profiles' values are set under Marker Movement; a console only chooses between them.
 
 ## Saving
 

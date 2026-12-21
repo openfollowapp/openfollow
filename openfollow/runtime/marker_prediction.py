@@ -14,7 +14,11 @@ so the sent point never changes speed in a step: at the rise's pace, and at the 
 from when the marker has clearly slowed down until the prediction is back near its target,
 so after a stop it halts and eases back onto the marker instead of snapping. The pace is
 chosen on the target's length smoothed, so a noisy source does not bias the lead. Below
-a walking pace it fades out, so a marker at rest with a noisy source keeps still.
+a walking pace it fades out, so a marker at rest with a noisy source keeps still. Switched
+off, a prediction comes back onto the marker over the return time it last had.
+
+At a reversal, when the marker turns back against its prediction, a profile can drop the
+prediction at once or turn it ahead in the new direction instead of letting it come back.
 """
 
 from __future__ import annotations
@@ -46,6 +50,50 @@ _RETURN_MIN_S = 0.2
 # A prediction returning to none this close to it is over.
 _RETURNED_M = 1e-4
 _NO_PREDICTION: tuple[float, float] = (0.0, 0.0)
+# A reversal: the heading more than this far round from a prediction at least this long, at a speed the
+# prediction acts at, held this long so noise at a stop never throws the light.
+REVERSAL_ANGLE_DEG = 120.0
+REVERSAL_MIN_LEAD_M = 0.05
+REVERSAL_HOLD_S = 0.05
+_REVERSAL_COS = math.cos(math.radians(REVERSAL_ANGLE_DEG))
+
+
+def _prediction_target(velocity: tuple[float, ...], horizon_ms: int) -> tuple[float, float]:
+    """Where the prediction heads for at *velocity*: the X/Y distance covered in *horizon_ms*, faded and capped."""
+    vx, vy = velocity[0], velocity[1]
+    speed = math.hypot(vx, vy)
+    low, full = PREDICTION_FADE_MPS
+    fade = min(max((speed - low) / (full - low), 0.0), 1.0)
+    scale = fade * min(speed, PREDICTION_MAX_SPEED_MPS) / speed * (horizon_ms / 1000.0) if fade else 0.0
+    return vx * scale, vy * scale
+
+
+def turn_at_reversal(state: MarkerVelocityState, reversal: str, horizon_ms: int, dt: float) -> bool:
+    """At a reversal, drop the prediction (``marker``) or turn it ahead (``ahead``); return whether it jumped.
+
+    ``glide`` leaves it to come back over the return time, as after a stop.
+    """
+    lx, ly = state.prediction
+    vx, vy = state.velocity[0], state.velocity[1]
+    lead, speed = math.hypot(lx, ly), math.hypot(vx, vy)
+    against = (
+        reversal in ("marker", "ahead")
+        and horizon_ms > 0
+        and lead >= REVERSAL_MIN_LEAD_M
+        and speed >= PREDICTION_FADE_MPS[0]
+        and lx * vx + ly * vy < _REVERSAL_COS * lead * speed
+    )
+    if not against:
+        state.reversal_s = 0.0
+        return False
+    state.reversal_s += max(dt, 0.0)
+    if state.reversal_s < REVERSAL_HOLD_S:
+        return False
+    state.reversal_s = 0.0
+    turned = _prediction_target(state.velocity, horizon_ms) if reversal == "ahead" else _NO_PREDICTION
+    state.prediction, state.prediction_rate = turned, _NO_PREDICTION
+    state.prediction_target_length, state.prediction_returning = math.hypot(*turned), False
+    return True
 
 
 def prediction_offset(
@@ -56,16 +104,14 @@ def prediction_offset(
     *return_ms* is how long a prediction the marker has outrun by slowing down takes to come
     back to within a tenth; ``0`` takes it back at once, the lerp alone.
     """
-    if horizon_ms <= 0 or state.since_jump_s < PREDICTION_JUMP_HOLD_S:
+    if state.since_jump_s < PREDICTION_JUMP_HOLD_S:
         state.prediction = state.prediction_rate = _NO_PREDICTION
         return _NO_PREDICTION
-    vx, vy = state.velocity[0], state.velocity[1]
-    speed = math.hypot(vx, vy)
-    low, full = PREDICTION_FADE_MPS
-    fade = min(max((speed - low) / (full - low), 0.0), 1.0)
-    scale = fade * min(speed, PREDICTION_MAX_SPEED_MPS) / speed * (horizon_ms / 1000.0) if fade else 0.0
-    tx, ty = vx * scale, vy * scale
     seconds = max(dt, 0.0)
+    if horizon_ms <= 0:
+        return _returned_to_none(state, seconds)
+    state.prediction_return_ms = return_ms
+    tx, ty = _prediction_target(state.velocity, horizon_ms)
     if return_ms > 0:
         target_length, length = math.hypot(tx, ty), state.prediction_target_length
         smoothed = target_length + (length - target_length) * math.exp(-seconds / _PACE_SMOOTHING_S)
@@ -91,6 +137,23 @@ def prediction_offset(
         nx, ny = nx * limit / length, ny * limit / length
     state.prediction, state.prediction_rate = (nx, ny), _NO_PREDICTION
     state.prediction_target_length, state.prediction_returning = math.hypot(tx, ty), False
+    return state.prediction
+
+
+def _returned_to_none(state: MarkerVelocityState, seconds: float) -> tuple[float, float]:
+    """Switched off, bring the prediction back onto the marker over the return time it last had."""
+    state.prediction_target_length, state.prediction_returning = 0.0, True
+    if state.prediction == _NO_PREDICTION:
+        state.prediction_rate = _NO_PREDICTION
+        return _NO_PREDICTION
+    if state.prediction_return_ms > 0:
+        omega = RETURN_TIME_CONSTANTS / max(state.prediction_return_ms / 1000.0, _RETURN_MIN_S)
+        state.prediction, state.prediction_rate = _followed(state, _NO_PREDICTION, seconds, omega)
+        return state.prediction
+    k = math.exp(-seconds / PREDICTION_RISE_S)
+    px, py = state.prediction[0] * k, state.prediction[1] * k
+    state.prediction = _NO_PREDICTION if math.hypot(px, py) < _RETURNED_M else (px, py)
+    state.prediction_rate = _NO_PREDICTION
     return state.prediction
 
 

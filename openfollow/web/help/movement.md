@@ -1,6 +1,6 @@
 # Marker Movement
 
-Speed limits, reset position, control direction, output prediction and smoothing. Speeds apply to every input.
+Speed limits, reset position, control direction and the prediction profiles. Speeds apply to every input.
 
 ## Speed
 
@@ -33,29 +33,22 @@ X and Y default to `0.0`, Z to `1.6`.
 
 Each controller keeps the direction it started with until its stick returns to centre. The setting picks only the direction: speed and height are not affected. Mouse control and OSC position messages are not affected either.
 
-## Prediction
+## Prediction profiles
 
-Shown while **Output prediction** is on under Features.
+Shown while **Output prediction** is on under Features. Each controlled marker runs the profile chosen under Markers & Zones. The values travel with export, import and push.
 
-**Prediction (ms)** – how far ahead a controlled marker is sent while its own **Prediction (ms)** under Markers & Zones is empty, `0` to `1000`. Default `0` (off); a marker's own `0` still wins. Never pushed. OSC: `/output/prediction <ms>`.
+- **Prediction (ms)** – how far ahead the marker is sent along its speed, `0` to `1000`.
+- **Return time (ms)** – how long the sent point takes to come back after a stop, `0` to `2000`.
+- **Output smoothing (ms)** – time to come within a tenth of a move, `0` to `1000`.
+- **On reversal** – when the marker turns back: **Glide back** over the return time, **Jump to marker**, or **Jump ahead** to where the new direction's prediction puts it.
 
-**Return time (ms)** – how long the sent point takes to come back onto a marker that stops or clearly slows down, `0` to `2000`. Default `400`. OSC: `/prediction/return <ms>`.
-
-### How the return eases
-
-After a stop, and what the value changes.
-
-After a stop the sent point halts where it is and eases back, starting slowly, so lights do not snap back from their overshoot; a return time well under the marker's prediction still pulls them back quickly. Longer is calmer, but the lights stay past the stop for longer before they come back; how far they run past it does not change. Below `200` it comes back as at `200`; `0` takes the prediction back at once. Applies to every marker. Kept by export and import, never pushed.
-
-## Smoothing
-
-**Output smoothing (ms)** – how long the position every output sends takes to come within a tenth of a move, `0` to `1000`. Default `0` sends the position as it is. OSC: `/output/smoothing <ms>`.
+**Off** sends the real position. **Restore suggested values** fills in the suggestions; Save keeps them.
 
 ### How the sent point moves
 
-Lag, resets, and what keeps the real position.
+Builds, returns, reversals, and what keeps the real position.
 
-The sent point starts and stops without a jump in speed and, unless switched on mid-move, never runs past a marker that stops. At a steady speed it trails by about half the setting's worth of travel (about 25 cm at 1 m/s and 500 ms). Good values to start with are 200 ms prediction, 150 ms return time and 50 ms smoothing. A reset or snap of more than 2.5 m across the floor is sent at once; a shorter one is smoothed. Z is smoothed too, and a change of height alone always is. Switched off, the lag fades out instead of jumping. Zones and this station's Operator Screen use the real position. Applies to every marker, and travels with export, import and push.
+The prediction builds up over about a quarter of a second, so a short nudge barely moves the sent point. After a stop it halts and eases back, starting slowly; below `200` the return time acts as `200`. A reversal counts once the marker heads more than 120° against the prediction for 50 ms, at 0.2 m/s or more, with the sent point at least 5 cm ahead. Smoothing trails by about half its time's worth of travel; a reset or snap of more than 2.5 m is sent at once. A profile changed mid-move glides to the new one. Zones and this station's Operator Screen use the real position.
 
 ## Saving
 

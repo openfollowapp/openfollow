@@ -831,6 +831,32 @@ def _coerce_xy_vertices(value: Any) -> list[list[float]]:
 
 # Operator Screen marker glyph; each style reads only its own fields.
 _MARKER_STYLES = ("crosshair", "cone")
+
+# Output prediction profiles, in the order Prediction Profile Up steps through them.
+PREDICTION_PROFILES: tuple[str, ...] = ("off", "slow", "medium", "fast")
+# What the sent point does when a marker turns back against its prediction.
+PREDICTION_REVERSALS: tuple[str, ...] = ("glide", "marker", "ahead")
+PREDICTION_HORIZON_MAX_MS = 1000
+PREDICTION_RETURN_MAX_MS = 2000
+OUTPUT_SMOOTHING_MAX_MS = 1000
+
+
+@dataclass(frozen=True)
+class PredictionProfile:
+    """What a prediction profile sends: its horizon, return time, output smoothing and reversal."""
+
+    prediction_ms: int = 0
+    return_ms: int = 0
+    smoothing_ms: int = 0
+    reversal: str = "glide"
+
+
+PREDICTION_OFF = PredictionProfile()
+SUGGESTED_PREDICTION_PROFILES: dict[str, PredictionProfile] = {
+    "slow": PredictionProfile(200, 250, 150, "glide"),
+    "medium": PredictionProfile(300, 150, 100, "marker"),
+    "fast": PredictionProfile(300, 150, 50, "ahead"),
+}
 CONTROL_FRAMES = ("stage", "heading", "camera", "screen")
 
 
@@ -867,12 +893,21 @@ class MarkerConfig:
     z_display_from_stage: bool = True
     # Draws a ghost where the outputs send each controlled marker while output prediction is on.
     predicted_position_visible: bool = False
-    # Output prediction for every controlled marker without its own (``marker_prediction_ms``); 0 is off.
-    prediction_ms: int = 0
-    # How long output prediction takes to come back onto a marker that slowed down; 0 is at once.
-    prediction_return_ms: int = 400
-    # How long the sent point takes to come within a tenth of a move; 0 sends the position as it is.
-    output_smoothing_ms: int = 0
+    # The editable prediction profiles (``SUGGESTED_PREDICTION_PROFILES``); Off is fixed at zero.
+    # Return time: how long a prediction takes to come back onto a marker that slowed down.
+    # Smoothing: how long the sent point takes to come within a tenth of a move.
+    slow_prediction_ms: int = 200
+    slow_return_ms: int = 250
+    slow_smoothing_ms: int = 150
+    slow_reversal: str = "glide"
+    medium_prediction_ms: int = 300
+    medium_return_ms: int = 150
+    medium_smoothing_ms: int = 100
+    medium_reversal: str = "marker"
+    fast_prediction_ms: int = 300
+    fast_return_ms: int = 150
+    fast_smoothing_ms: int = 50
+    fast_reversal: str = "ahead"
 
     def __post_init__(self) -> None:
         # Speeds feed the motion integrator (bad types would crash the input
@@ -904,9 +939,17 @@ class MarkerConfig:
         self.ground_circle_filled = _coerce_bool(self.ground_circle_filled, False)
         self.z_display_from_stage = _coerce_bool(self.z_display_from_stage, True)
         self.predicted_position_visible = _coerce_bool(self.predicted_position_visible, False)
-        self.prediction_ms = coerce_prediction_ms(self.prediction_ms)
-        self.prediction_return_ms = coerce_prediction_return_ms(self.prediction_return_ms)
-        self.output_smoothing_ms = coerce_output_smoothing_ms(self.output_smoothing_ms)
+        for name, suggested in SUGGESTED_PREDICTION_PROFILES.items():
+            for key, hi in (
+                ("prediction_ms", PREDICTION_HORIZON_MAX_MS),
+                ("return_ms", PREDICTION_RETURN_MAX_MS),
+                ("smoothing_ms", OUTPUT_SMOOTHING_MAX_MS),
+            ):
+                field_name = f"{name}_{key}"
+                setattr(self, field_name, _coerce_int(getattr(self, field_name), getattr(suggested, key), lo=0, hi=hi))
+            reversal = getattr(self, f"{name}_reversal")
+            reversal = reversal.strip().lower() if isinstance(reversal, str) else reversal
+            setattr(self, f"{name}_reversal", _coerce_choice(reversal, PREDICTION_REVERSALS, suggested.reversal))
         self.ball_size = _coerce_float(self.ball_size, 0.15, lo=0.0)
         self.transparency = _coerce_float(self.transparency, 0.3, lo=0.0, hi=1.0)
         self.crosshair_size = _coerce_float(self.crosshair_size, 0.3, lo=0.0)
@@ -915,6 +958,17 @@ class MarkerConfig:
         self.crosshair_thickness = _coerce_int(self.crosshair_thickness, 2, lo=1, hi=10)
         self.z_line_thickness = _coerce_int(self.z_line_thickness, 2, lo=1, hi=20)
         self.ground_circle_size = _coerce_float(self.ground_circle_size, 0.3, lo=0.0)
+
+    def prediction_profile(self, name: str) -> PredictionProfile:
+        """The values of profile *name*; Off, or a name that is no profile, sends the position as it is."""
+        if name not in SUGGESTED_PREDICTION_PROFILES:
+            return PREDICTION_OFF
+        return PredictionProfile(
+            getattr(self, f"{name}_prediction_ms"),
+            getattr(self, f"{name}_return_ms"),
+            getattr(self, f"{name}_smoothing_ms"),
+            getattr(self, f"{name}_reversal"),
+        )
 
 
 _DETECTION_PIN_POINTS = ("top", "bottom")
@@ -2318,6 +2372,8 @@ _BUTTON_MAPPING_FIELDS = (
     "btn_clear_messages",  # clear operator-message cards
     "btn_pathfinder",
     "btn_toggle_paths",
+    "btn_prediction_up",
+    "btn_prediction_down",
     # Deprecated – superseded by btn_menu_confirm / btn_menu_cancel. Kept
     # in the mapping so legacy configs still validate and fall back to
     # defaults on invalid values; no longer used for dispatch.
@@ -2356,6 +2412,8 @@ _KEYBOARD_ACTION_FIELDS = (
     "key_clear_messages",  # clear operator-message cards
     "key_pathfinder",
     "key_toggle_paths",
+    "key_prediction_up",
+    "key_prediction_down",
 )
 
 # Binding groups in form order: the fields of one group may not share an input,
@@ -2375,6 +2433,8 @@ GAMEPAD_ACTION_BUTTON_FORM_LABELS = (
     ("btn_toggle_zones", "Toggle Zone Overlay"),
     ("btn_toggle_paths", "Toggle Paths"),
     ("btn_pathfinder", "Pathfinder"),
+    ("btn_prediction_up", "Prediction Profile Up"),
+    ("btn_prediction_down", "Prediction Profile Down"),
 )
 GAMEPAD_MENU_BUTTON_FORM_LABELS = (
     ("btn_menu_confirm", "Confirm"),
@@ -2397,6 +2457,8 @@ KEYBOARD_ACTION_FORM_LABELS = (
     ("key_prev_marker", "Prev Marker"),
     ("key_pathfinder", "Pathfinder"),
     ("key_toggle_paths", "Toggle Paths"),
+    ("key_prediction_up", "Prediction Profile Up"),
+    ("key_prediction_down", "Prediction Profile Down"),
 )
 CONTROLLER_BINDING_GROUPS = tuple(
     tuple(name for name, _ in labels)
@@ -2521,6 +2583,8 @@ class ControllerConfig:
     btn_toggle_zones: str = ""
     btn_toggle_paths: str = ""
     btn_pathfinder: str = ""
+    btn_prediction_up: str = ""
+    btn_prediction_down: str = ""
     move_xy_stick: str = "right"
     # Marker-fader integrator: which stick Y-axis (if any) drives the fader of
     # the currently-controlled marker. The bus integrates
@@ -2585,6 +2649,8 @@ class ControllerConfig:
     key_clear_messages: str = ""
     key_pathfinder: str = ""
     key_toggle_paths: str = ""
+    key_prediction_up: str = ""
+    key_prediction_down: str = ""
     # USB sockets pinned to slots. Device-local: they name this station's sockets.
     slot_pins: list[SlotPinConfig] = field(default_factory=list)
     # Markers picked per slot. Device-local, like the pins.
@@ -3010,35 +3076,26 @@ def migrate_zone_keys(zone_data: Mapping[str, Any], *, partial: bool = False) ->
     return data
 
 
-PREDICTION_HORIZON_MAX_MS = 1000
-PREDICTION_RETURN_MAX_MS = 2000
+def parse_prediction_profile(raw: object) -> str | None:
+    """A profile from a name in any case, or a whole number ``0``-``3`` (int, float or digit); ``None`` otherwise."""
+    if isinstance(raw, str):
+        name = raw.strip().lower()
+        if name in PREDICTION_PROFILES:
+            return name
+        return PREDICTION_PROFILES[int(name)] if name in ("0", "1", "2", "3") else None
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    if not math.isfinite(raw) or raw != int(raw) or not 0 <= raw < len(PREDICTION_PROFILES):
+        return None
+    return PREDICTION_PROFILES[int(raw)]
 
 
-def coerce_prediction_ms(raw: object, default: int = MarkerConfig.prediction_ms) -> int:
-    """A prediction horizon in whole ms, clamped to ``0..PREDICTION_HORIZON_MAX_MS``; *default* when no number."""
-    return _coerce_int(raw, default, lo=0, hi=PREDICTION_HORIZON_MAX_MS)
-
-
-def coerce_prediction_return_ms(raw: object, default: int = MarkerConfig.prediction_return_ms) -> int:
-    """A prediction return time in whole ms, clamped to ``0..PREDICTION_RETURN_MAX_MS``; *default* when no number."""
-    return _coerce_int(raw, default, lo=0, hi=PREDICTION_RETURN_MAX_MS)
-
-
-OUTPUT_SMOOTHING_MAX_MS = 1000
-
-
-def coerce_output_smoothing_ms(raw: object, default: int = MarkerConfig.output_smoothing_ms) -> int:
-    """An output smoothing time in whole ms, clamped to ``0..OUTPUT_SMOOTHING_MAX_MS``; *default* when no number."""
-    return _coerce_int(raw, default, lo=0, hi=OUTPUT_SMOOTHING_MAX_MS)
-
-
-def coerce_marker_prediction_ms(raw: object) -> dict[int, int]:
-    """``{marker_id: horizon_ms}`` from TOML, JSON or a form: ids >= 1, horizons clamped to
-    ``0..PREDICTION_HORIZON_MAX_MS``; a bad pair or a negative horizon is dropped, so its marker follows
-    ``MarkerConfig.prediction_ms``."""
+def coerce_marker_prediction_profiles(raw: object) -> dict[int, str]:
+    """``{marker_id: profile}`` from TOML, JSON or a form: ids >= 1 and profile names; Off and bad pairs are
+    dropped, so their marker is Off."""
     if not isinstance(raw, dict):
         return {}
-    coerced: dict[int, int] = {}
+    coerced: dict[int, str] = {}
     for raw_key, raw_value in raw.items():
         # ``int(True)`` is 1 and would land on marker 1.
         if isinstance(raw_key, bool):
@@ -3047,12 +3104,9 @@ def coerce_marker_prediction_ms(raw: object) -> dict[int, int]:
             key = int(raw_key)
         except (TypeError, ValueError):
             continue
-        # The sign first: truncation would turn -0.5 into an own 0.
-        if isinstance(raw_value, float) and raw_value < 0:
-            continue
-        horizon = _coerce_int(raw_value, -1, lo=-1, hi=PREDICTION_HORIZON_MAX_MS)
-        if key >= 1 and horizon >= 0:
-            coerced[key] = horizon
+        profile = parse_prediction_profile(raw_value) if isinstance(raw_value, str) else None
+        if key >= 1 and profile not in (None, "off"):
+            coerced[key] = profile
     return coerced
 
 
@@ -3322,8 +3376,8 @@ class AppConfig:
     # Per-marker move-speed overrides; ``MarkerConfig.move_speed`` is the
     # fallback for a marker with no entry.
     marker_move_speeds: dict[int, float] = field(default_factory=dict)
-    # Output prediction horizon per marker, in ms; a marker with no entry follows ``MarkerConfig.prediction_ms``.
-    marker_prediction_ms: dict[int, int] = field(default_factory=dict)
+    # Prediction profile per marker (``PREDICTION_PROFILES``); a marker with no entry is Off.
+    marker_prediction_profiles: dict[int, str] = field(default_factory=dict)
 
     # Shared marker catalog persisted in a separate file so the
     # multicast sync layer can rewrite it without touching this
@@ -3469,7 +3523,7 @@ class AppConfig:
                 continue
             coerced[key] = value
         self.marker_move_speeds = coerced
-        self.marker_prediction_ms = coerce_marker_prediction_ms(self.marker_prediction_ms)
+        self.marker_prediction_profiles = coerce_marker_prediction_profiles(self.marker_prediction_profiles)
 
     @property
     def psn_axis_map(self) -> AxisMap:
@@ -3996,8 +4050,10 @@ def config_to_toml_dict(config: AppConfig) -> dict[str, Any]:
     controlled = set(config.controlled_marker_ids)
     if isinstance(raw_speeds, dict):  # pragma: no branch
         data["marker_move_speeds"] = {str(k): v for k, v in raw_speeds.items() if int(k) in controlled}
-    # Only a controlled marker sends, so a marker leaving control drops its prediction here.
-    data["marker_prediction_ms"] = {str(k): v for k, v in config.marker_prediction_ms.items() if k in controlled}
+    # Only a controlled marker sends, so a marker leaving control drops its profile here.
+    data["marker_prediction_profiles"] = {
+        str(k): v for k, v in config.marker_prediction_profiles.items() if k in controlled
+    }
     return data
 
 
@@ -4199,13 +4255,13 @@ def save_park_changes(config: AppConfig, path: str, changes: Mapping[int, bool])
         return True
 
 
-def predictions_applied(predictions: Mapping[int, int], changes: Mapping[int, float | None]) -> dict[int, int]:
-    """*predictions* with *changes* in ms applied; ``None`` or a negative removes one."""
-    return coerce_marker_prediction_ms({**predictions, **changes})
+def profiles_applied(profiles: Mapping[int, str], changes: Mapping[int, str]) -> dict[int, str]:
+    """*profiles* with *changes* applied; ``"off"`` removes a marker's entry."""
+    return coerce_marker_prediction_profiles({**profiles, **changes})
 
 
-# Per file: its stat signature when last read or written here, and the predictions it then held.
-_prediction_files: dict[str, tuple[tuple[int, int, int] | None, dict[int, int]]] = {}
+# Per file: its stat signature when last read or written here, and the profiles it then held.
+_profile_files: dict[str, tuple[tuple[int, int, int] | None, dict[int, str]]] = {}
 
 
 def _file_signature(path: str) -> tuple[int, int, int] | None:
@@ -4216,66 +4272,27 @@ def _file_signature(path: str) -> tuple[int, int, int] | None:
     return st.st_ino, st.st_size, st.st_mtime_ns
 
 
-def save_prediction_changes(config: AppConfig, path: str, changes: Mapping[int, float]) -> bool:
-    """Apply *changes* to the predictions in the file at *path* in one read-modify-write under the lock.
+def save_profile_changes(config: AppConfig, path: str, changes: Mapping[int, str]) -> bool:
+    """Apply *changes* to the prediction profiles in the file at *path* in one read-modify-write under the lock.
 
-    The file is the base, as in :func:`save_park_changes`, so a prediction the web UI saved since survives.
-    A file unchanged since it last held these predictions is not read again: OSC resends every frame.
+    The file is the base, as in :func:`save_park_changes`, so a profile the web UI saved since survives.
+    A file unchanged since it last held these profiles is not read again: OSC may resend every frame.
     Returns whether the file was written.
     """
     with config_write_lock:
         signature = _file_signature(path)
-        seen = _prediction_files.get(path)
+        seen = _profile_files.get(path)
         if signature is not None and seen is not None and seen[0] == signature:
-            if predictions_applied(seen[1], changes) == seen[1]:
+            if profiles_applied(seen[1], changes) == seen[1]:
                 return False
         on_disk = read_config_whole(path)
         target = copy.deepcopy(config) if on_disk is None else on_disk
-        predictions = predictions_applied(target.marker_prediction_ms, changes)
-        written = on_disk is None or predictions != on_disk.marker_prediction_ms
+        profiles = profiles_applied(target.marker_prediction_profiles, changes)
+        written = on_disk is None or profiles != on_disk.marker_prediction_profiles
         if written:
-            target.marker_prediction_ms = predictions
+            target.marker_prediction_profiles = profiles
             save_config(target, path)
-        _prediction_files[path] = (_file_signature(path), predictions)
-        return written
-
-
-# Per file and ``MarkerConfig`` field: the file's stat signature when last read or written here, and the value.
-_marker_setting_files: dict[tuple[str, str], tuple[tuple[int, int, int] | None, int]] = {}
-
-
-def save_marker_setting(
-    config: AppConfig,
-    path: str,
-    field_name: str,
-    value: int,
-    *,
-    over: int | None = None,
-    unless: Callable[[], bool] | None = None,
-) -> bool:
-    """Write *value* as ``marker.<field_name>`` of the file at *path*, as :func:`save_prediction_changes` does.
-
-    The rest of the file is its own, and a file unchanged since it last held this value is not read
-    again. With *over*, a file holding neither it nor *value* was set by someone else and is left alone,
-    and the file is left alone too when *unless*, asked under the write lock, is true.
-    Returns whether the file was written.
-    """
-    with config_write_lock:
-        if unless is not None and unless():
-            return False
-        signature = _file_signature(path)
-        if signature is not None and _marker_setting_files.get((path, field_name)) == (signature, value):
-            return False
-        on_disk = read_config_whole(path)
-        held = None if on_disk is None else getattr(on_disk.marker, field_name)
-        if held is not None and over is not None and held not in (over, value):
-            return False
-        target = copy.deepcopy(config) if on_disk is None else on_disk
-        written = held != value
-        if written:
-            setattr(target.marker, field_name, value)
-            save_config(target, path)
-        _marker_setting_files[(path, field_name)] = (_file_signature(path), value)
+        _profile_files[path] = (_file_signature(path), profiles)
         return written
 
 
@@ -4638,8 +4655,8 @@ def apply_runtime_config_changes(app: OpenFollowApp, new_config: AppConfig) -> b
     if new_config.marker != app._config.marker:
         app._config.marker = new_config.marker
 
-    if new_config.marker_prediction_ms != app._config.marker_prediction_ms:
-        app._config.marker_prediction_ms = dict(new_config.marker_prediction_ms)
+    if new_config.marker_prediction_profiles != app._config.marker_prediction_profiles:
+        app._config.marker_prediction_profiles = dict(new_config.marker_prediction_profiles)
 
     # ``marker_move_speeds`` is deliberately NOT reloaded here. It is device-local
     # and runtime-authoritative – written live by the R/T keys + gamepad bumpers, so

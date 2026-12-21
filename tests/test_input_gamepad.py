@@ -1013,6 +1013,20 @@ class TestUpdate:
         handler._shoulder_axis_baselines[0] = {}
         assert handler.update(0.016).toggle_paths_pressed is True
 
+    def test_prediction_profile_presses_are_reported_per_pad_in_order(self, stubbed_pygame) -> None:
+        config = _cfg(btn_prediction_up="START", btn_prediction_down="A", btn_menu_confirm="")
+        handler, _ = make_handler(stubbed_pygame, config=config)
+        for idx in (0, 1):
+            joy = FakeJoystick(num_buttons=16)
+            joy.press(CONTROLLER_BUTTON_START if idx == 0 else CONTROLLER_BUTTON_A)
+            handler.joysticks[idx] = joy
+            handler.capabilities[idx] = ControllerCapabilities(backend="joystick")
+            handler._bumper_state[idx] = (False, False)
+            handler._shoulder_axis_baselines[idx] = {}
+        assert sorted(handler.update(0.016).prediction_steps) == [(0, 1), (1, -1)]
+        # Held is not pressed again.
+        assert handler.update(0.016).prediction_steps == []
+
     def test_toggle_zones_trigger_binding_fires(self, stubbed_pygame) -> None:
         config = _cfg(btn_toggle_zones="LT", btn_move_z_down="")
         handler, _ = make_handler(stubbed_pygame, config=config)

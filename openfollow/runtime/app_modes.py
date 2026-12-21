@@ -931,6 +931,10 @@ def handle_key_press(app: OpenFollowApp, key: str) -> None:
         app._input_manager.pathfinder(app._selected_id)
     elif cc.key_toggle_paths and key == cc.key_toggle_paths:
         paths_runtime.toggle_paths(app)
+    elif key and key in (cc.key_prediction_up, cc.key_prediction_down) and app._input_manager is not None:
+        # With only one of the two bound, it cycles through every profile.
+        cycle = not (cc.key_prediction_up and cc.key_prediction_down)
+        app._input_manager.step_prediction_profile(app._selected_id, 1 if key == cc.key_prediction_up else -1, cycle)
 
 
 def on_key_down(app: OpenFollowApp, event: dict[str, Any]) -> None:

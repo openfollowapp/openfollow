@@ -88,10 +88,16 @@ def test_zone_overlay_paths_and_pathfinder_share_a_row_of_their_own() -> None:
     assert names == ["btn_toggle_zones", "btn_toggle_paths", "btn_pathfinder"]
 
 
-def test_the_zone_and_path_bindings_hide_with_their_features() -> None:
+def test_the_zone_path_and_prediction_bindings_hide_with_their_features() -> None:
     html, _ = _gamepad()
     gated = re.findall(r'<div class="field" data-feature="([a-z_]+)">\s*<label for="gamepad-([a-z-]+)"', html)
-    assert gated == [("zones", "btn-toggle-zones"), ("paths", "btn-toggle-paths"), ("paths", "btn-pathfinder")]
+    assert gated == [
+        ("zones", "btn-toggle-zones"),
+        ("paths", "btn-toggle-paths"),
+        ("paths", "btn-pathfinder"),
+        ("output_prediction", "btn-prediction-up"),
+        ("output_prediction", "btn-prediction-down"),
+    ]
     assert '<div class="row" data-feature=' not in html
 
 

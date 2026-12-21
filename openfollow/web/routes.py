@@ -80,7 +80,9 @@ from openfollow.configuration import (
     PLANE_PIN_FIELDS,
     PREDICTION_HORIZON_MAX_MS,
     PREDICTION_RETURN_MAX_MS,
+    PREDICTION_REVERSALS,
     PSN_AXES_FIELDS,
+    SUGGESTED_PREDICTION_PROFILES,
     VALID_BUTTON_NAMES,
     AppConfig,
     CalibrationMarkConfig,
@@ -96,7 +98,7 @@ from openfollow.configuration import (
     _coerce_marker_tokens,
     apply_renamed_marker_keys,
     calibration_mark_drops,
-    coerce_marker_prediction_ms,
+    coerce_marker_prediction_profiles,
     coerce_orientations,
     config_file_health,
     config_problem_kind,
@@ -113,10 +115,11 @@ from openfollow.configuration import (
     migrate_zone_keys,
     park_changes_applied,
     parked_within,
+    parse_prediction_profile,
     path_name_from,
     plane_pin_key,
     plane_pins,
-    predictions_applied,
+    profiles_applied,
     reconcile_simple_corners,
     save_config,
     stage_config,
@@ -1242,10 +1245,9 @@ _DEVICE_LOCAL_FIELDS_BY_SECTION: dict[str, frozenset[str]] = {
         for section, attr in _SECTION_CONFIG_ATTRS.items()
         if attr == "controller"
     },
-    # The ghost, the default prediction and the return time belong with this station's own predictions,
-    # which a push leaves alone too.
+    # Whether this station draws the sent position as a ghost; the profiles' values are the rig's and travel.
     **{
-        section: frozenset({"predicted_position_visible", "prediction_ms", "prediction_return_ms"})
+        section: frozenset({"predicted_position_visible"})
         for section, attr in _SECTION_CONFIG_ATTRS.items()
         if attr == "marker"
     },
@@ -2445,9 +2447,12 @@ _SECTION_FIELD_PARSERS: dict[str, dict[str, _FieldParser]] = {
         "default_pos_z": _as_float,
         "control_frame": _as_str,
         "control_heading": _as_heading,
-        "prediction_ms": _as_int,
-        "prediction_return_ms": _as_int,
-        "output_smoothing_ms": _as_int,
+        **{
+            f"{profile}_{key}": _as_int
+            for profile in SUGGESTED_PREDICTION_PROFILES
+            for key in ("prediction_ms", "return_ms", "smoothing_ms")
+        },
+        **{f"{profile}_reversal": _as_str for profile in SUGGESTED_PREDICTION_PROFILES},
     },
     "marker": {
         "marker_style": _as_str,
@@ -2502,6 +2507,8 @@ _SECTION_FIELD_PARSERS: dict[str, dict[str, _FieldParser]] = {
         "btn_clear_messages": _as_str,
         "btn_pathfinder": _as_str,
         "btn_toggle_paths": _as_str,
+        "btn_prediction_up": _as_str,
+        "btn_prediction_down": _as_str,
         "move_xy_stick": _as_str,
         "marker_fader_stick": _as_str,
         "marker_fader_max_speed_s": _as_float,
@@ -2531,6 +2538,8 @@ _SECTION_FIELD_PARSERS: dict[str, dict[str, _FieldParser]] = {
         "key_clear_messages": _as_str,
         "key_pathfinder": _as_str,
         "key_toggle_paths": _as_str,
+        "key_prediction_up": _as_str,
+        "key_prediction_down": _as_str,
         "keyboard_layout": _as_str,
         "keyboard_variant": _as_str,
     },
@@ -3667,7 +3676,7 @@ _FILE_IMPORT_FIELDS: dict[str, tuple[str, ...]] = {
     "ui": ("developer_mode",),
     "paths": ("show_paths",),
     "network": ("backend",),
-    "marker": ("predicted_position_visible", "prediction_ms", "prediction_return_ms"),
+    "marker": ("predicted_position_visible",),
 }
 # Read once at startup: the reload never applies them, so an import takes effect at the next start.
 _STARTUP_ONLY_FIELDS = ("update_include_prereleases", "auto_update_check", "auto_time_sync", "time_sync_server")
@@ -3676,10 +3685,10 @@ _STARTUP_ONLY_FIELDS = ("update_include_prereleases", "auto_update_check", "auto
 def _apply_file_import_data(cfg: AppConfig, data: dict[str, Any]) -> None:
     """Apply what a file import restores and a push leaves as it is.
 
-    That is this station's own setup: its marker selection and predictions, detection masks, the
+    That is this station's own setup: its marker selection and prediction profiles, detection masks, the
     fields of every video input rather than only the running one's, its 3D Mouse,
     operator messages, MIDI patches, virtual faders, gamepad mapping, whether it
-    draws paths and the predicted position, its default prediction and return time, and the settings read at startup
+    draws paths and the predicted position, and the settings read at startup
     (network backend, update and time sync).
     """
     for name in ("controlled_marker_ids", "viewer_marker_ids", "parked_marker_ids"):
@@ -3687,8 +3696,8 @@ def _apply_file_import_data(cfg: AppConfig, data: dict[str, Any]) -> None:
             setattr(cfg, name, marker_id_list(data[name], path="imported settings", field_name=name))
     cfg.viewer_marker_ids = viewed_with_controlled(cfg.controlled_marker_ids, cfg.viewer_marker_ids)
     cfg.parked_marker_ids = parked_within(cfg.controlled_marker_ids, cfg.parked_marker_ids)
-    if "marker_prediction_ms" in data:
-        cfg.marker_prediction_ms = coerce_marker_prediction_ms(data["marker_prediction_ms"])
+    if "marker_prediction_profiles" in data:
+        cfg.marker_prediction_profiles = coerce_marker_prediction_profiles(data["marker_prediction_profiles"])
 
     from openfollow.video.inputs import get_registry
 
@@ -4905,6 +4914,37 @@ _AUTH_COOKIE = "_openfollow_auth"
 _marker_catalog_lock = threading.Lock()
 
 
+_PROFILE_TIME_LIMITS = {
+    "prediction_ms": PREDICTION_HORIZON_MAX_MS,
+    "return_ms": PREDICTION_RETURN_MAX_MS,
+    "smoothing_ms": OUTPUT_SMOOTHING_MAX_MS,
+}
+
+
+def _prediction_profile_updates(data: object) -> tuple[dict[str, Any], str]:
+    """``MarkerConfig`` fields from a ``{profile: {value: ...}}`` body, or the reason it is refused."""
+    if not isinstance(data, dict) or not data:
+        return {}, "Send an object of profiles: slow, medium or fast."
+    updates: dict[str, Any] = {}
+    for profile, values in data.items():
+        if profile not in SUGGESTED_PREDICTION_PROFILES:
+            return {}, f"{profile!r} is no profile whose values can be set; use slow, medium or fast."
+        if not isinstance(values, dict):
+            return {}, f"The values of {profile} must be an object."
+        for key, value in values.items():
+            if key == "reversal":
+                if value not in PREDICTION_REVERSALS:
+                    return {}, "reversal must be glide, marker or ahead."
+            elif key in _PROFILE_TIME_LIMITS:
+                hi = _PROFILE_TIME_LIMITS[key]
+                if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= hi:
+                    return {}, f"{key} must be a whole number from 0 to {hi}."
+            else:
+                return {}, f"{key!r} is no profile value; use prediction_ms, return_ms, smoothing_ms or reversal."
+            updates[f"{profile}_{key}"] = value
+    return updates, ""
+
+
 def _catalog_entry_json(entry: Any) -> dict[str, Any]:
     return {
         "id": entry.id,
@@ -4986,8 +5026,7 @@ def _register_marker_catalog_routes(
                         "controlled_ids": list(cfg.controlled_marker_ids),
                         "viewer_ids": list(cfg.viewer_marker_ids),
                         "parked_ids": list(cfg.parked_marker_ids),
-                        "prediction_ms": {str(mid): ms for mid, ms in cfg.marker_prediction_ms.items()},
-                        "prediction_default_ms": cfg.marker.prediction_ms,
+                        "prediction_profiles": {str(mid): p for mid, p in cfg.marker_prediction_profiles.items()},
                     },
                 }
             )
@@ -5016,8 +5055,7 @@ def _register_marker_catalog_routes(
                     "controlled_ids": list(cfg.controlled_marker_ids),
                     "viewer_ids": list(cfg.viewer_marker_ids),
                     "parked_ids": list(cfg.parked_marker_ids),
-                    "prediction_ms": {str(mid): ms for mid, ms in cfg.marker_prediction_ms.items()},
-                    "prediction_default_ms": cfg.marker.prediction_ms,
+                    "prediction_profiles": {str(mid): p for mid, p in cfg.marker_prediction_profiles.items()},
                 },
                 "next_free_id": catalog.next_free_id(),
             }
@@ -5177,81 +5215,35 @@ def _register_marker_catalog_routes(
 
     @app.put("/api/markers/prediction/<marker_id:int>")
     def api_put_marker_prediction(marker_id: int) -> Any:
-        """Set one controlled marker's output prediction horizon; ``null`` has it follow the station's."""
+        """Set one controlled marker's prediction profile."""
         response.content_type = "application/json"
         data = _load_json_body()
-        # A missing key is refused, not taken as ``null``.
-        horizon = data.get("horizon_ms", -1) if isinstance(data, dict) else -1
-        if horizon is not None and (
-            isinstance(horizon, bool) or not isinstance(horizon, int) or not 0 <= horizon <= PREDICTION_HORIZON_MAX_MS
-        ):
+        profile = parse_prediction_profile(data.get("profile")) if isinstance(data, dict) else None
+        if profile is None:
             response.status = 400
-            return json.dumps(
-                {"error": f"Prediction must be empty or a whole number from 0 to {PREDICTION_HORIZON_MAX_MS} ms."}
-            )
+            return json.dumps({"error": "Profile must be off, slow, medium or fast."})
         with _config_write_lock:
             cfg = _config_for_save(server)
             if marker_id not in cfg.controlled_marker_ids:
                 response.status = 409
                 return json.dumps({"error": "This station does not control that marker."})
-            cfg.marker_prediction_ms = predictions_applied(cfg.marker_prediction_ms, {marker_id: horizon})
+            cfg.marker_prediction_profiles = profiles_applied(cfg.marker_prediction_profiles, {marker_id: profile})
             save_config(cfg, server.config_path)
         return json.dumps({"success": True})
 
-    @app.put("/api/markers/output-prediction")
-    def api_put_output_prediction() -> Any:
-        """Set the output prediction of every controlled marker without its own."""
+    @app.put("/api/markers/prediction-profiles")
+    def api_put_prediction_profiles() -> Any:
+        """Set the values of the Slow, Medium and Fast profiles; a profile or value left out is kept."""
         response.content_type = "application/json"
         data = _load_json_body()
-        prediction_ms = data.get("prediction_ms") if isinstance(data, dict) else None
-        if (
-            isinstance(prediction_ms, bool)
-            or not isinstance(prediction_ms, int)
-            or not 0 <= prediction_ms <= PREDICTION_HORIZON_MAX_MS
-        ):
+        updates, error = _prediction_profile_updates(data)
+        if error:
             response.status = 400
-            return json.dumps({"error": f"Prediction must be a whole number from 0 to {PREDICTION_HORIZON_MAX_MS} ms."})
+            return json.dumps({"error": error})
         with _config_write_lock:
             cfg = _config_for_save(server)
-            cfg.marker.prediction_ms = prediction_ms
-            save_config(cfg, server.config_path)
-        return json.dumps({"success": True})
-
-    @app.put("/api/markers/prediction-return")
-    def api_put_prediction_return() -> Any:
-        """Set the station's output prediction return time."""
-        response.content_type = "application/json"
-        data = _load_json_body()
-        return_ms = data.get("return_ms") if isinstance(data, dict) else None
-        if (
-            isinstance(return_ms, bool)
-            or not isinstance(return_ms, int)
-            or not 0 <= return_ms <= PREDICTION_RETURN_MAX_MS
-        ):
-            response.status = 400
-            return json.dumps({"error": f"Return time must be a whole number from 0 to {PREDICTION_RETURN_MAX_MS} ms."})
-        with _config_write_lock:
-            cfg = _config_for_save(server)
-            cfg.marker.prediction_return_ms = return_ms
-            save_config(cfg, server.config_path)
-        return json.dumps({"success": True})
-
-    @app.put("/api/markers/output-smoothing")
-    def api_put_output_smoothing() -> Any:
-        """Set the station's output smoothing."""
-        response.content_type = "application/json"
-        data = _load_json_body()
-        smoothing_ms = data.get("smoothing_ms") if isinstance(data, dict) else None
-        if (
-            isinstance(smoothing_ms, bool)
-            or not isinstance(smoothing_ms, int)
-            or not 0 <= smoothing_ms <= OUTPUT_SMOOTHING_MAX_MS
-        ):
-            response.status = 400
-            return json.dumps({"error": f"Smoothing must be a whole number from 0 to {OUTPUT_SMOOTHING_MAX_MS} ms."})
-        with _config_write_lock:
-            cfg = _config_for_save(server)
-            cfg.marker.output_smoothing_ms = smoothing_ms
+            for name, value in updates.items():
+                setattr(cfg.marker, name, value)
             save_config(cfg, server.config_path)
         return json.dumps({"success": True})
 

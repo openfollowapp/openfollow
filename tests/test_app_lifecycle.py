@@ -1077,7 +1077,6 @@ class TestDelegators:
             ("_restart_app", "runtime_restart_app", ()),
             ("_check_config_reload", "runtime_check_config_reload", ()),
             ("_check_marker_speeds_persist", "runtime_check_marker_speeds_persist", ()),
-            ("_settle_osc_settings", "runtime_settle_osc_settings", ()),
             ("_check_frame_loop_stall", "runtime_check_frame_loop_stall", ()),
             ("_run_frame", "runtime_run_frame", ()),
         ],

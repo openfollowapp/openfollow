@@ -847,10 +847,7 @@ def test_a_failing_gamepad_move_spares_the_other_pads_and_the_rest_of_the_frame(
     manager.control_frame.orient = flaky  # type: ignore[method-assign]
     manager.osc_handler = SimpleNamespace(
         flush_parks=dict,
-        flush_predictions=dict,
-        flush_prediction_return=lambda: None,
-        flush_output_smoothing=lambda: None,
-        flush_output_prediction=lambda: None,
+        flush_profiles=list,
         flush_surface=lambda: None,
         flush_updates=lambda: {10: {"z": 4.0}},
     )
@@ -902,10 +899,7 @@ def test_control_frame_leaves_osc_positions_absolute(monkeypatch) -> None:
     manager = InputManager(app)
     manager.osc_handler = SimpleNamespace(
         flush_parks=dict,
-        flush_predictions=dict,
-        flush_prediction_return=lambda: None,
-        flush_output_smoothing=lambda: None,
-        flush_output_prediction=lambda: None,
+        flush_profiles=list,
         flush_surface=lambda: None,
         flush_updates=lambda: {10: {"x": 3.0, "y": 4.0, "z": 5.0}},
     )
@@ -1069,10 +1063,7 @@ def test_an_osc_position_for_a_locked_marker_lands_on_its_path(path_app) -> None
     manager = InputManager(app)
     manager.osc_handler = SimpleNamespace(
         flush_parks=dict,
-        flush_predictions=dict,
-        flush_prediction_return=lambda: None,
-        flush_output_smoothing=lambda: None,
-        flush_output_prediction=lambda: None,
+        flush_profiles=list,
         flush_surface=lambda: None,
         flush_updates=lambda: {10: {"x": 3.0, "y": 4.0, "z": 9.0}},
     )
@@ -1104,10 +1095,7 @@ def test_a_per_axis_osc_position_during_the_pull_keeps_the_axes_it_leaves_out(  
     manager.update_paths(0.5)
     manager.osc_handler = SimpleNamespace(
         flush_parks=dict,
-        flush_predictions=dict,
-        flush_prediction_return=lambda: None,
-        flush_output_smoothing=lambda: None,
-        flush_output_prediction=lambda: None,
+        flush_profiles=list,
         flush_surface=lambda: None,
         flush_updates=lambda: {10: axes},
     )
@@ -1282,10 +1270,7 @@ def _osc_station(monkeypatch, pending: dict[int, dict[str, float]]):  # noqa: AN
         start=lambda: None,
         stop=lambda: None,
         flush_parks=dict,
-        flush_predictions=dict,
-        flush_prediction_return=lambda: None,
-        flush_output_smoothing=lambda: None,
-        flush_output_prediction=lambda: None,
+        flush_profiles=list,
         flush_surface=lambda: None,
         flush_updates=lambda: dict(pending),
     )

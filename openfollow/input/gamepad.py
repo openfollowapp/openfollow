@@ -395,6 +395,8 @@ class GamepadUpdate:
     # Pads whose Pathfinder button went down, routed per pad like resets.
     pathfinder_presses: set[int] = field(default_factory=set)
     toggle_paths_pressed: bool = False
+    # (pad, +1 or -1) per Prediction Profile Up / Down press, routed per pad like resets.
+    prediction_steps: list[tuple[int, int]] = field(default_factory=list)
 
 
 class GamepadHandler:
@@ -555,6 +557,8 @@ class GamepadHandler:
         self._btn_clear_messages_id = _resolve(cfg.btn_clear_messages, BUTTON_ID_UNBOUND)
         self._btn_pathfinder_id = _resolve(cfg.btn_pathfinder, BUTTON_ID_UNBOUND)
         self._btn_toggle_paths_id = _resolve(cfg.btn_toggle_paths, BUTTON_ID_UNBOUND)
+        self._btn_prediction_up_id = _resolve(cfg.btn_prediction_up, BUTTON_ID_UNBOUND)
+        self._btn_prediction_down_id = _resolve(cfg.btn_prediction_down, BUTTON_ID_UNBOUND)
         # Unified menu confirm/cancel – shared by source / interface
         # selection and the Settings menu.
         self._btn_menu_confirm_id = _resolve(cfg.btn_menu_confirm, CONTROLLER_BUTTON_A)
@@ -1618,6 +1622,10 @@ class GamepadHandler:
                     result.pathfinder_presses.add(controller_idx)
                 if self._detect_button_edge(controller_idx, self._btn_toggle_paths_id):
                     result.toggle_paths_pressed = True
+                if self._detect_button_edge(controller_idx, self._btn_prediction_up_id):
+                    result.prediction_steps.append((controller_idx, +1))
+                if self._detect_button_edge(controller_idx, self._btn_prediction_down_id):
+                    result.prediction_steps.append((controller_idx, -1))
                 # Multi-pad: suppress DPAD next/prev to avoid rotating shared
                 # _selected_id. Gamepad-scoped inner guard; the authoritative
                 # cross-device gate is InputManager.marker_cycle_active (which
@@ -1860,6 +1868,8 @@ class GamepadHandler:
             self._btn_clear_messages_id,
             self._btn_pathfinder_id,
             self._btn_toggle_paths_id,
+            self._btn_prediction_up_id,
+            self._btn_prediction_down_id,
             self._btn_next_marker_id,
             self._btn_prev_marker_id,
             self._btn_settings_id,

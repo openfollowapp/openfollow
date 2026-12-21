@@ -720,6 +720,33 @@ def test_build_help_sections_names_bound_path_actions() -> None:
     assert "Btn 3: Toggle paths" in sections["3D Mouse"]
 
 
+@pytest.mark.parametrize(
+    ("down", "up", "line"),
+    [
+        ("j", "u", "J/U: Prediction profile - / +"),
+        ("", "u", "U: Prediction profile"),
+        ("j", "", "J: Prediction profile"),
+    ],
+)
+def test_build_help_sections_names_the_prediction_profile_keys(down: str, up: str, line: str) -> None:
+    sections = dict(
+        build_help_sections(
+            mode="normal",
+            keyboard_connected=True,
+            controller_connected=True,
+            keyboard_labels={"prediction_down": down, "prediction_up": up},
+            button_labels={"prediction_down": down.upper(), "prediction_up": up.upper()},
+        )
+    )
+    assert line in sections["Keyboard"]
+    assert line in sections["Controller"]
+
+
+def test_build_help_sections_leaves_out_unbound_prediction_profile_keys() -> None:
+    sections = dict(build_help_sections(mode="normal", keyboard_connected=True, controller_connected=True))
+    assert not any("Prediction" in line for section in sections.values() for line in section)
+
+
 def test_build_help_sections_leaves_out_unbound_path_actions() -> None:
     sections = dict(build_help_sections(mode="normal", keyboard_connected=True, controller_connected=False))
     assert not any("Path" in line for line in sections["Keyboard"])

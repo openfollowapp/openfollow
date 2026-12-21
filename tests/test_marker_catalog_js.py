@@ -330,18 +330,19 @@ def test_a_failed_save_keeps_the_edit_unsaved_and_held() -> None:
 
 
 _PREDICTION_STEPS = """
-function pollPrediction(prediction, controlled, stationDefault) {
+function pollPrediction(profiles, controlled) {
     document.body.dispatchEvent(makeEvent('htmx:afterRequest', {detail: {elt: root, xhr: {responseText: JSON.stringify({
         entries: [{id: 3, name: 'Prediction', color: '#ff0000'}, {id: 4, name: 'Second', color: '#00ff00'}],
         peer_selections: [],
         this_station: {
             station_id: 'me', station_name: 'FOH', controlled_ids: controlled || [3], viewer_ids: [3, 4],
-            parked_ids: [], prediction_ms: prediction, prediction_default_ms: stationDefault || 0,
+            parked_ids: [], prediction_profiles: profiles,
         },
         next_free_id: 5,
     })}}}));
 }
-function pred(id) { return root.querySelector('tr[data-marker-id="' + id + '"] input[data-prediction]'); }
+function pred(id) { return root.querySelector('tr[data-marker-id="' + id + '"] select[data-prediction]'); }
+function choose(el, value) { el.value = value; el.dispatchEvent(makeEvent('change')); }
 function predictionLater(ms) { var base = Date.now(); Date.now = function () { return base + ms; }; }
 function predictionPuts() {
     return requests.filter(function (r) { return r.url.indexOf('/api/markers/prediction/') === 0; })
@@ -360,200 +361,85 @@ def test_the_prediction_column_is_feature_gated_and_lines_up_with_every_row() ->
     assert out == {"head": 1, "cells": 3, "rows": 3}
 
 
-def test_the_prediction_shows_the_saved_value_and_only_a_controlled_row_can_edit_it() -> None:
+def test_the_dropdown_offers_the_four_profiles_in_order() -> None:
     out = _run_async(
-        _PREDICTION_STEPS + "pollPrediction({'3': 450});"
+        _PREDICTION_STEPS + "pollPrediction({});"
+        " out.options = pred(3).querySelectorAll('option').map(function (o) { return [o.value, o.textContent]; });"
+    )
+    assert out == {"options": [["off", "Off"], ["slow", "Slow"], ["medium", "Medium"], ["fast", "Fast"]]}
+
+
+def test_the_profile_shows_and_only_a_controlled_row_can_change_it() -> None:
+    out = _run_async(
+        _PREDICTION_STEPS + "pollPrediction({'3': 'medium'});"
         " out.prediction = [pred(3).value, pred(3).disabled]; out.second = [pred(4).value, pred(4).disabled];"
     )
-    assert out == {"prediction": ["450", False], "second": ["", True]}
+    assert out == {"prediction": ["medium", False], "second": ["off", True]}
 
 
-def test_an_empty_field_shows_the_station_prediction_it_follows_and_an_own_zero_shows() -> None:
+@pytest.mark.parametrize("profile", ["off", "slow", "fast"])
+def test_a_chosen_profile_saves_that_rows_value(profile: str) -> None:
     out = _run_async(
-        _PREDICTION_STEPS + "pollPrediction({'4': 0}, [3, 4], 150);"
-        " out.follows = [pred(3).value, pred(3).placeholder]; out.off = pred(4).value;"
-        " pollPrediction({'4': 0}, [3, 4], 300); out.moved = pred(3).placeholder;"
-    )
-    assert out == {"follows": ["", "150"], "off": "0", "moved": "300"}
-
-
-@pytest.mark.parametrize(("typed", "sent"), [("600", 600), ("0", 0), ("", None), ("12.5", 12.5)])
-def test_a_changed_prediction_saves_that_rows_value(typed: str, sent: float) -> None:
-    """The server decides what a prediction may be; a value it refuses comes back as a save error."""
-    out = _run_async(
-        _PREDICTION_STEPS + f"pollPrediction({{}}); typeInto(pred(3), {typed!r}); pred(3).blur(); await settle();"
+        _PREDICTION_STEPS + f"pollPrediction({{'3': 'medium'}}); choose(pred(3), {profile!r}); await settle();"
         " out.puts = predictionPuts();"
     )
-    assert out["puts"] == [["PUT", "/api/markers/prediction/3", {"horizon_ms": sent}]]
+    assert out["puts"] == [["PUT", "/api/markers/prediction/3", {"profile": profile}]]
 
 
-def test_the_poll_never_overwrites_a_prediction_being_typed_or_just_saved() -> None:
+def test_the_poll_never_overwrites_a_profile_just_saved() -> None:
     out = _run_async(
-        _PREDICTION_STEPS + "pollPrediction({'3': 100}); typeInto(pred(3), '700'); pollPrediction({'3': 100});"
-        " out.typing = pred(3).value; pred(3).blur(); await settle(); pollPrediction({'3': 100});"
-        " out.saved = pred(3).value;"
+        _PREDICTION_STEPS + "pollPrediction({'3': 'slow'}); choose(pred(3), 'fast'); await settle();"
+        " pollPrediction({'3': 'slow'}); out.stale = pred(3).value;"
+        " predictionLater(5000); pollPrediction({'3': 'fast'}); out.synced = pred(3).value;"
     )
-    assert out == {"typing": "700", "saved": "700"}
+    assert out == {"stale": "fast", "synced": "fast"}
 
 
-def test_a_prediction_set_elsewhere_shows_at_the_next_poll() -> None:
+def test_a_profile_set_elsewhere_shows_at_the_next_poll() -> None:
+    """OSC, a key or another browser changes it too."""
     out = _run_async(
-        _PREDICTION_STEPS + "pollPrediction({'3': 100}); pollPrediction({'3': 900}); out.value = pred(3).value;"
+        _PREDICTION_STEPS + "pollPrediction({'3': 'slow'}); pollPrediction({'3': 'fast'}); out.value = pred(3).value;"
+        " pollPrediction({}); out.off = pred(3).value;"
     )
-    assert out == {"value": "900"}
-
-
-def test_a_refused_prediction_keeps_the_entry_beside_its_error_until_the_next_change() -> None:
-    """The operator sees what was refused, not a value from the next poll under 'Not saved.'"""
-    out = _run_async(
-        _PREDICTION_STEPS
-        + "var shown = []; window.OpenFollow.saveError.show = function (box, info) { shown.push(info.error); };"
-        " window.OpenFollow.saveError.fromResponse = function (r) { return r.json(); };"
-        " station = function () { return {status: 400, body: {error: 'Prediction must be 0 to 1000 ms.'}}; };"
-        " pollPrediction({'3': 100}); typeInto(pred(3), '5000'); pred(3).blur(); await settle();"
-        " predictionLater(60000); pollPrediction({'3': 100}); out.refused = pred(3).value; out.shown = shown;"
-        " station = function () { return {status: 200, body: {success: true}}; };"
-        " typeInto(pred(3), '300'); pred(3).blur(); await settle();"
-        " predictionLater(120000); pollPrediction({'3': 250}); out.later = pred(3).value;"
-    )
-    assert out == {"refused": "5000", "shown": ["Prediction must be 0 to 1000 ms."], "later": "250"}
-
-
-def test_an_unreachable_station_keeps_the_entry_too() -> None:
-    out = _run_async(
-        _PREDICTION_STEPS + "station = function () { return 'unreachable'; };"
-        " pollPrediction({'3': 100}); typeInto(pred(3), '700'); pred(3).blur(); await settle();"
-        " predictionLater(60000); pollPrediction({'3': 100}); out.value = pred(3).value;"
-    )
-    assert out == {"value": "700"}
-
-
-def test_a_refused_entry_is_dropped_once_the_row_leaves_view_and_control() -> None:
-    out = _run_async(
-        _PREDICTION_STEPS + "station = function () { return {status: 400, body: {error: 'x'}}; };"
-        " pollPrediction({'3': 100}); typeInto(pred(3), '5000'); pred(3).blur(); await settle();"
-        " pollPrediction({'3': 100}, []); pollPrediction({'3': 100}); out.value = pred(3).value;"
-    )
-    assert out == {"value": "100"}
+    assert out == {"value": "fast", "off": "off"}
 
 
 @pytest.mark.parametrize("refusal", ["{status: 400, body: {error: 'x'}}", "'unreachable'"])
-def test_a_held_entry_gives_way_to_a_prediction_set_elsewhere(refusal: str) -> None:
-    """An OSC or another browser's change is newer than the refused entry."""
+def test_a_refused_profile_gives_way_to_the_station_s_at_the_next_poll(refusal: str) -> None:
     out = _run_async(
-        _PREDICTION_STEPS + f"station = function () {{ return {refusal}; }};"
-        " pollPrediction({'3': 100}); typeInto(pred(3), '5000'); pred(3).blur(); await settle();"
-        " predictionLater(60000); pollPrediction({'3': 100}); out.held = pred(3).value;"
-        " pollPrediction({'3': 250}); out.changed = pred(3).value;"
+        _PREDICTION_STEPS + "var shown = []; window.OpenFollow.saveError.show = function () { shown.push(1); };"
+        " window.OpenFollow.saveError.fromResponse = function (r) { return r.json(); };"
+        f" station = function () {{ return {refusal}; }};"
+        " pollPrediction({'3': 'slow'}); choose(pred(3), 'fast'); await settle();"
+        " pollPrediction({'3': 'slow'}); out.value = pred(3).value; out.shown = shown.length;"
     )
-    assert out == {"held": "5000", "changed": "250"}
+    assert out == {"value": "slow", "shown": 1}
 
 
-def test_a_retry_after_a_refusal_holds_its_entry_while_it_saves() -> None:
-    out = _run_async(
-        _PREDICTION_STEPS + "station = function () { return {status: 400, body: {error: 'x'}}; };"
-        " pollPrediction({'3': 100}); typeInto(pred(3), '5000'); pred(3).blur(); await settle();"
-        " station = function () { return {status: 200, body: {success: true}}; };"
-        " holdWhen = function (r) { return r.method === 'PUT'; };"
-        " typeInto(pred(3), '300'); pred(3).blur(); await settle();"
-        " pollPrediction({'3': 250}); out.saving = pred(3).value;"
-    )
-    assert out == {"saving": "300"}
-
-
-@pytest.mark.parametrize("answer", ["{status: 200, body: {success: true}}", "'unreachable'"])
-def test_the_answer_to_an_earlier_save_leaves_a_later_refusal_alone(answer: str) -> None:
-    out = _run_async(
-        _PREDICTION_STEPS + "var shown = [], cleared = 0;"
-        " window.OpenFollow.saveError.show = function (box, info) { shown.push(info.error); };"
-        " window.OpenFollow.saveError.clear = function () { cleared += 1; };"
-        f" station = function () {{ return {answer}; }}; holdWhen = function (r) {{ return r.method === 'PUT'; }};"
-        " pollPrediction({'3': 100}); typeInto(pred(3), '300'); pred(3).blur(); await settle();"
-        " Object.defineProperty(pred(3), 'validity', {value: {badInput: true}, configurable: true});"
-        " typeInto(pred(3), ''); pred(3).blur(); release(); await settle();"
-        " predictionLater(60000); pollPrediction({'3': 100}); out.shown = shown; out.cleared = cleared;"
-    )
-    assert out == {"shown": ["Prediction must be empty or a whole number from 0 to 1000 ms."], "cleared": 0}
-
-
-def test_text_the_field_cannot_read_is_an_error_not_a_cleared_prediction() -> None:
-    out = _run_async(
-        _PREDICTION_STEPS
-        + "var shown = []; window.OpenFollow.saveError.show = function (box, info) { shown.push(info.error); };"
-        " pollPrediction({'3': 100}); typeInto(pred(3), '');"
-        " Object.defineProperty(pred(3), 'validity', {value: {badInput: true}}); pred(3).blur(); await settle();"
-        " out.puts = predictionPuts(); out.shown = shown; pollPrediction({'3': 100}); out.held = pred(3).value;"
-    )
-    assert out == {"puts": [], "shown": ["Prediction must be empty or a whole number from 0 to 1000 ms."], "held": ""}
-
-
-def test_clearing_text_the_field_could_not_read_saves_the_empty_field() -> None:
-    """The browser fires no change when unreadable text is cleared: the value was empty all along."""
-    out = _run_async(
-        _PREDICTION_STEPS + "pollPrediction({'3': 150}); typeInto(pred(3), '');"
-        " Object.defineProperty(pred(3), 'validity', {value: {badInput: true}, configurable: true});"
-        " pred(3).blur(); await settle(); out.refused = predictionPuts();"
-        " Object.defineProperty(pred(3), 'validity', {value: {badInput: false}, configurable: true});"
-        " pred(3).focus(); pred(3).value = ''; pred(3).blur(); await settle(); out.cleared = predictionPuts();"
-        " pred(3).focus(); pred(3).blur(); await settle(); out.once = predictionPuts().length;"
-    )
-    assert out == {
-        "refused": [],
-        "cleared": [["PUT", "/api/markers/prediction/3", {"horizon_ms": None}]],
-        "once": 1,
-    }
-
-
-def test_a_refused_entry_the_station_has_since_replaced_saves_nothing_on_a_tab_through() -> None:
-    out = _run_async(
-        _PREDICTION_STEPS + "pollPrediction({'3': 150}); typeInto(pred(3), '');"
-        " Object.defineProperty(pred(3), 'validity', {value: {badInput: true}, configurable: true});"
-        " pred(3).blur(); await settle();"
-        " Object.defineProperty(pred(3), 'validity', {value: {badInput: false}, configurable: true});"
-        " pollPrediction({'3': 300}); out.shown = pred(3).value;"
-        " pred(3).focus(); pred(3).blur(); await settle(); out.puts = predictionPuts();"
-    )
-    assert out == {"shown": "300", "puts": []}
-
-
-def test_a_poll_while_the_operator_clears_unreadable_text_still_saves_the_empty_field() -> None:
-    out = _run_async(
-        _PREDICTION_STEPS + "pollPrediction({'3': 150}); typeInto(pred(3), '');"
-        " Object.defineProperty(pred(3), 'validity', {value: {badInput: true}, configurable: true});"
-        " pred(3).blur(); await settle();"
-        " Object.defineProperty(pred(3), 'validity', {value: {badInput: false}, configurable: true});"
-        " pred(3).focus(); pred(3).value = ''; pollPrediction({'3': 300});"
-        " pred(3).blur(); await settle(); out.puts = predictionPuts();"
-    )
-    assert out == {"puts": [["PUT", "/api/markers/prediction/3", {"horizon_ms": None}]]}
-
-
-def test_unreadable_text_typed_into_an_empty_field_is_an_error_on_leaving() -> None:
-    """The value stays empty, so no change fires; the field must not read as saved."""
-    out = _run_async(
-        _PREDICTION_STEPS
-        + "var shown = []; window.OpenFollow.saveError.show = function (box, info) { shown.push(info.error); };"
-        " pollPrediction({}); pred(3).focus();"
-        " Object.defineProperty(pred(3), 'validity', {value: {badInput: true}, configurable: true});"
-        " pred(3).blur(); await settle(); out.shown = shown; out.puts = predictionPuts();"
-    )
-    assert out == {"shown": ["Prediction must be empty or a whole number from 0 to 1000 ms."], "puts": []}
-
-
-def test_a_slow_save_holds_the_typed_prediction_until_it_answers() -> None:
-    """The hold starts when the save answers, so a poll during a long save never shows the old prediction."""
+def test_a_slow_save_holds_the_chosen_profile_until_it_answers() -> None:
+    """The hold starts when the save answers, so a poll during a long save never shows the old profile."""
     out = _run_async(
         _PREDICTION_STEPS + "holdWhen = function (r) { return r.url.indexOf('/api/markers/prediction/') === 0; };"
-        " pollPrediction({'3': 100}); typeInto(pred(3), '700'); pred(3).blur(); await settle();"
-        " predictionLater(5000); pollPrediction({'3': 100}); out.during = pred(3).value;"
-        " release(); await settle(); pollPrediction({'3': 100}); out.after = pred(3).value;"
+        " pollPrediction({'3': 'slow'}); choose(pred(3), 'fast'); await settle();"
+        " predictionLater(5000); pollPrediction({'3': 'slow'}); out.during = pred(3).value;"
+        " release(); await settle(); pollPrediction({'3': 'slow'}); out.after = pred(3).value;"
     )
-    assert out == {"during": "700", "after": "700"}
+    assert out == {"during": "fast", "after": "fast"}
 
 
-def test_a_row_leaving_view_and_control_can_no_longer_edit_its_prediction() -> None:
+def test_the_answer_to_an_earlier_save_leaves_a_later_choice_alone() -> None:
+    out = _run_async(
+        _PREDICTION_STEPS + "holdWhen = function (r) { return r.method === 'PUT'; };"
+        " pollPrediction({'3': 'off'}); choose(pred(3), 'slow'); await settle();"
+        " holdWhen = function () { return false; }; choose(pred(3), 'fast'); await settle();"
+        " release(); await settle(); out.value = pred(3).value; out.puts = predictionPuts().length;"
+    )
+    assert out == {"value": "fast", "puts": 2}
+
+
+def test_a_row_leaving_view_and_control_can_no_longer_change_its_profile() -> None:
     out = _run_async(
         _PREDICTION_STEPS
-        + "pollPrediction({'3': 450}); pollPrediction({}, []); out.prediction = [pred(3).value, pred(3).disabled];"
+        + "pollPrediction({'3': 'fast'}); pollPrediction({}, []); out.prediction = [pred(3).value, pred(3).disabled];"
     )
-    assert out == {"prediction": ["", True]}
+    assert out == {"prediction": ["off", True]}

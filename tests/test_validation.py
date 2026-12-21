@@ -1382,21 +1382,51 @@ def test_validate_keyboard_layout_still_checks_the_name_without_a_catalog(no_xkb
     assert validate("keyboard", field, raw) is not None
 
 
-@pytest.mark.parametrize("raw", ["0", "400", "2000", ""])
-def test_validate_accepts_a_prediction_return_time_in_range(raw: str) -> None:
-    assert validation.validate("movement", "prediction_return_ms", raw) is None
+_PROFILE_TIMES = [
+    (f"{profile}_{key}", hi, label)
+    for profile in ("slow", "medium", "fast")
+    for key, hi, label in (
+        ("prediction_ms", 1000, "prediction"),
+        ("return_ms", 2000, "return time"),
+        ("smoothing_ms", 1000, "output smoothing"),
+    )
+]
 
 
-@pytest.mark.parametrize("raw", ["-1", "2001"])
-def test_validate_rejects_a_prediction_return_time_out_of_range(raw: str) -> None:
-    assert validation.validate("movement", "prediction_return_ms", raw) == (
-        "Return time must be a whole number of ms between 0 and 2000."
+@pytest.mark.parametrize(("field", "hi", "label"), _PROFILE_TIMES)
+def test_validate_accepts_a_profile_time_in_range(field: str, hi: int, label: str) -> None:
+    for raw in ("0", "150", str(hi), ""):
+        assert validation.validate("movement", field, raw) is None
+
+
+@pytest.mark.parametrize(("field", "hi", "label"), _PROFILE_TIMES)
+@pytest.mark.parametrize("over", [-1, 1])
+def test_validate_rejects_a_profile_time_out_of_range(field: str, hi: int, label: str, over: int) -> None:
+    raw = str(hi + 1 if over > 0 else -1)
+    title = field.split("_")[0].capitalize()
+    assert validation.validate("movement", field, raw) == (
+        f"{title} {label} must be a whole number of ms from 0 to {hi}."
     )
 
 
-@pytest.mark.parametrize("raw", ["abc", "400.5", "soon"])
-def test_validate_rejects_a_prediction_return_time_that_is_no_whole_number(raw: str) -> None:
-    assert validation.validate("movement", "prediction_return_ms", raw) is not None
+@pytest.mark.parametrize(("field", "hi", "label"), _PROFILE_TIMES)
+@pytest.mark.parametrize("raw", ["abc", "150.5", "soon"])
+def test_validate_rejects_a_profile_time_that_is_no_whole_number(field: str, hi: int, label: str, raw: str) -> None:
+    assert validation.validate("movement", field, raw) is not None
+
+
+@pytest.mark.parametrize("profile", ["slow", "medium", "fast"])
+@pytest.mark.parametrize("raw", ["glide", "marker", "ahead"])
+def test_validate_accepts_a_reversal(profile: str, raw: str) -> None:
+    assert validation.validate("movement", f"{profile}_reversal", raw) is None
+
+
+@pytest.mark.parametrize("profile", ["slow", "medium", "fast"])
+@pytest.mark.parametrize("raw", ["jump", "Glide back", "1"])
+def test_validate_rejects_an_unknown_reversal(profile: str, raw: str) -> None:
+    assert validation.validate("movement", f"{profile}_reversal", raw) == (
+        "On reversal must be 'Glide back', 'Jump to marker' or 'Jump ahead'."
+    )
 
 
 _AXES_UP_FIELDS = [("psn", "psn_axes_up"), ("otp_output", "axes_up"), ("rttrpm_output", "axes_up")]
@@ -1420,37 +1450,3 @@ def test_an_unknown_up_axis_is_refused_on_blur(section: str, field: str, raw: st
 @pytest.mark.parametrize("name", ["swap_xy", "flip_x", "flip_y", "flip_z"])
 def test_every_axes_switch_has_a_rule(section: str, prefix: str, name: str) -> None:
     assert prefix + name in validation.FIELD_RULES[section]
-
-
-@pytest.mark.parametrize("raw", ["0", "150", "1000", ""])
-def test_validate_accepts_a_station_prediction_in_range(raw: str) -> None:
-    assert validation.validate("movement", "prediction_ms", raw) is None
-
-
-@pytest.mark.parametrize("raw", ["-1", "1001"])
-def test_validate_rejects_a_station_prediction_out_of_range(raw: str) -> None:
-    assert validation.validate("movement", "prediction_ms", raw) == (
-        "Prediction must be a whole number of ms between 0 and 1000."
-    )
-
-
-@pytest.mark.parametrize("raw", ["abc", "150.5", "soon"])
-def test_validate_rejects_a_station_prediction_that_is_no_whole_number(raw: str) -> None:
-    assert validation.validate("movement", "prediction_ms", raw) is not None
-
-
-@pytest.mark.parametrize("raw", ["0", "250", "1000", ""])
-def test_validate_accepts_an_output_smoothing_in_range(raw: str) -> None:
-    assert validation.validate("movement", "output_smoothing_ms", raw) is None
-
-
-@pytest.mark.parametrize("raw", ["-1", "1001"])
-def test_validate_rejects_an_output_smoothing_out_of_range(raw: str) -> None:
-    assert validation.validate("movement", "output_smoothing_ms", raw) == (
-        "Smoothing must be a whole number of ms between 0 and 1000."
-    )
-
-
-@pytest.mark.parametrize("raw", ["abc", "250.5", "soon"])
-def test_validate_rejects_an_output_smoothing_that_is_no_whole_number(raw: str) -> None:
-    assert validation.validate("movement", "output_smoothing_ms", raw) is not None

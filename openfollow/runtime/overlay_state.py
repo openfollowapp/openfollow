@@ -90,6 +90,8 @@ class MarkerOverlayData:
     control_conflict: bool = False
     # Per-controlled-marker gamepad fader value (0..1) or None.
     marker_fader: float | None = None
+    # The marker's prediction profile when it is not Off: "slow", "medium" or "fast".
+    prediction_profile: str = ""
     # A dim, cardless ghost where the outputs send a marker drawn elsewhere:
     # the assist AI output, or the predicted position.
     is_ghost: bool = False

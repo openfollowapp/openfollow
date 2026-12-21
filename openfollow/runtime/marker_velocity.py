@@ -92,6 +92,10 @@ class MarkerVelocityState:
     # The target's length smoothed, which the follower's pace is chosen on, and whether it is returning.
     prediction_target_length: float = 0.0
     prediction_returning: bool = False
+    # The return time the prediction last followed with, which brings it back once switched off.
+    prediction_return_ms: int = 0
+    # How long the marker has headed against its prediction (``turn_at_reversal``).
+    reversal_s: float = 0.0
     # The output-smoothed sent point (``marker_smoothing``) and its velocity; ``None`` while smoothing is off.
     sent: Vec3 | None = None
     sent_rate: Vec3 = _ZERO

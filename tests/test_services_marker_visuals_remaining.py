@@ -34,7 +34,7 @@ import pytest
 
 from openfollow import platform_support
 from openfollow.button_names import ButtonNameStyle
-from openfollow.configuration import AppConfig
+from openfollow.configuration import AppConfig, MarkerConfig
 from openfollow.marker_catalog.control_conflicts import ControlConflict
 from openfollow.psn.marker import Marker
 from openfollow.psn.receiver import PsnReceiver
@@ -1952,6 +1952,12 @@ class TestZoneLiftOnTheScreen:
         assert marker.set_speed_calls[-1] == pytest.approx((0.0, 0.0, 0.3), abs=1e-6)
 
 
+def _set_fast(app: SimpleNamespace, *, prediction_ms: int, return_ms: int, smoothing_ms: int, reversal: str) -> None:
+    cfg = app._config.marker
+    cfg.fast_prediction_ms, cfg.fast_return_ms, cfg.fast_smoothing_ms = prediction_ms, return_ms, smoothing_ms
+    cfg.fast_reversal = reversal
+
+
 def _shift(marker: Marker) -> tuple[float, float]:
     """The X/Y prediction a marker sends on top of where it really is."""
     sent, real = marker.sent_pos, marker.lifted_pos
@@ -1963,14 +1969,20 @@ class TestOutputPrediction:
 
     @staticmethod
     def _app(
-        *, horizon_ms: int | None = 500, feature: bool = True, station_ms: int = 0
+        *,
+        horizon_ms: int | None = 500,
+        feature: bool = True,
+        return_ms: int = 400,
+        smoothing_ms: int = 0,
+        reversal: str = "glide",
     ) -> tuple[SimpleNamespace, Marker]:
+        """Marker 1 on the Fast profile, set to these values; ``horizon_ms=None`` leaves it Off."""
         marker = Marker(1, "T1")
         marker.set_pos(0.0, 0.0, 1.0)
         app = _build_app(controlled=[1], viewer=[1], server_markers={1: marker})  # type: ignore[dict-item]
         if horizon_ms is not None:
-            app._config.marker_prediction_ms = {1: horizon_ms}
-        app._config.marker.prediction_ms = station_ms
+            app._config.marker_prediction_profiles = {1: "fast"}
+            _set_fast(app, prediction_ms=horizon_ms, return_ms=return_ms, smoothing_ms=smoothing_ms, reversal=reversal)
         others = [k for k in app._config.ui.shown_features if k != "output_prediction"]
         app._config.ui.shown_features = [*others, "output_prediction"] if feature else others
         return app, marker
@@ -2009,31 +2021,36 @@ class TestOutputPrediction:
         self._walk(app, marker, vx=1.0)
         assert marker.sent_pos == marker.pos
 
-    def test_switching_the_feature_off_drops_a_running_prediction(self) -> None:
-        app, marker = self._app(horizon_ms=1000)
+    def test_switching_the_feature_off_takes_a_running_prediction_back_over_its_return_time(self) -> None:
+        app, marker = self._app(horizon_ms=1000, return_ms=400)
         self._walk(app, marker, vx=1.0)
-        assert _shift(marker) != (0.0, 0.0)
         app._config.ui.shown_features = [k for k in app._config.ui.shown_features if k != "output_prediction"]
         _build(app)
+        assert _shift(marker)[0] > 0.9
+        for _ in range(90):
+            _build(app)
         assert _shift(marker) == (0.0, 0.0)
 
-    def test_a_marker_without_its_own_horizon_follows_the_station(self) -> None:
-        app, marker = self._app(horizon_ms=None, station_ms=500)
-        self._walk(app, marker, vx=1.5)
-        x, y, z = marker.pos
-        assert marker.sent_pos == pytest.approx((x + 0.75, y, z), abs=1e-3)
-
-    def test_an_own_zero_outranks_the_station(self) -> None:
-        app, marker = self._app(horizon_ms=0, station_ms=500)
+    def test_the_feature_off_runs_every_marker_off_smoothing_included(self) -> None:
+        app, marker = self._app(horizon_ms=500, smoothing_ms=500, feature=False)
         self._walk(app, marker, vx=1.5)
         assert marker.sent_pos == marker.pos
 
-    def test_the_feature_off_ignores_the_station_prediction(self) -> None:
-        app, marker = self._app(horizon_ms=None, station_ms=500, feature=False)
-        self._walk(app, marker, vx=1.5)
-        assert marker.sent_pos == marker.pos
+    def test_each_marker_runs_its_own_profile(self) -> None:
+        fast, slow = Marker(1, "T1"), Marker(2, "T2")
+        app = _build_app(controlled=[1, 2], viewer=[1, 2], server_markers={1: fast, 2: slow})  # type: ignore[dict-item]
+        app._config.marker_prediction_profiles = {1: "fast", 2: "slow"}
+        _set_fast(app, prediction_ms=500, return_ms=0, smoothing_ms=0, reversal="glide")
+        app._config.marker.slow_prediction_ms, app._config.marker.slow_smoothing_ms = 200, 0
+        for _ in range(120):
+            for marker in (fast, slow):
+                x, y, z = marker.pos
+                marker.set_pos(x + _FRAME_DT, y, z)
+            _build(app)
+        assert _shift(fast)[0] == pytest.approx(0.5, abs=1e-3)
+        assert _shift(slow)[0] == pytest.approx(0.2, abs=1e-3)
 
-    def test_a_marker_without_a_horizon_is_not_predicted(self) -> None:
+    def test_a_marker_on_off_is_not_predicted(self) -> None:
         app, marker = self._app(horizon_ms=None)
         self._walk(app, marker, vx=1.0)
         assert marker.sent_pos == marker.pos
@@ -2078,16 +2095,14 @@ class TestOutputPrediction:
         assert 0.0 < _shift(marker)[0] < 0.75 / 2
 
     def test_no_return_time_takes_the_prediction_back_within_a_few_frames(self) -> None:
-        app, marker = self._app(horizon_ms=500)
-        app._config.marker.prediction_return_ms = 0
+        app, marker = self._app(horizon_ms=500, return_ms=0)
         self._walk(app, marker, vx=1.5)
         for _ in range(15):
             _build(app)
         assert _shift(marker) == (0.0, 0.0)
 
     def test_a_stop_eases_back_over_the_return_time(self) -> None:
-        app, marker = self._app(horizon_ms=500)
-        app._config.marker.prediction_return_ms = 1000
+        app, marker = self._app(horizon_ms=500, return_ms=1000)
         self._walk(app, marker, vx=1.5)
         for _ in range(15):
             _build(app)
@@ -2097,23 +2112,102 @@ class TestOutputPrediction:
         assert _shift(marker) == (0.0, 0.0)
 
     def test_a_changed_return_time_applies_from_the_next_frame(self) -> None:
-        app, marker = self._app(horizon_ms=500)
-        app._config.marker.prediction_return_ms = 2000
+        app, marker = self._app(horizon_ms=500, return_ms=2000)
         self._walk(app, marker, vx=1.5)
         for _ in range(10):
             _build(app)
         assert _shift(marker)[0] > 0.6
-        app._config.marker.prediction_return_ms = 0
+        app._config.marker.fast_return_ms = 0
         _build(app)
         assert _shift(marker) == (0.0, 0.0)
 
     def test_a_received_marker_is_never_predicted(self) -> None:
         received = Marker(2, "R", remote=True)
         app = _build_app(viewer=[2], receiver_markers={2: received})  # type: ignore[dict-item]
-        app._config.marker_prediction_ms = {2: 1000}
+        app._config.marker_prediction_profiles = {2: "fast"}
         app._config.ui.shown_features = [*app._config.ui.shown_features, "output_prediction"]
         _build(app)
         assert _shift(received) == (0.0, 0.0)
+
+
+class TestPredictionProfiles:
+    """Profiles change live, mid-move, and a reversal may jump the sent point."""
+
+    @staticmethod
+    def _app() -> tuple[SimpleNamespace, Marker]:
+        """Marker 1 with every profile at its suggested values, starting Off."""
+        app, marker = TestOutputPrediction._app(horizon_ms=None)
+        app._config.marker = MarkerConfig()
+        return app, marker
+
+    def test_switching_profiles_mid_move_never_jumps(self) -> None:
+        app, marker = self._app()
+        sent = []
+        for profile in ("off", "fast", "slow", "medium", "off"):
+            app._config.marker_prediction_profiles = {} if profile == "off" else {1: profile}
+            for _ in range(90):
+                x, y, z = marker.pos
+                marker.set_pos(x + 1.5 * _FRAME_DT, y, z)
+                _build(app)
+                sent.append(_sent_x(marker))
+        steps = [abs(b - a) for a, b in zip(sent, sent[1:], strict=False)]
+        # Walking moves it 0.025 m a frame; a jump would move it by the whole 0.45 m lead at once.
+        # Off takes the lead back over the return time the profile had, as a stop would.
+        assert max(steps) < 0.06
+        assert marker.sent_pos == marker.pos
+
+    @pytest.mark.parametrize(("profile", "jumps"), [("slow", False), ("medium", True), ("fast", True)])
+    def test_a_reversal_jumps_only_where_the_profile_says(self, profile: str, jumps: bool) -> None:
+        app, marker = self._app()
+        app._config.marker_prediction_profiles = {1: profile}
+        TestOutputPrediction._walk(app, marker, vx=2.0)
+        sent = []
+        for _ in range(30):
+            x, y, z = marker.pos
+            marker.set_pos(x - 2.0 * _FRAME_DT, y, z)
+            _build(app)
+            sent.append(_sent_x(marker))
+        biggest = max(abs(b - a) for a, b in zip(sent, sent[1:], strict=False))
+        assert (biggest > 0.25) is jumps
+
+    def test_a_jump_ahead_lands_ahead_without_smoothing_it_away(self) -> None:
+        app, marker = self._app()
+        app._config.marker_prediction_profiles = {1: "fast"}
+        TestOutputPrediction._walk(app, marker, vx=2.0)
+        for _ in range(30):
+            x, y, z = marker.pos
+            marker.set_pos(x - 2.0 * _FRAME_DT, y, z)
+            _build(app)
+        assert _sent_x(marker) < marker.pos[0] - 0.3
+
+    def test_a_jump_to_the_marker_without_smoothing_sends_the_marker(self) -> None:
+        app, marker = self._app()
+        app._config.marker.medium_smoothing_ms = 0
+        app._config.marker_prediction_profiles = {1: "medium"}
+        TestOutputPrediction._walk(app, marker, vx=2.0)
+        assert _sent_x(marker) > marker.pos[0] + 0.3
+        for _ in range(6):
+            x, y, z = marker.pos
+            marker.set_pos(x - 2.0 * _FRAME_DT, y, z)
+            _build(app)
+        # Reversed 0.1 s ago, past the 50 ms hold: the jump left only the new direction's first build-up.
+        assert abs(_sent_x(marker) - marker.pos[0]) < 0.1
+
+    def test_the_card_names_a_profile_that_is_not_off(self) -> None:
+        app, marker = self._app()
+        app._config.marker_prediction_profiles = {1: "medium"}
+        (card,) = _build(app).markers
+        assert card.prediction_profile == "medium"
+        app._config.marker_prediction_profiles = {}
+        (card,) = _build(app).markers
+        assert card.prediction_profile == ""
+
+    def test_the_card_names_no_profile_while_the_feature_is_off(self) -> None:
+        app, marker = self._app()
+        app._config.marker_prediction_profiles = {1: "fast"}
+        app._config.ui.shown_features = [k for k in app._config.ui.shown_features if k != "output_prediction"]
+        (card,) = _build(app).markers
+        assert card.prediction_profile == ""
 
 
 class TestPredictedPositionGhost:
@@ -2214,9 +2308,7 @@ class TestOutputSmoothing:
 
     @staticmethod
     def _app(smoothing_ms: int = 500) -> tuple[SimpleNamespace, Marker]:
-        app, marker = TestOutputPrediction._app(horizon_ms=None, feature=False)
-        app._config.marker.output_smoothing_ms = smoothing_ms
-        return app, marker
+        return TestOutputPrediction._app(horizon_ms=0, smoothing_ms=smoothing_ms)
 
     def test_no_smoothing_sends_the_position_as_it_is(self) -> None:
         app, marker = self._app(0)
@@ -2333,7 +2425,7 @@ class TestOutputSmoothing:
         app, marker = self._app(500)
         TestOutputPrediction._walk(app, marker, vx=1.0)
         assert _sent_x(marker) < marker.pos[0] - 0.1
-        app._config.marker.output_smoothing_ms = 0
+        app._config.marker.fast_smoothing_ms = 0
         previous = _sent_x(marker)
         _build(app)
         assert _sent_x(marker) - previous < 0.1
@@ -2344,14 +2436,13 @@ class TestOutputSmoothing:
     def test_switching_it_on_starts_from_where_the_marker_is(self) -> None:
         app, marker = self._app(0)
         TestOutputPrediction._walk(app, marker, vx=1.0)
-        app._config.marker.output_smoothing_ms = 500
+        app._config.marker.fast_smoothing_ms = 500
         _build(app)
         assert marker.sent_pos == pytest.approx(marker.pos)
 
     def test_it_smooths_the_predicted_point(self) -> None:
         """With a prediction of about twice the time constant the lag is made up."""
-        app, marker = TestOutputPrediction._app(horizon_ms=257)
-        app._config.marker.output_smoothing_ms = 500
+        app, marker = TestOutputPrediction._app(horizon_ms=257, smoothing_ms=500)
         TestOutputPrediction._walk(app, marker, vx=1.0, frames=300)
         assert _sent_x(marker) == pytest.approx(marker.pos[0], abs=0.01)
 

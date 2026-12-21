@@ -81,6 +81,13 @@ FEATURE_LABELS: dict[str, FeatureLabel] = {
     ),
 }
 
+# What a prediction profile does at a reversal, as the Movement form names it.
+PREDICTION_REVERSAL_LABELS: dict[str, str] = {
+    "glide": "Glide back",
+    "marker": "Jump to marker",
+    "ahead": "Jump ahead",
+}
+
 # Tokens that must keep their canonical casing rather than Title-case.
 _ACRONYMS: dict[str, str] = {
     "midi": "MIDI",

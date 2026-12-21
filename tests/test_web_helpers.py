@@ -169,21 +169,10 @@ def test_a_push_never_carries_the_predicted_position_ghost(section: str) -> None
 
 
 @pytest.mark.parametrize("section", ["marker", "movement"])
-def test_a_push_never_carries_the_prediction_return_time(section: str) -> None:
-    scrubbed = strip_device_local_fields(section, {"prediction_return_ms": 1200, "ball_size": 0.2})
-    assert scrubbed == {"ball_size": 0.2}
-
-
-@pytest.mark.parametrize("section", ["marker", "movement"])
-def test_a_push_never_carries_the_station_prediction(section: str) -> None:
-    scrubbed = strip_device_local_fields(section, {"prediction_ms": 150, "ball_size": 0.2})
-    assert scrubbed == {"ball_size": 0.2}
-
-
-@pytest.mark.parametrize("section", ["marker", "movement"])
-def test_a_push_carries_the_output_smoothing(section: str) -> None:
-    scrubbed = strip_device_local_fields(section, {"output_smoothing_ms": 300, "ball_size": 0.2})
-    assert scrubbed == {"output_smoothing_ms": 300, "ball_size": 0.2}
+def test_a_push_carries_the_prediction_profile_values(section: str) -> None:
+    """The profiles' values are the rig's; every station steering it runs the same."""
+    values = {"slow_prediction_ms": 150, "medium_return_ms": 300, "fast_smoothing_ms": 0, "fast_reversal": "glide"}
+    assert strip_device_local_fields(section, {**values, "ball_size": 0.2}) == {**values, "ball_size": 0.2}
 
 
 def test_interface_assignment_is_device_local_in_full() -> None:
@@ -4663,54 +4652,52 @@ def test_a_push_leaves_this_stations_button_names() -> None:
     assert new.controller.button_name_style == "xbox"
 
 
-def test_prediction_horizons_travel_with_export_and_import() -> None:
+def test_prediction_profiles_travel_with_export_and_import() -> None:
     from openfollow.web.routes import _apply_import_data
 
-    source = AppConfig(controlled_marker_ids=[1, 2], marker_prediction_ms={1: 250, 2: 800})
+    source = AppConfig(controlled_marker_ids=[1, 2], marker_prediction_profiles={1: "slow", 2: "fast"})
     payload = json.loads(json.dumps(_config_dict_redacted(source)))
 
-    assert _apply_import_data(AppConfig(), payload).marker_prediction_ms == {1: 250, 2: 800}
+    assert _apply_import_data(AppConfig(), payload).marker_prediction_profiles == {1: "slow", 2: "fast"}
 
 
-def test_a_peer_push_keeps_the_receivers_own_predictions() -> None:
-    """The predictions belong to this station's marker selection, which a push leaves as it is."""
+def test_a_peer_push_keeps_the_receivers_own_profiles() -> None:
+    """The chosen profiles belong to this station's marker selection, which a push leaves as it is."""
     from openfollow.web.routes import _apply_import_data
 
-    source = AppConfig(controlled_marker_ids=[1], marker_prediction_ms={1: 250})
+    source = AppConfig(controlled_marker_ids=[1], marker_prediction_profiles={1: "slow"})
     payload = json.loads(json.dumps(_config_dict_redacted(source)))
-    receiver = AppConfig(controlled_marker_ids=[2], marker_prediction_ms={2: 400})
+    receiver = AppConfig(controlled_marker_ids=[2], marker_prediction_profiles={2: "fast"})
 
-    assert _apply_import_data(receiver, payload, pushed=True).marker_prediction_ms == {2: 400}
+    assert _apply_import_data(receiver, payload, pushed=True).marker_prediction_profiles == {2: "fast"}
 
 
-def test_the_station_prediction_travels_with_a_file_and_never_with_a_push() -> None:
+@pytest.mark.parametrize("pushed", [False, True])
+def test_the_profile_values_travel_with_a_file_and_with_a_push(pushed: bool) -> None:
     from openfollow.web.routes import _apply_import_data
 
-    source = AppConfig(controlled_marker_ids=[1], marker_prediction_ms={1: 0})
-    source.marker.prediction_ms = 180
+    source = AppConfig()
+    source.marker.medium_prediction_ms, source.marker.medium_reversal = 420, "ahead"
     payload = json.loads(json.dumps(_config_dict_redacted(source)))
-    receiver = AppConfig()
-    receiver.marker.prediction_ms = 60
 
-    imported = _apply_import_data(receiver, payload)
-    assert (imported.marker.prediction_ms, imported.marker_prediction_ms) == (180, {1: 0})
-    assert _apply_import_data(receiver, payload, pushed=True).marker.prediction_ms == 60
+    imported = _apply_import_data(AppConfig(), payload, pushed=pushed).marker
+    assert (imported.medium_prediction_ms, imported.medium_reversal) == (420, "ahead")
 
 
-def test_an_import_without_prediction_horizons_keeps_the_current_ones() -> None:
+def test_an_import_without_prediction_profiles_keeps_the_current_ones() -> None:
     from openfollow.web.routes import _apply_import_data
 
-    current = AppConfig(controlled_marker_ids=[1], marker_prediction_ms={1: 250})
-    assert _apply_import_data(current, {}).marker_prediction_ms == {1: 250}
+    current = AppConfig(controlled_marker_ids=[1], marker_prediction_profiles={1: "slow"})
+    assert _apply_import_data(current, {}).marker_prediction_profiles == {1: "slow"}
 
 
-@pytest.mark.parametrize("raw", [None, "abc", 5, {"1": 5000, "x": 10, "2": "bad"}])
-def test_an_imported_prediction_map_is_coerced(raw: object) -> None:
+@pytest.mark.parametrize("raw", [None, "abc", 5, {"1": "FAST", "x": "slow", "2": "turbo", "3": 2}])
+def test_an_imported_profile_map_is_coerced(raw: object) -> None:
     from openfollow.web.routes import _apply_import_data
 
-    expected = {1: 1000} if isinstance(raw, dict) else {}
-    current = AppConfig(controlled_marker_ids=[1, 2])
-    assert _apply_import_data(current, {"marker_prediction_ms": raw}).marker_prediction_ms == expected
+    expected = {1: "fast"} if isinstance(raw, dict) else {}
+    current = AppConfig(controlled_marker_ids=[1, 2, 3])
+    assert _apply_import_data(current, {"marker_prediction_profiles": raw}).marker_prediction_profiles == expected
 
 
 # --------------------------------------------------------------------------- #

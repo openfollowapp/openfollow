@@ -19,6 +19,7 @@ from openfollow.button_names import name_style
 from openfollow.configuration import (
     MOUSE3D_AXES,
     MOUSE3D_BUTTON_FIELDS,
+    PREDICTION_OFF,
     GridConfig,
     effective_lens,
     feature_on,
@@ -34,8 +35,8 @@ from openfollow.runtime.latency_warning import HEADLINE as LATENCY_WARNING_HEADL
 from openfollow.runtime.latency_warning import INFO as LATENCY_WARNING_INFO
 from openfollow.runtime.latency_warning import MESSAGE as LATENCY_WARNING_MESSAGE
 from openfollow.runtime.latency_warning import card_showing as latency_card_showing
-from openfollow.runtime.marker_prediction import prediction_offset
-from openfollow.runtime.marker_smoothing import smoothed_sent_point
+from openfollow.runtime.marker_prediction import prediction_offset, turn_at_reversal
+from openfollow.runtime.marker_smoothing import land_sent_point, smoothed_sent_point
 from openfollow.runtime.marker_velocity import MarkerVelocityState, estimate_marker_velocity
 from openfollow.runtime.overlay_draw_style import STATUS_LEVELS, status_level
 from openfollow.runtime.overlay_state import (
@@ -511,24 +512,25 @@ def build_marker_visual_state(
     # and returns restarts from its new position instead of a stale reference.
     velocity_states: dict[int, MarkerVelocityState] = app._marker_velocity_states
     prune_to_keep(velocity_states, controlled_set)
-    predicting = feature_on(app._config, "output_prediction")
-    horizons: dict[int, int] = app._config.marker_prediction_ms if predicting else {}
-    # A marker without its own prediction follows the station's.
-    default_horizon = app._config.marker.prediction_ms if predicting else 0
-    return_ms = app._config.marker.prediction_return_ms
-    smoothing_ms = app._config.marker.output_smoothing_ms
+    # With the feature off every marker runs on Off: the real position, unpredicted and unsmoothed.
+    chosen = app._config.marker_prediction_profiles if feature_on(app._config, "output_prediction") else {}
+    profiles = {name: app._config.marker.prediction_profile(name) for name in set(chosen.values())}
     for marker_id in controlled_set:
         marker = app._server.get_marker(marker_id)
         if marker is None:
             continue
         vstate: MarkerVelocityState = get_or_create(velocity_states, marker_id, MarkerVelocityState)
+        profile = profiles.get(chosen.get(marker_id, "off"), PREDICTION_OFF)
         # A zone's lift easing in moves the sent Z, so it is in the velocity; the prediction
         # is not, or it would feed back into the velocity it is built from.
         lx, ly, lz = marker.lifted_pos
         velocity = estimate_marker_velocity(vstate, (lx, ly, lz), dt)
-        dx, dy = prediction_offset(vstate, horizons.get(marker_id, default_horizon), dt, return_ms)
+        jumped = turn_at_reversal(vstate, profile.reversal, profile.prediction_ms, dt)
+        dx, dy = prediction_offset(vstate, profile.prediction_ms, dt, profile.return_ms)
         target = (lx + dx, ly + dy, lz)
-        smoothed = smoothed_sent_point(vstate, target, smoothing_ms, dt, velocity)
+        if jumped:
+            land_sent_point(vstate, target, velocity)
+        smoothed = smoothed_sent_point(vstate, target, profile.smoothing_ms, dt, velocity)
         if smoothed is None:
             marker.set_motion(velocity, (dx, dy), None)
         else:
@@ -700,6 +702,7 @@ def build_marker_visual_state(
     # sent position. Built while iterating, appended after the loop.
     ghost_entries: list[MarkerOverlayData] = []
     show_sent = cfg.marker.predicted_position_visible
+    profiles = cfg.marker_prediction_profiles if feature_on(cfg, "output_prediction") else {}
     for marker_id in app._viewer_ids:
         if marker_id in controlled_set:
             marker = app._server.get_marker(marker_id)
@@ -791,6 +794,7 @@ def build_marker_visual_state(
                 control_conflict=marker_id in conflict_ids,
                 name=name,
                 marker_fader=marker_fader,
+                prediction_profile=profiles.get(marker_id, "") if is_controlled else "",
             )
         )
 
@@ -849,6 +853,7 @@ def build_marker_visual_state(
     # While paths are off their bindings do nothing, so help names none.
     paths_engine = getattr(app, "_paths", None)
     paths_on = paths_engine is not None and paths_engine.enabled
+    prediction_on = feature_on(cfg, "output_prediction")
     state.button_name_style = name_style(cc.button_name_style)
     state.button_labels = {
         "reset": cc.btn_reset,
@@ -866,6 +871,8 @@ def build_marker_visual_state(
         "move_xy_stick": cc.move_xy_stick,
         "pathfinder": cc.btn_pathfinder if paths_on else "",
         "toggle_paths": cc.btn_toggle_paths if paths_on else "",
+        "prediction_up": cc.btn_prediction_up if prediction_on else "",
+        "prediction_down": cc.btn_prediction_down if prediction_on else "",
     }
     state.keyboard_labels = {
         "move_layout": cc.key_move_layout,
@@ -881,6 +888,8 @@ def build_marker_visual_state(
         "settings": cc.key_settings,
         "pathfinder": cc.key_pathfinder if paths_on else "",
         "toggle_paths": cc.key_toggle_paths if paths_on else "",
+        "prediction_up": cc.key_prediction_up if prediction_on else "",
+        "prediction_down": cc.key_prediction_down if prediction_on else "",
     }
 
     _populate_zone_overlay(state, cfg, app)

@@ -65,9 +65,6 @@ def _make_marker_config() -> SimpleNamespace:
         ground_circle_filled=False,
         z_display_from_stage=True,
         predicted_position_visible=False,
-        prediction_ms=0,
-        prediction_return_ms=400,
-        output_smoothing_ms=0,
         min_speed=0.2,
         max_speed=5.0,
     )
@@ -960,7 +957,7 @@ def _make_visual_app(marker: object, *, controlled: bool) -> SimpleNamespace:
         station_fqdn="",
         psn_system_name="OF",
         marker=_make_full_marker_config(),
-        marker_prediction_ms={},
+        marker_prediction_profiles={},
         grid=_make_grid_config(),
         camera=SimpleNamespace(lens_k1=0.0, lens_k2=0.0, lens_cx=0.0, lens_cy=0.0),
         ui=SimpleNamespace(unit_system="metric"),
@@ -995,6 +992,10 @@ def _make_visual_app(marker: object, *, controlled: bool) -> SimpleNamespace:
             key_next_marker="",
             key_prev_marker="",
             key_settings="",
+            btn_prediction_up="",
+            btn_prediction_down="",
+            key_prediction_up="",
+            key_prediction_down="",
         ),
         trigger_zones=SimpleNamespace(enabled=False, show_overlay=False, zones=[]),
         operator_messages=SimpleNamespace(enabled=False),
@@ -1406,6 +1407,33 @@ class TestNetworkScreenHeadline:
         state = OverlayState()
         _populate_pi_network_overlay(SimpleNamespace(_pi_network_active=True), state)
         assert state.pi_network.title == ""
+
+
+class TestPredictionBindingsInTheHelp:
+    """The help names the Prediction Profile keys and buttons only while output prediction runs."""
+
+    @staticmethod
+    def _labels(*, feature: bool) -> tuple[dict[str, str], dict[str, str]]:
+        app = _make_visual_app(_TornMarker([(0.0, 0.0, 0.0)]), controlled=False)
+        cc = app._config.controller
+        cc.key_prediction_up, cc.key_prediction_down = "u", "j"
+        cc.btn_prediction_up, cc.btn_prediction_down = "A", "B"
+        if not feature:
+            app._config.ui.shown_features = []
+        state = build_marker_visual_state(
+            app, system_stats=None, person_detector=None, cam_params_buffer=np.zeros(7), dt=1.0 / 60.0
+        )
+        return state.keyboard_labels, state.button_labels
+
+    def test_the_bindings_reach_the_help_while_the_feature_runs(self) -> None:
+        keys, buttons = self._labels(feature=True)
+        assert (keys["prediction_up"], keys["prediction_down"]) == ("u", "j")
+        assert (buttons["prediction_up"], buttons["prediction_down"]) == ("A", "B")
+
+    def test_no_binding_reaches_the_help_while_the_feature_is_off(self) -> None:
+        keys, buttons = self._labels(feature=False)
+        assert (keys["prediction_up"], keys["prediction_down"]) == ("", "")
+        assert (buttons["prediction_up"], buttons["prediction_down"]) == ("", "")
 
 
 class TestPathsOnTheOperatorScreen:

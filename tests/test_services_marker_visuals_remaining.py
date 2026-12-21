@@ -2988,15 +2988,19 @@ _OUTPUT = (2.0, 1.0, 0.4)
 
 
 class TestViewerStreamCards:
-    """A viewed marker one other station controls: its card at the operator position, the ghost at the output."""
+    """A viewed marker one other station controls, drawn as this station's Remote Markers settings choose."""
 
     @staticmethod
-    def _app(*, shown: bool = True) -> tuple[SimpleNamespace, PsnViewerReceiver, list[float]]:
+    def _app(
+        *, view_input: bool = True, view_output: bool = True, sent_shown: bool = False
+    ) -> tuple[SimpleNamespace, PsnViewerReceiver, list[float]]:
         now = [100.0]
         stream = PsnViewerReceiver(clock=lambda: now[0])
         app = _build_app(viewer=[2], receiver_markers={2: _FakeMarker(2, pos=_RECEIVED)}, online={2: True})
         app._psn_receiver.viewer_positions = stream.positions
-        app._config.marker.predicted_position_visible = shown
+        app._config.marker.remote_input_visible = view_input
+        app._config.marker.remote_output_visible = view_output
+        app._config.marker.predicted_position_visible = sent_shown
         return app, stream, now
 
     @staticmethod
@@ -3042,11 +3046,40 @@ class TestViewerStreamCards:
         assert (ghost.x, ghost.y, ghost.z, ghost.lift) == (*_OUTPUT, 0.0)
         assert (ghost.marker_id, ghost.is_controlled, ghost.speed) == (2, False, None)
 
-    def test_without_the_sent_position_setting_there_is_no_ghost(self) -> None:
-        app, stream, _ = self._app(shown=False)
+    @pytest.mark.parametrize("sent_shown", [True, False])
+    def test_viewed_as_input_only_the_card_sits_at_the_operator_position(self, sent_shown: bool) -> None:
+        app, stream, _ = self._app(view_output=False, sent_shown=sent_shown)
         self._send(stream, _PEER)
         card, ghosts = self._drawn(_build(app, remote_controllers=self._controllers(_PEER)))
         assert ((card.x, card.y, card.z), ghosts) == (_OPERATOR, [])
+
+    def test_viewed_as_output_only_the_card_sits_at_the_output(self) -> None:
+        app, stream, _ = self._app(view_input=False, sent_shown=True)
+        self._send(stream, _PEER)
+        self._assert_todays_card(_build(app, remote_controllers=self._controllers(_PEER)))
+
+    def test_the_sent_position_setting_does_not_hide_the_remote_output(self) -> None:
+        app, stream, _ = self._app(sent_shown=False)
+        self._send(stream, _PEER)
+        _, ghosts = self._drawn(_build(app, remote_controllers=self._controllers(_PEER)))
+        assert [(g.x, g.y, g.z) for g in ghosts] == [_OUTPUT]
+
+    @pytest.mark.parametrize("streamed", [True, False])
+    def test_viewed_neither_way_a_remote_marker_is_not_drawn(self, streamed: bool) -> None:
+        app, stream, _ = self._app(view_input=False, view_output=False)
+        if streamed:
+            self._send(stream, _PEER)
+        state = _build(app, remote_controllers=self._controllers(_PEER))
+        assert state.markers == []
+
+    def test_viewed_neither_way_this_stations_own_marker_is_still_drawn(self) -> None:
+        own = Marker(2, "Two")
+        own.set_pos(*_RECEIVED)
+        app, _, _ = self._app(view_input=False, view_output=False)
+        app._controlled_ids = [2]
+        app._server = _FakePsnServer({2: own})  # type: ignore[dict-item]
+        card, _ = self._drawn(_build(app))
+        assert (card.x, card.y, card.z, card.is_controlled) == (*_RECEIVED, True)
 
     @pytest.mark.parametrize(("offset", "drawn"), [(0.009, False), (0.011, True)])
     def test_a_ghost_under_a_centimetre_away_is_not_drawn(self, offset: float, drawn: bool) -> None:

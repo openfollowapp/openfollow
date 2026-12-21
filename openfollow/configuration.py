@@ -893,6 +893,9 @@ class MarkerConfig:
     z_display_from_stage: bool = True
     # Draws a ghost where the outputs send each controlled marker while output prediction is on.
     predicted_position_visible: bool = False
+    # Where this station draws a marker it only views: its operator position, its output, or both.
+    remote_input_visible: bool = True
+    remote_output_visible: bool = False
     # The editable prediction profiles (``SUGGESTED_PREDICTION_PROFILES``); Off is fixed at zero.
     # Return time: how long a prediction takes to come back onto a marker that slowed down.
     # Smoothing: how long the sent point takes to come within a tenth of a move.
@@ -939,6 +942,8 @@ class MarkerConfig:
         self.ground_circle_filled = _coerce_bool(self.ground_circle_filled, False)
         self.z_display_from_stage = _coerce_bool(self.z_display_from_stage, True)
         self.predicted_position_visible = _coerce_bool(self.predicted_position_visible, False)
+        self.remote_input_visible = _coerce_bool(self.remote_input_visible, True)
+        self.remote_output_visible = _coerce_bool(self.remote_output_visible, False)
         for name, suggested in SUGGESTED_PREDICTION_PROFILES.items():
             for key, hi in (
                 ("prediction_ms", PREDICTION_HORIZON_MAX_MS),

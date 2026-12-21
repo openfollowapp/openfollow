@@ -1208,6 +1208,8 @@ _DEST_PIN_PREFIX, _DEST_PIN_SUFFIX = plane_pin_key("\0").split("\0")
 
 
 _KEYBOARD_LAYOUT_FIELDS = frozenset({"keyboard_layout", "keyboard_variant"})
+# Marker Visuals fields that say how this station looks at markers, not what the rig sends.
+_MARKER_VIEW_FIELDS = ("predicted_position_visible", "remote_input_visible", "remote_output_visible")
 
 _DEVICE_LOCAL_FIELDS_BY_SECTION: dict[str, frozenset[str]] = {
     "psn": frozenset({"psn_source_iface"}),
@@ -1245,12 +1247,8 @@ _DEVICE_LOCAL_FIELDS_BY_SECTION: dict[str, frozenset[str]] = {
         for section, attr in _SECTION_CONFIG_ATTRS.items()
         if attr == "controller"
     },
-    # Whether this station draws the sent position as a ghost; the profiles' values are the rig's and travel.
-    **{
-        section: frozenset({"predicted_position_visible"})
-        for section, attr in _SECTION_CONFIG_ATTRS.items()
-        if attr == "marker"
-    },
+    # How this station draws sent positions and remote markers; the profiles' values are the rig's and travel.
+    **{section: frozenset(_MARKER_VIEW_FIELDS) for section, attr in _SECTION_CONFIG_ATTRS.items() if attr == "marker"},
 }
 
 # Sections that are device-local as a whole. Every row of the Network Interface
@@ -2476,6 +2474,8 @@ _SECTION_FIELD_PARSERS: dict[str, dict[str, _FieldParser]] = {
         "ground_circle_filled": _as_bool,
         "z_display_from_stage": _as_bool,
         "predicted_position_visible": _as_bool,
+        "remote_input_visible": _as_bool,
+        "remote_output_visible": _as_bool,
     },
     "controller": {
         "enabled": _as_bool,
@@ -3676,7 +3676,7 @@ _FILE_IMPORT_FIELDS: dict[str, tuple[str, ...]] = {
     "ui": ("developer_mode",),
     "paths": ("show_paths",),
     "network": ("backend",),
-    "marker": ("predicted_position_visible",),
+    "marker": _MARKER_VIEW_FIELDS,
 }
 # Read once at startup: the reload never applies them, so an import takes effect at the next start.
 _STARTUP_ONLY_FIELDS = ("update_include_prereleases", "auto_update_check", "auto_time_sync", "time_sync_server")
@@ -8204,7 +8204,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
                 "z_line",
                 "ground_circle",
                 "ground_circle_filled",
-                "predicted_position_visible",
+                *_MARKER_VIEW_FIELDS,
             ),
         )
         return template("partials/marker", config=cfg, saved=True)

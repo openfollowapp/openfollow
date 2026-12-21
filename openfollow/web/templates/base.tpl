@@ -1422,7 +1422,6 @@
  .data-table td.row-actions { white-space: nowrap; text-align: right; }
  .data-table td.row-actions > * + * { margin-left: 0.4rem; }
  /* Movement: the prediction profiles, one row per profile. */
- .profiles-table { max-width: 52rem; }
  .profiles-table tbody th { color: var(--text); }
  .profiles-table input[type="number"] { width: 6.5rem; }
  .profiles-actions { margin-top: 0.7rem; }

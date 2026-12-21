@@ -10,7 +10,7 @@ from collections.abc import Callable, Iterable
 from typing import Any
 
 from openfollow.configuration import MAX_PATH_POINTS, AppConfig, PathConfig, PathPointConfig, save_config_change
-from openfollow.osc.paths import MarkerPath, PathActive, PathCommand
+from openfollow.osc.paths import PathActive, PathCommand
 from openfollow.paths.engine import Press
 from openfollow.restore_hold import HeldForRestartError
 
@@ -101,7 +101,7 @@ def apply_commands(app: Any, commands: Iterable[PathCommand], controlled: Iterab
             before.setdefault(path.name, (path, path.active))
             built.setdefault(path.name, (path, path.active))
             path.active = command.active
-        elif isinstance(command, MarkerPath):
+        else:
             targets = controlled_ids if command.marker_id is None else [command.marker_id]
             targets = [mid for mid in targets if mid in controlled_ids]
             if not targets:

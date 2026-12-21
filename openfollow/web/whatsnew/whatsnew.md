@@ -14,3 +14,4 @@ v0.6.0
 ## Before the next show
 
 - A zone's **Use this zone** switch is now **Send OSC**. A zone that was off sends no OSC and adds no Z offset, so check your zones.
+- A station whose name has a letter such as **ä**, **ß** or **é** gets a new host name, so its **.local** address changes once: **Bühne Links** is now reached at **buhne-links.local**.

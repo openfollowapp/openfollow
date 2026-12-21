@@ -8,6 +8,7 @@ from __future__ import annotations
 import socket
 import time
 from collections.abc import Callable
+from types import SimpleNamespace
 from typing import Any
 
 import pypsn
@@ -391,12 +392,20 @@ class TestViewerReceiver:
             pypsn.PsnTracker(tracker_id=4, pos=pypsn.PsnVector3(1.0, 2.0, 0.0), status=1.0),
             _sent_tracker(0),
             _sent_tracker(4, status=float("nan")),
+            _sent_tracker(4, status="abc"),  # type: ignore[arg-type]
+            _sent_tracker(4, status=None),  # type: ignore[arg-type]
         ],
     )
     def test_a_tracker_missing_what_the_stream_carries_is_not_read(self, tracker: pypsn.PsnTracker) -> None:
         receiver, _ = self._receiver()
         receiver._on_packet(pypsn.PsnDataPacket(info=None, trackers=[tracker]), _PEER)
         assert receiver.positions(tracker.tracker_id, _PEER) is None
+
+    def test_a_malformed_tracker_is_ignored(self) -> None:
+        receiver, _ = self._receiver()
+        odd = SimpleNamespace(tracker_id=4, status=1.0, pos=object(), trgtpos=object())
+        receiver._on_packet(pypsn.PsnDataPacket(info=None, trackers=[odd]), _PEER)
+        assert receiver.positions(4, _PEER) is None
 
     def test_an_info_packet_is_ignored(self) -> None:
         receiver, _ = self._receiver()
@@ -501,6 +510,43 @@ class TestViewerReceiverSockets:
             (attempt,) = attempts
             assert attempt(2) is True
             assert sock.fileno() == -1
+
+    def test_a_join_refused_after_the_stop_is_not_logged(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as unused:
+            attempts = self._refused_once(monkeypatch, unused)
+        monkeypatch.setattr(receiver_module, "_pinned_socket", lambda *_args: (_ for _ in ()).throw(OSError("gone")))
+        receiver = PsnViewerReceiver()
+        receiver.start("169.254.7.7", "eth1")
+        receiver.stop()
+        caplog.clear()
+        with caplog.at_level("WARNING", logger="openfollow.psn.receiver"):
+            assert attempts[0](2) is False
+        assert caplog.records == []
+
+    def test_a_retry_that_cannot_start_is_logged(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        import threading
+
+        real_start = threading.Thread.start
+
+        def _start(thread: threading.Thread) -> None:
+            if thread.name == "PSN-ViewerJoin":
+                raise RuntimeError("can't start new thread")
+            real_start(thread)
+
+        monkeypatch.setattr(receiver_module, "_pinned_socket", lambda *_args: (_ for _ in ()).throw(OSError("gone")))
+        monkeypatch.setattr(threading.Thread, "start", _start)
+        receiver = PsnViewerReceiver()
+        with caplog.at_level("WARNING", logger="openfollow.psn.receiver"):
+            receiver.start("169.254.7.7", "eth1")
+        receiver.stop()
+        assert [r.getMessage() for r in caplog.records] == [
+            "PSN viewer stream not joined (attempt 1): gone",
+            "PSN viewer stream join will not be retried: can't start new thread",
+        ]
 
     def test_the_pinned_socket_binds_and_joins_the_group_it_is_given(self, monkeypatch: pytest.MonkeyPatch) -> None:
         joins: list[tuple[Any, ...]] = []

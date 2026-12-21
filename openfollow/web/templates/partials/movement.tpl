@@ -146,7 +146,7 @@
         </table>
         <div class="profiles-actions">
             <button type="button" class="secondary small"
-                    onclick="this.form.querySelectorAll('[data-suggested]').forEach(function (el) { el.value = el.dataset.suggested; })">Restore suggested values</button>
+                    onclick="restorePredictionSuggestions(this.closest('.group'))">Restore suggested values</button>
         </div>
     </div>
 

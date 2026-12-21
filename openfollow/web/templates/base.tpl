@@ -4338,6 +4338,16 @@
  window.OpenFollow.clearBindingNotes(container, Object.keys(defaults));
  refreshFormGate(container.closest('form'));
  }
+ // Movement: the suggested prediction profile values, clearing any error the replaced entries had.
+ function restorePredictionSuggestions(container) {
+ container.querySelectorAll('[data-suggested]').forEach(el => {
+ el.value = el.dataset.suggested;
+ el.setAttribute('aria-invalid', 'false');
+ const span = el.hasAttribute('aria-describedby') ? document.getElementById(el.getAttribute('aria-describedby')) : null;
+ if (span) span.innerHTML = '';
+ });
+ refreshFormGate(container.closest('form'));
+ }
  function resetKeyboardMappingDefaults(container) {
  const defaults = {
  key_move_layout: 'wasd',

@@ -48,7 +48,7 @@ _NDI_LIB_DIRS = (
 # machine's NDI_RUNTIME_DIR_V{5,6} env vars are already set (or aren't,
 # and the SDK isn't installed); reproducing the unset-env-var-but-SDK-
 # present case in tests would require a subprocess re-import. Tests
-# for ``_find_ndi_library`` (a separate function) cover the runtime
+# for ``find_ndi_library`` (a separate function) cover the runtime
 # library-resolution logic. left this as a known gap.
 for _env in ("NDI_RUNTIME_DIR_V6", "NDI_RUNTIME_DIR_V5"):  # pragma: no cover
     if os.environ.get(_env):
@@ -60,7 +60,7 @@ else:  # pragma: no cover
             break
 
 
-def _find_ndi_library() -> str | None:
+def find_ndi_library() -> str | None:
     """Locate the NDI shared library on disk."""
     for env in ("NDI_RUNTIME_DIR_V6", "NDI_RUNTIME_DIR_V5"):
         d = os.environ.get(env)
@@ -255,7 +255,7 @@ class NdiInput(VideoInputBase):
     @classmethod
     def discover_sources(cls, timeout: float = 2.0) -> list[str]:
         """Scan for available NDI sources using the NDI SDK via ctypes."""
-        lib_path = _find_ndi_library()
+        lib_path = find_ndi_library()
         if lib_path is None:
             logger.warning("NDI® library not found – cannot discover sources.")
             return []

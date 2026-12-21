@@ -1141,6 +1141,62 @@ def test_collect_runtime_versions_names_the_loaded_pygame_build() -> None:
     assert pygame_rows == [f"  {'pygame':<29}pygame-ce {pygame.version.ver}, SDL {sdl}"]
 
 
+def _libndi_row(monkeypatch, *, path: str | None, available: tuple[bool, str]) -> str:
+    from openfollow.video.inputs import ndi
+
+    monkeypatch.setattr(ndi, "find_ndi_library", lambda: path)
+    monkeypatch.setattr(ndi.NdiInput, "is_available", classmethod(lambda cls: available))
+    monkeypatch.setattr(diag, "_run", lambda cmd, *, timeout_s=5.0, **_kw: (-1, "x"))
+    rows = [r for r in diag.collect_runtime_versions() if r.strip().startswith("libndi ")]
+    assert len(rows) == 1
+    return rows[0].split("libndi", 1)[1].strip()
+
+
+def test_libndi_row_reports_the_library_the_ndi_input_loads(monkeypatch) -> None:
+    """A station with the SDK and the GStreamer plugin but no ``NDIlib`` Python
+    module is the normal install, and must not read as missing."""
+    monkeypatch.setitem(sys.modules, "NDIlib", None)
+    row = _libndi_row(monkeypatch, path="/usr/local/lib/libndi.so", available=(True, ""))
+    assert row == "present (/usr/local/lib/libndi.so)"
+
+
+def test_libndi_row_is_not_present_when_the_lookup_finds_nothing(monkeypatch) -> None:
+    row = _libndi_row(monkeypatch, path=None, available=(False, "NDI® GStreamer plugin not installed"))
+    assert row == "[not present]"
+
+
+@pytest.mark.parametrize(
+    ("path", "available", "expected"),
+    [
+        (
+            "/usr/local/lib/libndi.so",
+            (False, "NDI® GStreamer plugin not installed"),
+            "present (/usr/local/lib/libndi.so), but the ndi input is unavailable - "
+            "NDI® GStreamer plugin not installed",
+        ),
+        (
+            None,
+            (True, ""),
+            "[not present] - the ndi input is available, but cannot list NDI sources without it",
+        ),
+    ],
+    ids=["library-without-input", "input-without-library"],
+)
+def test_libndi_row_names_a_disagreement_with_the_ndi_input(monkeypatch, path, available, expected) -> None:
+    assert _libndi_row(monkeypatch, path=path, available=available) == expected
+
+
+def test_libndi_row_survives_a_failing_lookup(monkeypatch) -> None:
+    from openfollow.video.inputs import ndi
+
+    def boom() -> str | None:
+        raise OSError("ldconfig failed")
+
+    monkeypatch.setattr(ndi, "find_ndi_library", boom)
+    rows = [r for r in diag.collect_runtime_versions() if r.strip().startswith("libndi ")]
+    assert rows == [f"  {'libndi':<29}[unavailable: OSError('ldconfig failed')]"]
+
+
 def test_pygame_build_flags_a_classic_pygame(monkeypatch) -> None:
     import pygame
 

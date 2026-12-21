@@ -1677,6 +1677,28 @@ def _gtk3_version(timeout_s: float = _DEFAULT_SUBPROCESS_TIMEOUT_S) -> str:
         return out if rc == 0 and out else "[unavailable]"
 
 
+def _libndi_state() -> str:
+    """The ``libndi`` the NDI input loads, set against what the input reports.
+
+    Receive goes through ``ndisrc``, which finds the library by itself, so the
+    two can disagree; the row says so instead of contradicting E1b.
+    """
+    try:
+        from openfollow.video.inputs.ndi import NdiInput, find_ndi_library  # noqa: PLC0415
+
+        path = find_ndi_library()
+        available, reason = NdiInput.is_available()
+    except Exception as exc:  # noqa: BLE001
+        return f"[unavailable: {exc!r}]"
+    if path:
+        if available:
+            return f"present ({path})"
+        return f"present ({path}), but the ndi input is unavailable - {reason}"
+    if available:
+        return "[not present] - the ndi input is available, but cannot list NDI sources without it"
+    return "[not present]"
+
+
 def collect_runtime_versions(
     repo_root: Path | None = None,
     *,
@@ -1705,8 +1727,7 @@ def collect_runtime_versions(
     rc, out = _run(["gst-launch-1.0", "--version"], timeout_s=cap())
     rows.append(f"  GStreamer                    {out.splitlines()[0] if rc == 0 and out else '[unavailable]'}")
     rows.append(f"  GTK 3                        {_gtk3_version(cap())}")
-    ndi = "present" if importlib.util.find_spec("NDIlib") else "[not present]"
-    rows.append(f"  libndi                       {ndi}")
+    rows.append(f"  libndi                       {_libndi_state()}")
     rows.append(f"  openfollow package           {_installed_package_version(cap())}")
     return rows
 

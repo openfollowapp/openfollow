@@ -444,13 +444,63 @@ class TestViewerReceiverSockets:
             raise _Refused("no such interface")
 
         monkeypatch.setattr(receiver_module, "_pinned_socket", _pinned)
+        monkeypatch.setattr(receiver_module, "retry_with_backoff", lambda *_args, **_kwargs: None)
         receiver = PsnViewerReceiver()
         receiver.start("169.254.7.7", "eth1")
+        receiver.stop()
         receiver.start("", "")
+        receiver.stop()
         assert opened == [
             ("169.254.7.7", VIEWER_PORT, "eth1", VIEWER_GROUP),
             ("0.0.0.0", VIEWER_PORT, "", VIEWER_GROUP),
         ]
+
+    @staticmethod
+    def _refused_once(monkeypatch: pytest.MonkeyPatch, sock: socket.socket) -> list[Callable[[int], bool]]:
+        """The first join is refused, the next gets *sock*; returns the retry's attempt, run by the test."""
+        results: list[Any] = [OSError("no such interface"), sock]
+
+        def _pinned(*_args: Any) -> socket.socket:
+            result = results.pop(0)
+            if isinstance(result, Exception):
+                raise result
+            return result
+
+        attempts: list[Callable[[int], bool]] = []
+        monkeypatch.setattr(receiver_module, "_pinned_socket", _pinned)
+        monkeypatch.setattr(
+            receiver_module, "retry_with_backoff", lambda attempt, _stop, first: attempts.append(attempt)
+        )
+        return attempts
+
+    def test_a_refused_join_is_retried_until_it_joins(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            attempts = self._refused_once(monkeypatch, sock)
+            receiver = PsnViewerReceiver()
+            with caplog.at_level("INFO", logger="openfollow.psn.receiver"):
+                receiver.start("169.254.7.7", "eth1")
+                (attempt,) = attempts
+                assert attempt(2) is True
+            receiver.stop()
+            assert sock.fileno() == -1
+        assert [r.getMessage() for r in caplog.records] == [
+            "PSN viewer stream not joined (attempt 1): no such interface",
+            "PSN viewer stream joined on retry 2.",
+        ]
+
+    def test_a_join_that_lands_after_the_stop_releases_its_socket(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            attempts = self._refused_once(monkeypatch, sock)
+            receiver = PsnViewerReceiver()
+            receiver.start("169.254.7.7", "eth1")
+            receiver.stop()
+            (attempt,) = attempts
+            assert attempt(2) is True
+            assert sock.fileno() == -1
 
     def test_the_pinned_socket_binds_and_joins_the_group_it_is_given(self, monkeypatch: pytest.MonkeyPatch) -> None:
         joins: list[tuple[Any, ...]] = []

@@ -1123,6 +1123,38 @@ class TestSendLoopOneIteration:
         opts_called = [c.args[1] for c in sock.setsockopt.call_args_list]
         assert _socket.IP_MULTICAST_TTL in opts_called
         assert _socket.IP_MULTICAST_IF not in opts_called
+        sock.bind.assert_not_called()
+
+    def test_open_tx_socket_sends_from_the_station_address(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Bound, so the beacon's source address is the one the PSN viewer stream is matched by."""
+        monkeypatch.setattr(marker_sync, "bind_multicast_send_iface", lambda *_args: None)
+        sync = MarkerCatalogSync(
+            MarkerCatalog(),
+            station_id="station-A",
+            station_name_provider=lambda: "X",
+            selection_provider=lambda: ([], []),
+            iface_ip="192.0.2.10",
+            iface="eth0",
+        )
+        sock = MagicMock()
+        with patch.object(_socket, "socket", return_value=sock):
+            assert sync._open_tx_socket() is sock
+        sock.bind.assert_called_once_with(("192.0.2.10", 0))
+
+    def test_open_tx_socket_that_cannot_bind_is_closed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(marker_sync, "bind_multicast_send_iface", lambda *_args: None)
+        sync = MarkerCatalogSync(
+            MarkerCatalog(),
+            station_id="station-A",
+            station_name_provider=lambda: "X",
+            selection_provider=lambda: ([], []),
+            iface_ip="192.0.2.10",
+        )
+        sock = MagicMock()
+        sock.bind.side_effect = OSError(errno.EADDRNOTAVAIL, "gone")
+        with patch.object(_socket, "socket", return_value=sock), pytest.raises(OSError):
+            sync._open_tx_socket()
+        sock.close.assert_called_once()
 
     def test_two_iterations_reuses_sock_and_skips_heartbeat(self) -> None:
         """Drive two iterations: the first opens a socket + fires the

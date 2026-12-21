@@ -28,6 +28,7 @@ from openfollow.net_utils import join_multicast_group_on_iface
 from openfollow.psn.marker import MARKER_STALE_AFTER_S, Marker
 from openfollow.psn.viewer import VIEWER_GROUP, VIEWER_PORT
 from openfollow.receive_gate import ReceiveGate
+from openfollow.retry_backoff import retry_with_backoff
 
 logger = logging.getLogger(__name__)
 
@@ -460,9 +461,44 @@ class PsnViewerReceiver:
         self._last_sweep = -math.inf
         self._receiver: _RobustReceiver | None = None
         self._generation: object | None = None
+        self._stop_event = threading.Event()
+        self._retry_thread: threading.Thread | None = None
 
     def start(self, source_ip: str, source_iface: str) -> None:
-        """Join the viewer group on the station interface; a failure is logged and leaves it stopped."""
+        """Join the viewer group on the station interface, retrying a refused join on a backoff until stopped."""
+        stop = threading.Event()
+        self._stop_event = stop
+        if self._join(source_ip, source_iface, stop, attempt=1):
+            return
+        retry = threading.Thread(
+            target=retry_with_backoff,
+            args=(lambda number: self._join(source_ip, source_iface, stop, attempt=number), stop),
+            kwargs={"first": 2},
+            daemon=True,
+            name="PSN-ViewerJoin",
+        )
+        try:
+            retry.start()
+        except RuntimeError as exc:
+            logger.warning("PSN viewer stream join will not be retried: %s", exc)
+            return
+        self._retry_thread = retry
+
+    def stop(self) -> None:
+        """Leave the group and forget every entry."""
+        self._stop_event.set()
+        retry, self._retry_thread = self._retry_thread, None
+        if retry is not None:
+            retry.join(timeout=_RobustReceiver._JOIN_TIMEOUT_S)
+        with self._lock:
+            self._generation = None
+            self._entries.clear()
+            receiver, self._receiver = self._receiver, None
+        if receiver is not None:
+            receiver.stop()
+
+    def _join(self, source_ip: str, source_iface: str, stop: threading.Event, *, attempt: int) -> bool:
+        """One join; True once joined or stopped."""
         generation = object()
         try:
             receiver = _RobustReceiver(
@@ -476,20 +512,20 @@ class PsnViewerReceiver:
             receiver.daemon = True
             receiver.start()
         except (OSError, RuntimeError) as exc:
-            logger.warning("PSN viewer stream not joined: %s. Viewed markers show their output position only.", exc)
-            return
+            if not stop.is_set():
+                logger.warning("PSN viewer stream not joined (attempt %d): %s", attempt, exc)
+            return False
         with self._lock:
-            self._generation = generation
-        self._receiver = receiver
-
-    def stop(self) -> None:
-        """Leave the group and forget every entry."""
-        with self._lock:
-            self._generation = None
-            self._entries.clear()
-        if self._receiver is not None:
-            self._receiver.stop()
-            self._receiver = None
+            # A join that outlived its generation's stop must not hand over its socket.
+            superseded = stop.is_set()
+            if not superseded:
+                self._generation = generation
+                self._receiver = receiver
+        if superseded:
+            receiver.stop()
+        elif attempt > 1:
+            logger.info("PSN viewer stream joined on retry %d.", attempt)
+        return True
 
     def set_ignore_ids(self, ignore_ids: set[int]) -> None:
         """This station's controlled markers: never read from the stream."""

@@ -39,8 +39,8 @@ pytestmark = pytest.mark.integration
 
 @pytest.fixture(autouse=True)
 def _stub_host_subprocesses(monkeypatch):
-    """Stub the module's single subprocess boundary so no diagnostics
-    route shells out to the host.
+    """Stub the module's subprocess boundary so no diagnostics route shells
+    out to the host (the libndi lookup is stubbed in ``conftest.py``).
 
     The bundle spawns nine probes on macOS (``git``, ``system_profiler``,
     ``du`` ...) whose caps sum to 50 s, and more on a Pi where

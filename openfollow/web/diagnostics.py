@@ -122,11 +122,10 @@ _PROFILER_TIMEOUT_S = 8.0
 # ring (the whole point of the extract is the longer window).
 _FAILURE_EXTRACT_TIMEOUT_S = 12.0
 
-# E1 runs up to five probes on a source checkout (three ``git`` calls,
-# ``gst-launch-1.0``, ``pkg-config``) plus the libndi lookup, which can shell
-# out to ``ldconfig``, so it carries a section deadline of its own. Without one
-# its overshoot past any outer budget would be five times the default cap
-# rather than one probe's.
+# E1 runs up to six probes on a source checkout (three ``git`` calls,
+# ``gst-launch-1.0``, ``pkg-config``, the libndi lookup), so it carries a
+# section deadline of its own. Without one its overshoot past any outer budget
+# would be six times the default cap rather than one probe's.
 _RUNTIME_SECTION_BUDGET_S = 10.0
 # E11 reads sysfs, the compositor, the journal and systemctl twice.
 _DISPLAY_SECTION_BUDGET_S = 8.0
@@ -1678,8 +1677,12 @@ def _gtk3_version(timeout_s: float = _DEFAULT_SUBPROCESS_TIMEOUT_S) -> str:
         return out if rc == 0 and out else "[unavailable]"
 
 
+# The lookup can shell out to ``ldconfig``; one orphaned by a hang is enough.
+_libndi_pool = threading.BoundedSemaphore(1)
+
+
 def _libndi_state() -> str:
-    """The ``libndi`` NDI source discovery loads, set against what the input reports.
+    """The ``libndi`` NDI source discovery loads, and whether it agrees with the ndi input.
 
     Receive goes through ``ndisrc``, which finds the library by itself, so the
     two can disagree; the row says so instead of contradicting E1b.
@@ -1728,7 +1731,10 @@ def collect_runtime_versions(
     rc, out = _run(["gst-launch-1.0", "--version"], timeout_s=cap())
     rows.append(f"  GStreamer                    {out.splitlines()[0] if rc == 0 and out else '[unavailable]'}")
     rows.append(f"  GTK 3                        {_gtk3_version(cap())}")
-    ndi = _libndi_state() if cap() > 0 else f"[skipped: runtime-section time budget ({budget_s:.0f}s) exhausted]"
+    if cap() > 0:
+        ndi = _bounded_probe(_libndi_state, cap(), "[unavailable: libndi lookup timed out]", pool=_libndi_pool)
+    else:
+        ndi = f"[skipped: runtime-section time budget ({budget_s:.0f}s) exhausted]"
     rows.append(f"  libndi                       {ndi}")
     rows.append(f"  openfollow package           {_installed_package_version(cap())}")
     return rows

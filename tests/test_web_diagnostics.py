@@ -38,14 +38,6 @@ from openfollow.web import diagnostics as diag
 pytestmark = pytest.mark.unit
 
 
-@pytest.fixture(autouse=True)
-def _no_host_libndi_lookup(monkeypatch):
-    """The real lookup can run ``ldconfig`` and a linker, and reads this host's NDI install."""
-    from openfollow.video.inputs import ndi
-
-    monkeypatch.setattr(ndi, "find_ndi_library", lambda: None)
-
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -1205,6 +1197,21 @@ def test_libndi_row_survives_a_failing_lookup(monkeypatch) -> None:
     monkeypatch.setattr(diag, "_run", lambda cmd, *, timeout_s=5.0, **_kw: (-1, "x"))
     rows = [r for r in diag.collect_runtime_versions() if r.strip().startswith("libndi ")]
     assert rows == [f"  {'libndi':<29}[unavailable: OSError('ldconfig failed')]"]
+
+
+def test_libndi_row_gives_up_on_a_lookup_that_outlasts_the_budget(monkeypatch) -> None:
+    from openfollow.video.inputs import ndi
+
+    release = threading.Event()
+    monkeypatch.setattr(ndi, "find_ndi_library", lambda: release.wait(5.0) and None)
+    monkeypatch.setattr(diag, "_run", lambda cmd, *, timeout_s=5.0, **_kw: (-1, "x"))
+    try:
+        started = time.monotonic()
+        rows = [r for r in diag.collect_runtime_versions(budget_s=0.3) if r.strip().startswith("libndi ")]
+        assert time.monotonic() - started < 2.0
+    finally:
+        release.set()
+    assert rows == [f"  {'libndi':<29}[unavailable: libndi lookup timed out]"]
 
 
 def test_libndi_row_skips_the_lookup_when_the_budget_is_gone(monkeypatch) -> None:

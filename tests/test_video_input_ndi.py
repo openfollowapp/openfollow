@@ -50,6 +50,7 @@ def fake_gst(monkeypatch: pytest.MonkeyPatch):
 # --------------------------------------------------------------------------- #
 
 
+@pytest.mark.host_ndi_lookup
 class TestFindNdiLibrary:
     def test_env_var_hit_wins_over_default_dirs(self, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
         lib = tmp_path / "libndi.dylib"

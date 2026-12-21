@@ -238,6 +238,35 @@ class TestCommands:
             paths_runtime.apply_commands(app, [MarkerPath(3, "cross")], [3], {3: _Marker(0, 1, 0)}.get)
         assert _levels(caplog, "OSC: no active path 'cross' to lock marker 3 onto") == [logging.DEBUG]
 
+    def test_all_locks_every_controlled_marker_and_releases_them(self, tmp_path: Path) -> None:
+        app = _App(tmp_path, _cross())
+        markers = {3: _Marker(1, 2, 0), 4: _Marker(0, 1, 0), 5: _Marker(-1, 2, 0)}
+        paths_runtime.apply_commands(app, [MarkerPath(None, "Cross")], [3, 5], markers.get)
+        assert [app._paths.locked_path(mid) for mid in (3, 4, 5)] == ["cross", None, "cross"]
+        paths_runtime.apply_commands(app, [MarkerPath(None, None)], [3, 5], markers.get)
+        assert not any(app._paths.is_locked(mid) for mid in (3, 4, 5))
+
+    def test_all_skips_only_a_marker_that_cannot_be_found(self, tmp_path: Path) -> None:
+        app = _App(tmp_path, _cross())
+        paths_runtime.apply_commands(app, [MarkerPath(None, "cross")], [3, 5], {5: _Marker(0, 1, 0)}.get)
+        assert [app._paths.is_locked(mid) for mid in (3, 5)] == [False, True]
+
+    def test_all_onto_a_path_that_is_not_active_locks_none(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        app = _App(tmp_path, _cross(active=False))
+        markers = {3: _Marker(0, 1, 0), 5: _Marker(0, 2, 0)}
+        with caplog.at_level(logging.DEBUG):
+            paths_runtime.apply_commands(app, [MarkerPath(None, "cross")], [3, 5], markers.get)
+        assert not any(app._paths.is_locked(mid) for mid in (3, 5))
+        assert _levels(caplog, "OSC: no active path 'cross' to lock marker 5 onto") == [logging.DEBUG]
+
+    def test_all_with_no_marker_controlled_does_nothing(self, tmp_path: Path) -> None:
+        app = _App(tmp_path, _cross())
+        app._paths.press(3, (0.0, 1.0, 0.0))
+        paths_runtime.apply_commands(app, [MarkerPath(None, None)], [], {}.get)
+        assert app._paths.is_locked(3)
+
     def test_with_paths_switched_off_commands_do_nothing(self, tmp_path: Path) -> None:
         app = _App(tmp_path, _cross(active=False), experimental=False)
         paths_runtime.apply_commands(app, [PathActive("cross", True)], [], lambda _id: None)
@@ -305,6 +334,10 @@ class TestOneFrameOfCommands:
             ([MarkerPath(3, "cross"), PathActive("cross", False)], None, 1, 1),
             # A lock onto a path nobody switched needs no rebuild first, so another path's blip costs nothing.
             ([PathActive("side", True), MarkerPath(3, "cross"), PathActive("side", False)], "cross", 0, 0),
+            # The same holds for a lock of every marker.
+            ([PathActive("side", True), MarkerPath(None, "side")], "side", 1, 1),
+            ([MarkerPath(None, "side"), PathActive("side", True)], None, 1, 1),
+            ([MarkerPath(None, "cross"), PathActive("cross", False)], None, 1, 1),
         ],
     )
     def test_locks_keep_their_place_among_the_switches(

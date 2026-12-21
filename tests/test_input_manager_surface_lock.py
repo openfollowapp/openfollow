@@ -74,8 +74,8 @@ class _Osc:
     def stop(self) -> None:
         pass
 
-    def flush_parks(self) -> dict[int, bool]:
-        return {}
+    def flush_parks(self) -> list[tuple[int | None, bool]]:
+        return []
 
     def flush_profiles(self) -> list[tuple[int | None, str]]:
         return []

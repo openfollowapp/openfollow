@@ -30,8 +30,10 @@ _SPLITS_TO_HOLD = 4
 _SPLIT_MEMORY_S = 1.0
 
 
-# Profile requests held between two frames.
-_MAX_PENDING_PROFILES = 256
+# Park and profile requests held between two frames.
+_MAX_PENDING_REQUESTS = 256
+# In place of a marker id: every marker this station controls.
+ALL_MARKERS = "all"
 
 
 def _number(arg: Any) -> float:
@@ -97,8 +99,9 @@ class OscMarkerAdapter:
         self._open: dict[int, str] = {}
         self._held: dict[int, tuple[str, float]] = {}
         self._splits: dict[int, tuple[int, float]] = {}
-        self._pending_parks: dict[int, bool] = {}
-        # In arrival order, so a message for every marker never outranks a later one for a single marker.
+        # In arrival order (``None``: every marker), so a message for every marker never outranks a
+        # later one for a single marker.
+        self._pending_parks: list[tuple[int | None, bool]] = []
         self._pending_profiles: list[tuple[int | None, str]] = []
         self._pending_surface: bool | None = None
         self._started = False
@@ -217,11 +220,10 @@ class OscMarkerAdapter:
         else:
             opened[marker_id] = planar[0]
 
-    def flush_parks(self) -> dict[int, bool]:
-        """Return the latest park (``True``) or unpark (``False``) per marker and clear them."""
+    def flush_parks(self) -> list[tuple[int | None, bool]]:
+        """Return the parks (``True``) and unparks asked for, in arrival order (``None``: every marker); clear them."""
         with self._lock:
-            parks = dict(self._pending_parks)
-            self._pending_parks.clear()
+            parks, self._pending_parks = self._pending_parks, []
         return parks
 
     def flush_surface(self) -> bool | None:
@@ -313,12 +315,13 @@ class OscMarkerAdapter:
         if len(parts) != 3 or parts[2] != ("park" if parked else "unpark"):
             return
         try:
-            marker_id = int(parts[1])
+            marker_id = marker_target(parts[1])
         except ValueError:
             return
         with self._lock:
-            self._pending_parks[marker_id] = parked
-        logger.debug("OSC → marker %d %s", marker_id, parts[2])
+            self._pending_parks.append((marker_id, parked))
+            del self._pending_parks[:-_MAX_PENDING_REQUESTS]
+        logger.debug("OSC → %s %s", _target_name(marker_id), parts[2])
 
     def _handle_surface(self, locked: bool, address: str, *_args: Any) -> None:
         with self._lock:
@@ -329,12 +332,10 @@ class OscMarkerAdapter:
         parts = address.strip("/").split("/")
         if len(parts) != 3 or parts[2] != "prediction" or len(args) != 1:
             return
-        marker_id: int | None = None
-        if parts[1] != "all":
-            try:
-                marker_id = int(parts[1])
-            except ValueError:
-                return
+        try:
+            marker_id = marker_target(parts[1])
+        except ValueError:
+            return
         profile = parse_prediction_profile(args[0])
         if profile is None:
             logger.debug("OSC %s: %r is no prediction profile - ignoring", address, args[0])
@@ -342,5 +343,17 @@ class OscMarkerAdapter:
         with self._lock:
             self._pending_profiles.append((marker_id, profile))
             # A flood between two frames keeps the latest requests; the earliest are overridden anyway.
-            del self._pending_profiles[:-_MAX_PENDING_PROFILES]
-        logger.debug("OSC → %s prediction=%s", "every marker" if marker_id is None else f"marker {marker_id}", profile)
+            del self._pending_profiles[:-_MAX_PENDING_REQUESTS]
+        logger.debug("OSC → %s prediction=%s", _target_name(marker_id), profile)
+
+
+def marker_target(segment: str) -> int | None:
+    """The marker an address's id segment names: its id, or ``None`` for :data:`ALL_MARKERS`.
+
+    Raises :class:`ValueError` for any other segment.
+    """
+    return None if segment == ALL_MARKERS else int(segment)
+
+
+def _target_name(marker_id: int | None) -> str:
+    return "every marker" if marker_id is None else f"marker {marker_id}"

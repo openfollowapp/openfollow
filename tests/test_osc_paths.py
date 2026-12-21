@@ -77,16 +77,18 @@ class TestActive:
 
 
 class TestMarker:
-    def test_a_name_locks_the_marker_onto_that_path(self) -> None:
+    @pytest.mark.parametrize(("target", "marker_id"), [("3", 3), ("all", None)])
+    def test_a_name_locks_the_marker_onto_that_path(self, target: str, marker_id: int | None) -> None:
         adapter, service = _adapter()
-        service.handlers["/marker/*/path"]("/marker/3/path", " cross ")
-        assert adapter.take() == [MarkerPath(3, "cross")]
+        service.handlers["/marker/*/path"](f"/marker/{target}/path", " cross ")
+        assert adapter.take() == [MarkerPath(marker_id, "cross")]
 
+    @pytest.mark.parametrize(("target", "marker_id"), [("3", 3), ("all", None)])
     @pytest.mark.parametrize("args", [(), ("",), ("  ",)])
-    def test_no_name_releases_the_marker(self, args: tuple[object, ...]) -> None:
+    def test_no_name_releases_the_marker(self, target: str, marker_id: int | None, args: tuple[object, ...]) -> None:
         adapter, service = _adapter()
-        service.handlers["/marker/*/path"]("/marker/3/path", *args)
-        assert adapter.take() == [MarkerPath(3, None)]
+        service.handlers["/marker/*/path"](f"/marker/{target}/path", *args)
+        assert adapter.take() == [MarkerPath(marker_id, None)]
 
     @pytest.mark.parametrize(
         ("address", "args"),
@@ -95,6 +97,14 @@ class TestMarker:
             ("/marker/3/4/path", ("cross",)),
             ("/marker/3/path", (5,)),
             ("/marker/3/path", ("a", "b")),
+            ("/marker/all/4/path", ("cross",)),
+            ("/marker/all/path", (5,)),
+            ("/marker/all/path", (True,)),
+            ("/marker/all/path", ("a", "b")),
+            # ``all`` is one lower-case word; any other in the id's place is ignored.
+            ("/marker/ALL/path", ("cross",)),
+            ("/marker/All/path", ()),
+            ("/marker/*/path", ("cross",)),
         ],
     )
     def test_anything_else_is_ignored(self, address: str, args: tuple[object, ...]) -> None:
@@ -107,7 +117,8 @@ def test_commands_come_out_once_in_the_order_they_arrived() -> None:
     adapter, service = _adapter()
     service.handlers["/path/*/active"]("/path/a/active", 1)
     service.handlers["/marker/*/path"]("/marker/2/path", "a")
-    assert adapter.take() == [PathActive("a", True), MarkerPath(2, "a")]
+    service.handlers["/marker/*/path"]("/marker/all/path")
+    assert adapter.take() == [PathActive("a", True), MarkerPath(2, "a"), MarkerPath(None, None)]
     assert adapter.take() == []
 
 

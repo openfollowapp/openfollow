@@ -22,6 +22,10 @@ With the server on and this list empty, any device on the LAN can move markers.
 
 `/surface/lock` and `/surface/unlock` lock and unlock this station's own input devices (Station Settings, Surface Lock); arguments are ignored. The allowed sender IPs apply to them too.
 
-`/marker/{id}/prediction <profile>` chooses the marker's prediction profile (Markers & Zones, Prediction): `off`, `slow`, `medium` or `fast`, or the number `0` to `3` in that order. `/marker/all/prediction` sets every marker this station controls. Any other value, and a marker this station does not control, is ignored. Saved at once.
+`/marker/{id}/prediction <profile>` chooses the marker's prediction profile (Markers & Zones, Prediction): `off`, `slow`, `medium` or `fast`, or the number `0` to `3` in that order. Any other value, and a marker this station does not control, is ignored. Saved at once.
+
+`/marker/{id}/path <name>` locks a marker onto an active path; with no name it releases it (Paths).
+
+`all` in place of `{id}` addresses every marker this station controls: `/marker/all/park`, `/unpark`, `/path` and `/prediction` take the same arguments and act as one message per marker would, in one frame. Markers this station only views are left alone. Positions are not sent to every marker: `/marker/all` and `/marker/all/x`, `/y`, `/z` are ignored.
 
 **Save** – applies the settings; the receiver restarts if the port or enabled state changed.

@@ -122,10 +122,10 @@ _PROFILER_TIMEOUT_S = 8.0
 # ring (the whole point of the extract is the longer window).
 _FAILURE_EXTRACT_TIMEOUT_S = 12.0
 
-# E1 runs up to six probes on a source checkout (three ``git`` calls,
-# ``gst-launch-1.0``, ``pkg-config``, the libndi lookup), so it carries a
-# section deadline of its own. Without one its overshoot past any outer budget
-# would be six times the default cap rather than one probe's.
+# E1 runs up to seven probes on a source checkout (three ``git`` calls,
+# ``gst-launch-1.0``, ``pkg-config``, the libndi lookup, ``dpkg-query``), so it
+# carries a section deadline of its own. Without one its overshoot past any
+# outer budget would be seven times the default cap rather than one probe's.
 _RUNTIME_SECTION_BUDGET_S = 10.0
 # E11 reads sysfs, the compositor, the journal and systemctl twice.
 _DISPLAY_SECTION_BUDGET_S = 8.0

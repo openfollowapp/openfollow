@@ -37,7 +37,6 @@ from openfollow.web import diagnostics as diag
 
 pytestmark = pytest.mark.unit
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -2351,8 +2350,8 @@ def test_collect_bundle_never_hands_a_section_a_negative_cap(monkeypatch, no_hos
 
 
 def test_collect_bundle_clamps_the_runtime_section_to_the_remaining_budget(monkeypatch, no_host_probes) -> None:
-    """E1 issues up to six probes, so without a section budget its overshoot
-    past the deadline would be six caps rather than one."""
+    """E1 issues up to seven probes, so without a section budget its overshoot
+    past the deadline would be seven caps rather than one."""
     clock = _FrozenClock()
     monkeypatch.setattr(diag, "time", clock)
     seen: dict[str, float] = {}
@@ -2437,8 +2436,8 @@ def test_collect_storage_breakdown_budgets_the_mount_table_too(monkeypatch) -> N
 
 
 def test_collect_runtime_versions_stops_probing_when_its_budget_is_gone(monkeypatch) -> None:
-    """E1 fires up to six probes; a spent budget caps each at zero rather
-    than letting the section overshoot by six times the default."""
+    """E1 fires up to seven probes; a spent budget caps each at zero rather
+    than letting the section overshoot by seven times the default."""
     seen: list[float] = []
 
     def fake_run(cmd, *, timeout_s=5.0, **_kw):  # noqa: ARG001

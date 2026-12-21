@@ -334,7 +334,8 @@ def _wire_speed(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     speed = float(value)
-    if not math.isfinite(speed) or not 0.0 <= speed <= _MAX_WIRE_SPEED:
+    # NaN and infinity fail the range too.
+    if not 0.0 <= speed <= _MAX_WIRE_SPEED:
         return None
     return speed
 

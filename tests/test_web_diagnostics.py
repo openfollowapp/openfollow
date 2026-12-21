@@ -1204,14 +1204,28 @@ def test_libndi_row_gives_up_on_a_lookup_that_outlasts_the_budget(monkeypatch) -
 
     release = threading.Event()
     monkeypatch.setattr(ndi, "find_ndi_library", lambda: release.wait(5.0) and None)
+    monkeypatch.setattr(ndi.NdiInput, "is_available", classmethod(lambda cls: (True, "")))
     monkeypatch.setattr(diag, "_run", lambda cmd, *, timeout_s=5.0, **_kw: (-1, "x"))
+    monkeypatch.setattr(diag, "_DEFAULT_SUBPROCESS_TIMEOUT_S", 0.3)
     try:
         started = time.monotonic()
-        rows = [r for r in diag.collect_runtime_versions(budget_s=0.3) if r.strip().startswith("libndi ")]
+        rows = [r for r in diag.collect_runtime_versions() if r.strip().startswith("libndi ")]
         assert time.monotonic() - started < 2.0
     finally:
         release.set()
+        assert diag._libndi_pool.acquire(timeout=5.0)
+        diag._libndi_pool.release()
     assert rows == [f"  {'libndi':<29}[unavailable: libndi lookup timed out]"]
+
+
+def test_libndi_row_names_a_lookup_still_held_by_an_earlier_bundle(monkeypatch) -> None:
+    monkeypatch.setattr(diag, "_run", lambda cmd, *, timeout_s=5.0, **_kw: (-1, "x"))
+    assert diag._libndi_pool.acquire(timeout=5.0)
+    try:
+        rows = [r for r in diag.collect_runtime_versions() if r.strip().startswith("libndi ")]
+    finally:
+        diag._libndi_pool.release()
+    assert rows == [f"  {'libndi':<29}[unavailable: an earlier bundle's libndi lookup has not finished]"]
 
 
 def test_libndi_row_skips_the_lookup_when_the_budget_is_gone(monkeypatch) -> None:

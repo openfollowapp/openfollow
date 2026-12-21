@@ -37,6 +37,15 @@ from openfollow.web import diagnostics as diag
 
 pytestmark = pytest.mark.unit
 
+
+@pytest.fixture(autouse=True)
+def _no_host_libndi_lookup(monkeypatch):
+    """The real lookup can run ``ldconfig`` and a linker, and reads this host's NDI install."""
+    from openfollow.video.inputs import ndi
+
+    monkeypatch.setattr(ndi, "find_ndi_library", lambda: None)
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -1162,7 +1171,7 @@ def test_libndi_row_reports_the_library_the_ndi_input_loads(monkeypatch) -> None
 
 def test_libndi_row_is_not_present_when_the_lookup_finds_nothing(monkeypatch) -> None:
     row = _libndi_row(monkeypatch, path=None, available=(False, "NDI® GStreamer plugin not installed"))
-    assert row == "[not present]"
+    assert row == "[not found]"
 
 
 @pytest.mark.parametrize(
@@ -1177,7 +1186,7 @@ def test_libndi_row_is_not_present_when_the_lookup_finds_nothing(monkeypatch) ->
         (
             None,
             (True, ""),
-            "[not present] - the ndi input is available, but cannot list NDI sources without it",
+            "[not found] - the ndi input is available, but cannot list NDI sources without it",
         ),
     ],
     ids=["library-without-input", "input-without-library"],
@@ -1193,8 +1202,20 @@ def test_libndi_row_survives_a_failing_lookup(monkeypatch) -> None:
         raise OSError("ldconfig failed")
 
     monkeypatch.setattr(ndi, "find_ndi_library", boom)
+    monkeypatch.setattr(diag, "_run", lambda cmd, *, timeout_s=5.0, **_kw: (-1, "x"))
     rows = [r for r in diag.collect_runtime_versions() if r.strip().startswith("libndi ")]
     assert rows == [f"  {'libndi':<29}[unavailable: OSError('ldconfig failed')]"]
+
+
+def test_libndi_row_skips_the_lookup_when_the_budget_is_gone(monkeypatch) -> None:
+    from openfollow.video.inputs import ndi
+
+    called: list[bool] = []
+    monkeypatch.setattr(ndi, "find_ndi_library", lambda: called.append(True))
+    monkeypatch.setattr(diag, "_run", lambda cmd, *, timeout_s=5.0, **_kw: (-1, "x"))
+    rows = [r for r in diag.collect_runtime_versions(budget_s=0.0) if r.strip().startswith("libndi ")]
+    assert rows == [f"  {'libndi':<29}[skipped: runtime-section time budget (0s) exhausted]"]
+    assert called == []
 
 
 def test_pygame_build_flags_a_classic_pygame(monkeypatch) -> None:

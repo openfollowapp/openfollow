@@ -21,10 +21,10 @@ Built on the prediction profiles branch.
 
 ## Work items
 
-- [ ] `sync.py`: `ControlValues`, `control_values` in `_build_beacon` / `_fit_envelope`, `PeerSelection.control_values`, `_coerce_control_values`, `set_control_values` + selection beacon in the send loop.
-- [ ] `control_conflicts.remote_control_values`.
-- [ ] Sender: `services_marker_visuals.control_values(app)` sharing the card's speed expression; housekeeping check `publish_control_values`.
-- [ ] Receiver: `services.publish_runtime_stats` keeps the remote values; `build_marker_visual_state(remote_values=...)` fills speed, profile and `speed_range`.
-- [ ] `draw_marker_card` draws the bar for a viewer card with `speed_range`.
-- [ ] Tests: wire round trip; every malformed case (wrong type, `bool`, `None`, `"abc"`, negative, over the cap, NaN / inf, `min >= max`, unknown profile, missing field, bad key, id not controlled); a beacon without the key; every fallback (no values, peer silent 15 s, two peers, this station controls it); size budget trimming order; immediate beacon on a change and its throttle; card build; card draw with and without a bar.
-- [ ] Docs: `hud.md`, `outputs.md` (profiles paragraph), `web.md` or `network.md` where the beacon is described, help `marker-control-visibility.md`.
+- [x] `sync.py`: `ControlValues`, `control_values` in `_build_beacon` / `_fit_envelope`, `PeerSelection.control_values`, `_coerce_control_values`, `set_control_values` + selection beacon in the send loop.
+- [x] `control_conflicts.remote_control_values`.
+- [x] Sender: `services_marker_visuals.control_values(app)` sharing the card's speed expression; housekeeping check `publish_control_values`.
+- [x] Receiver: `services.publish_runtime_stats` keeps the remote values; `build_marker_visual_state(remote_values=...)` fills speed, profile and `speed_range`.
+- [x] `draw_marker_card` draws the bar for a viewer card with `speed_range`.
+- [x] Tests: wire round trip; every malformed case (wrong type, `bool`, `None`, `"abc"`, negative, over the cap, NaN / inf, `min >= max`, unknown profile, missing field, bad key, id not controlled); a beacon without the key; every fallback (no values, peer silent 15 s, two peers, this station controls it); size budget trimming order; immediate beacon on a change and its throttle; card build; card draw with and without a bar.
+- [x] Docs: `hud.md`, `outputs.md` (profiles paragraph), `web.md` or `network.md` where the beacon is described, help `marker-control-visibility.md`.

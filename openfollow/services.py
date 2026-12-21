@@ -42,7 +42,8 @@ from openfollow.configuration import (
 from openfollow.input import InputManager
 from openfollow.input.mouse3d import idle_mouse3d_status
 from openfollow.input.parking import set_parked
-from openfollow.marker_catalog.control_conflicts import ControlConflict, find_control_conflicts
+from openfollow.marker_catalog.control_conflicts import ControlConflict, find_control_conflicts, remote_control_values
+from openfollow.marker_catalog.sync import ControlValues
 from openfollow.net_adapters import display_name
 from openfollow.net_egress import LOOPBACK_ONLY, Egress, is_loopback_host, resolve_egress, strands
 from openfollow.net_utils import ResolveStatus, interface_present, multicast_ipv4, plane_source_iface
@@ -880,6 +881,8 @@ class AppRuntimeServices:
         self._runtime_stats_snapshot: dict[str, Any] = self._default_runtime_stats_snapshot()
         # Decided at each stats publish; the HUD, /api/stats and the web marker table all read this.
         self._control_conflicts: tuple[ControlConflict, ...] = ()
+        # From the same publish: how the one peer controlling a marker drives it, for that marker's card.
+        self._remote_control_values: dict[int, ControlValues] = {}
         # Cache the detection-deps probe so the 4Hz stats loop doesn't call
         # importlib.util.find_spec() on every publish; invalidated by TTL and
         # by any change to the detection config signature.
@@ -4196,6 +4199,7 @@ class AppRuntimeServices:
             dt=dt,
             network_alerts=self.network_alerts(),
             control_conflicts=self._control_conflicts,
+            remote_values=self._remote_control_values,
             latency_flash=self._latency_probe.screen_level(),
         )
 
@@ -4719,12 +4723,15 @@ class AppRuntimeServices:
             ],
         }
 
-    def _find_control_conflicts(self) -> tuple[ControlConflict, ...]:
-        """Markers two or more stations control, this one included, from the peers' catalog-sync beacons."""
+    def _read_peer_control(self) -> tuple[tuple[ControlConflict, ...], dict[int, ControlValues]]:
+        """From the peers' catalog-sync beacons: markers two or more stations control, this one included,
+        and the control values of markers exactly one peer controls."""
         sync = getattr(self._app, "_marker_catalog_sync", None)
         if sync is None:
-            return ()
-        return find_control_conflicts(self._app._controlled_ids, sync.get_peer_selections())
+            return (), {}
+        peers = sync.get_peer_selections()
+        controlled = self._app._controlled_ids
+        return find_control_conflicts(controlled, peers), remote_control_values(controlled, peers)
 
     def _detection_pin_status(self) -> float | None:
         """The PSN tracker status the detection pin last wrote, or None when it drives nothing.
@@ -4893,7 +4900,7 @@ class AppRuntimeServices:
                 )
 
         playback_snapshot = self._frame_metrics.snapshot()
-        self._control_conflicts = self._find_control_conflicts()
+        self._control_conflicts, self._remote_control_values = self._read_peer_control()
         psn_axes = self._psn_axes_stats()
         self._status_flags[PSN_AXES_FLAG] = psn_axes_row(psn_axes["differing_peers"])
 

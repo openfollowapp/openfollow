@@ -18,7 +18,9 @@ sequencing and no reassembly.
 
 Selection is broadcast for display ("controlled by: this station +
 bright-fox") and for the control-conflict check (``control_conflicts``);
-it's never applied as a remote write.
+it's never applied as a remote write. So are the control values of each
+controlled marker (move speed, speed range, prediction profile), which a
+viewing station draws on that marker's card.
 """
 
 from __future__ import annotations
@@ -101,6 +103,31 @@ _TRANSIENT_SEND_ERRNOS: frozenset[int] = frozenset(
 )
 
 
+# Profile names on the wire; anything else drops that marker's control values.
+CONTROL_PROFILES: frozenset[str] = frozenset({"off", "slow", "medium", "fast"})
+# Bound on a received speed, so a crafted value cannot widen the card's speed line.
+_MAX_WIRE_SPEED = 1000.0
+_MAX_ID_KEY_LEN = 10
+
+
+@dataclass(frozen=True)
+class ControlValues:
+    """How a controlling station drives one marker: its card's speed, the speed range, the profile."""
+
+    speed: float
+    min_speed: float
+    max_speed: float
+    profile: str
+
+    def to_wire(self) -> dict[str, object]:
+        return {
+            "speed": round(self.speed, 3),
+            "min": round(self.min_speed, 3),
+            "max": round(self.max_speed, 3),
+            "profile": self.profile,
+        }
+
+
 @dataclass
 class PeerSelection:
     """A peer's broadcast selection – displayed and checked for control conflicts, never applied."""
@@ -110,6 +137,8 @@ class PeerSelection:
     controlled_ids: list[int] = field(default_factory=list)
     viewer_ids: list[int] = field(default_factory=list)
     last_seen: float = 0.0
+    # Only for ids in ``controlled_ids``; a marker whose values were malformed has none.
+    control_values: dict[int, ControlValues] = field(default_factory=dict)
 
 
 def _entry_to_dict(entry: MarkerEntry) -> dict[str, object]:
@@ -162,6 +191,7 @@ def _build_beacon(
     controlled_ids: list[int],
     viewer_ids: list[int],
     entries: list[MarkerEntry],
+    control_values: dict[int, ControlValues] | None = None,
 ) -> bytes:
     payload: dict[str, object] = {
         "type": "openfollow-markers",
@@ -172,6 +202,8 @@ def _build_beacon(
         "viewer_ids": list(viewer_ids),
         "entries": [_entry_to_dict(e) for e in entries],
     }
+    if control_values:
+        payload["control_values"] = {str(mid): v.to_wire() for mid, v in control_values.items()}
     return json.dumps(payload).encode("utf-8")
 
 
@@ -217,7 +249,8 @@ def _fit_envelope(
     station_name: object,
     controlled_ids: list[int],
     viewer_ids: list[int],
-) -> tuple[str, list[int], list[int], bool]:
+    control_values: dict[int, ControlValues] | None = None,
+) -> tuple[str, list[int], list[int], dict[int, ControlValues], bool]:
     """Shrink the beacon envelope until it leaves ``_MIN_ENTRY_BUDGET`` for entries.
 
     The envelope is as unbounded as the entry array was: a station viewing every
@@ -225,7 +258,8 @@ def _fit_envelope(
     catalog out of its own beacon or push the empty-entries shell past the cap and
     drop the beacon outright. Selection is never applied, so trimming ids (then the
     station name) degrades a peer's "controlled by" list and conflict check rather
-    than stopping the catalog from syncing. Returns the fitted parts and whether anything was cut.
+    than stopping the catalog from syncing. Control values, display-only, go before
+    any controlled id. Returns the fitted parts and whether anything was cut.
     """
     limit = _MAX_TX_PACKET - _MIN_ENTRY_BUDGET
     # The name comes from a caller-supplied provider, so it is sanitised rather
@@ -234,6 +268,8 @@ def _fit_envelope(
     name = _sanitize_text(station_name, _STATION_NAME_MAX_LEN)
     controlled = list(controlled_ids)
     viewer = list(viewer_ids)
+    kept = set(controlled)
+    values = {mid: v for mid, v in (control_values or {}).items() if mid in kept}
     trimmed = name != station_name
 
     def envelope_len() -> int:
@@ -245,20 +281,25 @@ def _fit_envelope(
                 controlled_ids=controlled,
                 viewer_ids=viewer,
                 entries=[],
+                control_values=values,
             )
         )
 
     # One pop per iteration, but only for selections far larger than any real
     # station's - a typical envelope clears the limit on the first check.
     while envelope_len() > limit:
-        if viewer or controlled:
-            (viewer if len(viewer) >= len(controlled) else controlled).pop()
+        if viewer and len(viewer) >= len(controlled):
+            viewer.pop()
+        elif values:
+            values.popitem()
+        elif controlled:
+            controlled.pop()
         elif name:
             name = name[: len(name) * 3 // 4]
         else:
             break  # station_id alone busts the limit; caller drops the beacon
         trimmed = True
-    return name, controlled, viewer, trimmed
+    return name, controlled, viewer, values, trimmed
 
 
 def _parse_beacon(data: bytes) -> dict[str, object] | None:
@@ -286,6 +327,48 @@ def _coerce_id_list(value: object) -> list[int]:
         if v < 1:
             continue
         out.append(v)
+    return out
+
+
+def _wire_speed(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    speed = float(value)
+    if not math.isfinite(speed) or not 0.0 <= speed <= _MAX_WIRE_SPEED:
+        return None
+    return speed
+
+
+def _control_values_from_wire(raw: object) -> ControlValues | None:
+    if not isinstance(raw, dict):
+        return None
+    speed = _wire_speed(raw.get("speed"))
+    lo = _wire_speed(raw.get("min"))
+    hi = _wire_speed(raw.get("max"))
+    profile = raw.get("profile")
+    if speed is None or lo is None or hi is None or lo >= hi:
+        return None
+    if not isinstance(profile, str) or profile not in CONTROL_PROFILES:
+        return None
+    return ControlValues(speed=speed, min_speed=lo, max_speed=hi, profile=profile)
+
+
+def _coerce_control_values(value: object, controlled_ids: list[int]) -> dict[int, ControlValues]:
+    """A peer's control values, per marker: malformed entries and ids it does not control are dropped."""
+    if not isinstance(value, dict):
+        return {}
+    controlled = set(controlled_ids)
+    out: dict[int, ControlValues] = {}
+    for key, raw in value.items():
+        # Length first: ``int()`` raises past 4300 digits, which would end the receive thread.
+        if not isinstance(key, str) or len(key) > _MAX_ID_KEY_LEN or not key.isascii() or not key.isdigit():
+            continue
+        marker_id = int(key)
+        if marker_id not in controlled:
+            continue
+        values = _control_values_from_wire(raw)
+        if values is not None:
+            out[marker_id] = values
     return out
 
 
@@ -330,6 +413,9 @@ class MarkerCatalogSync:
         self._pending_delta_ids: set[int] = set()
         self._pending_lock = threading.Lock()
         self._delta_due_at: float | None = None
+        # Written by the GTK thread (``set_control_values``), read by the send loop; under ``_pending_lock``.
+        self._control_values: dict[int, ControlValues] = {}
+        self._selection_due_at: float | None = None
 
         self._peer_selections: dict[str, PeerSelection] = {}
         self._peer_lock = threading.Lock()
@@ -428,6 +514,21 @@ class MarkerCatalogSync:
         with self._pending_lock:
             self._pending_delta_ids.update(int(i) for i in ids if int(i) >= 1)
             self._delta_due_at = now + DELTA_DEBOUNCE
+
+    def set_control_values(self, values: dict[int, ControlValues]) -> None:
+        """Hand over the controlled markers' current values; a change goes out in a beacon at once.
+
+        The beacon is due ``DELTA_DEBOUNCE`` after the first change and is not
+        pushed back by later ones, so a held speed button still sends one every
+        ``DELTA_DEBOUNCE``, each with the latest values.
+        """
+        values = dict(values)
+        with self._pending_lock:
+            if values == self._control_values:
+                return
+            self._control_values = values
+            if self._selection_due_at is None:
+                self._selection_due_at = time.monotonic() + DELTA_DEBOUNCE
 
     def get_peer_selections(self) -> list[PeerSelection]:
         """Return non-stale peer selections (excluding self)."""
@@ -551,22 +652,27 @@ class MarkerCatalogSync:
 
             now = time.monotonic()
             delta_due = False
+            selection_due = False
             with self._pending_lock:
                 if self._delta_due_at is not None and now >= self._delta_due_at:
                     delta_due = True
+                if self._selection_due_at is not None and now >= self._selection_due_at:
+                    selection_due = True
+                    self._selection_due_at = None
 
-            if delta_due:
-                ids = self._consume_pending_ids()
-                if ids:
-                    entries = [e for e in self._catalog.all_entries() if e.id in ids]
-                    if entries:
-                        try:
-                            self._send_packet(sock, kind="delta", entries=entries)
-                        except OSError as exc:
-                            sock = self._handle_send_error(sock, exc)
-                            # Pending ids already consumed; back off to avoid spin.
-                            self._stop_event.wait(_SEND_ERROR_BACKOFF)
-                            continue
+            if delta_due or selection_due:
+                ids = self._consume_pending_ids() if delta_due else set()
+                entries = [e for e in self._catalog.all_entries() if e.id in ids] if ids else []
+                # Every beacon carries the selection, so a changed one rides an
+                # entry-less delta when no catalog edit is due with it.
+                if entries or selection_due:
+                    try:
+                        self._send_packet(sock, kind="delta", entries=entries)
+                    except OSError as exc:
+                        sock = self._handle_send_error(sock, exc)
+                        # Pending ids already consumed; back off to avoid spin.
+                        self._stop_event.wait(_SEND_ERROR_BACKOFF)
+                        continue
 
             if now >= next_heartbeat:
                 entries = self._catalog.all_entries()
@@ -580,11 +686,13 @@ class MarkerCatalogSync:
                     continue
                 next_heartbeat = now + HEARTBEAT_INTERVAL
 
-            # Wake on the earlier of (delta_due, next_heartbeat).
+            # Wake on the earliest of (delta_due, selection_due, next_heartbeat).
             wait_until = next_heartbeat
             with self._pending_lock:
                 if self._delta_due_at is not None:
                     wait_until = min(wait_until, self._delta_due_at)
+                if self._selection_due_at is not None:
+                    wait_until = min(wait_until, self._selection_due_at)
             # Capped so a repoint is picked up promptly. Parked on the full
             # heartbeat, this loop would keep IP_MULTICAST_IF on the dead
             # address for up to HEARTBEAT_INTERVAL after the address moved.
@@ -628,12 +736,15 @@ class MarkerCatalogSync:
             controlled, viewer = self._selection_provider()
         except Exception:
             controlled, viewer = [], []
-        station_name, controlled_ids, viewer_ids, trimmed = _fit_envelope(
+        with self._pending_lock:
+            control_values = self._control_values
+        station_name, controlled_ids, viewer_ids, values, trimmed = _fit_envelope(
             kind=kind,
             station_id=self._station_id,
             station_name=station_name,
             controlled_ids=list(controlled),
             viewer_ids=list(viewer),
+            control_values=control_values,
         )
         if trimmed:
             self._note_envelope_trim()
@@ -646,6 +757,7 @@ class MarkerCatalogSync:
                 controlled_ids=controlled_ids,
                 viewer_ids=viewer_ids,
                 entries=chunk,
+                control_values=values,
             )
 
         shell = build([])
@@ -835,12 +947,14 @@ class MarkerCatalogSync:
         # Record peer selection for UI display (subject to MAX_PEER_SELECTIONS cap), regardless of catalog merge.
         station_name = _sanitize_text(decoded.get("station_name", ""), _STATION_NAME_MAX_LEN)
         now = time.time()
+        controlled_ids = _coerce_id_list(decoded.get("controlled_ids"))
         peer = PeerSelection(
             station_id=sender_id,
             station_name=station_name,
-            controlled_ids=_coerce_id_list(decoded.get("controlled_ids")),
+            controlled_ids=controlled_ids,
             viewer_ids=_coerce_id_list(decoded.get("viewer_ids")),
             last_seen=now,
+            control_values=_coerce_control_values(decoded.get("control_values"), controlled_ids),
         )
         # Cap the table like discovery.MAX_PEERS: prune stale entries before
         # refusing a new station, so a flood of unique station_ids can't grow

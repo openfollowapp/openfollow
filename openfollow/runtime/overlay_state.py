@@ -92,6 +92,8 @@ class MarkerOverlayData:
     marker_fader: float | None = None
     # The marker's prediction profile when it is not Off: "slow", "medium" or "fast".
     prediction_profile: str = ""
+    # Minimum and maximum speed of the one other station controlling this marker; its card draws the speed bar.
+    speed_range: tuple[float, float] | None = None
     # A dim, cardless ghost where the outputs send a marker drawn elsewhere:
     # the assist AI output, or the predicted position.
     is_ghost: bool = False

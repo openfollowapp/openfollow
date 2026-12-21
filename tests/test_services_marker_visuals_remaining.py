@@ -36,6 +36,7 @@ from openfollow import platform_support
 from openfollow.button_names import ButtonNameStyle
 from openfollow.configuration import AppConfig, MarkerConfig
 from openfollow.marker_catalog.control_conflicts import ControlConflict
+from openfollow.marker_catalog.sync import ControlValues
 from openfollow.psn.marker import Marker
 from openfollow.psn.receiver import PsnReceiver
 from openfollow.runtime.marker_velocity import _MAX_REPORTED_SPEED_MPS
@@ -44,7 +45,7 @@ from openfollow.runtime.overlay_draw_style import COLOR_BG_BASE, COLOR_WARNING_F
 from openfollow.runtime.overlay_state import MarkerOverlayData, OverlayState
 from openfollow.runtime.overlay_status_badge import draw_status_badge
 from openfollow.runtime.services_detection_pin import get_or_create_manual_marker
-from openfollow.runtime.services_marker_visuals import build_marker_visual_state
+from openfollow.runtime.services_marker_visuals import build_marker_visual_state, control_values
 from openfollow.video.failure import VideoFailure
 from tests._fake_cairo import FakeCairo, FakeRenderer
 
@@ -266,6 +267,7 @@ def _build(
     dt: float = _FRAME_DT,
     network_alerts: list[str] | None = None,
     control_conflicts: tuple[ControlConflict, ...] = (),
+    remote_values: dict[int, ControlValues] | None = None,
 ) -> OverlayState:
     # Controller badge is stamped from InputManager.get_controller_info.
     return build_marker_visual_state(
@@ -276,6 +278,7 @@ def _build(
         dt=dt,
         network_alerts=network_alerts,
         control_conflicts=control_conflicts,
+        remote_values=remote_values,
     )
 
 
@@ -2957,3 +2960,83 @@ class TestTheLastPicture:
         )
         receiver.connected = True
         assert ("video_recovered", "Video recovered", "success") not in _build(app).status_flags
+
+
+def _with_prediction(app: SimpleNamespace, on: bool) -> None:
+    others = [k for k in app._config.ui.shown_features if k != "output_prediction"]
+    app._config.ui.shown_features = [*others, "output_prediction"] if on else others
+
+
+class TestControlValuesSent:
+    """What the catalog beacon says about each controlled marker: what its own card shows."""
+
+    def test_each_controlled_marker_sends_its_move_speed_range_and_profile(self) -> None:
+        app = _build_app(controlled=[1, 2], viewer=[1])
+        app._config.marker.min_speed, app._config.marker.max_speed = 0.2, 4.0
+        app._config.marker_move_speeds = {1: 1.3}
+        app._config.marker_prediction_profiles = {1: "fast"}
+        _with_prediction(app, True)
+        default = app._config.marker.move_speed
+        assert control_values(app) == {
+            1: ControlValues(speed=1.3, min_speed=0.2, max_speed=4.0, profile="fast"),
+            2: ControlValues(speed=default, min_speed=0.2, max_speed=4.0, profile="off"),
+        }
+
+    def test_a_pad_driven_marker_sends_the_pads_speed_as_its_card_shows_it(self) -> None:
+        app = _build_app(
+            controlled=[1],
+            viewer=[1],
+            server_markers={1: _FakeMarker(1)},
+            input_manager=_FakeInputManager(marker_speeds={1: 2.5}),
+        )
+        app._config.marker_move_speeds = {1: 1.3}
+        (card,) = _build(app).markers
+        assert control_values(app)[1].speed == card.speed == 2.5
+
+    def test_a_profile_counts_as_off_while_output_prediction_is_off(self) -> None:
+        app = _build_app(controlled=[1])
+        app._config.marker_prediction_profiles = {1: "fast"}
+        _with_prediction(app, False)
+        assert control_values(app)[1].profile == "off"
+
+    def test_a_station_controlling_nothing_sends_nothing(self) -> None:
+        assert control_values(_build_app(viewer=[3])) == {}
+
+
+class TestRemoteMarkerCard:
+    """The card of a marker another station controls, from the values its beacon carries."""
+
+    @staticmethod
+    def _app() -> SimpleNamespace:
+        received = _FakeMarker(5, speed=(0.3, 0.4, 0.0))
+        return _build_app(viewer=[5], receiver_markers={5: received}, online={5: True})
+
+    @pytest.mark.parametrize(("profile", "shown"), [("fast", "fast"), ("slow", "slow"), ("off", "")])
+    def test_the_card_shows_the_controlling_stations_values(self, profile: str, shown: str) -> None:
+        values = {5: ControlValues(speed=2.0, min_speed=0.2, max_speed=4.0, profile=profile)}
+        (card,) = _build(self._app(), remote_values=values).markers
+        assert (card.is_controlled, card.speed, card.prediction_profile, card.speed_range) == (
+            False,
+            2.0,
+            shown,
+            (0.2, 4.0),
+        )
+
+    def test_the_profile_shows_whatever_this_stations_own_feature_is(self) -> None:
+        app = self._app()
+        _with_prediction(app, False)
+        values = {5: ControlValues(speed=2.0, min_speed=0.2, max_speed=4.0, profile="medium")}
+        (card,) = _build(app, remote_values=values).markers
+        assert card.prediction_profile == "medium"
+
+    @pytest.mark.parametrize("remote_values", [None, {}, {6: ControlValues(2.0, 0.2, 4.0, "fast")}])
+    def test_without_values_the_card_shows_the_received_psn_speed(self, remote_values: object) -> None:
+        (card,) = _build(self._app(), remote_values=remote_values).markers  # type: ignore[arg-type]
+        assert (card.speed, card.prediction_profile, card.speed_range) == (pytest.approx(0.5), "", None)
+
+    def test_a_marker_this_station_controls_ignores_received_values(self) -> None:
+        app = _build_app(controlled=[5], viewer=[5], server_markers={5: _FakeMarker(5)})
+        app._config.marker_move_speeds = {5: 1.1}
+        values = {5: ControlValues(speed=2.0, min_speed=0.2, max_speed=4.0, profile="fast")}
+        (card,) = _build(app, remote_values=values).markers
+        assert (card.is_controlled, card.speed, card.prediction_profile, card.speed_range) == (True, 1.1, "", None)

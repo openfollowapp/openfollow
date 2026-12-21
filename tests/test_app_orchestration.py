@@ -159,6 +159,7 @@ def _make_fake_app(
         _check_camera_setup_requests=_recorder("check_camera_setup_requests"),
         _check_latency_requests=_recorder("check_latency_requests"),
         _check_marker_speeds_persist=_recorder("check_marker_speeds_persist"),
+        _publish_control_values=_recorder("publish_control_values"),
         _check_frame_loop_stall=_recorder("check_frame_loop_stall"),
         _frame_stalled=False,
         _frame_stall_since=0.0,
@@ -379,6 +380,7 @@ class TestHousekeeping:
             "check_camera_setup_requests",
             "check_latency_requests",
             "check_marker_speeds_persist",
+            "publish_control_values",
             # The stall watchdog belongs here and not on the frame clock: a
             # stalled loop cannot report its own stall.
             "check_frame_loop_stall",
@@ -420,6 +422,7 @@ class TestHousekeeping:
             "check_camera_setup_requests",
             "check_latency_requests",
             "check_marker_speeds_persist",
+            "publish_control_values",
             "check_frame_loop_stall",
             "observe_network_planes",
             "poll_recording",
@@ -1290,3 +1293,76 @@ class TestCheckMarkerSpeedsPersist:
 
         reloaded = load_config(str(config_path))
         assert reloaded.marker_move_speeds == {1: 1.1}
+
+
+# --------------------------------------------------------------------------- #
+# publish_control_values
+# --------------------------------------------------------------------------- #
+
+
+class TestPublishControlValues:
+    """Every change of a controlled marker's speed or profile reaches the catalog sync on the next tick."""
+
+    def _app(self) -> SimpleNamespace:
+        from openfollow.configuration import AppConfig
+        from openfollow.marker_catalog.catalog import MarkerCatalog
+        from openfollow.marker_catalog.sync import MarkerCatalogSync
+
+        cfg = AppConfig(controlled_marker_ids=[3], viewer_marker_ids=[3])
+        cfg.ui.shown_features = [*cfg.ui.shown_features, "output_prediction"]
+        app = SimpleNamespace(
+            _config=cfg,
+            _controlled_ids=[3],
+            _selected_id=3,
+            _input_manager=None,
+            _speed_key_last_dir={},
+            _speed_key_last_t={},
+            _speed_key_streak={},
+            _marker_speeds_dirty=False,
+            _marker_speeds_dirty_since=0.0,
+            _marker_catalog_sync=MarkerCatalogSync(
+                MarkerCatalog(), "station-A", station_name_provider=lambda: "A", selection_provider=lambda: ([3], [3])
+            ),
+        )
+        app.get_marker_move_speed = lambda mid: cfg.marker_move_speeds.get(mid, cfg.marker.move_speed)
+        return app
+
+    def _bump_speed(self, app: SimpleNamespace) -> None:
+        from openfollow.runtime.app_modes import adjust_move_speed
+
+        adjust_move_speed(app, +1)
+
+    def _choose_fast(self, app: SimpleNamespace) -> None:
+        app._config.marker_prediction_profiles = {3: "fast"}
+
+    def _take_control(self, app: SimpleNamespace) -> None:
+        app._controlled_ids = [3, 4]
+
+    @pytest.mark.parametrize("change", ["_bump_speed", "_choose_fast", "_take_control"])
+    def test_a_change_makes_a_beacon_due(self, change: str) -> None:
+        app = self._app()
+        sync = app._marker_catalog_sync
+        orch.publish_control_values(app)
+        sync._selection_due_at = None
+        orch.publish_control_values(app)
+        assert sync._selection_due_at is None
+        getattr(self, change)(app)
+        orch.publish_control_values(app)
+        assert sync._selection_due_at is not None
+
+    def test_the_sync_holds_what_the_card_shows(self) -> None:
+        from openfollow.marker_catalog.sync import ControlValues
+
+        app = self._app()
+        app._config.marker_move_speeds = {3: 1.7}
+        self._choose_fast(app)
+        orch.publish_control_values(app)
+        marker = app._config.marker
+        assert app._marker_catalog_sync._control_values == {
+            3: ControlValues(speed=1.7, min_speed=marker.min_speed, max_speed=marker.max_speed, profile="fast")
+        }
+
+    def test_no_catalog_sync_is_a_no_op(self) -> None:
+        app = self._app()
+        app._marker_catalog_sync = None
+        orch.publish_control_values(app)

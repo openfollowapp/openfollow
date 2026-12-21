@@ -709,13 +709,14 @@ class TestEnvelopeFitting:
     """The envelope must never crowd out the entries it wraps."""
 
     def _fit(self, name: object, controlled: list[int], viewer: list[int]):
-        return marker_sync._fit_envelope(
+        name, controlled, viewer, _values, trimmed = marker_sync._fit_envelope(
             kind="heartbeat",
             station_id="c" * 32,
             station_name=name,
             controlled_ids=controlled,
             viewer_ids=viewer,
         )
+        return name, controlled, viewer, trimmed
 
     def test_a_normal_envelope_is_left_alone(self) -> None:
         name, controlled, viewer, trimmed = self._fit("OpenFollow bright-weasel", [1, 2], [3])
@@ -755,7 +756,7 @@ class TestEnvelopeFitting:
         assert (fitted, controlled, viewer, trimmed) == ("", [1], [2], True)
 
     def test_an_irreducible_envelope_gives_up_rather_than_looping(self) -> None:
-        name, controlled, viewer, trimmed = marker_sync._fit_envelope(
+        name, controlled, viewer, _values, trimmed = marker_sync._fit_envelope(
             kind="heartbeat",
             station_id="x" * 5000,
             station_name="station",
@@ -2097,3 +2098,298 @@ class TestADarkInterfaceStaysQuiet:
         # And it stays inside the failure budget, unlike the pinned outage:
         # nothing is expected to bring an unconfigured interface back.
         sock.close.assert_called_once()
+
+
+# --------------------------------------------------------------------------- #
+# Control values: a controlled marker's speed, speed range and profile
+# --------------------------------------------------------------------------- #
+
+_FAST = marker_sync.ControlValues(speed=2.0, min_speed=0.1, max_speed=3.0, profile="fast")
+_GOOD_WIRE = {"speed": 2.0, "min": 0.1, "max": 3.0, "profile": "fast"}
+
+
+def _peer_from(payload: dict[str, object]) -> PeerSelection:
+    """The peer a raw beacon from station-B records, at station-A."""
+    sync = _make_sync()
+    beacon = {"type": "openfollow-markers", "kind": "heartbeat", "station_id": "station-B", "station_name": "B"}
+    sync._handle_packet(json.dumps({**beacon, **payload}).encode("utf-8"))
+    (peer,) = sync.get_peer_selections()
+    return peer
+
+
+class TestControlValuesOnTheWire:
+    def test_values_round_trip_through_a_beacon(self) -> None:
+        data = _build_beacon(
+            kind="heartbeat",
+            station_id="station-B",
+            station_name="B",
+            controlled_ids=[3, 4],
+            viewer_ids=[3],
+            entries=[],
+            control_values={3: _FAST, 4: marker_sync.ControlValues(0.5, 0.2, 1.5, "off")},
+        )
+        sync = _make_sync()
+        sync._handle_packet(data)
+        (peer,) = sync.get_peer_selections()
+        assert peer.control_values == {3: _FAST, 4: marker_sync.ControlValues(0.5, 0.2, 1.5, "off")}
+
+    def test_speeds_are_rounded_on_the_wire(self) -> None:
+        values = marker_sync.ControlValues(speed=0.1 + 0.2, min_speed=0.1, max_speed=3.0, profile="slow")
+        assert values.to_wire() == {"speed": 0.3, "min": 0.1, "max": 3.0, "profile": "slow"}
+
+    def test_a_beacon_without_values_leaves_the_key_out(self) -> None:
+        data = _build_beacon(
+            kind="heartbeat", station_id="s", station_name="n", controlled_ids=[1], viewer_ids=[], entries=[]
+        )
+        assert "control_values" not in json.loads(data)
+
+    def test_a_beacon_from_a_version_without_the_values_still_records_the_selection(self) -> None:
+        peer = _peer_from({"controlled_ids": [3], "viewer_ids": [3, 5], "entries": []})
+        assert (peer.controlled_ids, peer.viewer_ids, peer.control_values) == ([3], [3, 5], {})
+
+    @pytest.mark.parametrize("raw", [None, [1, 2], "fast", 3, True])
+    def test_values_that_are_not_an_object_are_ignored(self, raw: object) -> None:
+        peer = _peer_from({"controlled_ids": [3], "control_values": raw})
+        assert (peer.controlled_ids, peer.control_values) == ([3], {})
+
+    def test_values_for_a_marker_the_sender_does_not_control_are_ignored(self) -> None:
+        peer = _peer_from(
+            {"controlled_ids": [3], "viewer_ids": [4], "control_values": {"3": _GOOD_WIRE, "4": _GOOD_WIRE}}
+        )
+        assert peer.control_values == {3: _FAST}
+
+    @pytest.mark.parametrize("key", ["abc", "-3", "3.0", " 3", "", "0", "\N{DEVANAGARI DIGIT THREE}", "3" * 5000])
+    def test_a_key_that_is_not_a_controlled_marker_id_is_ignored(self, key: str) -> None:
+        peer = _peer_from({"controlled_ids": [3], "control_values": {key: _GOOD_WIRE}})
+        assert peer.control_values == {}
+
+    @pytest.mark.parametrize("field_name", ["speed", "min", "max"])
+    @pytest.mark.parametrize(
+        "bad",
+        [None, "abc", "2.0", True, False, [2.0], {"v": 2.0}],
+        ids=["none", "abc", "numeric-string", "true", "false", "list", "object"],
+    )
+    def test_a_speed_of_the_wrong_type_drops_that_marker(self, field_name: str, bad: object) -> None:
+        peer = _peer_from(
+            {"controlled_ids": [3, 4], "control_values": {"3": {**_GOOD_WIRE, field_name: bad}, "4": _GOOD_WIRE}}
+        )
+        assert peer.control_values == {4: _FAST}
+
+    @pytest.mark.parametrize("field_name", ["speed", "min", "max"])
+    @pytest.mark.parametrize("bad", [-0.1, 1000.5, 1e308], ids=["negative", "over-cap", "huge"])
+    def test_a_speed_out_of_range_drops_that_marker(self, field_name: str, bad: float) -> None:
+        peer = _peer_from(
+            {"controlled_ids": [3, 4], "control_values": {"3": {**_GOOD_WIRE, field_name: bad}, "4": _GOOD_WIRE}}
+        )
+        assert peer.control_values == {4: _FAST}
+
+    @pytest.mark.parametrize("field_name", ["speed", "min", "max"])
+    @pytest.mark.parametrize("token", ["NaN", "Infinity", "-Infinity"])
+    def test_a_non_finite_speed_drops_that_marker(self, field_name: str, token: str) -> None:
+        """Python's JSON reader accepts these tokens, so a crafted beacon can carry them."""
+        good = json.dumps(_GOOD_WIRE)
+        bad = json.dumps({**_GOOD_WIRE, field_name: 0.0}).replace(f'"{field_name}": 0.0', f'"{field_name}": {token}')
+        sync = _make_sync()
+        sync._handle_packet(
+            (
+                '{"type": "openfollow-markers", "station_id": "station-B", "controlled_ids": [3, 4], '
+                f'"control_values": {{"3": {bad}, "4": {good}}}}}'
+            ).encode()
+        )
+        (peer,) = sync.get_peer_selections()
+        assert peer.control_values == {4: _FAST}
+
+    @pytest.mark.parametrize(("lo", "hi"), [(3.0, 3.0), (3.0, 0.1)], ids=["equal", "reversed"])
+    def test_a_minimum_not_below_the_maximum_drops_that_marker(self, lo: float, hi: float) -> None:
+        peer = _peer_from(
+            {
+                "controlled_ids": [3, 4],
+                "control_values": {"3": {**_GOOD_WIRE, "min": lo, "max": hi}, "4": _GOOD_WIRE},
+            }
+        )
+        assert peer.control_values == {4: _FAST}
+
+    @pytest.mark.parametrize("profile", ["Fast", "ultra", "", 3, None, True, ["fast"]])
+    def test_an_unknown_profile_drops_that_marker(self, profile: object) -> None:
+        peer = _peer_from(
+            {"controlled_ids": [3, 4], "control_values": {"3": {**_GOOD_WIRE, "profile": profile}, "4": _GOOD_WIRE}}
+        )
+        assert peer.control_values == {4: _FAST}
+
+    @pytest.mark.parametrize("missing", ["speed", "min", "max", "profile"])
+    def test_a_missing_field_drops_that_marker(self, missing: str) -> None:
+        partial = {k: v for k, v in _GOOD_WIRE.items() if k != missing}
+        peer = _peer_from({"controlled_ids": [3, 4], "control_values": {"3": partial, "4": _GOOD_WIRE}})
+        assert peer.control_values == {4: _FAST}
+
+    @pytest.mark.parametrize("entry", [None, "fast", [2.0, 0.1, 3.0, "fast"], 2.0])
+    def test_an_entry_that_is_not_an_object_drops_that_marker(self, entry: object) -> None:
+        peer = _peer_from({"controlled_ids": [3, 4], "control_values": {"3": entry, "4": _GOOD_WIRE}})
+        assert peer.control_values == {4: _FAST}
+
+    def test_integral_speeds_and_the_limits_are_accepted(self) -> None:
+        peer = _peer_from(
+            {"controlled_ids": [3], "control_values": {"3": {"speed": 0, "min": 0, "max": 1000, "profile": "off"}}}
+        )
+        assert peer.control_values == {3: marker_sync.ControlValues(0.0, 0.0, 1000.0, "off")}
+
+    def test_a_peer_silent_for_the_peer_timeout_drops_its_values_with_its_selection(self) -> None:
+        sync = _make_sync()
+        sync._handle_packet(
+            _build_beacon(
+                kind="heartbeat",
+                station_id="station-B",
+                station_name="B",
+                controlled_ids=[3],
+                viewer_ids=[],
+                entries=[],
+                control_values={3: _FAST},
+            )
+        )
+        later = time.time() + marker_sync.PEER_TIMEOUT + 0.5
+        with patch.object(marker_sync.time, "time", return_value=later):
+            assert sync.get_peer_selections() == []
+
+
+class TestControlValuesInTheEnvelope:
+    def _fit(self, controlled: list[int], viewer: list[int], values: dict[int, marker_sync.ControlValues]):
+        return marker_sync._fit_envelope(
+            kind="heartbeat",
+            station_id="c" * 32,
+            station_name="station",
+            controlled_ids=controlled,
+            viewer_ids=viewer,
+            control_values=values,
+        )
+
+    def test_values_fitting_the_budget_are_kept(self) -> None:
+        values = dict.fromkeys(range(1, 9), _FAST)
+        _, controlled, _, kept, trimmed = self._fit(list(range(1, 9)), list(range(1, 30)), values)
+        assert (controlled, kept, trimmed) == (list(range(1, 9)), values, False)
+
+    def test_values_for_a_marker_not_controlled_are_not_sent(self) -> None:
+        _, _, _, kept, trimmed = self._fit([3], [4], {3: _FAST, 4: _FAST})
+        assert (kept, trimmed) == ({3: _FAST}, False)
+
+    def test_values_count_against_the_budget(self) -> None:
+        controlled = list(range(1, 41))
+        name, fitted, viewer, kept, trimmed = self._fit(controlled, [], dict.fromkeys(controlled, _FAST))
+        assert trimmed
+        shell = _build_beacon(
+            kind="heartbeat",
+            station_id="c" * 32,
+            station_name=name,
+            controlled_ids=fitted,
+            viewer_ids=viewer,
+            entries=[],
+            control_values=kept,
+        )
+        assert _MAX_TX_PACKET - len(shell) >= marker_sync._MIN_ENTRY_BUDGET
+
+    def test_values_go_before_any_controlled_id(self) -> None:
+        controlled = list(range(1, 41))
+        _, fitted, _, kept, _ = self._fit(controlled, [], dict.fromkeys(controlled, _FAST))
+        assert fitted == controlled
+        assert len(kept) < len(controlled)
+        assert list(kept) == controlled[: len(kept)]
+
+    def test_viewer_ids_outnumbering_the_controlled_ones_go_first(self) -> None:
+        controlled = list(range(1, 9))
+        _, fitted, viewer, kept, trimmed = self._fit(controlled, list(range(1, 400)), dict.fromkeys(controlled, _FAST))
+        assert trimmed
+        assert (fitted, kept) == (controlled, dict.fromkeys(controlled, _FAST))
+        assert len(viewer) < 399
+
+    def test_the_sent_beacon_carries_the_values(self) -> None:
+        sync = _make_sync(selection_provider=lambda: ([3], [3]))
+        sync.set_control_values({3: _FAST, 9: _FAST})
+        sock = MagicMock()
+        sync._send_packet(sock, kind="heartbeat", entries=[])
+        decoded = _parse_beacon(sock.sendto.call_args[0][0])
+        assert decoded is not None
+        assert decoded["control_values"] == {"3": _GOOD_WIRE}
+
+
+class TestControlValuesBeaconAtOnce:
+    def test_a_change_makes_a_beacon_due_after_the_debounce(self) -> None:
+        sync = _make_sync()
+        with patch.object(marker_sync.time, "monotonic", return_value=100.0):
+            sync.set_control_values({3: _FAST})
+        assert sync._selection_due_at == pytest.approx(100.0 + DELTA_DEBOUNCE)
+
+    def test_the_same_values_make_no_beacon_due(self) -> None:
+        sync = _make_sync()
+        sync.set_control_values({3: _FAST})
+        sync._selection_due_at = None
+        sync.set_control_values({3: marker_sync.ControlValues(2.0, 0.1, 3.0, "fast")})
+        assert sync._selection_due_at is None
+
+    def test_a_later_change_does_not_push_the_beacon_back(self) -> None:
+        """A held speed button changes the values every tick; the beacon must still go out."""
+        sync = _make_sync()
+        with patch.object(marker_sync.time, "monotonic", return_value=100.0):
+            sync.set_control_values({3: _FAST})
+        with patch.object(marker_sync.time, "monotonic", return_value=100.2):
+            sync.set_control_values({3: marker_sync.ControlValues(2.1, 0.1, 3.0, "fast")})
+        assert sync._selection_due_at == pytest.approx(100.0 + DELTA_DEBOUNCE)
+
+    def test_the_caller_cannot_change_the_handed_values_afterwards(self) -> None:
+        sync = _make_sync()
+        values = {3: _FAST}
+        sync.set_control_values(values)
+        values[4] = _FAST
+        assert sync._control_values == {3: _FAST}
+
+    def _run_one_iteration(self, sync: MarkerCatalogSync) -> list[dict]:
+        sock = MagicMock()
+        sock.sendto.side_effect = lambda _data, _addr: sync._stop_event.set()
+        with patch.object(sync, "_open_tx_socket", return_value=sock):
+            sync._send_loop()
+        beacons = [_parse_beacon(c[0][0]) for c in sock.sendto.call_args_list]
+        assert all(b is not None for b in beacons)
+        return beacons  # type: ignore[return-value]
+
+    def test_a_due_change_is_sent_as_an_entry_less_delta(self) -> None:
+        cat = MarkerCatalog()
+        cat.upsert(1, "Spot", "#ff0000", updated_at=1.0)
+        sync = _make_sync(cat, selection_provider=lambda: ([3], [3]))
+        sync.set_control_values({3: _FAST})
+        sync._selection_due_at = time.monotonic() - 1
+        # The first iteration sends the heartbeat after it.
+        beacon = self._run_one_iteration(sync)[0]
+        assert (beacon["kind"], beacon["entries"], beacon["control_values"]) == ("delta", [], {"3": _GOOD_WIRE})
+        assert sync._selection_due_at is None
+
+    def test_a_catalog_delta_due_at_the_same_time_carries_the_values(self) -> None:
+        cat = MarkerCatalog()
+        cat.upsert(1, "Spot", "#ff0000", updated_at=1.0)
+        sync = _make_sync(cat, selection_provider=lambda: ([3], [3]))
+        sync.set_control_values({3: _FAST})
+        sync.request_delta([1])
+        sync._selection_due_at = sync._delta_due_at = time.monotonic() - 1
+        beacon, heartbeat = self._run_one_iteration(sync)
+        assert heartbeat["kind"] == "heartbeat"
+        assert beacon["kind"] == "delta"
+        assert [e["id"] for e in beacon["entries"]] == [1]
+        assert beacon["control_values"] == {"3": _GOOD_WIRE}
+
+    def test_nothing_due_sends_only_the_heartbeat(self) -> None:
+        sync = _make_sync(selection_provider=lambda: ([3], [3]))
+        (beacon,) = self._run_one_iteration(sync)
+        assert beacon["kind"] == "heartbeat"
+
+    def test_the_loop_wakes_for_a_due_beacon_before_the_heartbeat(self) -> None:
+        sync = _make_sync()
+        waits: list[float] = []
+        sock = MagicMock()
+
+        def _wait(timeout: float) -> bool:
+            waits.append(timeout)
+            sync._stop_event.set()
+            return True
+
+        # The heartbeat goes first; then only a change due in 0.1 s should bound the wait.
+        with patch.object(sync, "_open_tx_socket", return_value=sock), patch.object(sync._stop_event, "wait", _wait):
+            sync._selection_due_at = time.monotonic() + 0.1
+            sync._send_loop()
+        assert waits and waits[0] <= 0.1 + 1e-3

@@ -19,6 +19,7 @@ by public entry point so each section reads as an independent spec:
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import subprocess
 import sys
@@ -1947,6 +1948,27 @@ class TestMarkerCardRendering:
         controlled_bars = [r for r in cr_controlled.rects if r[3] == 8]
         assert viewer_bars == []
         assert len(controlled_bars) >= 1
+
+    @pytest.mark.parametrize(("speed", "fill"), [(2.0, 0.5), (4.0, 1.0)], ids=["half", "past-the-maximum"])
+    def test_a_remote_marker_card_fills_its_bar_from_the_controlling_stations_range(
+        self, speed: float, fill: float
+    ) -> None:
+        """The station's own range (0.1 to 3.0 m/s here) would fill it differently."""
+        state = _base_state(min_speed=0.1, max_speed=3.0)
+        cr = FakeCairo()
+        marker = dataclasses.replace(_marker(speed=speed, is_controlled=False), speed_range=(0.0, 4.0))
+        draw_marker_card(FakeRenderer(state=state), cr, x=0, y=0, w=180, h=64, t=marker, selected=False, state=state)
+        (bar,) = [r for r in cr.rects if r[3] == 8]
+        assert bar[2] == pytest.approx(124 * fill)
+        assert [c[1] for c in cr.calls if c[0] == "paint_with_alpha"] == [pytest.approx(0.6)]
+
+    def test_a_remote_marker_card_shows_its_profile_on_the_speed_line(self) -> None:
+        cr = FakeCairo()
+        marker = dataclasses.replace(
+            _marker(speed=2.0, is_controlled=False), speed_range=(0.1, 3.0), prediction_profile="fast"
+        )
+        draw_marker_card(FakeRenderer(), cr, x=0, y=0, w=180, h=64, t=marker, selected=False, state=None)
+        assert "2.00 m/s   Fast" in cr.show_text_strings()
 
     def test_viewer_only_marker_renders_at_reduced_alpha(self) -> None:
         cr = FakeCairo()

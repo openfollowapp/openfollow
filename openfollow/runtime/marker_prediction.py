@@ -18,7 +18,8 @@ a walking pace it fades out, so a marker at rest with a noisy source keeps still
 off, a prediction comes back onto the marker over the return time it last had.
 
 At a reversal, when the marker turns back against its prediction, a profile can drop the
-prediction at once or turn it ahead in the new direction instead of letting it come back.
+prediction at once or turn it ahead in the new direction instead of letting it come back. Turning
+ahead also acts at a turn back that took long enough for the prediction to come back meanwhile.
 """
 
 from __future__ import annotations
@@ -49,12 +50,17 @@ _PACE_SMOOTHING_S = 0.08
 _RETURN_MIN_S = 0.2
 # A prediction returning to none this close to it is over.
 _RETURNED_M = 1e-4
+# Summed frame times land a hair past a limit they equal.
+_AGE_TOLERANCE_S = 1e-6
 _NO_PREDICTION: tuple[float, float] = (0.0, 0.0)
 # A reversal: the heading more than this far round from a prediction at least this long, at a speed the
 # prediction acts at, held this long so noise at a stop never throws the light.
 REVERSAL_ANGLE_DEG = 120.0
 REVERSAL_MIN_LEAD_M = 0.05
 REVERSAL_HOLD_S = 0.05
+# Turning ahead also counts a turn back within this long, however little of the prediction is left,
+# with the marker at the speed a full prediction needs before and after; only the new heading is held.
+REVERSAL_TURN_S = 0.25
 _REVERSAL_COS = math.cos(math.radians(REVERSAL_ANGLE_DEG))
 
 
@@ -68,6 +74,25 @@ def _prediction_target(velocity: tuple[float, ...], horizon_ms: int) -> tuple[fl
     return vx * scale, vy * scale
 
 
+def _turned_back(state: MarkerVelocityState, dt: float) -> bool:
+    """Note the marker's heading; whether it is a reversal of one it had within ``REVERSAL_TURN_S``."""
+    if state.since_jump_s < PREDICTION_JUMP_HOLD_S:
+        state.headings = ()
+        return False
+    # The hold runs on top, or a turn that took the whole time would age out before it is confirmed.
+    limit = REVERSAL_TURN_S + state.reversal_s + _AGE_TOLERANCE_S
+    aged = ((age + dt, hx, hy) for age, hx, hy in state.headings)
+    state.headings = tuple(heading for heading in aged if heading[0] <= limit)
+    vx, vy = state.velocity[0], state.velocity[1]
+    speed = math.hypot(vx, vy)
+    if speed < PREDICTION_FADE_MPS[1]:
+        return False
+    hx, hy = vx / speed, vy / speed
+    turned = any(hx * ox + hy * oy < _REVERSAL_COS for _, ox, oy in state.headings)
+    state.headings = (*state.headings, (0.0, hx, hy))
+    return turned
+
+
 def turn_at_reversal(state: MarkerVelocityState, reversal: str, horizon_ms: int, dt: float) -> bool:
     """At a reversal, drop the prediction (``marker``) or turn it ahead (``ahead``); return whether it jumped.
 
@@ -76,20 +101,24 @@ def turn_at_reversal(state: MarkerVelocityState, reversal: str, horizon_ms: int,
     lx, ly = state.prediction
     vx, vy = state.velocity[0], state.velocity[1]
     lead, speed = math.hypot(lx, ly), math.hypot(vx, vy)
+    acts = reversal in ("marker", "ahead") and horizon_ms > 0
     against = (
-        reversal in ("marker", "ahead")
-        and horizon_ms > 0
+        acts
         and lead >= REVERSAL_MIN_LEAD_M
         and speed >= PREDICTION_FADE_MPS[0]
         and lx * vx + ly * vy < _REVERSAL_COS * lead * speed
     )
+    if acts and reversal == "ahead":
+        against = _turned_back(state, max(dt, 0.0)) or against
+    else:
+        state.headings = ()
     if not against:
         state.reversal_s = 0.0
         return False
     state.reversal_s += max(dt, 0.0)
     if state.reversal_s < REVERSAL_HOLD_S:
         return False
-    state.reversal_s = 0.0
+    state.reversal_s, state.headings = 0.0, ()
     turned = _prediction_target(state.velocity, horizon_ms) if reversal == "ahead" else _NO_PREDICTION
     state.prediction, state.prediction_rate = turned, _NO_PREDICTION
     state.prediction_target_length, state.prediction_returning = math.hypot(*turned), False

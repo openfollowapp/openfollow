@@ -9,6 +9,8 @@ Wire format::
     /marker/<id>/path    <name>     ; lock marker <id> onto that path (it slides there)
     /marker/<id>/path               ; release marker <id>
 
+``all`` in place of ``<id>`` addresses every marker this station controls.
+
 Path names match ignoring case. Commands are queued here and applied on the
 frame loop, which owns the config and the path engine. Like the operator-message
 adapter this only subscribes on the shared service: the listener, and with it
@@ -24,6 +26,7 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Any
 
+from openfollow.osc.input import marker_target
 from openfollow.osc.service import OscService
 
 logger = logging.getLogger(__name__)
@@ -43,7 +46,8 @@ class PathActive:
 
 @dataclass(frozen=True)
 class MarkerPath:
-    marker_id: int
+    # None is every marker this station controls.
+    marker_id: int | None
     # None releases the marker.
     name: str | None
 
@@ -105,7 +109,7 @@ class PathOscAdapter:
         if len(parts) != 3:
             return
         try:
-            marker_id = int(parts[1])
+            marker_id = marker_target(parts[1])
         except ValueError:
             return
         if len(args) > 1 or (args and not isinstance(args[0], str)):

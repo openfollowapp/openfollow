@@ -34,11 +34,17 @@ from typing import Any
 import pytest
 
 import openfollow.input.input_manager as input_manager_module
-from openfollow.configuration import AppConfig, load_config, save_config
+from openfollow.configuration import AppConfig, PathConfig, PathPointConfig, PathsConfig, load_config, save_config
 from openfollow.input.gamepad import GamepadUpdate
 from openfollow.input.input_manager import InputManager
+from openfollow.input.parking import set_parked
 from openfollow.operator_messages import OperatorMessageStore
+from openfollow.osc.input import OscMarkerAdapter
+from openfollow.osc.paths import PathOscAdapter
+from openfollow.osc.service import _PYTHONOSC_AVAILABLE, OscService
+from openfollow.paths.engine import PathEngine
 from openfollow.psn.marker import Marker
+from openfollow.runtime import paths_runtime
 
 pytestmark = pytest.mark.unit
 
@@ -135,7 +141,7 @@ class _FakeOscHandler:
 
     instances: list[_FakeOscHandler] = []
     next_updates: dict[int, tuple[float, float, float]] = {}
-    next_parks: dict[int, bool] = {}
+    next_parks: list[tuple[int | None, bool]] = []
     next_profiles: list[tuple[int | None, str]] = []
 
     def __init__(
@@ -173,8 +179,8 @@ class _FakeOscHandler:
         _FakeOscHandler.next_updates = {}
         return snapshot
 
-    def flush_parks(self) -> dict[int, bool]:
-        parks, _FakeOscHandler.next_parks = _FakeOscHandler.next_parks, {}
+    def flush_parks(self) -> list[tuple[int | None, bool]]:
+        parks, _FakeOscHandler.next_parks = _FakeOscHandler.next_parks, []
         return parks
 
     def flush_profiles(self) -> list[tuple[int | None, str]]:
@@ -292,7 +298,7 @@ def _patch_handlers(monkeypatch: pytest.MonkeyPatch) -> None:
     _FakePathOscAdapter.instances = []
     _FakeOscHandler.instances = []
     _FakeOscHandler.next_updates = {}
-    _FakeOscHandler.next_parks = {}
+    _FakeOscHandler.next_parks = []
     _FakeOscHandler.next_profiles = []
     _FakeOperatorMessageAdapter.instances = []
     _FakeKeyboardHandler.next_velocity = None
@@ -417,7 +423,7 @@ class TestOscPark:
 
     def test_park_parks_live_and_in_the_file(self, app: _DummyApp) -> None:
         manager = InputManager(app)
-        _FakeOscHandler.next_parks = {10: True}
+        _FakeOscHandler.next_parks = [(10, True)]
         manager.update(0.016)
         assert app._parked_ids == {10}
         assert app._config.parked_marker_ids == [10]
@@ -427,9 +433,9 @@ class TestOscPark:
 
     def test_unpark_gives_the_marker_back(self, app: _DummyApp) -> None:
         manager = InputManager(app)
-        _FakeOscHandler.next_parks = {11: True}
+        _FakeOscHandler.next_parks = [(11, True)]
         manager.update(0.016)
-        _FakeOscHandler.next_parks = {11: False}
+        _FakeOscHandler.next_parks = [(11, False)]
         manager.update(0.016)
         assert app._parked_ids == frozenset()
         assert app._config.parked_marker_ids == []
@@ -441,7 +447,7 @@ class TestOscPark:
         on_disk.parked_marker_ids = [10]
         save_config(on_disk, app._config_path)
         manager = InputManager(app)
-        _FakeOscHandler.next_parks = {11: True}
+        _FakeOscHandler.next_parks = [(11, True)]
         manager.update(0.016)
         assert app._config.parked_marker_ids == [11]
         assert self._file(app) == [10, 11]
@@ -449,7 +455,7 @@ class TestOscPark:
     def test_a_park_for_a_marker_this_station_does_not_control_is_ignored(self, app: _DummyApp) -> None:
         before = Path(app._config_path).read_bytes()
         manager = InputManager(app)
-        _FakeOscHandler.next_parks = {99: True}
+        _FakeOscHandler.next_parks = [(99, True)]
         manager.update(0.016)
         assert app._config.parked_marker_ids == []
         assert Path(app._config_path).read_bytes() == before
@@ -460,13 +466,13 @@ class TestOscPark:
         on_disk.controlled_marker_ids = [10, 11, 12]
         save_config(on_disk, app._config_path)
         manager = InputManager(app)
-        _FakeOscHandler.next_parks = {12: True}
+        _FakeOscHandler.next_parks = [(12, True)]
         manager.update(0.016)
         assert self._file(app) == []
 
     def test_a_frame_without_a_park_command_saves_nothing(self, app: _DummyApp) -> None:
         manager = InputManager(app)
-        _FakeOscHandler.next_parks = {10: True}
+        _FakeOscHandler.next_parks = [(10, True)]
         manager.update(0.016)
         Path(app._config_path).unlink()
         manager.update(0.016)
@@ -475,18 +481,18 @@ class TestOscPark:
 
     def test_a_repeated_park_writes_nothing_more(self, app: _DummyApp) -> None:
         manager = InputManager(app)
-        _FakeOscHandler.next_parks = {10: True}
+        _FakeOscHandler.next_parks = [(10, True)]
         manager.update(0.016)
         before = Path(app._config_path).read_bytes()
         os.utime(app._config_path, (1.0, 1.0))
-        _FakeOscHandler.next_parks = {10: True}
+        _FakeOscHandler.next_parks = [(10, True)]
         manager.update(0.016)
         assert os.stat(app._config_path).st_mtime == 1.0
         assert Path(app._config_path).read_bytes() == before
 
     def test_osc_positions_still_move_a_parked_marker(self, app: _DummyApp) -> None:
         manager = InputManager(app)
-        _FakeOscHandler.next_parks = {10: True}
+        _FakeOscHandler.next_parks = [(10, True)]
         _FakeOscHandler.next_updates = {10: {"x": 1.0, "y": 2.0, "z": 3.0}}
         manager.update(0.016)
         assert app._server.get_marker(10).pos == pytest.approx((1.0, 2.0, 3.0))
@@ -494,12 +500,58 @@ class TestOscPark:
     def test_an_unreadable_file_keeps_the_park_live_and_is_left_alone(self, app: _DummyApp, caplog) -> None:  # noqa: ANN001
         Path(app._config_path).write_text("not [[ toml", encoding="utf-8")
         manager = InputManager(app)
-        _FakeOscHandler.next_parks = {10: True}
+        _FakeOscHandler.next_parks = [(10, True)]
         with caplog.at_level("ERROR"):
             manager.update(0.016)
         assert app._parked_ids == {10}
         assert Path(app._config_path).read_text(encoding="utf-8") == "not [[ toml"
         assert "Failed to save the parked markers." in caplog.text
+
+    def test_all_parks_every_controlled_marker_and_no_other(self, app: _DummyApp) -> None:
+        app._server.add_marker(99)
+        manager = InputManager(app)
+        _FakeOscHandler.next_parks = [(None, True)]
+        manager.update(0.016)
+        assert app._parked_ids == {10, 11}
+        assert app._config.parked_marker_ids == [10, 11]
+        assert self._file(app) == [10, 11]
+
+    def test_all_unparks_every_controlled_marker(self, app: _DummyApp) -> None:
+        manager = InputManager(app)
+        _FakeOscHandler.next_parks = [(10, True), (11, True)]
+        manager.update(0.016)
+        _FakeOscHandler.next_parks = [(None, False)]
+        manager.update(0.016)
+        assert app._parked_ids == frozenset()
+        assert self._file(app) == []
+
+    @pytest.mark.parametrize(
+        ("requests", "expected"),
+        [
+            ([(None, True), (10, False)], [11]),
+            ([(10, False), (None, True)], [10, 11]),
+            ([(11, True), (None, False)], []),
+            ([(None, False), (11, True)], [11]),
+            ([(None, True), (None, False)], []),
+        ],
+    )
+    def test_the_later_of_all_and_one_marker_wins(
+        self, app: _DummyApp, requests: list[tuple[int | None, bool]], expected: list[int]
+    ) -> None:
+        manager = InputManager(app)
+        _FakeOscHandler.next_parks = requests
+        manager.update(0.016)
+        assert app._config.parked_marker_ids == expected
+        assert self._file(app) == expected
+
+    def test_all_on_a_station_controlling_no_marker_writes_nothing(self, app: _DummyApp) -> None:
+        app._controlled_ids = []
+        before = Path(app._config_path).read_bytes()
+        manager = InputManager(app)
+        _FakeOscHandler.next_parks = [(None, True)]
+        manager.update(0.016)
+        assert app._config.parked_marker_ids == []
+        assert Path(app._config_path).read_bytes() == before
 
 
 class TestOscPredictionProfile:
@@ -1150,3 +1202,164 @@ class TestControllerInfo:
 
         marker_ids = [item["marker_id"] for item in info]
         assert marker_ids == [10, 11, None]
+
+
+# --------------------------------------------------------------------------- #
+# /marker/all/... against the same message for each controlled marker
+# --------------------------------------------------------------------------- #
+
+
+class _DispatchingService(OscService):
+    """Hands an address to the handlers it matches, as the listener does, with no socket."""
+
+    def start_listener(self, port: int, **_kwargs: Any) -> None:
+        pass
+
+    def stop_listener(self) -> None:
+        pass
+
+    def deliver(self, address: str, *args: Any) -> None:
+        for handler in self._dispatcher.handlers_for_address(address):
+            handler.callback(address, *args)
+
+
+_CONTROLLED = (10, 11)
+_VIEWED_ONLY = 12
+
+
+def _every_marker_app(tmp_path: Path) -> _DummyApp:
+    """Controls 10 and 11 and views 12; 10 is parked and on the path, 11 has a profile."""
+    tmp_path.mkdir()
+    app = _DummyApp(osc_enabled=True)
+    app._config.controlled_marker_ids = list(_CONTROLLED)
+    app._config.viewer_marker_ids = [*_CONTROLLED, _VIEWED_ONLY]
+    app._config.ui.shown_features = ["paths"]
+    app._config.paths = PathsConfig(
+        slide_time=0.0,
+        paths=[PathConfig(name="cross", active=True, points=[PathPointConfig(-5, 0, 0), PathPointConfig(5, 0, 0)])],
+    )
+    app._config.parked_marker_ids = [10]
+    app._config.marker_prediction_profiles = {11: "slow"}
+    app._config_path = str(tmp_path / "config.toml")
+    save_config(app._config, app._config_path)
+    set_parked(app, [10])
+    app._server.get_marker(10).set_pos(1.0, 0.0, 0.0)
+    app._server.get_marker(11).set_pos(-1.0, -2.0, 0.0)
+    app._server.add_marker(_VIEWED_ONLY).set_pos(2.0, 1.0, 0.0)
+    app._assist_manual = {}
+    app._paths = PathEngine()
+    paths_runtime.reload_paths(app)
+    app._paths.lock_onto(10, "cross", (1.0, 0.0, 0.0))
+    return app
+
+
+def _every_marker_state(app: _DummyApp) -> dict[str, Any]:
+    on_disk = load_config(app._config_path)
+    ids = (*_CONTROLLED, _VIEWED_ONLY)
+    return {
+        "parked": sorted(app._parked_ids),
+        "parked_config": app._config.parked_marker_ids,
+        "parked_file": on_disk.parked_marker_ids,
+        "selected": app._selected_id,
+        "profiles": app._config.marker_prediction_profiles,
+        "profiles_file": on_disk.marker_prediction_profiles,
+        "paths": {mid: app._paths.locked_path(mid) for mid in ids},
+        "positions": {mid: app._server.get_marker(mid).pos for mid in ids},
+    }
+
+
+def _one_frame(app: _DummyApp, messages: list[tuple[str, tuple[Any, ...]]]) -> dict[str, Any]:
+    """Deliver ``messages`` to the real OSC adapters, run one frame, and read the station back."""
+    service = _DispatchingService()
+    manager = InputManager(app)
+    manager.osc_handler = OscMarkerAdapter(service, port=9001)  # type: ignore[assignment]
+    manager.osc_handler.start()
+    manager.path_osc_handler = PathOscAdapter(service)  # type: ignore[assignment]
+    manager.path_osc_handler.start()
+    for address, args in messages:
+        service.deliver(address, *args)
+    manager.update_paths(0.02)
+    manager.update(0.016)
+    return _every_marker_state(app)
+
+
+@pytest.mark.skipif(not _PYTHONOSC_AVAILABLE, reason="python-osc not installed")
+class TestEveryMarkerMatchesEachMarker:
+    """``/marker/all/<command>`` leaves the station as one message per controlled marker does, in one frame."""
+
+    @pytest.mark.parametrize(
+        ("command", "args", "changed"),
+        [
+            ("park", (), {"parked_file": [10, 11]}),
+            ("park", (0,), {"parked_file": [10, 11]}),
+            ("unpark", (), {"parked_file": []}),
+            ("unpark", (1, "x"), {"parked_file": []}),
+            ("path", ("cross",), {"paths": {10: "cross", 11: "cross", 12: None}}),
+            ("path", (" CROSS ",), {"paths": {10: "cross", 11: "cross", 12: None}}),
+            ("path", (), {"paths": {10: None, 11: None, 12: None}}),
+            ("path", ("",), {"paths": {10: None, 11: None, 12: None}}),
+            ("prediction", ("Fast",), {"profiles_file": {10: "fast", 11: "fast"}}),
+            ("prediction", (2,), {"profiles_file": {10: "medium", 11: "medium"}}),
+            ("prediction", ("off",), {"profiles_file": {}}),
+            # Ignored in both forms: the station stays as it was.
+            ("path", ("nope",), None),
+            ("path", (5,), None),
+            ("path", ("cross", "side"), None),
+            ("prediction", ("turbo",), None),
+            ("prediction", (True,), None),
+            ("prediction", (1.5,), None),
+            ("prediction", (), None),
+        ],
+    )
+    def test_all_does_what_each_controlled_marker_s_own_message_does(
+        self, tmp_path: Path, command: str, args: tuple[Any, ...], changed: dict[str, Any] | None
+    ) -> None:
+        each = _every_marker_app(tmp_path / "each")
+        every = _every_marker_app(tmp_path / "every")
+        before = _every_marker_state(every)
+        by_marker = _one_frame(each, [(f"/marker/{mid}/{command}", args) for mid in _CONTROLLED])
+        by_all = _one_frame(every, [(f"/marker/all/{command}", args)])
+        assert by_all == by_marker
+        if changed is None:
+            assert by_all == before
+        else:
+            for key, value in changed.items():
+                assert by_all[key] == value
+                assert by_all[key] != before[key]
+
+    @pytest.mark.parametrize(
+        ("command", "args"),
+        [("park", ()), ("unpark", ()), ("path", ("cross",)), ("path", ()), ("prediction", ("fast",))],
+    )
+    def test_a_marker_this_station_views_only_is_never_touched(
+        self, tmp_path: Path, command: str, args: tuple[Any, ...]
+    ) -> None:
+        app = _every_marker_app(tmp_path / "app")
+        before = _every_marker_state(app)
+        after = _one_frame(app, [(f"/marker/all/{command}", args)])
+        assert after["positions"][_VIEWED_ONLY] == before["positions"][_VIEWED_ONLY]
+        assert after["paths"][_VIEWED_ONLY] is None
+        assert _VIEWED_ONLY not in after["parked_file"]
+        assert _VIEWED_ONLY not in after["profiles_file"]
+
+    @pytest.mark.parametrize(
+        "messages",
+        [
+            [("/marker/all", (3.0, 4.0, 0.0))],
+            [("/marker/all/x", (3.0,))],
+            [("/marker/all/y", (4.0,))],
+            [("/marker/all/z", (1.0,))],
+        ],
+    )
+    def test_a_position_for_every_marker_is_ignored(
+        self, tmp_path: Path, messages: list[tuple[str, tuple[Any, ...]]]
+    ) -> None:
+        app = _every_marker_app(tmp_path / "app")
+        before = _every_marker_state(app)
+        assert _one_frame(app, messages) == before
+
+    def test_a_path_lock_for_every_marker_lands_them_all_in_the_same_frame(self, tmp_path: Path) -> None:
+        app = _every_marker_app(tmp_path / "app")
+        after = _one_frame(app, [("/marker/all/path", ("cross",))])
+        assert after["positions"][11] == pytest.approx((-1.0, 0.0, 0.0))
+        assert after["positions"][_VIEWED_ONLY] == pytest.approx((2.0, 1.0, 0.0))

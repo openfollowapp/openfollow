@@ -21,6 +21,7 @@ from typing import Any
 import pytest
 
 from openfollow.osc.input import _SPLITS_TO_HOLD, OscMarkerAdapter
+from openfollow.osc.paths import MarkerPath, PathOscAdapter
 from openfollow.osc.service import _PYTHONOSC_AVAILABLE, OscService
 from openfollow.runtime.marker_velocity import MarkerVelocityState, estimate_marker_velocity
 from tests._ports import bind_free_udp_port
@@ -411,33 +412,94 @@ def test_real_udp_dispatch_respects_allowlist() -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("target", ["2", "all"])
 @pytest.mark.parametrize("args", [(), (1,), (0,), (1.0,), ("x", 2)])
-def test_park_and_unpark_ignore_their_arguments(args: tuple[Any, ...]) -> None:
+def test_park_and_unpark_ignore_their_arguments(target: str, args: tuple[Any, ...]) -> None:
     """A console button sends 1 on press and 0 on release: both land on one state."""
+    marker_id = None if target == "all" else 2
     a = _adapter()
-    a._handle_park(True, "/marker/2/park", *args)
-    assert a.flush_parks() == {2: True}
-    a._handle_park(False, "/marker/2/unpark", *args)
-    assert a.flush_parks() == {2: False}
+    a._handle_park(True, f"/marker/{target}/park", *args)
+    assert a.flush_parks() == [(marker_id, True)]
+    a._handle_park(False, f"/marker/{target}/unpark", *args)
+    assert a.flush_parks() == [(marker_id, False)]
 
 
-def test_the_latest_park_command_per_marker_wins() -> None:
+def test_park_commands_come_out_once_in_arrival_order() -> None:
+    """A message for every marker never outranks a later one for a single marker, nor the other way round."""
     a = _adapter()
     a._handle_park(True, "/marker/2/park", 1)
-    a._handle_park(False, "/marker/2/unpark", 1)
+    a._handle_park(False, "/marker/all/unpark", 1)
     a._handle_park(True, "/marker/3/park", 0)
-    assert a.flush_parks() == {2: False, 3: True}
-    assert a.flush_parks() == {}
+    assert a.flush_parks() == [(None, False), (3, True)]
+    assert a.flush_parks() == []
+
+
+def test_a_park_flood_between_two_frames_keeps_every_marker_s_latest_request() -> None:
+    """A stalled frame loop must not lose a park for one marker under a burst for others."""
+    a = _adapter()
+    a._handle_park(True, "/marker/5/park")
+    for i in range(300):
+        a._handle_park(i % 2 == 0, f"/marker/{1 + i % 4}/{'park' if i % 2 == 0 else 'unpark'}")
+    assert sorted(a.flush_parks(), key=str) == [(1, True), (2, False), (3, True), (4, False), (5, True)]
+
+
+@pytest.mark.parametrize(
+    ("requests", "expected"),
+    [
+        # A later message for every marker supersedes everything before it.
+        ([("2", True), ("all", False), ("3", True), ("all", True)], [(None, True)]),
+        # A later message for one marker supersedes that marker's earlier one only.
+        ([("2", True), ("all", False), ("2", False)], [(None, False), (2, False)]),
+        ([("2", True), ("3", True), ("2", False)], [(3, True), (2, False)]),
+    ],
+)
+def test_park_requests_keep_only_what_a_later_one_does_not_supersede(
+    requests: list[tuple[str, bool]], expected: list[tuple[int | None, bool]]
+) -> None:
+    a = _adapter()
+    for target, parked in requests:
+        a._handle_park(parked, f"/marker/{target}/{'park' if parked else 'unpark'}")
+    assert a.flush_parks() == expected
 
 
 @pytest.mark.parametrize(
     ("parked", "address"),
-    [(True, "/marker/x/park"), (True, "/marker/2/unpark"), (False, "/marker/2/park"), (True, "/marker/2/park/now")],
+    [
+        (True, "/marker/x/park"),
+        (True, "/marker/2/unpark"),
+        (False, "/marker/2/park"),
+        (True, "/marker/2/park/now"),
+        (True, "/marker/all/unpark"),
+        (False, "/marker/all/park"),
+        (True, "/marker/all/park/now"),
+        # ``all`` is one lower-case word; any other in the id's place is ignored.
+        (True, "/marker/ALL/park"),
+        (False, "/marker/All/unpark"),
+        (True, "/marker/*/park"),
+        (True, "/marker//park"),
+        (True, "/marker/every/park"),
+    ],
 )
 def test_a_malformed_park_address_is_dropped(parked: bool, address: str) -> None:
     a = _adapter()
     a._handle_park(parked, address, 1)
-    assert a.flush_parks() == {}
+    assert a.flush_parks() == []
+
+
+@pytest.mark.parametrize("address", ["/marker/all", "/marker/ALL", "/marker/All"])
+def test_a_position_for_every_marker_is_ignored(address: str) -> None:
+    """A full position for every marker would stack them on one point."""
+    a = _adapter()
+    a._handle_triple(address, 1.0, 2.0, 3.0)
+    assert a.flush_updates() == {}
+
+
+@pytest.mark.parametrize("axis", ["x", "y", "z"])
+def test_an_axis_for_every_marker_is_ignored(axis: str) -> None:
+    """One axis for every marker would put them all on one line."""
+    a = _adapter()
+    a._handle_axis(axis, f"/marker/all/{axis}", 2.0)
+    assert a.flush_updates() == {}
 
 
 def test_a_park_is_no_position() -> None:
@@ -466,12 +528,12 @@ def test_real_udp_park_round_trip() -> None:
     try:
         svc.send("/marker/2/park", [0], host="127.0.0.1", port=port)
         deadline = time.monotonic() + 1.0
-        parks: dict[int, bool] = {}
+        parks: list[tuple[int | None, bool]] = []
         while time.monotonic() < deadline and not parks:
             parks = adapter.flush_parks()
             if not parks:
                 time.sleep(0.01)
-        assert parks == {2: True}
+        assert parks == [(2, True)]
         assert adapter.flush_updates() == {}
     finally:
         adapter.stop()
@@ -509,14 +571,22 @@ def test_all_addresses_every_marker_in_arrival_order() -> None:
     assert a.flush_profiles() == [(None, "slow"), (3, "fast")]
 
 
-def test_a_flood_between_two_frames_keeps_the_latest_requests() -> None:
+def test_a_flood_between_two_frames_keeps_every_marker_s_latest_request() -> None:
+    """A stalled frame loop must not lose a profile for one marker under a burst for others."""
     a = _adapter()
-    for _ in range(300):
-        a._handle_prediction("/marker/2/prediction", "slow")
+    a._handle_prediction("/marker/5/prediction", "fast")
+    for i in range(300):
+        a._handle_prediction(f"/marker/{1 + i % 4}/prediction", i % 4)
+    assert sorted(a.flush_profiles(), key=str) == [(1, "off"), (2, "slow"), (3, "medium"), (4, "fast"), (5, "fast")]
+
+
+def test_a_profile_for_every_marker_supersedes_the_requests_before_it() -> None:
+    a = _adapter()
     a._handle_prediction("/marker/2/prediction", "fast")
-    profiles = a.flush_profiles()
-    assert len(profiles) == 256
-    assert profiles[-1] == (2, "fast")
+    a._handle_prediction("/marker/all/prediction", "slow")
+    a._handle_prediction("/marker/3/prediction", "medium")
+    a._handle_prediction("/marker/3/prediction", "off")
+    assert a.flush_profiles() == [(None, "slow"), (3, "off")]
 
 
 @pytest.mark.parametrize(
@@ -526,6 +596,11 @@ def test_a_flood_between_two_frames_keeps_the_latest_requests() -> None:
         ("/marker/2/prediction/now", ("fast",)),
         ("/marker/2/prediction", ()),
         ("/marker/2/prediction", ("fast", "slow")),
+        ("/marker/all/prediction", ()),
+        ("/marker/all/prediction", ("fast", "slow")),
+        ("/marker/all/prediction/now", ("fast",)),
+        ("/marker/ALL/prediction", ("fast",)),
+        ("/marker/*/prediction", ("fast",)),
     ],
 )
 def test_a_malformed_prediction_address_is_dropped(address: str, args: tuple[Any, ...]) -> None:
@@ -555,9 +630,10 @@ def test_a_malformed_prediction_address_is_dropped(address: str, args: tuple[Any
         False,
     ],
 )
-def test_a_value_that_names_no_profile_is_dropped(arg: Any) -> None:
+@pytest.mark.parametrize("target", ["2", "all"])
+def test_a_value_that_names_no_profile_is_dropped(target: str, arg: Any) -> None:
     a = _adapter()
-    a._handle_prediction("/marker/2/prediction", arg)
+    a._handle_prediction(f"/marker/{target}/prediction", arg)
     assert a.flush_profiles() == []
 
 
@@ -622,6 +698,46 @@ def test_a_surface_lock_obeys_the_sender_allowlist(allowed: list[str], expected:
                 time.sleep(0.01)
         assert got is expected
     finally:
+        adapter.stop()
+        svc.shutdown()
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(not _PYTHONOSC_AVAILABLE, reason="python-osc not installed")
+@pytest.mark.parametrize(
+    ("address", "args", "taken"),
+    [
+        ("/marker/all/park", [1], [(None, True)]),
+        ("/marker/all/unpark", [], [(None, False)]),
+        ("/marker/all/prediction", ["fast"], [(None, "fast")]),
+        ("/marker/all/path", ["cross"], [MarkerPath(None, "cross")]),
+        ("/marker/all/path", [], [MarkerPath(None, None)]),
+    ],
+)
+@pytest.mark.parametrize("allowed", [[], ["192.0.2.1"]])
+def test_a_message_for_every_marker_obeys_the_sender_allowlist(
+    address: str, args: list[Any], taken: list[Any], allowed: list[str]
+) -> None:
+    svc = OscService()
+    adapter, port = _listening_adapter(svc, allowed_sender_ips=allowed)
+    paths = PathOscAdapter(svc)
+    paths.start()
+    expected = taken if not allowed else []
+
+    def take() -> list[Any]:
+        return [*adapter.flush_parks(), *adapter.flush_profiles(), *paths.take()]
+
+    try:
+        svc.send(address, args, host="127.0.0.1", port=port)
+        deadline = time.monotonic() + (1.0 if expected else 0.2)
+        got: list[Any] = []
+        while time.monotonic() < deadline and not got:
+            got = take()
+            if not got:
+                time.sleep(0.01)
+        assert got == expected
+    finally:
+        paths.stop()
         adapter.stop()
         svc.shutdown()
 

@@ -530,7 +530,7 @@ def test_other_inputs_leave_a_held_marker_alone(app: _App) -> None:
     _Gamepad.next_update = GamepadUpdate(movements={0: (1.0, 0.0, 0.0)}, resets={0})
     manager = InputManager(app)
     manager.osc_handler = SimpleNamespace(
-        flush_parks=dict,
+        flush_parks=list,
         flush_predictions=dict,
         flush_prediction_return=lambda: None,
         flush_updates=lambda: {10: {"x": 4.0}},

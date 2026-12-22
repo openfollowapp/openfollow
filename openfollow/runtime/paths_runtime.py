@@ -10,7 +10,7 @@ from collections.abc import Callable, Iterable
 from typing import Any
 
 from openfollow.configuration import MAX_PATH_POINTS, AppConfig, PathConfig, PathPointConfig, save_config_change
-from openfollow.osc.paths import MarkerPath, PathActive, PathCommand
+from openfollow.osc.paths import PathActive, PathCommand
 from openfollow.paths.engine import Press
 from openfollow.restore_hold import HeldForRestartError
 
@@ -80,13 +80,15 @@ def toggle_paths(app: Any) -> None:
 def apply_commands(app: Any, commands: Iterable[PathCommand], controlled: Iterable[int], marker_of: Any) -> None:
     """Apply one frame's OSC path commands in order; ``marker_of(id)`` resolves the marker input steers.
 
+    A command for every marker (``marker_id`` ``None``) acts on each of ``controlled`` as its own would.
+
     A switch lands in the running config at once; the file and the engine take the net result once,
     after the last command, so a burst costs one save and one rebuild. Only a lock onto a path switched
     earlier in the same frame rebuilds the engine first.
     """
     if not app._paths.enabled:
         return
-    controlled_ids = set(controlled)
+    controlled_ids = list(dict.fromkeys(controlled))
     # Each switched path, with its flag before this frame and as the engine was last built.
     before: dict[str, tuple[PathConfig, bool]] = {}
     built: dict[str, tuple[PathConfig, bool]] = {}
@@ -99,17 +101,23 @@ def apply_commands(app: Any, commands: Iterable[PathCommand], controlled: Iterab
             before.setdefault(path.name, (path, path.active))
             built.setdefault(path.name, (path, path.active))
             path.active = command.active
-        elif isinstance(command, MarkerPath) and command.marker_id in controlled_ids:
+        else:
+            targets = controlled_ids if command.marker_id is None else [command.marker_id]
+            targets = [mid for mid in targets if mid in controlled_ids]
+            if not targets:
+                continue
             if command.name is None:
-                app._paths.release(command.marker_id)
+                for marker_id in targets:
+                    app._paths.release(marker_id)
                 continue
             target = app._config.paths.find(command.name)
             if target is not None and built.get(target.name, (target, target.active))[1] != target.active:
                 reload_paths(app)
                 built.clear()
-            marker = marker_of(command.marker_id)
-            if marker is not None and not app._paths.lock_onto(command.marker_id, command.name, marker.pos):
-                logger.debug("OSC: no active path %r to lock marker %d onto", command.name, command.marker_id)
+            for marker_id in targets:
+                marker = marker_of(marker_id)
+                if marker is not None and not app._paths.lock_onto(marker_id, command.name, marker.pos):
+                    logger.debug("OSC: no active path %r to lock marker %d onto", command.name, marker_id)
     switched = {name: path.active for name, (path, was) in before.items() if path.active != was}
     if switched:
         _write(app, lambda cfg: _switch(cfg, switched))

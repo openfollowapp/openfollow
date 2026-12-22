@@ -658,9 +658,17 @@ class InputManager:
             except Exception:
                 self._osc_apply_err_log.log()
 
-    def _apply_osc_parks(self, parks: dict[int, bool]) -> None:
-        """Park or unpark controlled markers from OSC, live and in the file; others are ignored."""
-        parks = {mid: on for mid, on in parks.items() if mid in self.app._controlled_ids}
+    def _apply_osc_parks(self, requests: list[tuple[int | None, bool]]) -> None:
+        """Park or unpark controlled markers from OSC in arrival order, live and in the file; others are ignored.
+
+        ``None`` is every controlled marker.
+        """
+        parks: dict[int, bool] = {}
+        for marker_id, on in requests:
+            if marker_id is None:
+                parks.update(dict.fromkeys(self.app._controlled_ids, on))
+            elif marker_id in self.app._controlled_ids:
+                parks[marker_id] = on
         if not parks:
             return
         parked = parked_within(

@@ -2,14 +2,16 @@
 # Copyright (C) 2026 OpenFollow Project
 # Copyright (C) 2026 Paul Hermann, Michel Honold, and Vinzenz Schultz
 # Copyright (C) 2026 Paul Hermann and Michel Honold
-"""The station's system hostname and its /etc/hosts loopback line, kept in step with the station name."""
+"""The station's system hostname, its /etc/hosts loopback line and its ``.local`` name, kept in step with its name."""
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import shutil
 import socket
+import subprocess
 import threading
 from pathlib import Path
 
@@ -71,9 +73,9 @@ def _sync_station_hostname(broker: PrivilegeBroker, station_name: str, fqdn: str
     When the hostname already matches, or after a successful rename, it also
     repairs /etc/hosts' 127.0.1.1 line (best-effort) – fresh images frequently
     ship a stale loopback mapping that makes every ``sudo`` log "unable to
-    resolve host". It deliberately does NOT touch /etc/hosts on the skip paths
-    (``hostnamectl`` absent / grant not passwordless): writing ``desired`` there
-    would map a name the running system doesn't actually have.
+    resolve host" – and has avahi announce the name. It deliberately does
+    neither on the skip paths (``hostnamectl`` absent / grant not passwordless):
+    ``desired`` is then a name the running system doesn't actually have.
     """
     desired = station_name_to_hostname(station_name)
     if not desired:
@@ -82,6 +84,7 @@ def _sync_station_hostname(broker: PrivilegeBroker, station_name: str, fqdn: str
         # Hostname already correct – still repair a stale /etc/hosts loopback
         # line so sudo resolves the name offline (no rename, returns False).
         sync_etc_hosts(broker, desired, fqdn)
+        sync_avahi_host_name(desired)
         return False
     if shutil.which("hostnamectl") is None:
         return False
@@ -105,6 +108,62 @@ def _sync_station_hostname(broker: PrivilegeBroker, station_name: str, fqdn: str
     # hostnamectl doesn't touch /etc/hosts; keep the 127.0.1.1 loopback line in
     # sync so sudo can resolve the new name (best-effort, never fatal).
     sync_etc_hosts(broker, desired, fqdn)
+    sync_avahi_host_name(desired)
+    return True
+
+
+_AVAHI_TIMEOUT_S = 3
+
+
+def _avahi_call(member: str, *args: str) -> str:
+    """stdout of one call to the running avahi-daemon; raises ``OSError`` or ``subprocess.SubprocessError``."""
+    return subprocess.run(  # nosec B603 B607
+        [
+            "busctl",
+            "call",
+            "--system",
+            # Never start an avahi the host has stopped, never raise a polkit prompt.
+            "--auto-start=no",
+            "--allow-interactive-authorization=no",
+            f"--timeout={_AVAHI_TIMEOUT_S}",
+            "--json=short",
+            "org.freedesktop.Avahi",
+            "/",
+            "org.freedesktop.Avahi.Server",
+            member,
+            *args,
+        ],
+        capture_output=True,
+        text=True,
+        errors="replace",
+        timeout=_AVAHI_TIMEOUT_S + 1,
+        check=True,
+    ).stdout
+
+
+def sync_avahi_host_name(hostname: str) -> bool:
+    """Best-effort: have avahi announce ``<hostname>.local``; it reads the system hostname only when it starts.
+
+    avahi's D-Bus policy lets the ``netdev`` group rename it, so this needs no
+    privilege grant. A no-op where avahi isn't running or already announces the
+    name. Never raises. Returns ``True`` only when avahi took the new name.
+    """
+    if shutil.which("busctl") is None:
+        return False
+    try:
+        announced = str(json.loads(_avahi_call("GetHostName"))["data"][0])
+    except (OSError, subprocess.SubprocessError, ValueError, LookupError, TypeError) as exc:
+        logger.debug("avahi's host name could not be read: %s", exc)
+        return False
+    if announced.lower() == hostname:
+        return False
+    try:
+        _avahi_call("SetHostName", "s", hostname)
+    except (OSError, subprocess.SubprocessError) as exc:
+        detail = (getattr(exc, "stderr", None) or str(exc)).strip()
+        logger.warning("avahi keeps announcing %s.local instead of %s.local: %s", announced, hostname, detail)
+        return False
+    logger.info("avahi now announces %s.local (was %s.local)", hostname, announced)
     return True
 
 

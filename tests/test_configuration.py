@@ -1473,53 +1473,79 @@ def test_a_save_read_of_a_missing_file_takes_the_fallback_it_is_given(temp_confi
 # Per-marker move speed (``AppConfig.marker_move_speeds``)
 
 
-# Output prediction horizon per marker (``AppConfig.marker_prediction_ms``)
+# Prediction profile per marker (``AppConfig.marker_prediction_profiles``)
 _LED_IDS = [1, 2, 3, 4, 9]
 
 
-def test_marker_prediction_ms_round_trips_through_toml(temp_config_path) -> None:
+def test_marker_prediction_profiles_round_trip_through_toml(temp_config_path) -> None:
     save_config(
-        AppConfig(controlled_marker_ids=_LED_IDS, marker_prediction_ms={2: 250, 9: 1000}), str(temp_config_path)
+        AppConfig(controlled_marker_ids=_LED_IDS, marker_prediction_profiles={2: "slow", 9: "fast"}),
+        str(temp_config_path),
     )
-    assert load_config(str(temp_config_path)).marker_prediction_ms == {2: 250, 9: 1000}
+    assert load_config(str(temp_config_path)).marker_prediction_profiles == {2: "slow", 9: "fast"}
 
 
-def test_marker_prediction_ms_from_toml_string_keys() -> None:
-    assert AppConfig(controlled_marker_ids=_LED_IDS, marker_prediction_ms={"4": "400"}).marker_prediction_ms == {4: 400}
+def test_marker_prediction_profiles_from_toml_string_keys_in_any_case() -> None:
+    cfg = AppConfig(controlled_marker_ids=_LED_IDS, marker_prediction_profiles={"4": " Medium "})
+    assert cfg.marker_prediction_profiles == {4: "medium"}
 
 
-@pytest.mark.parametrize(
-    ("value", "expected"),
-    [(1500, 1000), (1001, 1000), (-50, None), (-1, None), (-0.5, None), (0, 0), (0.0, 0), (12.7, 12), ("0", 0)],
-)
-def test_marker_prediction_ms_clamps_the_horizon(value: object, expected: int | None) -> None:
-    horizons = AppConfig(controlled_marker_ids=_LED_IDS, marker_prediction_ms={1: value}).marker_prediction_ms
-    assert horizons == ({} if expected is None else {1: expected})
+def test_marker_prediction_profiles_drop_off_so_the_marker_is_off() -> None:
+    cfg = AppConfig(controlled_marker_ids=_LED_IDS, marker_prediction_profiles={1: "off", 2: "slow"})
+    assert cfg.marker_prediction_profiles == {2: "slow"}
 
 
-@pytest.mark.parametrize("value", [None, "abc", True, False, [], {}, float("nan"), float("inf")])
-def test_marker_prediction_ms_drops_a_wrong_type_horizon(value: object) -> None:
-    assert AppConfig(controlled_marker_ids=_LED_IDS, marker_prediction_ms={1: value, 2: 300}).marker_prediction_ms == {
-        2: 300
-    }
+@pytest.mark.parametrize("value", [None, "abc", "turbo", "", True, False, 2, 1.0, [], {}])
+def test_marker_prediction_profiles_drop_a_value_that_names_no_profile(value: object) -> None:
+    cfg = AppConfig(controlled_marker_ids=_LED_IDS, marker_prediction_profiles={1: value, 2: "fast"})
+    assert cfg.marker_prediction_profiles == {2: "fast"}
 
 
 @pytest.mark.parametrize("key", [0, -3, "abc", None, True, "1.5"])
-def test_marker_prediction_ms_drops_a_bad_marker_id(key: object) -> None:
-    assert AppConfig(controlled_marker_ids=_LED_IDS, marker_prediction_ms={key: 300, 2: 300}).marker_prediction_ms == {
-        2: 300
-    }
+def test_marker_prediction_profiles_drop_a_bad_marker_id(key: object) -> None:
+    cfg = AppConfig(controlled_marker_ids=_LED_IDS, marker_prediction_profiles={key: "fast", 2: "fast"})
+    assert cfg.marker_prediction_profiles == {2: "fast"}
 
 
 @pytest.mark.parametrize("raw", [None, "abc", 5, [1, 2], True])
-def test_marker_prediction_ms_not_a_table_is_empty(raw: object) -> None:
-    assert AppConfig(controlled_marker_ids=_LED_IDS, marker_prediction_ms=raw).marker_prediction_ms == {}  # type: ignore[arg-type]
+def test_marker_prediction_profiles_not_a_table_is_empty(raw: object) -> None:
+    assert AppConfig(controlled_marker_ids=_LED_IDS, marker_prediction_profiles=raw).marker_prediction_profiles == {}  # type: ignore[arg-type]
 
 
-def test_marker_prediction_ms_saves_only_controlled_markers(temp_config_path) -> None:
-    """Only a controlled marker sends, so a marker leaving control drops its prediction on the next save."""
-    save_config(AppConfig(controlled_marker_ids=[2], marker_prediction_ms={1: 300, 2: 400}), str(temp_config_path))
-    assert load_config(str(temp_config_path)).marker_prediction_ms == {2: 400}
+def test_marker_prediction_profiles_save_only_controlled_markers(temp_config_path) -> None:
+    """Only a controlled marker sends, so a marker leaving control drops its profile on the next save."""
+    save_config(
+        AppConfig(controlled_marker_ids=[2], marker_prediction_profiles={1: "slow", 2: "fast"}), str(temp_config_path)
+    )
+    assert load_config(str(temp_config_path)).marker_prediction_profiles == {2: "fast"}
+
+
+@pytest.mark.parametrize(
+    ("raw", "want"),
+    [
+        ("off", "off"),
+        ("Fast", "fast"),
+        (" slow ", "slow"),
+        (0, "off"),
+        (1, "slow"),
+        (2.0, "medium"),
+        (3, "fast"),
+        ("3", "fast"),
+    ],
+)
+def test_parse_prediction_profile_takes_a_name_or_a_number(raw: object, want: str) -> None:
+    from openfollow.configuration import parse_prediction_profile
+
+    assert parse_prediction_profile(raw) == want
+
+
+@pytest.mark.parametrize(
+    "raw", [1.5, 4, -1, "4", "-1", "abc", "", None, True, False, float("nan"), float("inf"), [1], {}]
+)
+def test_parse_prediction_profile_refuses_what_names_no_profile(raw: object) -> None:
+    from openfollow.configuration import parse_prediction_profile
+
+    assert parse_prediction_profile(raw) is None
 
 
 def test_output_prediction_is_a_standard_feature_on_by_default() -> None:
@@ -2184,10 +2210,12 @@ def test_mouse3d_default_buttons_keep_their_bindings() -> None:
     assert (config.btn_next_marker, config.btn_prev_marker) == (0, 1)
 
 
-def test_apply_runtime_applies_marker_prediction_live() -> None:
-    app = _DummyApp(AppConfig(controlled_marker_ids=_LED_IDS, marker_prediction_ms={2: 300}))
-    apply_runtime_config_changes(app, AppConfig(controlled_marker_ids=_LED_IDS, marker_prediction_ms={2: 600, 3: 100}))
-    assert app._config.marker_prediction_ms == {2: 600, 3: 100}
+def test_apply_runtime_applies_marker_prediction_profiles_live() -> None:
+    app = _DummyApp(AppConfig(controlled_marker_ids=_LED_IDS, marker_prediction_profiles={2: "slow"}))
+    apply_runtime_config_changes(
+        app, AppConfig(controlled_marker_ids=_LED_IDS, marker_prediction_profiles={2: "fast", 3: "medium"})
+    )
+    assert app._config.marker_prediction_profiles == {2: "fast", 3: "medium"}
     assert app._web_commands.restart_requested is False
 
 
@@ -3719,143 +3747,60 @@ def test_save_park_changes_leaves_an_unreadable_file_alone(temp_config_path) -> 
     assert temp_config_path.read_text(encoding="utf-8") == "not [[ toml"
 
 
-_MARKER_SETTINGS = ["prediction_ms", "prediction_return_ms", "output_smoothing_ms"]
+def test_save_profile_changes_writes_only_a_changed_profile(temp_config_path) -> None:
+    from openfollow.configuration import save_profile_changes
 
-
-@pytest.mark.parametrize("field", _MARKER_SETTINGS)
-def test_save_marker_setting_writes_only_a_changed_value(temp_config_path, field: str) -> None:
-    from openfollow.configuration import save_marker_setting
-
-    save_config(AppConfig(marker=MarkerConfig(**{field: 600})), str(temp_config_path))
-    os.utime(temp_config_path, ns=(1_000_000_000, 1_000_000_000))
-    assert save_marker_setting(AppConfig(), str(temp_config_path), field, 600) is False
-    assert temp_config_path.stat().st_mtime_ns == 1_000_000_000
-    assert save_marker_setting(AppConfig(), str(temp_config_path), field, 900) is True
-    assert getattr(load_config(str(temp_config_path)).marker, field) == 900
-
-
-def test_save_marker_setting_reads_an_unchanged_file_once(temp_config_path, monkeypatch) -> None:
-    import openfollow.configuration as configuration
-
-    save_config(AppConfig(marker=MarkerConfig(prediction_return_ms=600)), str(temp_config_path))
-    reads = []
-    real_read = configuration.read_config_whole
-    monkeypatch.setattr(configuration, "read_config_whole", lambda path: reads.append(path) or real_read(path))
-    for _ in range(5):
-        assert (
-            configuration.save_marker_setting(AppConfig(), str(temp_config_path), "prediction_return_ms", 600) is False
-        )
-    assert len(reads) == 1
-
-
-def test_save_marker_setting_remembers_each_field_on_its_own(temp_config_path) -> None:
-    """A file last seen holding one field's value says nothing about another's."""
-    from openfollow.configuration import save_marker_setting
-
-    save_config(AppConfig(marker=MarkerConfig(prediction_return_ms=600)), str(temp_config_path))
-    assert save_marker_setting(AppConfig(), str(temp_config_path), "prediction_return_ms", 600) is False
-    assert save_marker_setting(AppConfig(), str(temp_config_path), "output_smoothing_ms", 600) is True
-    assert load_config(str(temp_config_path)).marker.output_smoothing_ms == 600
-
-
-def test_save_marker_setting_sees_a_file_written_elsewhere_between_resends(temp_config_path) -> None:
-    from openfollow.configuration import save_marker_setting
-
-    save_config(AppConfig(marker=MarkerConfig(prediction_return_ms=600)), str(temp_config_path))
-    assert save_marker_setting(AppConfig(), str(temp_config_path), "prediction_return_ms", 600) is False
-    save_config(AppConfig(marker=MarkerConfig(prediction_return_ms=100)), str(temp_config_path))
-    assert save_marker_setting(AppConfig(), str(temp_config_path), "prediction_return_ms", 600) is True
-    assert load_config(str(temp_config_path)).marker.prediction_return_ms == 600
-
-
-@pytest.mark.parametrize("field", _MARKER_SETTINGS)
-def test_save_marker_setting_writes_a_missing_file_from_the_running_config(temp_config_path, field: str) -> None:
-    from openfollow.configuration import save_marker_setting
-
-    temp_config_path.unlink(missing_ok=True)
-    running = AppConfig(controlled_marker_ids=[3])
-    before = getattr(running.marker, field)
-    assert save_marker_setting(running, str(temp_config_path), field, 250) is True
-    saved = load_config(str(temp_config_path))
-    assert (getattr(saved.marker, field), saved.controlled_marker_ids) == (250, [3])
-    assert getattr(running.marker, field) == before
-
-
-@pytest.mark.parametrize("field", _MARKER_SETTINGS)
-@pytest.mark.parametrize(("on_disk", "written"), [(300, True), (700, False), (500, False)])
-def test_a_setting_saved_over_a_value_is_written_only_while_the_file_holds_it(
-    temp_config_path, field: str, on_disk: int, written: bool
-) -> None:
-    """A file that holds neither the replaced value nor the new one was set by someone else."""
-    from openfollow.configuration import save_marker_setting
-
-    save_config(AppConfig(marker=MarkerConfig(**{field: on_disk})), str(temp_config_path))
-    assert save_marker_setting(AppConfig(), str(temp_config_path), field, 700, over=300) is (written and on_disk != 700)
-    assert getattr(load_config(str(temp_config_path)).marker, field) == (700 if written else on_disk)
-
-
-@pytest.mark.parametrize("field", _MARKER_SETTINGS)
-@pytest.mark.parametrize("replaced", [True, False])
-def test_a_setting_saved_unless_the_settings_were_replaced(temp_config_path, field: str, replaced: bool) -> None:
-    from openfollow.configuration import save_marker_setting
-
-    save_config(AppConfig(marker=MarkerConfig(**{field: 300})), str(temp_config_path))
-    assert save_marker_setting(AppConfig(), str(temp_config_path), field, 700, unless=lambda: replaced) is not replaced
-    assert getattr(load_config(str(temp_config_path)).marker, field) == (300 if replaced else 700)
-
-
-def test_save_marker_setting_leaves_an_unreadable_file_alone(temp_config_path) -> None:
-    from openfollow.configuration import ConfigFileUnreadableError, save_marker_setting
-
-    temp_config_path.write_text("not [[ toml", encoding="utf-8")
-    with pytest.raises(ConfigFileUnreadableError):
-        save_marker_setting(AppConfig(), str(temp_config_path), "output_smoothing_ms", 300)
-    assert temp_config_path.read_text(encoding="utf-8") == "not [[ toml"
-
-
-def test_save_prediction_changes_writes_only_a_changed_prediction(temp_config_path) -> None:
-    from openfollow.configuration import save_prediction_changes
-
-    save_config(AppConfig(controlled_marker_ids=[1, 2], marker_prediction_ms={1: 150}), str(temp_config_path))
+    save_config(AppConfig(controlled_marker_ids=[1, 2], marker_prediction_profiles={1: "slow"}), str(temp_config_path))
     # An old stamp: a rewrite with identical bytes still moves it, and the hot-reload watcher reads it.
     os.utime(temp_config_path, ns=(1_000_000_000, 1_000_000_000))
     running = AppConfig(controlled_marker_ids=[1, 2])
-    assert save_prediction_changes(running, str(temp_config_path), {1: 150.0, 2: -1.0}) is False
+    assert save_profile_changes(running, str(temp_config_path), {1: "slow", 2: "off"}) is False
     assert temp_config_path.stat().st_mtime_ns == 1_000_000_000
-    assert save_prediction_changes(running, str(temp_config_path), {1: 200.0}) is True
-    assert load_config(str(temp_config_path)).marker_prediction_ms == {1: 200}
+    assert save_profile_changes(running, str(temp_config_path), {1: "fast"}) is True
+    assert load_config(str(temp_config_path)).marker_prediction_profiles == {1: "fast"}
 
 
-def test_save_prediction_changes_reads_an_unchanged_file_once(temp_config_path, monkeypatch) -> None:
+def test_save_profile_changes_reads_an_unchanged_file_once(temp_config_path, monkeypatch) -> None:
     import openfollow.configuration as configuration
 
-    save_config(AppConfig(controlled_marker_ids=[1], marker_prediction_ms={1: 150}), str(temp_config_path))
+    save_config(AppConfig(controlled_marker_ids=[1], marker_prediction_profiles={1: "slow"}), str(temp_config_path))
     reads = []
     real_read = configuration.read_config_whole
     monkeypatch.setattr(configuration, "read_config_whole", lambda path: reads.append(path) or real_read(path))
     running = AppConfig(controlled_marker_ids=[1])
     for _ in range(5):
-        assert configuration.save_prediction_changes(running, str(temp_config_path), {1: 150.0}) is False
+        assert configuration.save_profile_changes(running, str(temp_config_path), {1: "slow"}) is False
     assert len(reads) == 1
 
 
-def test_save_prediction_changes_sees_a_file_written_elsewhere_between_resends(temp_config_path) -> None:
-    from openfollow.configuration import save_prediction_changes
+def test_save_profile_changes_sees_a_file_written_elsewhere_between_resends(temp_config_path) -> None:
+    from openfollow.configuration import save_profile_changes
 
-    save_config(AppConfig(controlled_marker_ids=[1], marker_prediction_ms={1: 150}), str(temp_config_path))
+    save_config(AppConfig(controlled_marker_ids=[1], marker_prediction_profiles={1: "slow"}), str(temp_config_path))
     running = AppConfig(controlled_marker_ids=[1])
-    assert save_prediction_changes(running, str(temp_config_path), {1: 150.0}) is False
-    save_config(AppConfig(controlled_marker_ids=[1], marker_prediction_ms={1: 100}), str(temp_config_path))
-    assert save_prediction_changes(running, str(temp_config_path), {1: 150.0}) is True
-    assert load_config(str(temp_config_path)).marker_prediction_ms == {1: 150}
+    assert save_profile_changes(running, str(temp_config_path), {1: "slow"}) is False
+    save_config(AppConfig(controlled_marker_ids=[1], marker_prediction_profiles={1: "fast"}), str(temp_config_path))
+    assert save_profile_changes(running, str(temp_config_path), {1: "slow"}) is True
+    assert load_config(str(temp_config_path)).marker_prediction_profiles == {1: "slow"}
 
 
-def test_save_prediction_changes_writes_a_missing_file_from_the_running_config(temp_config_path) -> None:
-    from openfollow.configuration import save_prediction_changes
+def test_save_profile_changes_writes_a_missing_file_from_the_running_config(temp_config_path) -> None:
+    from openfollow.configuration import save_profile_changes
 
     running = AppConfig(controlled_marker_ids=[1, 2])
-    assert save_prediction_changes(running, str(temp_config_path), {2: 0.0}) is True
-    assert load_config(str(temp_config_path)).controlled_marker_ids == [1, 2]
+    assert save_profile_changes(running, str(temp_config_path), {2: "medium"}) is True
+    saved = load_config(str(temp_config_path))
+    assert (saved.controlled_marker_ids, saved.marker_prediction_profiles) == ([1, 2], {2: "medium"})
+    assert running.marker_prediction_profiles == {}
+
+
+def test_save_profile_changes_leaves_an_unreadable_file_alone(temp_config_path) -> None:
+    from openfollow.configuration import ConfigFileUnreadableError, save_profile_changes
+
+    temp_config_path.write_text("not [[ toml", encoding="utf-8")
+    with pytest.raises(ConfigFileUnreadableError):
+        save_profile_changes(AppConfig(controlled_marker_ids=[1]), str(temp_config_path), {1: "fast"})
+    assert temp_config_path.read_text(encoding="utf-8") == "not [[ toml"
 
 
 def test_apply_runtime_parks_live_and_moves_the_selection() -> None:
@@ -4906,67 +4851,71 @@ def test_marker_config_hides_the_predicted_position_by_default() -> None:
     assert MarkerConfig().predicted_position_visible is False
 
 
-def test_marker_config_returns_the_prediction_over_400_ms_by_default() -> None:
-    assert MarkerConfig().prediction_return_ms == 400
+_PROFILE_TIMES = [
+    (f"{profile}_{key}", hi)
+    for profile in ("slow", "medium", "fast")
+    for key, hi in (("prediction_ms", 1000), ("return_ms", 2000), ("smoothing_ms", 1000))
+]
 
 
-@pytest.mark.parametrize(("raw", "want"), [(0, 0), (250, 250), ("750", 750), (2000, 2000)])
-def test_marker_config_keeps_a_valid_prediction_return_time(raw: object, want: int) -> None:
-    assert MarkerConfig(prediction_return_ms=raw).prediction_return_ms == want  # type: ignore[arg-type]
+def test_marker_config_starts_every_profile_at_its_suggested_values() -> None:
+    from openfollow.configuration import SUGGESTED_PREDICTION_PROFILES
+
+    cfg = MarkerConfig()
+    for name, suggested in SUGGESTED_PREDICTION_PROFILES.items():
+        assert cfg.prediction_profile(name) == suggested
+    assert SUGGESTED_PREDICTION_PROFILES["slow"].reversal == "glide"
+    assert SUGGESTED_PREDICTION_PROFILES["medium"].reversal == "marker"
+    assert SUGGESTED_PREDICTION_PROFILES["fast"].reversal == "ahead"
 
 
-@pytest.mark.parametrize(("raw", "want"), [(-1, 0), (-500, 0), (2001, 2000), (10**9, 2000)])
-def test_marker_config_clamps_the_prediction_return_time(raw: int, want: int) -> None:
-    assert MarkerConfig(prediction_return_ms=raw).prediction_return_ms == want
+@pytest.mark.parametrize("name", ["off", "unknown", ""])
+def test_marker_config_off_and_an_unknown_profile_send_nothing(name: str) -> None:
+    from openfollow.configuration import PREDICTION_OFF
+
+    assert MarkerConfig().prediction_profile(name) == PREDICTION_OFF
+    assert PREDICTION_OFF.prediction_ms == PREDICTION_OFF.return_ms == PREDICTION_OFF.smoothing_ms == 0
 
 
-@pytest.mark.parametrize("raw", ["abc", None, True, False, [400], float("nan")])
-def test_marker_config_falls_back_on_a_bad_prediction_return_time(raw: object) -> None:
-    assert MarkerConfig(prediction_return_ms=raw).prediction_return_ms == 400  # type: ignore[arg-type]
+@pytest.mark.parametrize(("field", "hi"), _PROFILE_TIMES)
+@pytest.mark.parametrize(("raw", "want"), [(0, 0), (150, 150), ("300", 300), (12.7, 12)])
+def test_marker_config_keeps_a_valid_profile_time(field: str, hi: int, raw: object, want: int) -> None:
+    assert getattr(MarkerConfig(**{field: raw}), field) == want
 
 
-def test_marker_config_sends_no_station_prediction_by_default() -> None:
-    assert MarkerConfig().prediction_ms == 0
+@pytest.mark.parametrize(("field", "hi"), _PROFILE_TIMES)
+@pytest.mark.parametrize("raw", [-1, -500, "hi+1", 10**9])
+def test_marker_config_clamps_a_profile_time(field: str, hi: int, raw: object) -> None:
+    value = hi + 1 if raw == "hi+1" else raw
+    assert getattr(MarkerConfig(**{field: value}), field) == (0 if isinstance(value, int) and value < 0 else hi)
 
 
-@pytest.mark.parametrize(("raw", "want"), [(0, 0), (150, 150), ("300", 300), (1000, 1000), (12.7, 12)])
-def test_marker_config_keeps_a_valid_station_prediction(raw: object, want: int) -> None:
-    assert MarkerConfig(prediction_ms=raw).prediction_ms == want  # type: ignore[arg-type]
-
-
-@pytest.mark.parametrize(("raw", "want"), [(-1, 0), (-500, 0), (1001, 1000), (10**9, 1000)])
-def test_marker_config_clamps_the_station_prediction(raw: int, want: int) -> None:
-    assert MarkerConfig(prediction_ms=raw).prediction_ms == want
-
-
+@pytest.mark.parametrize(("field", "hi"), _PROFILE_TIMES)
 @pytest.mark.parametrize("raw", ["abc", None, True, False, [150], float("nan"), float("inf")])
-def test_marker_config_falls_back_on_a_bad_station_prediction(raw: object) -> None:
-    assert MarkerConfig(prediction_ms=raw).prediction_ms == 0  # type: ignore[arg-type]
+def test_marker_config_falls_back_on_a_bad_profile_time(field: str, hi: int, raw: object) -> None:
+    assert getattr(MarkerConfig(**{field: raw}), field) == MarkerConfig.__dataclass_fields__[field].default
 
 
-def test_an_own_zero_prediction_survives_a_save(temp_config_path) -> None:
-    """Zero is this marker's own choice to send no prediction, not a gap the station's fills."""
-    save_config(AppConfig(controlled_marker_ids=[1, 2], marker_prediction_ms={1: 0}), str(temp_config_path))
-    assert load_config(str(temp_config_path)).marker_prediction_ms == {1: 0}
+@pytest.mark.parametrize("profile", ["slow", "medium", "fast"])
+@pytest.mark.parametrize(("raw", "want"), [("glide", "glide"), (" Marker ", "marker"), ("AHEAD", "ahead")])
+def test_marker_config_keeps_a_valid_reversal(profile: str, raw: str, want: str) -> None:
+    field = f"{profile}_reversal"
+    assert getattr(MarkerConfig(**{field: raw}), field) == want
 
 
-def test_marker_config_sends_the_position_unsmoothed_by_default() -> None:
-    assert MarkerConfig().output_smoothing_ms == 0
+@pytest.mark.parametrize("profile", ["slow", "medium", "fast"])
+@pytest.mark.parametrize("raw", ["jump", "", None, True, 1, ["ahead"]])
+def test_marker_config_falls_back_on_a_bad_reversal(profile: str, raw: object) -> None:
+    field = f"{profile}_reversal"
+    assert getattr(MarkerConfig(**{field: raw}), field) == MarkerConfig.__dataclass_fields__[field].default
 
 
-@pytest.mark.parametrize(("raw", "want"), [(0, 0), (250, 250), ("750", 750), (1000, 1000), (300.7, 300)])
-def test_marker_config_keeps_a_valid_output_smoothing(raw: object, want: int) -> None:
-    assert MarkerConfig(output_smoothing_ms=raw).output_smoothing_ms == want  # type: ignore[arg-type]
-
-
-@pytest.mark.parametrize(("raw", "want"), [(-1, 0), (-500, 0), (1001, 1000), (10**9, 1000)])
-def test_marker_config_clamps_the_output_smoothing(raw: int, want: int) -> None:
-    assert MarkerConfig(output_smoothing_ms=raw).output_smoothing_ms == want
-
-
-@pytest.mark.parametrize("raw", ["abc", None, True, False, [400], float("nan")])
-def test_marker_config_falls_back_on_a_bad_output_smoothing(raw: object) -> None:
-    assert MarkerConfig(output_smoothing_ms=raw).output_smoothing_ms == 0  # type: ignore[arg-type]
+def test_marker_config_profile_values_survive_a_save(temp_config_path) -> None:
+    save_config(
+        AppConfig(marker=MarkerConfig(medium_prediction_ms=420, medium_reversal="ahead")), str(temp_config_path)
+    )
+    loaded = load_config(str(temp_config_path)).marker
+    assert (loaded.medium_prediction_ms, loaded.medium_reversal) == (420, "ahead")
 
 
 def test_marker_config_coerces_all_boolean_flags() -> None:
@@ -9488,9 +9437,7 @@ class TestUiConfig:
         loaded = load_config(str(temp_config_path))
         assert loaded.ui.feature_on("output_prediction")
         assert loaded.ui.shown_features == ["zones", "midi", "psn_input", "otp", "rttrpm", "output_prediction"]
-        assert loaded.marker.prediction_ms == 0
-        assert loaded.marker.output_smoothing_ms == 0
-        assert loaded.marker_prediction_ms == {}
+        assert loaded.marker_prediction_profiles == {}
 
     def test_an_experimental_feature_new_since_the_list_was_written_stays_off(self) -> None:
         from openfollow.configuration import UiConfig

@@ -203,9 +203,6 @@ from openfollow.runtime.app_orchestration import (
     run_native_loop as runtime_run_native_loop,
 )
 from openfollow.runtime.app_orchestration import (
-    settle_osc_settings as runtime_settle_osc_settings,
-)
-from openfollow.runtime.app_orchestration import (
     web_listener_tick as runtime_web_listener_tick,
 )
 from openfollow.runtime.deb_update import (
@@ -691,9 +688,6 @@ class OpenFollowApp:
 
     def _check_marker_speeds_persist(self) -> None:
         runtime_check_marker_speeds_persist(self)
-
-    def _settle_osc_settings(self) -> None:
-        runtime_settle_osc_settings(self)
 
     def _check_frame_loop_stall(self) -> None:
         runtime_check_frame_loop_stall(self)

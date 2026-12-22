@@ -14,6 +14,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from openfollow.configuration import parse_prediction_profile
 from openfollow.osc.service import OscService
 
 logger = logging.getLogger(__name__)
@@ -27,6 +28,10 @@ _OTHER_PLANAR_AXIS = {"x": "y", "y": "x"}
 _SPLITS_TO_HOLD = 4
 # A run is forgotten this long after its last answer.
 _SPLIT_MEMORY_S = 1.0
+
+
+# Profile requests held between two frames.
+_MAX_PENDING_PROFILES = 256
 
 
 def _number(arg: Any) -> float:
@@ -55,10 +60,8 @@ class OscMarkerAdapter:
     _AXIS_PATTERN_FMT = "/marker/*/{axis}"
     # Park state per address; arguments are ignored, so a press and its release land on one state.
     _PARK_PATTERNS: dict[str, bool] = {"/marker/*/park": True, "/marker/*/unpark": False}
+    # ``/marker/<id>/prediction`` and ``/marker/all/prediction``: a prediction profile by name or number.
     _PREDICTION_PATTERN = "/marker/*/prediction"
-    _PREDICTION_RETURN_ADDRESS = "/prediction/return"
-    _OUTPUT_SMOOTHING_ADDRESS = "/output/smoothing"
-    _OUTPUT_PREDICTION_ADDRESS = "/output/prediction"
     # Surface Lock per address; arguments are ignored like the park addresses'.
     _SURFACE_PATTERNS: dict[str, bool] = {"/surface/lock": True, "/surface/unlock": False}
 
@@ -95,10 +98,8 @@ class OscMarkerAdapter:
         self._held: dict[int, tuple[str, float]] = {}
         self._splits: dict[int, tuple[int, float]] = {}
         self._pending_parks: dict[int, bool] = {}
-        self._pending_predictions: dict[int, float] = {}
-        self._pending_prediction_return: float | None = None
-        self._pending_output_smoothing: float | None = None
-        self._pending_output_prediction: float | None = None
+        # In arrival order, so a message for every marker never outranks a later one for a single marker.
+        self._pending_profiles: list[tuple[int | None, str]] = []
         self._pending_surface: bool | None = None
         self._started = False
 
@@ -108,9 +109,6 @@ class OscMarkerAdapter:
             *(self._AXIS_PATTERN_FMT.format(axis=a) for a in _AXES),
             *self._PARK_PATTERNS,
             self._PREDICTION_PATTERN,
-            self._PREDICTION_RETURN_ADDRESS,
-            self._OUTPUT_SMOOTHING_ADDRESS,
-            self._OUTPUT_PREDICTION_ADDRESS,
             *self._SURFACE_PATTERNS,
         )
 
@@ -130,9 +128,6 @@ class OscMarkerAdapter:
         for pattern, parked in self._PARK_PATTERNS.items():
             self._service.subscribe(pattern, functools.partial(self._handle_park, parked))
         self._service.subscribe(self._PREDICTION_PATTERN, self._handle_prediction)
-        self._service.subscribe(self._PREDICTION_RETURN_ADDRESS, self._handle_prediction_return)
-        self._service.subscribe(self._OUTPUT_SMOOTHING_ADDRESS, self._handle_output_smoothing)
-        self._service.subscribe(self._OUTPUT_PREDICTION_ADDRESS, self._handle_output_prediction)
         for pattern, locked in self._SURFACE_PATTERNS.items():
             self._service.subscribe(pattern, functools.partial(self._handle_surface, locked))
         try:
@@ -235,30 +230,11 @@ class OscMarkerAdapter:
             locked, self._pending_surface = self._pending_surface, None
         return locked
 
-    def flush_predictions(self) -> dict[int, float]:
-        """Return the latest prediction in ms per marker and clear them."""
+    def flush_profiles(self) -> list[tuple[int | None, str]]:
+        """Return the prediction profiles asked for, in arrival order (``None``: every marker), and clear them."""
         with self._lock:
-            predictions = dict(self._pending_predictions)
-            self._pending_predictions.clear()
-        return predictions
-
-    def flush_prediction_return(self) -> float | None:
-        """Return the latest prediction return time in ms asked for (``None`` when none) and clear it."""
-        with self._lock:
-            return_ms, self._pending_prediction_return = self._pending_prediction_return, None
-        return return_ms
-
-    def flush_output_smoothing(self) -> float | None:
-        """Return the latest output smoothing in ms asked for (``None`` when none) and clear it."""
-        with self._lock:
-            smoothing_ms, self._pending_output_smoothing = self._pending_output_smoothing, None
-        return smoothing_ms
-
-    def flush_output_prediction(self) -> float | None:
-        """Return the latest station-wide output prediction in ms asked for (``None`` when none) and clear it."""
-        with self._lock:
-            prediction_ms, self._pending_output_prediction = self._pending_output_prediction, None
-        return prediction_ms
+            profiles, self._pending_profiles = self._pending_profiles, []
+        return profiles
 
     @property
     def port(self) -> int:
@@ -353,52 +329,18 @@ class OscMarkerAdapter:
         parts = address.strip("/").split("/")
         if len(parts) != 3 or parts[2] != "prediction" or len(args) != 1:
             return
-        try:
-            marker_id = int(parts[1])
-            value = _number(args[0])
-        except (TypeError, ValueError):
-            return
-        if not math.isfinite(value):
-            return
-        with self._lock:
-            self._pending_predictions[marker_id] = value
-        logger.debug("OSC → marker %d prediction=%.0f ms", marker_id, value)
-
-    def _handle_prediction_return(self, address: str, *args: Any) -> None:
-        if address != self._PREDICTION_RETURN_ADDRESS or len(args) != 1:
-            return
-        try:
-            value = _number(args[0])
-        except (TypeError, ValueError):
-            return
-        if not math.isfinite(value):
+        marker_id: int | None = None
+        if parts[1] != "all":
+            try:
+                marker_id = int(parts[1])
+            except ValueError:
+                return
+        profile = parse_prediction_profile(args[0])
+        if profile is None:
+            logger.debug("OSC %s: %r is no prediction profile - ignoring", address, args[0])
             return
         with self._lock:
-            self._pending_prediction_return = value
-        logger.debug("OSC → prediction return=%.0f ms", value)
-
-    def _handle_output_smoothing(self, address: str, *args: Any) -> None:
-        if address != self._OUTPUT_SMOOTHING_ADDRESS or len(args) != 1:
-            return
-        try:
-            value = _number(args[0])
-        except (TypeError, ValueError):
-            return
-        if not math.isfinite(value):
-            return
-        with self._lock:
-            self._pending_output_smoothing = value
-        logger.debug("OSC → output smoothing=%.0f ms", value)
-
-    def _handle_output_prediction(self, address: str, *args: Any) -> None:
-        if address != self._OUTPUT_PREDICTION_ADDRESS or len(args) != 1:
-            return
-        try:
-            value = _number(args[0])
-        except (TypeError, ValueError):
-            return
-        if not math.isfinite(value):
-            return
-        with self._lock:
-            self._pending_output_prediction = value
-        logger.debug("OSC → output prediction=%.0f ms", value)
+            self._pending_profiles.append((marker_id, profile))
+            # A flood between two frames keeps the latest requests; the earliest are overridden anyway.
+            del self._pending_profiles[:-_MAX_PENDING_PROFILES]
+        logger.debug("OSC → %s prediction=%s", "every marker" if marker_id is None else f"marker {marker_id}", profile)

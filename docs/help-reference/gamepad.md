@@ -71,6 +71,7 @@ Controls active during show operation.
 - **Toggle Zone Overlay** – shows or hides the zone overlay on the Operator Screen. Default: unbound.
 - **Toggle Paths** *(experimental)* – shows or hides paths on the Operator Screen. Default: unbound.
 - **Pathfinder** *(experimental)* – slides the marker this controller drives onto the nearest active path, where it stays until pressed again or moved past an end of the path that releases it; while a path is recording, adds the marker's position to it instead. Default: unbound.
+- **Prediction Profile Up** / **Prediction Profile Down** – step the prediction profile of the marker this controller drives through Off, Slow, Medium and Fast. With both bound, each stops at its end; with only one bound, it cycles round. The choice is saved at once. Shown while **Output prediction** is on under Features. Default: unbound.
 
 ### Menu Navigation
 

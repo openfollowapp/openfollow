@@ -3286,6 +3286,49 @@ class TestTheSettingsButtonClosesEverything:
         assert app._settings_menu_active is True
 
 
+class TestPredictionProfileKeys:
+    """Prediction Profile Up / Down step the selected marker's profile."""
+
+    @staticmethod
+    def _app(**controller: str) -> tuple[SimpleNamespace, list[tuple[int | None, int, bool]]]:
+        from openfollow.configuration import AppConfig
+
+        cfg = AppConfig()
+        for name, value in controller.items():
+            setattr(cfg.controller, name, value)
+        steps: list[tuple[int | None, int, bool]] = []
+        app = SimpleNamespace(
+            _config=cfg,
+            _selected_id=10,
+            _input_manager=SimpleNamespace(step_prediction_profile=lambda *a: steps.append(a)),
+            _settings_menu_active=False,
+            _button_detection=None,
+            _source_type_selection_active=False,
+            _url_editor_active=False,
+            _field_choice_active=False,
+            _browser_active=False,
+            _video_receiver=None,
+        )
+        return app, steps
+
+    def test_with_both_bound_each_steps_without_wrapping(self) -> None:
+        app, steps = self._app(key_prediction_up="u", key_prediction_down="j")
+        handle_key_press(app, "u")
+        handle_key_press(app, "j")
+        assert steps == [(10, 1, False), (10, -1, False)]
+
+    @pytest.mark.parametrize(("field", "step"), [("key_prediction_up", 1), ("key_prediction_down", -1)])
+    def test_one_bound_alone_cycles(self, field: str, step: int) -> None:
+        app, steps = self._app(**{field: "u"})
+        handle_key_press(app, "u")
+        assert steps == [(10, step, True)]
+
+    def test_unbound_keys_step_nothing(self) -> None:
+        app, steps = self._app()
+        handle_key_press(app, "u")
+        assert steps == []
+
+
 class TestPathKeys:
     """Pathfinder and Toggle paths on the keyboard and through the controller result."""
 

@@ -20,7 +20,10 @@ from openfollow.runtime.marker_prediction import (
     PREDICTION_JUMP_HOLD_S,
     PREDICTION_MAX_SPEED_MPS,
     PREDICTION_RISE_S,
+    REVERSAL_HOLD_S,
+    REVERSAL_MIN_LEAD_M,
     prediction_offset,
+    turn_at_reversal,
 )
 from openfollow.runtime.marker_velocity import MarkerVelocityState, estimate_marker_velocity
 
@@ -41,11 +44,16 @@ def _settled(state: MarkerVelocityState, horizon_ms: int) -> tuple[float, float]
 
 class TestPredictionOffset:
     @pytest.mark.parametrize("horizon_ms", [0, -5])
-    def test_no_horizon_is_no_prediction(self, horizon_ms: int) -> None:
+    def test_switched_off_the_prediction_glides_back_rather_than_jumps(self, horizon_ms: int) -> None:
         state = _state(1.0, 2.0)
         state.prediction = (0.5, 1.0)
-        assert prediction_offset(state, horizon_ms, _FRAME_DT) == (0.0, 0.0)
-        assert state.prediction == (0.0, 0.0)
+        dx, dy = prediction_offset(state, horizon_ms, _FRAME_DT)
+        assert 0.45 < dx < 0.5
+        assert dy == pytest.approx(2 * dx)
+        assert prediction_offset(state, horizon_ms, 100 * PREDICTION_RISE_S) == (0.0, 0.0)
+
+    def test_a_marker_without_a_prediction_gets_none_switched_off(self) -> None:
+        assert prediction_offset(_state(1.0, 2.0), 0, _FRAME_DT) == (0.0, 0.0)
 
     def test_a_still_marker_has_no_prediction(self) -> None:
         assert _settled(_state(0.0, 0.0), 1000) == (0.0, 0.0)
@@ -265,11 +273,17 @@ class TestReturnTime:
         assert prediction_offset(state, 1000, _FRAME_DT, 2000) == (0.0, 0.0)
         assert state.prediction_rate == (0.0, 0.0)
 
-    def test_no_horizon_drops_a_return_at_once(self) -> None:
-        state = self._stopped(2000)
-        self._after(state, 0.1, 2000)
-        assert prediction_offset(state, 0, _FRAME_DT, 2000) == (0.0, 0.0)
-        assert state.prediction_rate == (0.0, 0.0)
+    @pytest.mark.parametrize(("return_ms", "within"), [(150, True), (200, True), (2000, False)])
+    def test_switched_off_it_comes_back_over_the_return_time_it_last_had(self, return_ms: int, within: bool) -> None:
+        """Fast to Off moves the sent point back like a stop would, not in one frame."""
+        state = _state(1.0, 0.0)
+        prediction_offset(state, 500, 100 * PREDICTION_RISE_S, return_ms)
+        # It starts from rest: the first frame moves it back less than a tenth.
+        assert prediction_offset(state, 0, _FRAME_DT)[0] > 0.45
+        # Within a tenth by the return time, which is never shorter than 200 ms.
+        lead = self._after(state, 0.2 - _FRAME_DT, 0, horizon_ms=0)
+        assert (lead <= 0.05 + 1e-9) is within
+        assert self._after(state, 10.0, 0, horizon_ms=0) == 0.0
 
 
 def _stop_return_speeds(return_ms: int) -> tuple[float, float]:
@@ -364,6 +378,142 @@ def test_a_return_time_takes_the_snap_out_of_a_stop() -> None:
     assert lead_eased == pytest.approx(lead_at_once, rel=1e-3)
     assert snap > 5.0
     assert eased < snap / 4
+
+
+class TestReversal:
+    """At a reversal a profile may jump the sent point onto the marker or ahead of it, rather than glide."""
+
+    @staticmethod
+    def _reversed(lead: float = 0.3, speed: float = 1.0, angle_deg: float = 180.0) -> MarkerVelocityState:
+        """A marker whose prediction leads *lead* m along +X, now moving at *speed* *angle_deg* from it."""
+        state = _state(speed * math.cos(math.radians(angle_deg)), speed * math.sin(math.radians(angle_deg)))
+        state.prediction = (lead, 0.0)
+        return state
+
+    @staticmethod
+    def _held(state: MarkerVelocityState, reversal: str, seconds: float, horizon_ms: int = 300) -> bool:
+        jumped = False
+        for _ in range(round(seconds * 60)):
+            jumped = turn_at_reversal(state, reversal, horizon_ms, _FRAME_DT) or jumped
+        return jumped
+
+    def test_jump_to_marker_drops_the_prediction_once_the_reversal_has_held(self) -> None:
+        state = self._reversed()
+        assert not self._held(state, "marker", REVERSAL_HOLD_S - 2 * _FRAME_DT)
+        assert state.prediction == (0.3, 0.0)
+        assert self._held(state, "marker", 2 * _FRAME_DT)
+        assert state.prediction == (0.0, 0.0)
+        assert state.prediction_rate == (0.0, 0.0)
+        assert not state.prediction_returning
+
+    def test_jump_ahead_turns_the_full_prediction_into_the_new_heading(self) -> None:
+        state = self._reversed()
+        assert self._held(state, "ahead", REVERSAL_HOLD_S + _FRAME_DT)
+        assert state.prediction == pytest.approx((-0.3, 0.0))
+        assert state.prediction_target_length == pytest.approx(0.3)
+
+    def test_glide_back_never_jumps(self) -> None:
+        state = self._reversed()
+        assert not self._held(state, "glide", 1.0)
+        assert state.prediction == (0.3, 0.0)
+
+    @pytest.mark.parametrize(
+        "state_args",
+        [
+            # A corner, not a reversal.
+            {"angle_deg": 110.0},
+            # Too short a lead to be seen.
+            {"lead": REVERSAL_MIN_LEAD_M / 2},
+            # Turning on the spot.
+            {"speed": PREDICTION_FADE_MPS[0] / 2},
+        ],
+    )
+    def test_no_jump_short_of_a_clear_reversal(self, state_args: dict[str, float]) -> None:
+        assert not self._held(self._reversed(**state_args), "ahead", 1.0)
+
+    def test_no_jump_without_a_horizon(self) -> None:
+        assert not self._held(self._reversed(), "ahead", 1.0, horizon_ms=0)
+
+    def test_a_reversal_that_ends_before_the_hold_starts_over(self) -> None:
+        state = self._reversed()
+        self._held(state, "marker", REVERSAL_HOLD_S - 2 * _FRAME_DT)
+        state.velocity = (1.0, 0.0, 0.0)
+        self._held(state, "marker", _FRAME_DT)
+        state.velocity = (-1.0, 0.0, 0.0)
+        assert not self._held(state, "marker", REVERSAL_HOLD_S - 2 * _FRAME_DT)
+
+
+class TestTurnBack:
+    """Jump ahead also acts at a turn back the marker braked for, when its prediction is already gone."""
+
+    @staticmethod
+    def _turned(
+        pause_s: float,
+        *,
+        reversal: str = "ahead",
+        angle_deg: float = 180.0,
+        speed: float = 1.0,
+        fps: int = 60,
+        since_jump_s: float = math.inf,
+    ) -> tuple[bool, MarkerVelocityState]:
+        """Move along +X, stand *pause_s* with no prediction left, then move on *angle_deg* round for 0.2 s."""
+        state = _state(speed, 0.0, since_jump_s=since_jump_s)
+        for _ in range(fps // 2):
+            turn_at_reversal(state, reversal, 300, 1 / fps)
+        state.velocity = (0.0, 0.0, 0.0)
+        for _ in range(round(pause_s * fps) - 1):
+            assert not turn_at_reversal(state, reversal, 300, 1 / fps)
+        angle = math.radians(angle_deg)
+        state.velocity = (speed * math.cos(angle), speed * math.sin(angle), 0.0)
+        jumps = [turn_at_reversal(state, reversal, 300, 1 / fps) for _ in range(fps // 5)]
+        assert sum(jumps) <= 1
+        return any(jumps), state
+
+    @pytest.mark.parametrize("fps", [30, 60])
+    @pytest.mark.parametrize("pause_s", [0.1, 0.2, 0.23])
+    def test_a_quick_turn_back_jumps_ahead_without_a_prediction_left(self, pause_s: float, fps: int) -> None:
+        jumped, state = self._turned(pause_s, fps=fps)
+        assert jumped
+        assert state.prediction == pytest.approx((-0.3, 0.0))
+
+    def test_a_turn_back_that_took_the_whole_time_is_still_confirmed(self) -> None:
+        assert self._turned(0.25)[0]
+
+    def test_a_turn_at_full_speed_jumps_ahead(self) -> None:
+        state = _state(1.0, 0.0)
+        jumped_at = []
+        for degrees in range(0, 181, 16):
+            state.velocity = (math.cos(math.radians(degrees)), math.sin(math.radians(degrees)), 0.0)
+            if turn_at_reversal(state, "ahead", 300, _FRAME_DT):
+                jumped_at.append(degrees)
+        # Past 120 degrees at 128, then held for three frames.
+        assert jumped_at == [160]
+
+    @pytest.mark.parametrize(
+        "turn",
+        [
+            # Slower than a turn back counts.
+            {"pause_s": 0.28},
+            # A corner.
+            {"pause_s": 0.1, "angle_deg": 110.0},
+            # Too slow for a full prediction.
+            {"pause_s": 0.1, "speed": PREDICTION_FADE_MPS[1] - 0.05},
+            # Dropping a prediction that is gone would only take the new one away.
+            {"pause_s": 0.1, "reversal": "marker"},
+            {"pause_s": 0.1, "reversal": "glide"},
+            # A velocity a repositioning left behind is no turn.
+            {"pause_s": 0.1, "since_jump_s": 0.0},
+        ],
+    )
+    def test_no_jump_without_a_quick_turn_back(self, turn: dict) -> None:
+        assert not self._turned(**turn)[0]
+
+    def test_a_profile_switched_to_jump_ahead_starts_with_no_heading(self) -> None:
+        state = _state(1.0, 0.0)
+        turn_at_reversal(state, "ahead", 300, _FRAME_DT)
+        turn_at_reversal(state, "glide", 300, _FRAME_DT)
+        state.velocity = (-1.0, 0.0, 0.0)
+        assert not any(turn_at_reversal(state, "ahead", 300, _FRAME_DT) for _ in range(12))
 
 
 class TestMarkerPrediction:

@@ -209,6 +209,11 @@
                         % include('partials/button_binding_select.tpl', name=name, label=action_labels[name], value=getattr(c, name), buttons=action_buttons, names=names, feature='paths')
                         % end
                     </div>
+                    <div class="row">
+                        % for name in ('btn_prediction_up', 'btn_prediction_down'):
+                        % include('partials/button_binding_select.tpl', name=name, label=action_labels[name], value=getattr(c, name), buttons=action_buttons, names=names, feature='output_prediction')
+                        % end
+                    </div>
                 </div>
                 <div class="group">
                     <h3 class="group-title">Menu Navigation</h3>

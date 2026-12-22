@@ -791,6 +791,8 @@ class KeyboardHandler:
         "key_clear_messages",
         "key_pathfinder",
         "key_toggle_paths",
+        "key_prediction_up",
+        "key_prediction_down",
     )
 
     # Map physical modifier keys to the canonical names used by

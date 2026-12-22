@@ -148,7 +148,6 @@ def housekeeping(app: OpenFollowApp) -> bool:
     # check must not block Pi-network draining / button-detection forever.
     for check in (
         app._check_config_reload,
-        app._settle_osc_settings,
         app._check_update_request,
         app._check_restart_request,
         app._check_pi_network_worker,
@@ -301,16 +300,6 @@ def check_config_reload(app: OpenFollowApp) -> None:
 
     app._config_mtime = mtime
     logger.info("Config reloaded.")
-
-
-def settle_osc_settings(app: OpenFollowApp) -> None:
-    """Hold the OSC settings not yet saved, and save those that have settled.
-
-    Right after every reload (housekeeping's, and the Operator Screen's own), so a reload of another write
-    never reaches a frame with the setting taken back.
-    """
-    if app._input_manager is not None:
-        app._input_manager.settle_osc_settings()
 
 
 def check_marker_speeds_persist(app: OpenFollowApp) -> None:

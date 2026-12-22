@@ -918,7 +918,6 @@ def _pick_station_iface(app: OpenFollowApp, name: str) -> None:
     # Applied now, not on the next one-second poll: the screen re-reads from the running config.
     app._last_config_check = 0.0
     app._check_config_reload()
-    app._settle_osc_settings()
     _refresh_pi_network_bounded(app)
     target = name or str(getattr(app, "_pi_network_auto_iface", "") or "")
     target_address = (getattr(app, "_pi_network_addr_cache", None) or {}).get(target, "")

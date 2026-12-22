@@ -1,3 +1,5 @@
+% from openfollow.configuration import OUTPUT_SMOOTHING_MAX_MS, PREDICTION_HORIZON_MAX_MS, PREDICTION_RETURN_MAX_MS, SUGGESTED_PREDICTION_PROFILES
+% from openfollow.web.labels import PREDICTION_REVERSAL_LABELS
 % from openfollow.units import UnitSystem, format_length, format_speed, metric_echo, metric_echo_speed, unit_suffix_length, unit_suffix_speed
 % _us = UnitSystem(config.ui.unit_system)
 % _imp = _us is UnitSystem.IMPERIAL
@@ -108,38 +110,43 @@
     </div>
 
     <div class="group" data-feature="output_prediction">
-        <h3 class="group-title">Prediction</h3>
-        <div class="fields-grid">
-            <div class="field">
-                <label for="movement-prediction-ms">Prediction (ms)</label>
-                <input id="movement-prediction-ms" type="number" name="prediction_ms" value="{{config.marker.prediction_ms}}" min="0" max="1000" step="1"
-                       hx-get="/api/validate/movement/prediction_ms" hx-trigger="blur changed delay:200ms"
-                       hx-target="#movement-prediction-ms-error" hx-swap="innerHTML" hx-include="closest form"
-                       aria-describedby="movement-prediction-ms-error" aria-invalid="false">
-                <span id="movement-prediction-ms-error" class="field-error"></span>
-            </div>
-            <div class="field">
-                <label for="movement-prediction-return-ms">Return time (ms)</label>
-                <input id="movement-prediction-return-ms" type="number" name="prediction_return_ms" value="{{config.marker.prediction_return_ms}}" min="0" max="2000" step="1"
-                       hx-get="/api/validate/movement/prediction_return_ms" hx-trigger="blur changed delay:200ms"
-                       hx-target="#movement-prediction-return-ms-error" hx-swap="innerHTML" hx-include="closest form"
-                       aria-describedby="movement-prediction-return-ms-error" aria-invalid="false">
-                <span id="movement-prediction-return-ms-error" class="field-error"></span>
-            </div>
-        </div>
-    </div>
-
-    <div class="group">
-        <h3 class="group-title">Smoothing</h3>
-        <div class="fields-grid">
-            <div class="field">
-                <label for="movement-output-smoothing-ms">Output smoothing (ms)</label>
-                <input id="movement-output-smoothing-ms" type="number" name="output_smoothing_ms" value="{{config.marker.output_smoothing_ms}}" min="0" max="1000" step="1"
-                       hx-get="/api/validate/movement/output_smoothing_ms" hx-trigger="blur changed delay:200ms"
-                       hx-target="#movement-output-smoothing-ms-error" hx-swap="innerHTML" hx-include="closest form"
-                       aria-describedby="movement-output-smoothing-ms-error" aria-invalid="false">
-                <span id="movement-output-smoothing-ms-error" class="field-error"></span>
-            </div>
+        <h3 class="group-title">Prediction profiles</h3>
+        <table class="data-table profiles-table">
+            <thead>
+                <tr><th scope="col">Profile</th><th scope="col">Prediction (ms)</th><th scope="col">Return time (ms)</th><th scope="col">Output smoothing (ms)</th><th scope="col">On reversal</th></tr>
+            </thead>
+            <tbody>
+                <tr><th scope="row">Off</th><td class="cell-soft">0</td><td class="cell-soft">0</td><td class="cell-soft">0</td><td class="cell-soft">–</td></tr>
+                % for _profile, _suggested in SUGGESTED_PREDICTION_PROFILES.items():
+                % _title = _profile.capitalize()
+                <tr>
+                    <th scope="row">{{_title}}</th>
+                    % for _key, _label, _hi in (("prediction_ms", "Prediction (ms)", PREDICTION_HORIZON_MAX_MS), ("return_ms", "Return time (ms)", PREDICTION_RETURN_MAX_MS), ("smoothing_ms", "Output smoothing (ms)", OUTPUT_SMOOTHING_MAX_MS)):
+                    % _name = f"{_profile}_{_key}"
+                    % _id = "movement-" + _name.replace("_", "-")
+                    <td>
+                        <input id="{{_id}}" type="number" name="{{_name}}" value="{{getattr(config.marker, _name)}}" min="0" max="{{_hi}}" step="1"
+                               data-suggested="{{getattr(_suggested, _key)}}" aria-label="{{_title}}: {{_label}}"
+                               hx-get="/api/validate/movement/{{_name}}" hx-trigger="blur changed delay:200ms"
+                               hx-target="#{{_id}}-error" hx-swap="innerHTML" hx-include="closest form"
+                               aria-describedby="{{_id}}-error" aria-invalid="false">
+                        <span id="{{_id}}-error" class="field-error"></span>
+                    </td>
+                    % end
+                    <td>
+                        <select name="{{_profile}}_reversal" data-suggested="{{_suggested.reversal}}" aria-label="{{_title}}: On reversal">
+                            % for _value, _label in PREDICTION_REVERSAL_LABELS.items():
+                            <option value="{{_value}}" {{'selected' if getattr(config.marker, _profile + '_reversal') == _value else ''}}>{{_label}}</option>
+                            % end
+                        </select>
+                    </td>
+                </tr>
+                % end
+            </tbody>
+        </table>
+        <div class="profiles-actions">
+            <button type="button" class="secondary small"
+                    onclick="restorePredictionSuggestions(this.closest('.group'))">Restore suggested values</button>
         </div>
     </div>
 

@@ -71,6 +71,13 @@ _MOUSE3D_BTN_LABELS: tuple[tuple[str, str], ...] = (
 _PATH_HELP: tuple[tuple[str, str], ...] = (("pathfinder", "Toggle Pathfinder"), ("toggle_paths", "Toggle paths"))
 
 
+def _prediction_line(down: str, up: str) -> HelpLine | None:
+    """The Prediction Profile Down / Up line; one bound alone cycles through every profile."""
+    return _pair_line(
+        down, up, "Prediction profile - / +", next_only="Prediction profile", prev_only="Prediction profile"
+    )
+
+
 def friendly_button_label(raw: str, style: ButtonNameStyle = ButtonNameStyle.STANDARD) -> str:
     """Short name for a stored button in ``style``; a symbol as its stand-in character."""
     return hud_label(raw, style)
@@ -224,6 +231,12 @@ def build_help_sections(
             for action, label in _PATH_HELP:
                 if kl.get(action):
                     keyboard.append(HelpLine((_key_label(kl[action]),), label))
+            prediction = _prediction_line(
+                _key_label(kl["prediction_down"]) if kl.get("prediction_down") else "",
+                _key_label(kl["prediction_up"]) if kl.get("prediction_up") else "",
+            )
+            if prediction:
+                keyboard.append(prediction)
             if settings_key:
                 keyboard.append(HelpLine((_key_label(settings_key),), "Settings menu"))
         if controller_connected:
@@ -265,6 +278,9 @@ def build_help_sections(
             for action, label in _PATH_HELP:
                 if bl.get(action):
                     controller.append(HelpLine((_btn(action, ""),), label))
+            prediction = _prediction_line(_btn("prediction_down", ""), _btn("prediction_up", ""))
+            if prediction:
+                controller.append(prediction)
             settings_btn = _btn("settings", "BACK")
             if settings_btn:
                 controller.append(HelpLine((settings_btn,), "Settings menu"))

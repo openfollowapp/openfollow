@@ -253,14 +253,14 @@ class TestCatalogEndpoints:
             body={"controlled_ids": [1, 2], "viewer_ids": [2]},
         )
         assert status == 200
-        _request(base, "/api/markers/prediction/2", method="PUT", body={"horizon_ms": 500})
+        _request(base, "/api/markers/prediction/2", method="PUT", body={"profile": "fast"})
         status, _ = _request(base, "/api/markers/catalog/2", method="DELETE")
         assert status == 200
         cfg = load_config(cfg_path)
-        # Deleted id pruned from both selection lists and the predictions; the survivor stays, viewed.
+        # Deleted id pruned from both selection lists and the profiles; the survivor stays, viewed.
         assert cfg.controlled_marker_ids == [1]
         assert cfg.viewer_marker_ids == [1]
-        assert cfg.marker_prediction_ms == {}
+        assert cfg.marker_prediction_profiles == {}
         assert catalog.get(2) is None
         assert catalog.get(1) is not None
 
@@ -1014,118 +1014,72 @@ class TestResolveMarkerCatalogPath:
         assert out == "/etc/openfollow/markers.toml"
 
 
-class TestPredictionReturnEndpoint:
-    """The station-wide output prediction return time."""
+class TestPredictionProfilesEndpoint:
+    """The values of the Slow, Medium and Fast profiles."""
 
-    @pytest.mark.parametrize("return_ms", [0, 750, 2000])
-    def test_a_return_time_is_saved_and_read_back(self, live_server, return_ms: int) -> None:
+    def test_values_are_saved_and_read_back_and_the_rest_kept(self, live_server) -> None:
         _, base, cfg_path, _, _ = live_server
-        status, _ = _request(base, "/api/markers/prediction-return", method="PUT", body={"return_ms": return_ms})
+        body = {"slow": {"prediction_ms": 250, "reversal": "marker"}, "fast": {"smoothing_ms": 0, "return_ms": 2000}}
+        status, _ = _request(base, "/api/markers/prediction-profiles", method="PUT", body=body)
         assert status == 200
-        assert load_config(cfg_path).marker.prediction_return_ms == return_ms
+        marker = load_config(cfg_path).marker
+        assert (marker.slow_prediction_ms, marker.slow_reversal) == (250, "marker")
+        assert (marker.fast_smoothing_ms, marker.fast_return_ms) == (0, 2000)
+        assert (marker.slow_return_ms, marker.medium_prediction_ms, marker.fast_prediction_ms) == (250, 300, 300)
         _, body = _request(base, "/api/config/movement")
-        assert json.loads(body)["prediction_return_ms"] == return_ms
+        assert json.loads(body)["slow_prediction_ms"] == 250
 
-    @pytest.mark.parametrize("return_ms", [-1, 2001, 99999])
-    def test_an_out_of_range_return_time_is_refused(self, live_server, return_ms: int) -> None:
+    @pytest.mark.parametrize(
+        ("key", "value"),
+        [("prediction_ms", 1001), ("prediction_ms", -1), ("return_ms", 2001), ("smoothing_ms", 1001)],
+    )
+    def test_an_out_of_range_time_is_refused_and_nothing_saved(self, live_server, key: str, value: int) -> None:
         _, base, cfg_path, _, _ = live_server
-        status, body = _request(base, "/api/markers/prediction-return", method="PUT", body={"return_ms": return_ms})
+        body = {"medium": {"prediction_ms": 500}, "fast": {key: value}}
+        status, answer = _request(base, "/api/markers/prediction-profiles", method="PUT", body=body)
         assert status == 400
-        assert "0 to 2000" in json.loads(body)["error"]
-        assert load_config(cfg_path).marker.prediction_return_ms == 400
+        assert key in json.loads(answer)["error"]
+        assert load_config(cfg_path).marker.medium_prediction_ms == 300
 
-    @pytest.mark.parametrize("return_ms", [None, "abc", "300", True, 12.5, [300]])
-    def test_a_wrong_type_return_time_is_refused(self, live_server, return_ms: object) -> None:
-        _, base, cfg_path, _, _ = live_server
-        status, _ = _request(base, "/api/markers/prediction-return", method="PUT", body={"return_ms": return_ms})
-        assert status == 400
-        assert load_config(cfg_path).marker.prediction_return_ms == 400
-
-    @pytest.mark.parametrize("body", [[], "x", {}, {"return": 300}])
-    def test_a_malformed_body_is_refused(self, live_server, body: object) -> None:
-        _, base, _, _, _ = live_server
-        status, _ = _request(base, "/api/markers/prediction-return", method="PUT", body=body)  # type: ignore[arg-type]
-        assert status == 400
-
-
-class TestOutputPredictionEndpoint:
-    """The station-wide output prediction every marker without its own follows."""
-
-    @pytest.mark.parametrize("prediction_ms", [0, 150, 1000])
-    def test_a_prediction_is_saved_and_read_back(self, live_server, prediction_ms: int) -> None:
+    @pytest.mark.parametrize("value", [None, "abc", "300", True, 12.5, [300]])
+    def test_a_wrong_type_time_is_refused(self, live_server, value: object) -> None:
         _, base, cfg_path, _, _ = live_server
         status, _ = _request(
-            base, "/api/markers/output-prediction", method="PUT", body={"prediction_ms": prediction_ms}
-        )
-        assert status == 200
-        assert load_config(cfg_path).marker.prediction_ms == prediction_ms
-        _, body = _request(base, "/api/config/movement")
-        assert json.loads(body)["prediction_ms"] == prediction_ms
-
-    @pytest.mark.parametrize("prediction_ms", [-1, 1001, 99999])
-    def test_an_out_of_range_prediction_is_refused(self, live_server, prediction_ms: int) -> None:
-        _, base, cfg_path, _, _ = live_server
-        status, body = _request(
-            base, "/api/markers/output-prediction", method="PUT", body={"prediction_ms": prediction_ms}
+            base, "/api/markers/prediction-profiles", method="PUT", body={"slow": {"prediction_ms": value}}
         )
         assert status == 400
-        assert "0 to 1000" in json.loads(body)["error"]
-        assert load_config(cfg_path).marker.prediction_ms == 0
+        assert load_config(cfg_path).marker.slow_prediction_ms == 200
 
-    @pytest.mark.parametrize("prediction_ms", [None, "abc", "300", True, 12.5, [300]])
-    def test_a_wrong_type_prediction_is_refused(self, live_server, prediction_ms: object) -> None:
+    @pytest.mark.parametrize("reversal", ["jump", "Glide", "", None, 1, True])
+    def test_an_unknown_reversal_is_refused(self, live_server, reversal: object) -> None:
         _, base, cfg_path, _, _ = live_server
         status, _ = _request(
-            base, "/api/markers/output-prediction", method="PUT", body={"prediction_ms": prediction_ms}
+            base, "/api/markers/prediction-profiles", method="PUT", body={"slow": {"reversal": reversal}}
         )
         assert status == 400
-        assert load_config(cfg_path).marker.prediction_ms == 0
+        assert load_config(cfg_path).marker.slow_reversal == "glide"
 
-    @pytest.mark.parametrize("body", [[], "x", {}, {"prediction": 300}])
+    @pytest.mark.parametrize(
+        "body",
+        [
+            [],
+            "x",
+            {},
+            # Off has no values to set.
+            {"off": {"prediction_ms": 100}},
+            {"turbo": {"prediction_ms": 100}},
+            {"slow": 100},
+            {"slow": {"horizon_ms": 100}},
+        ],
+    )
     def test_a_malformed_body_is_refused(self, live_server, body: object) -> None:
         _, base, _, _, _ = live_server
-        status, _ = _request(base, "/api/markers/output-prediction", method="PUT", body=body)  # type: ignore[arg-type]
-        assert status == 400
-
-
-class TestOutputSmoothingEndpoint:
-    """The station-wide output smoothing."""
-
-    @pytest.mark.parametrize("smoothing_ms", [0, 300, 1000])
-    def test_a_smoothing_is_saved_and_read_back(self, live_server, smoothing_ms: int) -> None:
-        _, base, cfg_path, _, _ = live_server
-        status, _ = _request(base, "/api/markers/output-smoothing", method="PUT", body={"smoothing_ms": smoothing_ms})
-        assert status == 200
-        assert load_config(cfg_path).marker.output_smoothing_ms == smoothing_ms
-        _, body = _request(base, "/api/config/movement")
-        assert json.loads(body)["output_smoothing_ms"] == smoothing_ms
-
-    @pytest.mark.parametrize("smoothing_ms", [-1, 1001, 99999])
-    def test_an_out_of_range_smoothing_is_refused(self, live_server, smoothing_ms: int) -> None:
-        _, base, cfg_path, _, _ = live_server
-        status, body = _request(
-            base, "/api/markers/output-smoothing", method="PUT", body={"smoothing_ms": smoothing_ms}
-        )
-        assert status == 400
-        assert "0 to 1000" in json.loads(body)["error"]
-        assert load_config(cfg_path).marker.output_smoothing_ms == 0
-
-    @pytest.mark.parametrize("smoothing_ms", [None, "abc", "300", True, 12.5, [300]])
-    def test_a_wrong_type_smoothing_is_refused(self, live_server, smoothing_ms: object) -> None:
-        _, base, cfg_path, _, _ = live_server
-        status, _ = _request(base, "/api/markers/output-smoothing", method="PUT", body={"smoothing_ms": smoothing_ms})
-        assert status == 400
-        assert load_config(cfg_path).marker.output_smoothing_ms == 0
-
-    @pytest.mark.parametrize("body", [[], "x", {}, {"smoothing": 300}])
-    def test_a_malformed_body_is_refused(self, live_server, body: object) -> None:
-        _, base, _, _, _ = live_server
-        status, _ = _request(base, "/api/markers/output-smoothing", method="PUT", body=body)  # type: ignore[arg-type]
+        status, _ = _request(base, "/api/markers/prediction-profiles", method="PUT", body=body)  # type: ignore[arg-type]
         assert status == 400
 
 
 class TestPredictionEndpoint:
-    """The catalog table's Prediction (ms) column: one controlled marker's output prediction horizon."""
+    """The catalog table's Prediction column: one controlled marker's prediction profile."""
 
     @staticmethod
     def _control(base: str, catalog: MarkerCatalog, *ids: int) -> None:
@@ -1136,52 +1090,39 @@ class TestPredictionEndpoint:
         )
         assert status == 200
 
-    def test_a_prediction_is_saved_and_listed_by_the_catalog(self, live_server) -> None:
+    @pytest.mark.parametrize(
+        ("profile", "stored"), [("fast", "fast"), ("Medium", "medium"), (1, "slow"), ("3", "fast")]
+    )
+    def test_a_profile_is_saved_and_listed_by_the_catalog(self, live_server, profile: object, stored: str) -> None:
         _, base, cfg_path, catalog, _ = live_server
         self._control(base, catalog, 1, 2)
-        status, _ = _request(base, "/api/markers/prediction/2", method="PUT", body={"horizon_ms": 450})
+        status, _ = _request(base, "/api/markers/prediction/2", method="PUT", body={"profile": profile})
         assert status == 200
-        assert load_config(cfg_path).marker_prediction_ms == {2: 450}
+        assert load_config(cfg_path).marker_prediction_profiles == {2: stored}
         _, body = _request(base, "/api/markers/catalog")
-        assert json.loads(body)["this_station"]["prediction_ms"] == {"2": 450}
+        assert json.loads(body)["this_station"]["prediction_profiles"] == {"2": stored}
 
-    def test_zero_turns_the_prediction_off_and_null_follows_the_station(self, live_server) -> None:
+    @pytest.mark.parametrize("off", ["off", 0, "0"])
+    def test_off_drops_the_marker_s_entry(self, live_server, off: object) -> None:
         _, base, cfg_path, catalog, _ = live_server
         self._control(base, catalog, 1)
-        _request(base, "/api/markers/prediction/1", method="PUT", body={"horizon_ms": 300})
-        status, _ = _request(base, "/api/markers/prediction/1", method="PUT", body={"horizon_ms": 0})
+        _request(base, "/api/markers/prediction/1", method="PUT", body={"profile": "slow"})
+        status, _ = _request(base, "/api/markers/prediction/1", method="PUT", body={"profile": off})
         assert status == 200
-        assert load_config(cfg_path).marker_prediction_ms == {1: 0}
+        assert load_config(cfg_path).marker_prediction_profiles == {}
         _, body = _request(base, "/api/markers/catalog")
-        assert json.loads(body)["this_station"]["prediction_ms"] == {"1": 0}
-        status, _ = _request(base, "/api/markers/prediction/1", method="PUT", body={"horizon_ms": None})
-        assert status == 200
-        assert load_config(cfg_path).marker_prediction_ms == {}
+        assert json.loads(body)["this_station"]["prediction_profiles"] == {}
 
-    def test_the_catalog_lists_the_station_prediction(self, live_server) -> None:
-        _, base, _, _, _ = live_server
-        _request(base, "/api/markers/output-prediction", method="PUT", body={"prediction_ms": 120})
-        _, body = _request(base, "/api/markers/catalog")
-        assert json.loads(body)["this_station"]["prediction_default_ms"] == 120
-
-    @pytest.mark.parametrize("horizon", [-1, 1001, 99999])
-    def test_an_out_of_range_prediction_is_refused(self, live_server, horizon: int) -> None:
+    @pytest.mark.parametrize("profile", ["turbo", "", None, True, 1.5, 4, -1, [1]])
+    def test_a_value_that_names_no_profile_is_refused(self, live_server, profile: object) -> None:
         _, base, cfg_path, catalog, _ = live_server
         self._control(base, catalog, 1)
-        status, body = _request(base, "/api/markers/prediction/1", method="PUT", body={"horizon_ms": horizon})
+        status, body = _request(base, "/api/markers/prediction/1", method="PUT", body={"profile": profile})
         assert status == 400
-        assert "0 to 1000" in json.loads(body)["error"]
-        assert load_config(cfg_path).marker_prediction_ms == {}
+        assert "off, slow, medium or fast" in json.loads(body)["error"]
+        assert load_config(cfg_path).marker_prediction_profiles == {}
 
-    @pytest.mark.parametrize("horizon", ["abc", "300", True, 12.5, [300]])
-    def test_a_wrong_type_prediction_is_refused(self, live_server, horizon: object) -> None:
-        _, base, cfg_path, catalog, _ = live_server
-        self._control(base, catalog, 1)
-        status, _ = _request(base, "/api/markers/prediction/1", method="PUT", body={"horizon_ms": horizon})
-        assert status == 400
-        assert load_config(cfg_path).marker_prediction_ms == {}
-
-    @pytest.mark.parametrize("body", [[], "x", {}, {"horizon": 300}])
+    @pytest.mark.parametrize("body", [[], "x", {}, {"horizon_ms": 300}])
     def test_a_malformed_body_is_refused(self, live_server, body: object) -> None:
         _, base, _, catalog, _ = live_server
         self._control(base, catalog, 1)
@@ -1191,18 +1132,18 @@ class TestPredictionEndpoint:
     def test_a_marker_this_station_does_not_control_is_refused(self, live_server) -> None:
         _, base, cfg_path, catalog, _ = live_server
         self._control(base, catalog, 1)
-        status, _ = _request(base, "/api/markers/prediction/2", method="PUT", body={"horizon_ms": 300})
+        status, _ = _request(base, "/api/markers/prediction/2", method="PUT", body={"profile": "fast"})
         assert status == 409
-        assert load_config(cfg_path).marker_prediction_ms == {}
+        assert load_config(cfg_path).marker_prediction_profiles == {}
 
-    def test_leaving_view_and_control_drops_the_prediction(self, live_server) -> None:
-        """A dropped prediction cannot come back unseen when the marker is controlled again."""
+    def test_leaving_view_and_control_drops_the_profile(self, live_server) -> None:
+        """A dropped profile cannot come back unseen when the marker is controlled again."""
         _, base, cfg_path, catalog, _ = live_server
         self._control(base, catalog, 1, 2)
-        _request(base, "/api/markers/prediction/1", method="PUT", body={"horizon_ms": 300})
-        _request(base, "/api/markers/prediction/2", method="PUT", body={"horizon_ms": 500})
+        _request(base, "/api/markers/prediction/1", method="PUT", body={"profile": "slow"})
+        _request(base, "/api/markers/prediction/2", method="PUT", body={"profile": "fast"})
         status, _ = _request(
             base, "/api/markers/selection", method="POST", body={"controlled_ids": [2], "viewer_ids": [1, 2]}
         )
         assert status == 200
-        assert load_config(cfg_path).marker_prediction_ms == {2: 500}
+        assert load_config(cfg_path).marker_prediction_profiles == {2: "fast"}

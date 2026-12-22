@@ -481,35 +481,84 @@ def test_real_udp_park_round_trip() -> None:
 # Prediction
 
 
-@pytest.mark.parametrize(("arg", "expected"), [(400, 400.0), (250.5, 250.5), ("300", 300.0)])
-def test_the_latest_prediction_per_marker_is_queued(arg: Any, expected: float) -> None:
+@pytest.mark.parametrize(
+    ("arg", "expected"),
+    [
+        ("fast", "fast"),
+        ("Medium", "medium"),
+        (" SLOW ", "slow"),
+        ("off", "off"),
+        (0, "off"),
+        (1, "slow"),
+        (2.0, "medium"),
+        (3, "fast"),
+        ("2", "medium"),
+    ],
+)
+def test_a_profile_by_name_or_number_is_queued(arg: Any, expected: str) -> None:
     a = _adapter()
-    a._handle_prediction("/marker/2/prediction", 10)
     a._handle_prediction("/marker/2/prediction", arg)
-    assert a.flush_predictions() == {2: expected}
-    assert a.flush_predictions() == {}
+    assert a.flush_profiles() == [(2, expected)]
+    assert a.flush_profiles() == []
+
+
+def test_all_addresses_every_marker_in_arrival_order() -> None:
+    a = _adapter()
+    a._handle_prediction("/marker/all/prediction", "slow")
+    a._handle_prediction("/marker/3/prediction", "fast")
+    assert a.flush_profiles() == [(None, "slow"), (3, "fast")]
+
+
+def test_a_flood_between_two_frames_keeps_the_latest_requests() -> None:
+    a = _adapter()
+    for _ in range(300):
+        a._handle_prediction("/marker/2/prediction", "slow")
+    a._handle_prediction("/marker/2/prediction", "fast")
+    profiles = a.flush_profiles()
+    assert len(profiles) == 256
+    assert profiles[-1] == (2, "fast")
 
 
 @pytest.mark.parametrize(
     ("address", "args"),
     [
-        ("/marker/x/prediction", (100,)),
-        ("/marker/2/prediction/now", (100,)),
+        ("/marker/x/prediction", ("fast",)),
+        ("/marker/2/prediction/now", ("fast",)),
         ("/marker/2/prediction", ()),
-        ("/marker/2/prediction", (100, 200)),
-        ("/marker/2/prediction", ("abc",)),
-        ("/marker/2/prediction", (None,)),
-        ("/marker/2/prediction", (float("nan"),)),
-        ("/marker/2/prediction", (float("inf"),)),
-        # An OSC ``T`` / ``F`` from a toggle button: neither 1 ms nor a cleared prediction.
-        ("/marker/2/prediction", (True,)),
-        ("/marker/2/prediction", (False,)),
+        ("/marker/2/prediction", ("fast", "slow")),
     ],
 )
-def test_a_malformed_prediction_is_dropped(address: str, args: tuple[Any, ...]) -> None:
+def test_a_malformed_prediction_address_is_dropped(address: str, args: tuple[Any, ...]) -> None:
     a = _adapter()
     a._handle_prediction(address, *args)
-    assert a.flush_predictions() == {}
+    assert a.flush_profiles() == []
+
+
+@pytest.mark.parametrize(
+    "arg",
+    [
+        # A non-integral number names no profile.
+        1.5,
+        # Out of range.
+        4,
+        -1,
+        "4",
+        # Unknown names.
+        "abc",
+        "",
+        "turbo",
+        None,
+        float("nan"),
+        float("inf"),
+        # An OSC ``T`` / ``F`` from a toggle button names no profile.
+        True,
+        False,
+    ],
+)
+def test_a_value_that_names_no_profile_is_dropped(arg: Any) -> None:
+    a = _adapter()
+    a._handle_prediction("/marker/2/prediction", arg)
+    assert a.flush_profiles() == []
 
 
 @pytest.mark.skipif(not _PYTHONOSC_AVAILABLE, reason="python-osc not installed")
@@ -518,99 +567,9 @@ def test_start_subscribes_prediction_and_stop_drops_it() -> None:
     a, _ = _listening_adapter(svc)
     try:
         assert "/marker/*/prediction" in svc._subscriptions
-        assert "/prediction/return" in svc._subscriptions
-        assert "/output/smoothing" in svc._subscriptions
     finally:
         a.stop()
     assert "/marker/*/prediction" not in svc._subscriptions
-    assert "/prediction/return" not in svc._subscriptions
-    assert "/output/smoothing" not in svc._subscriptions
-
-
-@pytest.mark.parametrize(("arg", "expected"), [(400, 400.0), (250.5, 250.5), ("300", 300.0), (0, 0.0)])
-def test_the_latest_prediction_return_time_is_queued(arg: Any, expected: float) -> None:
-    a = _adapter()
-    a._handle_prediction_return("/prediction/return", 10)
-    a._handle_prediction_return("/prediction/return", arg)
-    assert a.flush_prediction_return() == expected
-    assert a.flush_prediction_return() is None
-
-
-@pytest.mark.parametrize(
-    ("address", "args"),
-    [
-        ("/prediction/return/now", (100,)),
-        ("/prediction/return", ()),
-        ("/prediction/return", (100, 200)),
-        ("/prediction/return", ("abc",)),
-        ("/prediction/return", (None,)),
-        ("/prediction/return", (float("nan"),)),
-        ("/prediction/return", (float("inf"),)),
-        ("/prediction/return", (True,)),
-        ("/prediction/return", (False,)),
-    ],
-)
-def test_a_malformed_prediction_return_time_is_dropped(address: str, args: tuple[Any, ...]) -> None:
-    a = _adapter()
-    a._handle_prediction_return(address, *args)
-    assert a.flush_prediction_return() is None
-
-
-@pytest.mark.parametrize(("arg", "expected"), [(400, 400.0), (250.5, 250.5), ("300", 300.0), (0, 0.0)])
-def test_the_latest_output_smoothing_is_queued(arg: Any, expected: float) -> None:
-    a = _adapter()
-    a._handle_output_smoothing("/output/smoothing", 10)
-    a._handle_output_smoothing("/output/smoothing", arg)
-    assert a.flush_output_smoothing() == expected
-    assert a.flush_output_smoothing() is None
-
-
-@pytest.mark.parametrize(
-    ("address", "args"),
-    [
-        ("/output/smoothing/now", (100,)),
-        ("/output/smoothing", ()),
-        ("/output/smoothing", (100, 200)),
-        ("/output/smoothing", ("abc",)),
-        ("/output/smoothing", (None,)),
-        ("/output/smoothing", (float("nan"),)),
-        ("/output/smoothing", (float("inf"),)),
-        ("/output/smoothing", (True,)),
-        ("/output/smoothing", (False,)),
-    ],
-)
-def test_a_malformed_output_smoothing_is_dropped(address: str, args: tuple[Any, ...]) -> None:
-    a = _adapter()
-    a._handle_output_smoothing(address, *args)
-    assert a.flush_output_smoothing() is None
-
-
-@pytest.mark.parametrize(("arg", "expected"), [(150, 150.0), (99.5, 99.5), ("300", 300.0), (0, 0.0)])
-def test_the_latest_output_prediction_is_queued(arg: Any, expected: float) -> None:
-    a = _adapter()
-    a._handle_output_prediction("/output/prediction", 10)
-    a._handle_output_prediction("/output/prediction", arg)
-    assert a.flush_output_prediction() == expected
-    assert a.flush_output_prediction() is None
-
-
-@pytest.mark.parametrize(
-    ("address", "args"),
-    [
-        ("/output/prediction/now", (100,)),
-        ("/output/prediction", ()),
-        ("/output/prediction", (100, 200)),
-        ("/output/prediction", ("abc",)),
-        ("/output/prediction", (None,)),
-        ("/output/prediction", (float("nan"),)),
-        ("/output/prediction", (float("inf"),)),
-        ("/output/prediction", (True,)),
-    ],
-)
-def test_a_malformed_output_prediction_is_dropped(address: str, args: tuple[Any, ...]) -> None:
-    a = _adapter()
-    a._handle_output_prediction(address, *args)
-    assert a.flush_output_prediction() is None
 
 
 # ---------------------------------------------------------------------------

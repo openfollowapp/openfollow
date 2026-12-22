@@ -29,7 +29,9 @@ from openfollow.configuration import (
     OUTPUT_SMOOTHING_MAX_MS,
     PREDICTION_HORIZON_MAX_MS,
     PREDICTION_RETURN_MAX_MS,
+    PREDICTION_REVERSALS,
     RESERVED_MOVEMENT_KEYS,
+    SUGGESTED_PREDICTION_PROFILES,
     VALID_BUTTON_NAMES,
     VALID_CURVES,
     VALID_KEY_NAMES,
@@ -406,6 +408,26 @@ def _key_rule() -> FieldRule:
     )
 
 
+def _prediction_profile_rules() -> dict[str, FieldRule]:
+    """The Movement form's prediction profile table: three times and a reversal per editable profile."""
+    rules: dict[str, FieldRule] = {}
+    for profile in SUGGESTED_PREDICTION_PROFILES:
+        title = profile.capitalize()
+        for key, label, hi in (
+            ("prediction_ms", "Prediction", PREDICTION_HORIZON_MAX_MS),
+            ("return_ms", "Return time", PREDICTION_RETURN_MAX_MS),
+            ("smoothing_ms", "Output smoothing", OUTPUT_SMOOTHING_MAX_MS),
+        ):
+            error = f"{title} {label.lower()} must be a whole number of ms from 0 to {hi}."
+            rules[f"{profile}_{key}"] = FieldRule(_as_int, lo=0, hi=hi, human_error=error)
+        rules[f"{profile}_reversal"] = FieldRule(
+            _as_str,
+            choices=PREDICTION_REVERSALS,
+            human_error="On reversal must be 'Glide back', 'Jump to marker' or 'Jump ahead'.",
+        )
+    return rules
+
+
 def _axes_rules(prefix: str) -> dict[str, FieldRule]:
     """An output's axis settings: the up-axis choice and four switches."""
     return {
@@ -488,24 +510,7 @@ FIELD_RULES: dict[str, dict[str, FieldRule]] = {
             human_error="Control frame must be 'stage', 'heading', 'camera' or 'screen'.",
         ),
         "control_heading": FieldRule(_as_heading, human_error="Heading must be a number of degrees."),
-        "prediction_ms": FieldRule(
-            _as_int,
-            lo=0,
-            hi=PREDICTION_HORIZON_MAX_MS,
-            human_error=f"Prediction must be a whole number of ms between 0 and {PREDICTION_HORIZON_MAX_MS}.",
-        ),
-        "prediction_return_ms": FieldRule(
-            _as_int,
-            lo=0,
-            hi=PREDICTION_RETURN_MAX_MS,
-            human_error=f"Return time must be a whole number of ms between 0 and {PREDICTION_RETURN_MAX_MS}.",
-        ),
-        "output_smoothing_ms": FieldRule(
-            _as_int,
-            lo=0,
-            hi=OUTPUT_SMOOTHING_MAX_MS,
-            human_error=f"Smoothing must be a whole number of ms between 0 and {OUTPUT_SMOOTHING_MAX_MS}.",
-        ),
+        **_prediction_profile_rules(),
     },
     "marker": {
         "marker_style": FieldRule(
@@ -578,6 +583,8 @@ FIELD_RULES: dict[str, dict[str, FieldRule]] = {
         "btn_clear_messages": _button_rule(),
         "btn_pathfinder": _button_rule(),
         "btn_toggle_paths": _button_rule(),
+        "btn_prediction_up": _button_rule(),
+        "btn_prediction_down": _button_rule(),
         "move_xy_stick": FieldRule(
             _as_str, choices=VALID_STICKS, human_error=f"Stick must be one of: {', '.join(VALID_STICKS)}."
         ),
@@ -624,6 +631,8 @@ FIELD_RULES: dict[str, dict[str, FieldRule]] = {
         "key_clear_messages": _key_rule(),
         "key_pathfinder": _key_rule(),
         "key_toggle_paths": _key_rule(),
+        "key_prediction_up": _key_rule(),
+        "key_prediction_down": _key_rule(),
         "keyboard_layout": FieldRule(
             _as_str,
             max_len=32,

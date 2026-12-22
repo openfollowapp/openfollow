@@ -32,6 +32,7 @@ Arrow keys are reserved for the on-screen menu. If these keys move the marker di
 - **Next Marker** / **Prev Marker** – cycle which marker your inputs drive. Defaults: `Tab` / unset.
 - **Pathfinder** *(experimental)* – slide the selected marker onto the nearest active path; while a path is recording, add the marker's position to it instead. Default: unset.
 - **Toggle Paths** *(experimental)* – show or hide paths on the Operator Screen. Default: unset.
+- **Prediction Profile Up** / **Down** – step the selected marker's prediction profile; with only one bound, it cycles through Off, Slow, Medium and Fast. Saved at once. Defaults: unset.
 
 Each key drives one action. Typing a key another action already uses moves it: the field you changed says in blue where it came from, and the field it left empties and turns red, since that action does nothing until it gets a key again. The WASD and IJKL keys are kept for movement, so no action can use them.
 

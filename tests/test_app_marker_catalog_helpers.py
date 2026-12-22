@@ -584,7 +584,11 @@ class TestPruneSelectionIds:
 
         config_path = tmp_path / "config.toml"
         save_config(
-            AppConfig(controlled_marker_ids=[1, 2], parked_marker_ids=[1, 2], marker_prediction_ms={1: 300, 2: 500}),
+            AppConfig(
+                controlled_marker_ids=[1, 2],
+                parked_marker_ids=[1, 2],
+                marker_prediction_profiles={1: "slow", 2: "fast"},
+            ),
             str(config_path),
         )
         fake = types.SimpleNamespace(_config=AppConfig(), _config_path=str(config_path))
@@ -593,7 +597,7 @@ class TestPruneSelectionIds:
 
         saved = tomllib.loads(config_path.read_text(encoding="utf-8"))
         assert (saved["controlled_marker_ids"], saved["parked_marker_ids"]) == ([1], [1])
-        assert saved["marker_prediction_ms"] == {"1": 300}
+        assert saved["marker_prediction_profiles"] == {"1": "slow"}
 
     def test_a_startup_prune_of_a_tombstoned_marker_drops_its_park(self, tmp_path, monkeypatch) -> None:
         from openfollow.marker_catalog.catalog import save_catalog as _save

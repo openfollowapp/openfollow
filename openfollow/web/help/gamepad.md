@@ -53,6 +53,7 @@ The default bindings, by the names an Xbox and a PlayStation pad print.
 - **Move Z−** / **Move Z+** – lower / raise the marker. Defaults `LT` / `RT`.
 - **Next Marker** / **Prev Marker** – cycle the marker this controller drives. Defaults `D-Pad Right` / `D-Pad Left`. Suppressed with more than one controller connected.
 - **Clear Messages**, **Toggle Zone Overlay**, **Toggle Paths** *(experimental)*, **Pathfinder** *(experimental)* – unbound by default.
+- **Prediction Profile Up** / **Down** – step the prediction profile of the marker this controller drives; with only one bound, it cycles. Unbound by default.
 
 ### Menu Navigation
 

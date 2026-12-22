@@ -1510,6 +1510,20 @@ class TestMarkerCard:
         )
         assert any("F 0.42" in t for t in cr.show_text_strings())
 
+    @pytest.mark.parametrize(("profile", "shown"), [("fast", "Fast"), ("slow", "Slow"), ("", None)])
+    def test_a_prediction_profile_is_appended_to_the_speed_line(self, profile: str, shown: str | None) -> None:
+        state = _base_state()
+        cr = FakeCairo()
+        marker = _marker(marker_id=2, speed=1.0)
+        marker.marker_fader = 0.42
+        marker.prediction_profile = profile
+        draw_marker_card(FakeRenderer(state=state), cr, x=0, y=0, w=180, h=64, t=marker, selected=False, state=state)
+        speed_line = next(t for t in cr.show_text_strings() if "F 0.42" in t)
+        if shown is None:
+            assert speed_line.endswith("F 0.42")
+        else:
+            assert speed_line.endswith(f"F 0.42   {shown}")
+
     def test_selected_card_uses_larger_stroke_and_accent_label(self) -> None:
         state = _base_state()
         cr_sel = FakeCairo()

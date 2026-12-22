@@ -1421,6 +1421,10 @@
  .data-table input, .data-table select { font-size: inherit; }
  .data-table td.row-actions { white-space: nowrap; text-align: right; }
  .data-table td.row-actions > * + * { margin-left: 0.4rem; }
+ /* Movement: the prediction profiles, one row per profile. */
+ .profiles-table tbody th { color: var(--text); }
+ .profiles-table input[type="number"] { width: 6.5rem; }
+ .profiles-actions { margin-top: 0.7rem; }
  /* Features table: checkbox, title, description. */
  .feature-table-wrap { overflow-x: auto; }
  .feature-table td.feature-check { width: 2.2rem; }
@@ -4322,6 +4326,7 @@
  btn_next_marker: 'DPAD_RIGHT', btn_prev_marker: 'DPAD_LEFT',
  btn_clear_messages: '',
  btn_toggle_zones: '', btn_toggle_paths: '', btn_pathfinder: '',
+ btn_prediction_up: '', btn_prediction_down: '',
  move_xy_stick: 'right', marker_fader_stick: '',
  btn_menu_confirm: 'A', btn_menu_cancel: 'B',
  };
@@ -4330,6 +4335,16 @@
  if (def !== undefined) sel.value = def;
  });
  window.OpenFollow.clearBindingNotes(container, Object.keys(defaults));
+ refreshFormGate(container.closest('form'));
+ }
+ // Movement: the suggested prediction profile values, clearing any error the replaced entries had.
+ function restorePredictionSuggestions(container) {
+ container.querySelectorAll('[data-suggested]').forEach(el => {
+ el.value = el.dataset.suggested;
+ el.setAttribute('aria-invalid', 'false');
+ const span = el.hasAttribute('aria-describedby') ? document.getElementById(el.getAttribute('aria-describedby')) : null;
+ if (span) span.innerHTML = '';
+ });
  refreshFormGate(container.closest('form'));
  }
  function resetKeyboardMappingDefaults(container) {
@@ -4342,6 +4357,7 @@
  key_settings: 'm', key_clear_messages: '',
  key_next_marker: 'Tab', key_prev_marker: '',
  key_pathfinder: '', key_toggle_paths: '',
+ key_prediction_up: '', key_prediction_down: '',
  };
  container.querySelectorAll('select, input[type="text"]').forEach(el => {
  const def = defaults[el.name];

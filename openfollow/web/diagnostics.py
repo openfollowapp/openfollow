@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Any
 
 import openfollow
 from openfollow import keyboard_layout, optional_packages, platform_support
+from openfollow.ascii_spelling import ascii_spelling
 from openfollow.logging_setup import RingBufferLogHandler
 from openfollow.net_utils import HOST_RESOLVER, read_ipv4_routes
 from openfollow.network.validate import is_link_local
@@ -3503,14 +3504,14 @@ BUNDLE_RETENTION = 50
 
 
 def _sanitise_name(name: str) -> str:
-    cleaned = _NAME_SAFE_RE.sub("_", name).strip("._-")
+    cleaned = _NAME_SAFE_RE.sub("_", ascii_spelling(name)).strip("._-")
     return cleaned or "openfollow"
 
 
 def bundle_filename(system_name: str, ts: datetime) -> str:
     """``ofdiag-<station>-<UTC timestamp>.txt``.
 
-    ``system_name`` is sanitised to ``[A-Za-z0-9._-]`` so it can break neither
+    ``system_name`` is spelled in ASCII and sanitised to ``[A-Za-z0-9._-]`` so it can break neither
     the ``Content-Disposition`` quoting nor the on-disk name.
     """
     return f"ofdiag-{_sanitise_name(system_name)}-{ts.strftime(_TIMESTAMP_FORMAT)}.txt"

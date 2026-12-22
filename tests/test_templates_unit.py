@@ -929,7 +929,11 @@ class TestSlugify:
             ("ETC Eos (User 99)", "etc-eos-user-99"),
             ("d&b absolute", "d-b-absolute"),
             ("Indoor / Outdoor!", "indoor-outdoor"),
-            ("café", "cafe"),  # NFKD strips accents
+            ("café", "cafe"),
+            ("Straße 2", "strasse-2"),
+            ("Bühne Links", "buhne-links"),
+            ("Москва", "moskva"),
+            ("\ue000\U000f0000", "untitled"),  # no ASCII spelling
             ("multiple   spaces", "multiple-spaces"),
             ("---trim---me---", "trim-me"),
             ("", "untitled"),

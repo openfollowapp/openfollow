@@ -72,6 +72,12 @@ def test_dashed_and_undashed_uuids_collapse_to_same_name() -> None:
         ("---trim---", "trim"),
         ("", ""),
         ("***", ""),
+        ("Bühne Links", "buhne-links"),
+        ("BÜHNE LINKS", "buhne-links"),
+        ("Straße 2", "strasse-2"),
+        ("Café Süd", "cafe-sud"),
+        ("Москва", "moskva"),
+        ("\ue000\U000f0000\u0378", ""),
     ],
 )
 def test_station_name_to_hostname_slugifies(station_name: str, expected: str) -> None:
@@ -88,6 +94,18 @@ def test_station_name_to_hostname_caps_at_63_chars() -> None:
     slug = station_name_to_hostname("x" * 200)
     assert len(slug) == 63
     assert not slug.endswith("-")
+
+
+@pytest.mark.parametrize(
+    ("station_name", "expected"),
+    [
+        ("x" * 62 + "ß", "x" * 62 + "s"),
+        ("ß" * 40, "s" * 63),
+        ("x" * 62 + " ß", "x" * 62),
+    ],
+)
+def test_station_name_to_hostname_caps_at_63_chars_after_spelling(station_name: str, expected: str) -> None:
+    assert station_name_to_hostname(station_name) == expected
 
 
 def test_station_name_to_hostname_non_string_is_empty() -> None:

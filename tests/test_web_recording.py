@@ -421,7 +421,10 @@ def test_an_api_start_takes_the_callers_time(live) -> None:  # noqa: ANN001
 @pytest.mark.parametrize(
     "body",
     [b"{", b"[]", b"null", b"\xff"]
-    + [json.dumps({"started_at": v}).encode() for v in (None, 5, True, "", "yesterday", ["2026-12-17"])],
+    + [
+        json.dumps({"started_at": v}).encode()
+        for v in (None, 5, True, "", "yesterday", ["2026-12-17"], "9999-12-31T23:59:59", "0001-01-01")
+    ],
 )
 def test_a_malformed_api_start_is_a_400_and_starts_nothing(live, body: bytes) -> None:  # noqa: ANN001
     base, _path, control = live

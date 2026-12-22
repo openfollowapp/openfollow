@@ -223,8 +223,8 @@ class RecordingService:
         if not recordable:
             raise RecordingRefused(REFUSED_SOURCE)
         try:
-            started = datetime.fromisoformat(started_at)
-        except (TypeError, ValueError):
+            started = store.parse_start_time(started_at)
+        except ValueError:
             raise RecordingRefused("The start time is not readable.") from None
         free = self._free_bytes(self._root)
         if free < store.RESERVE_BYTES:

@@ -1689,22 +1689,27 @@ class AppRuntimeServices:
             try:
                 self._start_recording_now(None, by=SOURCE_OSC)
             except RecordingRefused as exc:
-                self._log_osc_refusal(str(exc))
+                self._log_osc_refusal(f"{exc} ({exc.__cause__})" if exc.__cause__ else str(exc), key=str(exc))
 
-    def _log_osc_refusal(self, reason: str) -> None:
+    def _log_osc_refusal(self, reason: str, *, key: str) -> None:
         # A sender that repeats its message must not fill the log.
         now = time.monotonic()
-        last_reason, last_at = self._osc_refusal
-        if reason != last_reason or now - last_at >= _OSC_REFUSAL_REPEAT_S:
+        last_key, last_at = self._osc_refusal
+        if key != last_key or now - last_at >= _OSC_REFUSAL_REPEAT_S:
             logger.warning("Recording not started over OSC: %s", reason)
-            self._osc_refusal = (reason, now)
+            self._osc_refusal = (key, now)
 
     def start_recording(self, started_at: str | None, *, by: str) -> str:
         """Web thread: start a recording on the main loop; its name, or ``RecordingRefused`` with the reason.
 
         *started_at* is the caller's clock time, ``None`` for the station's; *by* names the caller in the log.
         """
-        return cast(str, self._answer_from_main_loop(lambda: self._start_recording_now(started_at, by=by)))
+        try:
+            return cast(str, self._answer_from_main_loop(lambda: self._start_recording_now(started_at, by=by)))
+        except RecordingRefused as exc:
+            if exc.__cause__ is not None:
+                logger.warning("Recording not started: %s", exc.__cause__)
+            raise
 
     def stop_recording(self, *, by: str) -> bool:
         """Web thread: stop the running recording on the main loop; ``False`` when none was running."""
@@ -1732,8 +1737,7 @@ class AppRuntimeServices:
                 diagnostics=self._recording_diagnostics(),
             )
         except OSError as exc:
-            logger.warning("Recording not started: %s", exc)
-            raise RecordingRefused("The recording folder could not be written.") from None
+            raise RecordingRefused("The recording folder could not be written.") from exc
         logger.info("Recording %s was started by: %s", name, by)
         return name
 

@@ -167,6 +167,7 @@ from openfollow.picture_orientation import (
 )
 from openfollow.privilege import settings_backup
 from openfollow.privilege.camera_config import AUTOMATIC
+from openfollow.recording import store as recording_store
 from openfollow.recording.service import RecordingRefused
 from openfollow.runtime import station_power
 from openfollow.runtime.diagnostics_export import WEB, ExportStatus, status_lines
@@ -5704,16 +5705,6 @@ def _recording_context(server: ConfigWebServer, cfg: AppConfig) -> dict[str, Any
     }
 
 
-def _is_iso_time(value: Any) -> bool:
-    if not isinstance(value, str):
-        return False
-    try:
-        datetime.fromisoformat(value)
-    except ValueError:
-        return False
-    return True
-
-
 def _register_recording_routes(app: Bottle, server: ConfigWebServer) -> None:
     """Register the Recording section's routes: start, stop, the polled parts, download and delete."""
 
@@ -5780,7 +5771,9 @@ def _register_recording_routes(app: Bottle, server: ConfigWebServer) -> None:
                 return _json_error(400, "Send a JSON object, or no body.")
             if "started_at" in data:
                 started_at = data["started_at"]
-                if not _is_iso_time(started_at):
+                try:
+                    recording_store.parse_start_time(started_at)
+                except ValueError:
                     return _json_error(400, "started_at must be an ISO 8601 time.")
         try:
             control.start_recording(started_at, by=SOURCE_API)

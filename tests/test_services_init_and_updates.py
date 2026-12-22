@@ -1933,6 +1933,24 @@ class TestRecordingWiring:
         with pytest.raises(RecordingRefused, match=message):
             services.start_recording("2026-12-17T19:30:05+01:00", by="web UI")
 
+    def test_a_folder_that_cannot_be_written_is_logged_with_its_cause_but_not_for_every_repeated_osc_start(
+        self, services: AppRuntimeServices, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        recording = _FakeRecording(active=False)
+        services._recording = recording  # type: ignore[assignment]
+        services._app._video_receiver = self._receiver()
+        for n in range(5):
+            # The folder's name is in the error, and changes with the clock.
+            recording.start_error = OSError(30, "Read-only file system", f"/rec/Stage-{n}")
+            self._osc(services, True)
+        assert len(caplog.records) == 1
+        assert "Read-only file system" in caplog.text
+        caplog.clear()
+        services._on_main_thread = lambda work: work()  # type: ignore[assignment]
+        with pytest.raises(RecordingRefused):
+            services.start_recording(None, by="API")
+        assert "Read-only file system" in caplog.text
+
     def test_a_start_the_running_config_has_not_switched_on_is_refused(self, services: AppRuntimeServices) -> None:
         services._on_main_thread = lambda work: work()  # type: ignore[assignment]
         recording = _FakeRecording()

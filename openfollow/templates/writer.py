@@ -10,10 +10,10 @@ import json
 import logging
 import os
 import re
-import unicodedata
 from pathlib import Path
 from typing import Any
 
+from openfollow.ascii_spelling import ascii_spelling
 from openfollow.restore_hold import unless_held
 from openfollow.templates.schema import (
     TEMPLATE_FILE_SUFFIX,
@@ -50,9 +50,8 @@ def slugify(name: str) -> str:
     """Normalise an operator-typed name into a filename-safe slug.
 
     Pipeline:
-    1. NFKD-normalise so ``é`` decomposes to ``e + combining acute``,
-       then strip combining marks. The operator gets a recognisable
-       ASCII slug for accented input rather than a percent-encoded
+    1. Spell the name in ASCII (``é`` → ``e``, ``ß`` → ``ss``), so the
+       operator gets a recognisable slug rather than a percent-encoded
        blob in the filename.
     2. Lowercase.
     3. Replace runs of non-slug chars with a single dash.
@@ -66,9 +65,7 @@ def slugify(name: str) -> str:
     """
     if not isinstance(name, str):
         return "untitled"
-    decomposed = unicodedata.normalize("NFKD", name)
-    ascii_only = decomposed.encode("ascii", "ignore").decode("ascii")
-    lowered = ascii_only.lower()
+    lowered = ascii_spelling(name).lower()
     dashed = _SLUG_KEEP_RE.sub("-", lowered)
     collapsed = _SLUG_COLLAPSE_RE.sub("-", dashed).strip("-")
     if len(collapsed) > _SLUG_MAX_LEN:

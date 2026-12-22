@@ -99,6 +99,7 @@ AGPLv3-compatible.
 | [psutil](https://github.com/giampaolo/psutil) | ≥5.9 | BSD-3-Clause |
 | [python-osc](https://github.com/attwad/python-osc) | ≥1.8 | Unlicense (public-domain dedication) |
 | [PyOpenGL](https://github.com/mcfletch/pyopengl) | ≥3.1.7 | BSD |
+| [anyascii](https://github.com/anyascii/anyascii) | ≥0.3.3 | ISC |
 | [evdev](https://github.com/gvalkov/python-evdev) | ≥1.6 (Linux only) | BSD-3-Clause |
 | [xkbcommon](https://github.com/sde1000/python-xkbcommon) | ≥1.0 (Linux only) | MIT |
 | [pyspacemouse](https://github.com/JakubAndrysek/PySpaceMouse) | ≥2.2.0 | MIT |

@@ -2489,6 +2489,21 @@ def test_bundle_filename_shape() -> None:
     assert diag.bundle_filename("Rig One", ts) == "ofdiag-Rig_One-20260507T123456Z.txt"
 
 
+@pytest.mark.parametrize(
+    ("system_name", "file_name"),
+    [
+        ("Straße 2", "Strasse_2"),
+        ("Bühne Links", "Buhne_Links"),
+        ("Café Süd", "Cafe_Sud"),
+        ("Москва", "Moskva"),
+        ("\ue000\U000f0000", "openfollow"),
+    ],
+)
+def test_bundle_filename_spells_the_station_in_ascii(system_name: str, file_name: str) -> None:
+    ts = datetime(2026, 5, 7, 12, 34, 56, tzinfo=UTC)
+    assert diag.bundle_filename(system_name, ts) == f"ofdiag-{file_name}-20260507T123456Z.txt"
+
+
 # ---------------------------------------------------------------------------
 # Branch coverage – fallback / edge paths the happy-path tests above don't
 # exercise. Each test below targets one specific code branch.

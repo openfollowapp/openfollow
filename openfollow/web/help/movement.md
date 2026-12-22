@@ -48,7 +48,7 @@ Shown while **Output prediction** is on under Features. Each controlled marker r
 
 Builds, returns, reversals, and what keeps the real position.
 
-The prediction builds up over about a quarter of a second, so a short nudge barely moves the sent point. After a stop it halts and eases back, starting slowly; below `200` the return time acts as `200`. A reversal counts once the marker heads more than 120° against the prediction for 50 ms, at 0.2 m/s or more, with the sent point at least 5 cm ahead. Smoothing trails by about half its time's worth of travel; a reset or snap of more than 2.5 m is sent at once. A profile changed mid-move glides to the new one. Zones and this station's Operator Screen use the real position.
+The prediction builds up over about a quarter of a second, so a short nudge barely moves the sent point. After a stop it halts and eases back, starting slowly; below `200` the return time acts as `200`. A reversal counts once the marker heads more than 120° against the prediction for 50 ms, at 0.2 m/s or more, with the sent point at least 5 cm ahead. **Jump ahead** also counts a turn back within 250 ms, at 0.5 m/s or more before and after. Smoothing trails by about half its time's worth of travel; a reset or snap of more than 2.5 m is sent at once. A profile changed mid-move glides to the new one. Zones and this station's Operator Screen use the real position.
 
 ## Saving
 

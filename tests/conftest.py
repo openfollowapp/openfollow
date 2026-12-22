@@ -155,6 +155,21 @@ def _no_loopback_interface(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_host_libndi_lookup(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test may search the host's disk for libndi.
+
+    The lookup can run ``ldconfig`` and a linker, and its answer is whatever
+    NDI install the runner has. Tests of the lookup itself opt out with
+    ``host_ndi_lookup``.
+    """
+    if request.node.get_closest_marker("host_ndi_lookup"):
+        return
+    from openfollow.video.inputs import ndi
+
+    monkeypatch.setattr(ndi, "find_ndi_library", lambda: None)
+
+
+@pytest.fixture(autouse=True)
 def _no_host_adapters(tmp_path: Path) -> Iterator[None]:
     """No test may describe the host's own network adapters.
 

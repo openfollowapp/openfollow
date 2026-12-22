@@ -50,20 +50,21 @@ def fake_gst(monkeypatch: pytest.MonkeyPatch):
 # --------------------------------------------------------------------------- #
 
 
+@pytest.mark.host_ndi_lookup
 class TestFindNdiLibrary:
     def test_env_var_hit_wins_over_default_dirs(self, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
         lib = tmp_path / "libndi.dylib"
         lib.write_bytes(b"")
         monkeypatch.setenv("NDI_RUNTIME_DIR_V6", str(tmp_path))
         monkeypatch.delenv("NDI_RUNTIME_DIR_V5", raising=False)
-        assert ndi_module._find_ndi_library() == str(lib)
+        assert ndi_module.find_ndi_library() == str(lib)
 
     def test_v5_env_var_checked_when_v6_absent(self, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
         lib = tmp_path / "libndi.so"
         lib.write_bytes(b"")
         monkeypatch.delenv("NDI_RUNTIME_DIR_V6", raising=False)
         monkeypatch.setenv("NDI_RUNTIME_DIR_V5", str(tmp_path))
-        assert ndi_module._find_ndi_library() == str(lib)
+        assert ndi_module.find_ndi_library() == str(lib)
 
     def test_env_var_set_but_no_sdk_file_falls_through_to_default_dirs(
         self, tmp_path, monkeypatch: pytest.MonkeyPatch
@@ -85,7 +86,7 @@ class TestFindNdiLibrary:
         # for completes, outer continues to V5 (also absent), then
         # falls through to the default-dirs and finally the ctypes
         # fallback.
-        assert ndi_module._find_ndi_library() == "/opt/fallback/libndi.so"
+        assert ndi_module.find_ndi_library() == "/opt/fallback/libndi.so"
 
     def test_falls_back_to_ctypes_util_when_no_sdk_files_exist(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("NDI_RUNTIME_DIR_V6", raising=False)
@@ -93,7 +94,7 @@ class TestFindNdiLibrary:
         # Point the fallback search dirs at a location without the SDK.
         monkeypatch.setattr(ndi_module, "_NDI_LIB_DIRS", ())
         monkeypatch.setattr(ndi_module.ctypes.util, "find_library", lambda _name: "/opt/fake/libndi.so")
-        assert ndi_module._find_ndi_library() == "/opt/fake/libndi.so"
+        assert ndi_module.find_ndi_library() == "/opt/fake/libndi.so"
 
 
 # --------------------------------------------------------------------------- #
@@ -304,11 +305,11 @@ class _FakeCtypesNdi:
 
 class TestDiscoverSources:
     def test_no_library_returns_empty(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(ndi_module, "_find_ndi_library", lambda: None)
+        monkeypatch.setattr(ndi_module, "find_ndi_library", lambda: None)
         assert NdiInput.discover_sources() == []
 
     def test_library_load_failure_returns_empty(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(ndi_module, "_find_ndi_library", lambda: "/fake/libndi.so")
+        monkeypatch.setattr(ndi_module, "find_ndi_library", lambda: "/fake/libndi.so")
 
         class _BrokenLoader:
             @staticmethod
@@ -320,20 +321,20 @@ class TestDiscoverSources:
 
     def test_initialize_returning_false_yields_no_sources(self, monkeypatch: pytest.MonkeyPatch) -> None:
         fake = _FakeCtypesNdi([b"Studio A"], init_returns=False)
-        monkeypatch.setattr(ndi_module, "_find_ndi_library", lambda: "/fake/libndi.so")
+        monkeypatch.setattr(ndi_module, "find_ndi_library", lambda: "/fake/libndi.so")
         monkeypatch.setattr(ctypes, "cdll", type("L", (), {"LoadLibrary": staticmethod(lambda _p: fake)}))
         assert NdiInput.discover_sources() == []
 
     def test_find_create_failure_returns_empty_and_skips_destroy(self, monkeypatch: pytest.MonkeyPatch) -> None:
         fake = _FakeCtypesNdi([b"Studio A"], finder_handle=0)
-        monkeypatch.setattr(ndi_module, "_find_ndi_library", lambda: "/fake/libndi.so")
+        monkeypatch.setattr(ndi_module, "find_ndi_library", lambda: "/fake/libndi.so")
         monkeypatch.setattr(ctypes, "cdll", type("L", (), {"LoadLibrary": staticmethod(lambda _p: fake)}))
         assert NdiInput.discover_sources() == []
         assert fake.destroy_calls == 0
 
     def test_returns_decoded_source_names(self, monkeypatch: pytest.MonkeyPatch) -> None:
         fake = _FakeCtypesNdi([b"HOST (Studio A)", b"HOST (Studio B)"])
-        monkeypatch.setattr(ndi_module, "_find_ndi_library", lambda: "/fake/libndi.so")
+        monkeypatch.setattr(ndi_module, "find_ndi_library", lambda: "/fake/libndi.so")
         monkeypatch.setattr(ctypes, "cdll", type("L", (), {"LoadLibrary": staticmethod(lambda _p: fake)}))
         result = NdiInput.discover_sources(timeout=0.25)
         assert result == ["HOST (Studio A)", "HOST (Studio B)"]
@@ -342,7 +343,7 @@ class TestDiscoverSources:
 
     def test_older_sdk_without_initialize_still_scans(self, monkeypatch: pytest.MonkeyPatch) -> None:
         fake = _FakeCtypesNdi([b"Studio X"], has_initialize=False)
-        monkeypatch.setattr(ndi_module, "_find_ndi_library", lambda: "/fake/libndi.so")
+        monkeypatch.setattr(ndi_module, "find_ndi_library", lambda: "/fake/libndi.so")
         monkeypatch.setattr(ctypes, "cdll", type("L", (), {"LoadLibrary": staticmethod(lambda _p: fake)}))
         assert NdiInput.discover_sources() == ["Studio X"]
 

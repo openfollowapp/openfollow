@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -19,12 +21,49 @@ from openfollow.privilege.device_repair import (
     current_hostname,
     ensure_loopback_hosts_line,
     full_hostname,
+    sync_avahi_host_name,
     sync_etc_hosts,
     sync_station_hostname,
 )
 from tests._fake_broker import FakeBroker, make_failure
 
 pytestmark = pytest.mark.unit
+
+
+class FakeAvahi:
+    """Stands in for ``busctl``: an avahi-daemon that announces ``name``, or none when it is ``None``."""
+
+    def __init__(self) -> None:
+        self.name: str | None = None
+        self.set_error: Exception | None = None
+        self.reply: str | None = None
+        self.renames: list[str] = []
+        self.argvs: list[list[str]] = []
+
+    def run(self, argv, **kwargs):
+        assert argv[0] == "busctl", f"unexpected command {argv}"
+        assert kwargs["check"] is True and kwargs["timeout"] > 0
+        self.argvs.append(argv)
+        if self.name is None:
+            raise subprocess.CalledProcessError(1, argv, stderr="The name is not activatable")
+        call = argv[argv.index("org.freedesktop.Avahi.Server") + 1 :]
+        if call == ["GetHostName"]:
+            reply = json.dumps({"type": "s", "data": [self.name]}) if self.reply is None else self.reply
+            return subprocess.CompletedProcess(argv, 0, stdout=reply, stderr="")
+        assert call[:2] == ["SetHostName", "s"]
+        if self.set_error is not None:
+            raise self.set_error
+        self.renames.append(call[2])
+        self.name = call[2]
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+
+@pytest.fixture(autouse=True)
+def avahi(monkeypatch) -> FakeAvahi:
+    """No test here may reach the host's own avahi, and rename the machine the suite runs on."""
+    fake = FakeAvahi()
+    monkeypatch.setattr("openfollow.privilege.device_repair.subprocess.run", fake.run)
+    return fake
 
 
 class TestSyncStationHostname:
@@ -127,6 +166,96 @@ class TestSyncStationHostname:
         sync_station_hostname(broker, "OpenFollow noble-bear", "of-1.stage.example.com")
         hosts_call = next(c for c in broker.calls if c.capability is DEVICE_HOSTS_WRITE)
         assert "127.0.1.1\tof-1.stage.example.com openfollow-noble-bear\n" in hosts_call.stdin
+
+    @pytest.mark.parametrize(
+        ("current", "renamed"),
+        [("openfollow", True), ("openfollow-noble-bear", False)],
+        ids=["renamed", "already-named"],
+    )
+    def test_avahi_announces_the_new_name(self, monkeypatch, avahi, current: str, renamed: bool) -> None:
+        self._arrange(monkeypatch, current=current)
+        avahi.name = "openfollow"
+        assert sync_station_hostname(FakeBroker(), "OpenFollow noble-bear") is renamed
+        assert avahi.name == "openfollow-noble-bear"
+
+    @pytest.mark.parametrize("refused", ["grant", "hostnamectl"])
+    def test_avahi_keeps_its_name_when_the_rename_did_not_happen(self, monkeypatch, avahi, refused: str) -> None:
+        """The system still has the old name, so the old address is the right one."""
+        self._arrange(monkeypatch, current="openfollow")
+        avahi.name = "openfollow"
+        if refused == "grant":
+            broker = FakeBroker(states_map={DEVICE_SET_HOSTNAME.name: CapabilityState.NEEDS_PASSWORD})
+        else:
+            broker = FakeBroker(exceptions=[make_failure("hostnamectl blew up")])
+        assert sync_station_hostname(broker, "OpenFollow noble-bear") is False
+        assert avahi.name == "openfollow"
+
+    def test_a_rename_stands_when_avahi_refuses_it(self, monkeypatch, avahi) -> None:
+        self._arrange(monkeypatch, current="openfollow")
+        avahi.name = "openfollow"
+        avahi.set_error = subprocess.CalledProcessError(1, ["busctl"], stderr="Access denied\n")
+        assert sync_station_hostname(FakeBroker(), "OpenFollow noble-bear") is True
+
+
+class TestSyncAvahiHostName:
+    """``sync_avahi_host_name`` renames the running avahi-daemon over D-Bus."""
+
+    @pytest.fixture(autouse=True)
+    def _busctl_present(self, monkeypatch) -> None:
+        monkeypatch.setattr("openfollow.privilege.device_repair.shutil.which", lambda name: f"/usr/bin/{name}")
+
+    def test_replaces_an_older_name(self, avahi) -> None:
+        avahi.name = "openfollow"
+        assert sync_avahi_host_name("openfollow-noble-bear") is True
+        assert avahi.renames == ["openfollow-noble-bear"]
+
+    def test_never_prompts_and_never_starts_avahi(self, avahi) -> None:
+        avahi.name = "openfollow"
+        sync_avahi_host_name("openfollow-noble-bear")
+        assert len(avahi.argvs) == 2
+        for argv in avahi.argvs:
+            assert "--allow-interactive-authorization=no" in argv
+            assert "--auto-start=no" in argv
+
+    @pytest.mark.parametrize("announced", ["openfollow-noble-bear", "OpenFollow-Noble-Bear"])
+    def test_leaves_a_matching_name_alone(self, avahi, announced: str) -> None:
+        """Setting it again would withdraw and re-announce every record."""
+        avahi.name = announced
+        assert sync_avahi_host_name("openfollow-noble-bear") is False
+        assert avahi.renames == []
+
+    def test_noop_without_busctl(self, monkeypatch, avahi) -> None:
+        monkeypatch.setattr("openfollow.privilege.device_repair.shutil.which", lambda name: None)
+        avahi.name = "openfollow"
+        assert sync_avahi_host_name("openfollow-noble-bear") is False
+        assert avahi.argvs == []
+
+    def test_noop_and_quiet_where_avahi_is_not_running(self, avahi, caplog) -> None:
+        assert sync_avahi_host_name("openfollow-noble-bear") is False
+        assert not [r for r in caplog.records if r.levelname == "WARNING"]
+
+    @pytest.mark.parametrize("reply", ["", "not json", "null", "{}", '{"data": []}', '{"data": null}'])
+    def test_an_unreadable_reply_changes_nothing(self, avahi, reply: str) -> None:
+        avahi.name = "openfollow"
+        avahi.reply = reply
+        assert sync_avahi_host_name("openfollow-noble-bear") is False
+        assert avahi.renames == []
+
+    @pytest.mark.parametrize(
+        ("error", "logged"),
+        [
+            (subprocess.CalledProcessError(1, ["busctl"], stderr="Access denied\n"), "Access denied"),
+            (subprocess.TimeoutExpired(["busctl"], 4), "timed out"),
+            (OSError("exec failed"), "exec failed"),
+        ],
+        ids=["refused", "timeout", "oserror"],
+    )
+    def test_a_failed_rename_is_logged_not_raised(self, avahi, caplog, error: Exception, logged: str) -> None:
+        avahi.name = "openfollow"
+        avahi.set_error = error
+        assert sync_avahi_host_name("openfollow-noble-bear") is False
+        assert logged in caplog.text
+        assert "openfollow.local" in caplog.text
 
 
 class TestEnsureLoopbackHostsLine:

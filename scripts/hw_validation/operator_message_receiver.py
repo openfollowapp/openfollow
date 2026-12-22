@@ -40,7 +40,6 @@ def main() -> None:
 
     from openfollow.operator_messages import OperatorMessageStore
     from openfollow.osc.operator_message import OperatorMessageOscAdapter
-
     from openfollow.osc.service import OscService
 
     controlled = {int(x) for x in args.controlled.split(",") if x.strip()}

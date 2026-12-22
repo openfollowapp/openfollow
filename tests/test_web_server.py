@@ -4456,6 +4456,21 @@ def test_api_config_export_returns_json_attachment(live_server) -> None:
     assert "grid" in body
 
 
+@pytest.mark.parametrize(
+    ("system_name", "file_name"),
+    [("Straße 2", "Strasse-2"), ("Café Süd", "Cafe-Sud"), ("Москва", "Moskva"), ("\ue000\U000f0000", "--")],
+)
+def test_api_config_export_spells_the_file_name_in_ascii(live_server, system_name: str, file_name: str) -> None:
+    server, base = live_server
+    cfg = load_config(server.config_path)
+    cfg.psn_system_name = system_name
+    save_config(cfg, server.config_path)
+
+    with urllib.request.urlopen(f"{base}/api/config/export", timeout=5) as resp:
+        assert f'filename="{file_name}.ofsettings"' in resp.headers.get("Content-Disposition", "")
+        assert json.loads(resp.read().decode())["psn_system_name"] == system_name
+
+
 def test_import_picker_accepts_both_settings_extensions(live_server) -> None:
     """Stations exported ``.openfollowsettings`` before ``.ofsettings``; those files must keep importing."""
     _, base = live_server

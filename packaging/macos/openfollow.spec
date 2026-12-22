@@ -95,6 +95,8 @@ except Exception:  # noqa: BLE001
 
 # openfollow package data: web templates / static / help markdown / templates.
 datas += collect_data_files("openfollow")
+# anyascii reads its per-block tables as package data, never as imports.
+datas += collect_data_files("anyascii")
 
 # Collect the whole openfollow package. Two runtime mechanisms import submodules
 # in ways PyInstaller's static analysis can't see, so a static-import-only freeze

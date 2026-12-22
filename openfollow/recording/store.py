@@ -22,6 +22,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from openfollow.ascii_spelling import ascii_spelling
 from openfollow.web.diagnostics import redact_config_dict
 
 logger = logging.getLogger(__name__)
@@ -117,7 +118,7 @@ def storage(path: Path) -> Storage:
 
 
 def _station_slug(station: str) -> str:
-    slug = _UNSAFE_NAME_CHARS.sub("-", station.strip()).strip("-")
+    slug = _UNSAFE_NAME_CHARS.sub("-", ascii_spelling(station).strip()).strip("-")
     return slug[:40] or "station"
 
 

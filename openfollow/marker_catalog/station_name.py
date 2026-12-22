@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import re
 
+from openfollow.ascii_spelling import ascii_spelling
+
 _ADJECTIVES: tuple[str, ...] = (
     "amber",
     "azure",
@@ -145,8 +147,9 @@ _HOSTNAME_NON_LABEL = re.compile(r"[^a-z0-9]+")
 def station_name_to_hostname(name: str) -> str:
     """Slugify a station name into a single DNS hostname label.
 
-    ``"OpenFollow noble-bear"`` → ``"openfollow-noble-bear"``. Lower-cases,
-    collapses any run of non-``[a-z0-9]`` into a single ``-``, trims leading/
+    ``"OpenFollow noble-bear"`` → ``"openfollow-noble-bear"``,
+    ``"Bühne Straße"`` → ``"buhne-strasse"``. Spells the name in ASCII,
+    lower-cases, collapses any run of non-``[a-z0-9]`` into a single ``-``, trims leading/
     trailing ``-``, and caps at the 63-char DNS label limit. Returns ``""`` when
     nothing usable is left (the caller then leaves the hostname untouched).
 
@@ -155,5 +158,5 @@ def station_name_to_hostname(name: str) -> str:
     """
     if not isinstance(name, str):
         return ""
-    slug = _HOSTNAME_NON_LABEL.sub("-", name.strip().lower()).strip("-")
+    slug = _HOSTNAME_NON_LABEL.sub("-", ascii_spelling(name).strip().lower()).strip("-")
     return slug[:63].strip("-")

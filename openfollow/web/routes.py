@@ -55,6 +55,7 @@ if TYPE_CHECKING:
     from openfollow.web.server import ConfigWebServer
 
 from openfollow import config_restore, optional_packages, platform_support, restore_hold
+from openfollow.ascii_spelling import ascii_spelling
 from openfollow.axes import AxisMap
 from openfollow.button_names import ButtonNameStyle, name_style
 from openfollow.configuration import (
@@ -270,12 +271,12 @@ def _is_safe_template_filename(filename: str) -> bool:
 def _safe_content_disposition_name(name: str, *, allow_dot: bool = False) -> str:
     """Sanitise a name for the quoted ``Content-Disposition`` filename value.
 
-    Maps anything outside ``[A-Za-z0-9_-]`` (plus ``.`` when ``allow_dot`` so a
+    Spells the name in ASCII, then maps anything outside ``[A-Za-z0-9_-]`` (plus ``.`` when ``allow_dot`` so a
     file extension survives) to ``-``, so a stray quote / CR-LF can't break out
     of the header. Shared by the template and config export routes.
     """
     pattern = r"[^A-Za-z0-9._-]" if allow_dot else r"[^A-Za-z0-9_-]"
-    return re.sub(pattern, "-", name)
+    return re.sub(pattern, "-", ascii_spelling(name))
 
 
 # Serializes read-modify-write transactions against the on-disk config.

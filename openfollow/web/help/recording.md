@@ -13,6 +13,13 @@ Records the camera's video exactly as it arrives, without decoding or re-encodin
 
 A recording is named after the station and the time on the browser's clock when **Start Recording** was pressed.
 
+## Starting it from elsewhere
+
+- **OSC** – `/recording/start` and `/recording/stop` (see OSC Input).
+- **HTTP** – `POST /api/recording/start` and `/api/recording/stop`. `GET /api/recording` answers as JSON: the state, how long the recording has run, its size and files, the free space, and why a start is not possible. With a web PIN set, the request must be signed in.
+
+Such a recording is named after the station's own clock, unless the HTTP request sends a `started_at` time.
+
 ## Storage
 
 ::: linux
@@ -29,7 +36,7 @@ Recordings go to a `recordings` folder on this Mac's own disk.
 
 **Ended** says how each one finished:
 
-- **Stopped** – with **Stop Recording**, or by switching the feature off.
+- **Stopped** – with **Stop Recording**, over OSC or HTTP, or by switching the feature off.
 - **OpenFollow stopped** – a restart or shutdown ended it.
 - **Station restarted** / **Station shut down** – **Restart Station** or **Shut Down Station** ended it.
 - **Disk full** – it stopped to keep 2 GB free.

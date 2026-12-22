@@ -300,3 +300,21 @@ def test_locking_lets_go_of_the_mouse_and_ends_what_the_trigger_bus_saw(station)
     manager.suspend_for_lock()
     assert released == [True]
     assert manager.mouse_handler.unlock_buttons_held == 0
+
+
+def test_osc_recording_commands_are_handed_over_while_locked(station) -> None:  # noqa: ANN001
+    _app, manager, osc, _clock = station
+    osc.flush_recording = lambda: [True, False]
+    assert manager.take_osc_recording() == [True, False]
+    manager.osc_handler = None
+    assert manager.take_osc_recording() == []
+
+
+def test_a_failed_osc_recording_read_asks_nothing(station) -> None:  # noqa: ANN001
+    _app, manager, osc, _clock = station
+
+    def _boom() -> list[bool]:
+        raise RuntimeError("adapter gone")
+
+    osc.flush_recording = _boom
+    assert manager.take_osc_recording() == []

@@ -22,6 +22,8 @@ In both shapes `{id}` is the integer marker ID (1 or higher). Coordinates follow
 
 Two more addresses park and unpark a marker this station controls: `/marker/{id}/park` and `/marker/{id}/unpark`. Their arguments are ignored: a console button that sends `/marker/{id}/park` with 1 on press and 0 on release leaves the marker parked. A parked marker still follows the position messages above; only the keyboard, gamepads and 3D mice leave it alone. Messages for a marker this station does not control are ignored.
 
+`/recording/start` and `/recording/stop` start and stop a recording, named after the station's own clock. Their arguments are ignored. A start while a recording runs and a stop while none does change nothing, so a repeated message never splits or ends one. The allowed sender IPs apply to them as to markers. OSC sends no answer: `GET /api/recording` gives the state (see Recording). Both are ignored while the **Recording** feature is off.
+
 `/marker/{id}/prediction` chooses the marker's prediction profile, as the Prediction column in Markers & Zones does. The argument is the profile's name, `off`, `slow`, `medium` or `fast` in any case, or its number, `0` to `3` in that order (`2.0` counts as `2`). A value that names no profile (`1.5`, `4`, `turbo`, `T`) and a marker this station does not control are ignored. The choice is saved at once. The profiles' values are set under Marker Movement; a console only chooses between them.
 
 `/marker/{id}/path` with a path name locks the marker onto that active path, as the Pathfinder does; with no name, or an empty one, it releases the marker. Path names match in any case. See Paths.

@@ -343,6 +343,14 @@ def folder_bytes(folder: Path) -> int:
     return total
 
 
+def file_bytes(path: Path) -> int:
+    """The size of *path*, 0 when it is not there."""
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
 def list_recordings(root: Path, skip: Collection[str] = ()) -> list[RecordingEntry]:
     """Every recording under *root* but those named in *skip* (any case), newest first."""
     if not root.is_dir():

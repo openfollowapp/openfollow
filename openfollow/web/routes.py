@@ -209,7 +209,14 @@ from openfollow.web.latency_view import latency_dialog_view, latency_row_view, l
 from openfollow.web.live_alerts import diagnostics_alerts
 from openfollow.web.login_throttle import LoginThrottle
 from openfollow.web.peer_reachability import PeerReachability, PeerRow
-from openfollow.web.recording_view import RecordingControl, recorder_view, recordings_view, rows_key
+from openfollow.web.recording_view import (
+    RECORDING_OFF,
+    RecordingControl,
+    recorder_state,
+    recorder_view,
+    recordings_view,
+    rows_key,
+)
 from openfollow.web.whats_new import load_backup_note, load_whats_new
 from openfollow.zones.faults import zone_faults, zone_in_use, zone_usage
 
@@ -5697,6 +5704,16 @@ def _recording_context(server: ConfigWebServer, cfg: AppConfig) -> dict[str, Any
     }
 
 
+def _is_iso_time(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        datetime.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
+
+
 def _register_recording_routes(app: Bottle, server: ConfigWebServer) -> None:
     """Register the Recording section's routes: start, stop, the polled parts, download and delete."""
 
@@ -5704,7 +5721,7 @@ def _register_recording_routes(app: Bottle, server: ConfigWebServer) -> None:
         cfg = _request_config(server)
         control = server.recording
         if control is None or control.recording is None or not feature_on(cfg, "recording"):
-            return _save_failed(403, "Recording is switched off on this station.", "Switch it on under General.")
+            return _save_failed(403, RECORDING_OFF, "Switch it on under General.")
         return control, cfg
 
     def _body(cfg: AppConfig) -> str:
@@ -5717,7 +5734,7 @@ def _register_recording_routes(app: Bottle, server: ConfigWebServer) -> None:
             return gate
         control, cfg = gate
         try:
-            control.start_recording(str(request.forms.get("started_at") or ""))
+            control.start_recording(str(request.forms.get("started_at") or ""), by=SOURCE_WEB)
         except RecordingRefused as exc:
             return _save_failed(409, str(exc))
         return _body(cfg)
@@ -5729,10 +5746,58 @@ def _register_recording_routes(app: Bottle, server: ConfigWebServer) -> None:
             return gate
         control, cfg = gate
         try:
-            control.stop_recording()
+            control.stop_recording(by=SOURCE_WEB)
         except RecordingRefused as exc:
             return _save_failed(409, str(exc))
         return _body(cfg)
+
+    def _json_control() -> RecordingControl | None:
+        """What an API start or stop acts on; ``None`` while recording is off."""
+        response.content_type = "application/json"
+        control = server.recording
+        on = control is not None and control.recording is not None and feature_on(_request_config(server), "recording")
+        return control if on else None
+
+    def _state() -> str:
+        response.content_type = "application/json"
+        response.set_header("Cache-Control", "no-store")
+        return json.dumps(recorder_state(server.recording, _request_config(server)))
+
+    @app.get("/api/recording")
+    def api_recording() -> Any:
+        return _state()
+
+    @app.post("/api/recording/start")
+    def api_recording_start() -> Any:
+        """Start a recording, named after ``{"started_at": "<ISO time>"}`` or, without it, the station's clock."""
+        control = _json_control()
+        if control is None:
+            return _json_error(403, RECORDING_OFF)
+        started_at: str | None = None
+        if request.body.read().strip():
+            data = _load_json_body()
+            if not isinstance(data, dict):
+                return _json_error(400, "Send a JSON object, or no body.")
+            if "started_at" in data:
+                started_at = data["started_at"]
+                if not _is_iso_time(started_at):
+                    return _json_error(400, "started_at must be an ISO 8601 time.")
+        try:
+            control.start_recording(started_at, by=SOURCE_API)
+        except RecordingRefused as exc:
+            return _json_error(409, str(exc))
+        return _state()
+
+    @app.post("/api/recording/stop")
+    def api_recording_stop() -> Any:
+        control = _json_control()
+        if control is None:
+            return _json_error(403, RECORDING_OFF)
+        try:
+            stopped = control.stop_recording(by=SOURCE_API)
+        except RecordingRefused as exc:
+            return _json_error(409, str(exc))
+        return _state() if stopped else _json_error(409, "No recording is running.")
 
     @app.post("/section/recording/delete")
     def recording_delete() -> Any:

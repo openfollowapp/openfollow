@@ -22,6 +22,8 @@ With the server on and this list empty, any device on the LAN can move markers.
 
 `/surface/lock` and `/surface/unlock` lock and unlock this station's own input devices (Station Settings, Surface Lock); arguments are ignored. The allowed sender IPs apply to them too.
 
+`/recording/start` and `/recording/stop` start and stop a recording (Recording), named after this station's clock; arguments are ignored. A start while one runs and a stop while none does change nothing. The allowed sender IPs apply to them too. OSC sends no answer: `GET /api/recording` gives the state.
+
 `/marker/{id}/prediction <profile>` chooses the marker's prediction profile (Markers & Zones, Prediction): `off`, `slow`, `medium` or `fast`, or the number `0` to `3` in that order. Any other value, and a marker this station does not control, is ignored. Saved at once.
 
 `/marker/{id}/path <name>` locks a marker onto an active path; with no name it releases it (Paths).

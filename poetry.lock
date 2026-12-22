@@ -3992,4 +3992,4 @@ export = ["ultralytics"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.13,<3.14"
-content-hash = ""
+content-hash = "16471d7240106ad7336b31054710007622f658a8b6b2efea0280d3b6d3c75df3"

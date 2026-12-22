@@ -2495,12 +2495,13 @@ def _address_sources(
         [],
         f"[unavailable: network backend did not answer within {timeout_s:g}s]",
     )
+    busy: tuple[Any, str | None] = ([], "[unavailable: an earlier bundle's network backend query has not finished]")
     rows, err = _bounded_probe(
         partial(_safely_value, provider, "network backend", []),
         timeout_s,
         timed_out,
         pool=_address_source_pool,
-        busy_value=([], "[unavailable: an earlier bundle's network backend query has not finished]"),
+        busy_value=busy,
     )
     if err is not None:
         return {}, err

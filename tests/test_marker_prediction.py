@@ -482,12 +482,12 @@ class TestTurnBack:
     def test_a_turn_at_full_speed_jumps_ahead(self) -> None:
         state = _state(1.0, 0.0)
         jumped_at = []
-        for degrees in range(0, 181, 15):
+        for degrees in range(0, 181, 16):
             state.velocity = (math.cos(math.radians(degrees)), math.sin(math.radians(degrees)), 0.0)
             if turn_at_reversal(state, "ahead", 300, _FRAME_DT):
                 jumped_at.append(degrees)
-        # Past 120 degrees at 135, then held for three frames.
-        assert jumped_at == [165]
+        # Past 120 degrees at 128, then held for three frames.
+        assert jumped_at == [160]
 
     @pytest.mark.parametrize(
         "turn",

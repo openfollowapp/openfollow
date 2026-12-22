@@ -96,6 +96,8 @@ class MarkerVelocityState:
     prediction_return_ms: int = 0
     # How long the marker has headed against its prediction (``turn_at_reversal``).
     reversal_s: float = 0.0
+    # The headings the marker recently moved in, each with its age in seconds (``turn_at_reversal``).
+    headings: tuple[tuple[float, float, float], ...] = ()
     # The output-smoothed sent point (``marker_smoothing``) and its velocity; ``None`` while smoothing is off.
     sent: Vec3 | None = None
     sent_rate: Vec3 = _ZERO

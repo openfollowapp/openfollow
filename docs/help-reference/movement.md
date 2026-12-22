@@ -68,7 +68,7 @@ The suggestions do not know the lights: OpenFollow has no fixture model. A predi
 
 The prediction builds up and turns over about a quarter of a second, so a short nudge, a wobbling stick or a gentle turn barely moves the sent point.
 
-A reversal counts once the marker heads more than 120° against the prediction for 50 ms, at 0.2 m/s or more, with the sent point at least 5 cm ahead of the marker. A corner sharper than that is a turn, not a reversal.
+A reversal counts once the marker heads more than 120° against the prediction for 50 ms, at 0.2 m/s or more, with the sent point at least 5 cm ahead of the marker. A corner of less than 120° is a turn, not a reversal. **Jump ahead** also counts a turn back that takes up to 250 ms, at 0.5 m/s or more before and after, even when the sent point is already back on the marker.
 
 The smoothing follows the marker critically damped: it starts moving without a jump in speed, slows down onto a marker that stops without a jump either, and never runs past it. The PSN speed field carries the sent point's own speed, so a receiver dead-reckoning from it stays on the smoothed path. At a steady speed the sent point trails the marker by about half the smoothing's worth of travel: about 25 cm at 1 m/s and 500 ms.
 

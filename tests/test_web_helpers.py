@@ -163,8 +163,9 @@ def test_strip_device_local_fields_drops_slot_pins(section: str) -> None:
 
 
 @pytest.mark.parametrize("section", ["marker", "movement"])
-def test_a_push_never_carries_the_predicted_position_ghost(section: str) -> None:
-    scrubbed = strip_device_local_fields(section, {"predicted_position_visible": True, "ball_size": 0.2})
+@pytest.mark.parametrize("field", ["predicted_position_visible", "remote_input_visible", "remote_output_visible"])
+def test_a_push_never_carries_how_this_station_views_markers(section: str, field: str) -> None:
+    scrubbed = strip_device_local_fields(section, {field: True, "ball_size": 0.2})
     assert scrubbed == {"ball_size": 0.2}
 
 

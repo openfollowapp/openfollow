@@ -65,6 +65,8 @@ def _make_marker_config() -> SimpleNamespace:
         ground_circle_filled=False,
         z_display_from_stage=True,
         predicted_position_visible=False,
+        remote_input_visible=True,
+        remote_output_visible=False,
         min_speed=0.2,
         max_speed=5.0,
     )

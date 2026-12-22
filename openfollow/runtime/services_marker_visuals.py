@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 import re
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import numpy.typing as npt
@@ -492,9 +492,14 @@ def build_marker_visual_state(
     dt: float,
     network_alerts: list[str] | None = None,
     control_conflicts: Sequence[ControlConflict] = (),
+    remote_controllers: Mapping[int, str] | None = None,
     latency_flash: float | None = None,
 ) -> OverlayState:
     """Build a new OverlayState for the renderer; it is never changed once handed over.
+
+    ``remote_controllers`` maps each viewed marker exactly one peer controls to that
+    peer's address: with remote input viewed, its card sits at the operator position that
+    peer's viewer stream sends.
 
     ``dt`` is the real seconds elapsed since the previous animate frame - not
     the clamped motion step - because it divides a displacement into a rate for
@@ -531,10 +536,13 @@ def build_marker_visual_state(
         if jumped:
             land_sent_point(vstate, target, velocity)
         smoothed = smoothed_sent_point(vstate, target, profile.smoothing_ms, dt, velocity)
+        # The viewer stream's operator position: the AI Assisted anchor, else the position itself.
+        anchor = app._assist_manual.get(marker_id) if is_assist_controlled(app, marker_id) else None
+        operator = None if anchor is None else anchor.pos
         if smoothed is None:
-            marker.set_motion(velocity, (dx, dy), None)
+            marker.set_motion(velocity, (dx, dy), None, operator=operator)
         else:
-            marker.set_motion(smoothed[1], (dx, dy), smoothed[0])
+            marker.set_motion(smoothed[1], (dx, dy), smoothed[0], operator=operator)
 
     # Fetch controller info once and build a reverse map so the per-marker
     # loop can stamp each marker card with its bound controller without an
@@ -702,12 +710,16 @@ def build_marker_visual_state(
     # sent position. Built while iterating, appended after the loop.
     ghost_entries: list[MarkerOverlayData] = []
     show_sent = cfg.marker.predicted_position_visible
+    view_input = cfg.marker.remote_input_visible
+    view_output = cfg.marker.remote_output_visible
     profiles = cfg.marker_prediction_profiles if feature_on(cfg, "output_prediction") else {}
     for marker_id in app._viewer_ids:
         if marker_id in controlled_set:
             marker = app._server.get_marker(marker_id)
-        else:
+        elif view_input or view_output:
             marker = app._psn_receiver.get_marker(marker_id)
+        else:
+            continue
         if marker is None:
             continue
 
@@ -750,6 +762,18 @@ def build_marker_visual_state(
         if show_sent and is_controlled:
             sx, sy, sz = marker.sent_pos
             dx, dy, dz = sx - px, sy - py, sz - pz - lift
+        # Without its operator position a remote marker is drawn at its output, whatever is viewed.
+        source = None
+        if view_input and not is_controlled and remote_controllers is not None:
+            source = remote_controllers.get(marker_id)
+        remote = app._psn_receiver.viewer_positions(marker_id, source) if source else None
+        if remote is not None:
+            # Its one controller's operator position and output, both from one of that station's frames.
+            px, py, pz = remote.operator
+            lift = 0.0
+            if view_output:
+                sx, sy, sz = remote.output
+                dx, dy, dz = sx - px, sy - py, sz - pz
 
         # An assist marker's card moves to its anchor; until it is seeded the two coincide.
         assist = is_assist_controlled(app, marker_id)

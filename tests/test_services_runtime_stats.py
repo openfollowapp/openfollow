@@ -1014,6 +1014,20 @@ class TestMarkerConflicts:
             {"marker_id": 3, "stations": ["Stage Left"], "this_station": True}
         ]
 
+    def test_each_viewed_marker_one_peer_controls_is_drawn_from_that_peers_address(
+        self, services: AppRuntimeServices
+    ) -> None:
+        peers = [
+            PeerSelection(station_id="p1", station_name="Stage Left", controlled_ids=[3, 5], address="192.0.2.21"),
+            PeerSelection(station_id="p2", station_name="FOH", controlled_ids=[5, 6], address="192.0.2.22"),
+        ]
+        self._station(services, [3], peers)
+        services.publish_runtime_stats(force=True)
+        assert services._remote_controllers == {6: "192.0.2.22"}
+        self._station(services, [3], None)
+        services.publish_runtime_stats(force=True)
+        assert services._remote_controllers == {}
+
     @pytest.mark.parametrize(
         "peers",
         [

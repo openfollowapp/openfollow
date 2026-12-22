@@ -56,6 +56,15 @@ A circle on the stage plane at the marker's ground position.
 
 **Sent position** – a dim crosshair and ground ring (a dim cone in the cone style) where the outputs send each controlled marker while output prediction or smoothing puts it 1 cm or more from the marker. In AI Assisted the dim AI-corrected output moves there instead. Kept by export and import, never pushed.
 
+### Remote Markers
+
+Where a marker this station only views is drawn. Both can be on.
+
+- **Remote input** – the marker and its card at the operator position, where its operator steers it, sent by its station's PSN viewer stream. Default on.
+- **Remote output** – the marker at its output position, what its outputs send. With both on it is the dim crosshair and ground ring, 1 cm or more from the marker. Default off.
+
+With both off, remote markers are not drawn. Without the viewer stream (no news for a second, a second controlling station, an older station) a remote marker is drawn at its output position. **Sent position** applies to this station's own markers only. Kept by export and import, never pushed.
+
 ## Z Display
 
 **Z readout** – which height the marker card shows. **Show Z relative to the Reference Point** shows Z as it is sent. **Show Z relative to the grid** subtracts the grid's **Z Offset**, so a marker on the stage floor reads 0.

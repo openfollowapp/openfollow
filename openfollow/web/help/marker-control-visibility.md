@@ -13,6 +13,7 @@ Synced to all stations within a few seconds of saving.
 - **This Station** – what this station does with the marker. A click saves it.
   - **View & Control** – inputs routed to this station drive the marker, it is in this station's PSN broadcast, and its card shows on the Operator Screen.
   - **View** – the card shows on the Operator Screen and the marker counts in the trigger zones, whichever station controls it.
+    The card is dimmed. With exactly one other station controlling the marker, heard within 15 seconds, it shows that station's move speed, profile (none for Off) and speed bar; otherwise the PSN speed, no bar.
   - **Hide** – this station neither drives nor shows the marker.
   - **P** (park) – only on a View & Control row. A parked marker stays on every output at its position and keeps counting in the trigger zones, but keyboard, gamepads and 3D mice skip it. The 2D mouse, OSC and the touch remote still move it; person detection leaves it where it is. Its card carries a blue **P**. Setting the row to View or Hide unparks it. It stays parked after a restart.
 - **Prediction** – the marker's prediction profile: **Off**, **Slow**, **Medium** or **Fast**. Shown while **Output prediction** is on under Features. Only on a View & Control row; a change saves at once. See *Output prediction* below.

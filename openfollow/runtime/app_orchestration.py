@@ -21,6 +21,7 @@ from openfollow.configuration import (
 from openfollow.psn.marker import MARKER_STALE_AFTER_S
 from openfollow.restore_hold import HeldForRestartError
 from openfollow.runtime.app_surface_lock import apply_surface_lock_request
+from openfollow.runtime.services_marker_visuals import control_values
 from openfollow.surface_lock import is_surface_locked
 
 if TYPE_CHECKING:
@@ -158,6 +159,7 @@ def housekeeping(app: OpenFollowApp) -> bool:
         app._check_camera_setup_requests,
         app._check_latency_requests,
         app._check_marker_speeds_persist,
+        app._publish_control_values,
         app._check_frame_loop_stall,
         app._observe_network_planes,
         app._poll_recording,
@@ -300,6 +302,16 @@ def check_config_reload(app: OpenFollowApp) -> None:
 
     app._config_mtime = mtime
     logger.info("Config reloaded.")
+
+
+def publish_control_values(app: OpenFollowApp) -> None:
+    """Hand the catalog sync each controlled marker's speed, speed range and profile; a change goes out at once.
+
+    Polled, so every writer (keys, bumpers, OSC, API, a config reload) is covered without a hook of its own.
+    """
+    sync = app._marker_catalog_sync
+    if sync is not None:
+        sync.set_control_values(control_values(app))
 
 
 def check_marker_speeds_persist(app: OpenFollowApp) -> None:

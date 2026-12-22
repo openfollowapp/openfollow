@@ -29,7 +29,7 @@ import openfollow.input.mouse3d as mouse3d_module
 import openfollow.services as services_module
 from openfollow.configuration import AppConfig
 from openfollow.input.mouse3d_status import DeviceState, Mouse3DDeviceStatus, Mouse3DStatus
-from openfollow.marker_catalog.sync import PeerSelection
+from openfollow.marker_catalog.sync import ControlValues, PeerSelection
 from openfollow.power_health import PowerState
 from openfollow.services import AppRuntimeServices
 from openfollow.video.failure import ConnectionPhase, SourceKind, VideoFailure
@@ -1067,6 +1067,50 @@ class TestMarkerConflicts:
         services.update_marker_visuals(1 / 60)
         assert [c.to_dict() for c in handed] == services.get_runtime_stats_snapshot()["marker_conflicts"]
         assert handed
+
+    @pytest.mark.parametrize(
+        ("controlled", "expected"),
+        [([1], {5: ControlValues(2.0, 0.1, 3.0, "fast")}), ([5], {})],
+        ids=["viewed-only", "controlled-here-too"],
+    )
+    def test_the_hud_is_handed_the_values_of_a_marker_one_peer_controls(
+        self,
+        services: AppRuntimeServices,
+        monkeypatch: pytest.MonkeyPatch,
+        controlled: list[int],
+        expected: dict[int, ControlValues],
+    ) -> None:
+        peer = PeerSelection(
+            station_id="p1",
+            station_name="FOH",
+            controlled_ids=[5],
+            control_values={5: ControlValues(2.0, 0.1, 3.0, "fast")},
+        )
+        self._station(services, controlled, [peer])
+        services.publish_runtime_stats(force=True)
+        handed: dict[int, ControlValues] = {}
+
+        def _build(app: Any, **kwargs: Any) -> object:
+            handed.update(kwargs["remote_values"])
+            return object()
+
+        monkeypatch.setattr(services_module, "build_marker_visual_state", _build)
+        monkeypatch.setattr(services, "network_alerts", list)
+        services.update_marker_visuals(1 / 60)
+        assert handed == expected
+
+    def test_without_a_catalog_sync_the_hud_is_handed_no_values(
+        self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._station(services, [1], None)
+        services.publish_runtime_stats(force=True)
+        handed: list[Any] = []
+        monkeypatch.setattr(
+            services_module, "build_marker_visual_state", lambda app, **kw: handed.append(kw["remote_values"])
+        )
+        monkeypatch.setattr(services, "network_alerts", list)
+        services.update_marker_visuals(1 / 60)
+        assert handed == [{}]
 
 
 class _FakeWebServer:

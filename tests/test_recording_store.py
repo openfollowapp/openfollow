@@ -17,6 +17,8 @@ from typing import Any
 
 import pytest
 
+from openfollow.marker_catalog.control_conflicts import remote_control_values
+from openfollow.marker_catalog.sync import ControlValues, PeerSelection
 from openfollow.psn.receiver import ViewerPositions
 from openfollow.recording import store, sync, track
 from openfollow.recording.track import ControlledMarker, MarkerSnapshot, ReceivedMarker, TrackWriter
@@ -288,12 +290,60 @@ class TestMarkerSnapshot:
         (marker,) = track.marker_snapshot(app, controllers).received
         assert (marker.pos, marker.operator) == ((3.0, 3.0, 0.0), want)
 
+    @staticmethod
+    def _peer(name: str, profile: str | None) -> PeerSelection:
+        values = {} if profile is None else {5: ControlValues(1.0, 0.1, 3.0, profile)}
+        return PeerSelection(station_id=name, station_name=name, controlled_ids=[5], control_values=values)
+
+    @pytest.mark.parametrize(
+        ("controlled", "peers", "want"),
+        [
+            pytest.param([], [("A", "fast")], "fast", id="one-controller"),
+            pytest.param([], [("A", "off")], "off", id="one-controller-off"),
+            pytest.param([], [("A", None)], None, id="older-version-sends-none"),
+            pytest.param([], [("A", "fast"), ("B", "slow")], None, id="two-controllers"),
+            pytest.param([], [], None, id="no-controller"),
+            pytest.param([5], [("A", "fast")], None, id="this-station-controls-it"),
+        ],
+    )
+    def test_a_received_marker_carries_its_controllers_profile_as_its_card_reads_it(
+        self, controlled: list[int], peers: list[tuple[str, str | None]], want: str | None
+    ) -> None:
+        received = {5: _marker((3.0, 3.0, 0.0))}
+        app = SimpleNamespace(
+            _config=_config(),
+            _controlled_ids=controlled,
+            _viewer_ids=[5],
+            _server=SimpleNamespace(get_marker=received.get),
+            _psn_receiver=SimpleNamespace(
+                get_marker=received.get, is_marker_online=lambda _: True, viewer_positions=_viewer_positions({})
+            ),
+        )
+        values = remote_control_values(controlled, [self._peer(*peer) for peer in peers])
+        snapshot = track.marker_snapshot(app, {}, values)
+        assert [m.profile for m in snapshot.received] == ([] if controlled else [want])
+
+    def test_values_for_another_marker_leave_the_profile_out(self) -> None:
+        received = {5: _marker((3.0, 3.0, 0.0))}
+        app = SimpleNamespace(
+            _config=_config(),
+            _controlled_ids=[],
+            _viewer_ids=[5],
+            _server=None,
+            _psn_receiver=SimpleNamespace(
+                get_marker=received.get, is_marker_online=lambda _: True, viewer_positions=_viewer_positions({})
+            ),
+        )
+        (marker,) = track.marker_snapshot(app, None, {6: ControlValues(1.0, 0.1, 3.0, "fast")}).received
+        assert marker.profile is None
+
 
 _SNAPSHOT = MarkerSnapshot(
     controlled=(ControlledMarker(1, (1.000049, 2.5, -0.00004), (1.0, 2.5, 0.0), (0.12345, 0.0, 0.0), 0.5, "slow"),),
     received=(
         ReceivedMarker(4, (0.0, 1.0, 2.0), (0.0, 0.0, 0.0), False),
         ReceivedMarker(6, (1.0, 1.0, 0.0), (0.0, 0.0, 0.0), True, (0.900049, 1.0, 0.0)),
+        ReceivedMarker(7, (2.0, 1.0, 0.0), (0.0, 0.0, 0.0), True, profile="medium"),
     ),
 )
 
@@ -325,6 +375,7 @@ class TestTrackRows:
                     "online": True,
                     "operator": [0.9, 1.0, 0.0],
                 },
+                {"id": 7, "pos": [2.0, 1.0, 0.0], "speed": [0.0, 0.0, 0.0], "online": True, "profile": "medium"},
             ],
         }
 

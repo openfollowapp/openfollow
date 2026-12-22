@@ -45,8 +45,10 @@ from openfollow.input.parking import set_parked
 from openfollow.marker_catalog.control_conflicts import (
     ControlConflict,
     find_control_conflicts,
+    remote_control_values,
     single_remote_controllers,
 )
+from openfollow.marker_catalog.sync import ControlValues
 from openfollow.net_adapters import display_name
 from openfollow.net_egress import LOOPBACK_ONLY, Egress, is_loopback_host, resolve_egress, strands
 from openfollow.net_utils import ResolveStatus, interface_present, multicast_ipv4, plane_source_iface
@@ -886,6 +888,8 @@ class AppRuntimeServices:
         self._control_conflicts: tuple[ControlConflict, ...] = ()
         # Viewed markers one peer controls, by marker id: that peer's address, decided with the conflicts.
         self._remote_controllers: dict[int, str] = {}
+        # From the same publish: how the one peer controlling a marker drives it, for that marker's card.
+        self._remote_control_values: dict[int, ControlValues] = {}
         # Cache the detection-deps probe so the 4Hz stats loop doesn't call
         # importlib.util.find_spec() on every publish; invalidated by TTL and
         # by any change to the detection config signature.
@@ -4208,12 +4212,13 @@ class AppRuntimeServices:
             network_alerts=self.network_alerts(),
             control_conflicts=self._control_conflicts,
             remote_controllers=self._remote_controllers,
+            remote_values=self._remote_control_values,
             latency_flash=self._latency_probe.screen_level(),
         )
 
         recording = self._recording
         if recording is not None and recording.writing:
-            recording.note_markers(marker_snapshot(self._app, self._remote_controllers))
+            recording.note_markers(marker_snapshot(self._app, self._remote_controllers, self._remote_control_values))
 
         # Replaced on the main thread; a state the render thread received at a refresh is never changed.
         # ``init_video`` assigns ``self._overlay_renderer`` before this path
@@ -4731,15 +4736,21 @@ class AppRuntimeServices:
             ],
         }
 
-    def _find_marker_controllers(self) -> tuple[tuple[ControlConflict, ...], dict[int, str]]:
+    def _find_marker_controllers(
+        self,
+    ) -> tuple[tuple[ControlConflict, ...], dict[int, str], dict[int, ControlValues]]:
         """From the peers' catalog-sync beacons: the markers two or more stations control, this one
-        included, and the address of each marker exactly one peer controls."""
+        included, and for each marker exactly one peer controls, that peer's address and control values."""
         sync = getattr(self._app, "_marker_catalog_sync", None)
         if sync is None:
-            return (), {}
+            return (), {}, {}
         peers = sync.get_peer_selections()
         controlled = self._app._controlled_ids
-        return find_control_conflicts(controlled, peers), single_remote_controllers(controlled, peers)
+        return (
+            find_control_conflicts(controlled, peers),
+            single_remote_controllers(controlled, peers),
+            remote_control_values(controlled, peers),
+        )
 
     def _detection_pin_status(self) -> float | None:
         """The PSN tracker status the detection pin last wrote, or None when it drives nothing.
@@ -4908,7 +4919,7 @@ class AppRuntimeServices:
                 )
 
         playback_snapshot = self._frame_metrics.snapshot()
-        self._control_conflicts, self._remote_controllers = self._find_marker_controllers()
+        self._control_conflicts, self._remote_controllers, self._remote_control_values = self._find_marker_controllers()
         psn_axes = self._psn_axes_stats()
         self._status_flags[PSN_AXES_FLAG] = psn_axes_row(psn_axes["differing_peers"])
 

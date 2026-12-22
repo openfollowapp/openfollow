@@ -1717,8 +1717,8 @@ def draw_marker_card(
         cr.move_to(x + (w - ext.width) / 2, y + 47)
         cr.show_text(stxt)
 
-        # Viewer-only markers omit speed bar (control-context affordance); speed text stays.
-        if t.is_controlled:
+        # A viewer card has a bar only from the controlling station's speed range.
+        if t.is_controlled or t.speed_range is not None:
             bar_w, bar_h = 124, 8
             bar_x = x + (w - bar_w) / 2
             bar_y = y + h - 14
@@ -1729,8 +1729,11 @@ def draw_marker_card(
             draw_rounded_rect(cr, bar_x, bar_y, bar_w, bar_h, bar_radius)
             cr.fill()
 
-            min_spd = state.min_speed if state is not None else 0.1
-            max_spd = state.max_speed if state is not None else 3.0
+            if t.speed_range is not None and not t.is_controlled:
+                min_spd, max_spd = t.speed_range
+            else:
+                min_spd = state.min_speed if state is not None else 0.1
+                max_spd = state.max_speed if state is not None else 3.0
             spd_range = max_spd - min_spd
             ratio = min((speed - min_spd) / spd_range, 1.0) if spd_range > 0 else 0
             ratio = max(ratio, 0.0)

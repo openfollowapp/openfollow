@@ -197,6 +197,9 @@ from openfollow.runtime.app_orchestration import (
     network_wait_tick as runtime_network_wait_tick,
 )
 from openfollow.runtime.app_orchestration import (
+    publish_control_values as runtime_publish_control_values,
+)
+from openfollow.runtime.app_orchestration import (
     run_frame as runtime_run_frame,
 )
 from openfollow.runtime.app_orchestration import (
@@ -688,6 +691,9 @@ class OpenFollowApp:
 
     def _check_marker_speeds_persist(self) -> None:
         runtime_check_marker_speeds_persist(self)
+
+    def _publish_control_values(self) -> None:
+        runtime_publish_control_values(self)
 
     def _check_frame_loop_stall(self) -> None:
         runtime_check_frame_loop_stall(self)

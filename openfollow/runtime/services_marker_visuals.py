@@ -29,6 +29,7 @@ from openfollow.input.parking import is_parked
 from openfollow.input.touch_remote import STATUS_FLAG as REMOTE_FLAG
 from openfollow.input.touch_remote import status_row as remote_row
 from openfollow.marker_catalog.control_conflicts import ControlConflict
+from openfollow.marker_catalog.sync import ControlValues
 from openfollow.network.validate import is_link_local
 from openfollow.palette import AUTO_PICK_ORDER as _PALETTE_AUTO_PICK_ORDER
 from openfollow.runtime.latency_warning import HEADLINE as LATENCY_WARNING_HEADLINE
@@ -483,6 +484,33 @@ def build_initial_overlay_state(cfg: Any) -> OverlayState:
     return state
 
 
+def _effective_profiles(cfg: Any) -> dict[int, str]:
+    # With the feature off every marker runs on Off.
+    return cfg.marker_prediction_profiles if feature_on(cfg, "output_prediction") else {}
+
+
+def _controlled_card_speed(app: Any, gamepad_speeds: Mapping[int, float], marker_id: int) -> float:
+    """The speed a controlled marker's card shows: its pad's effective speed, else its move speed."""
+    speed = gamepad_speeds.get(marker_id)
+    return app.get_marker_move_speed(marker_id) if speed is None else speed
+
+
+def control_values(app: Any) -> dict[int, ControlValues]:
+    """What the catalog beacon tells viewing stations about each controlled marker, as its own card shows it."""
+    cfg = app._config
+    gamepad_speeds = app._input_manager.get_marker_gamepad_speeds() if app._input_manager is not None else {}
+    profiles = _effective_profiles(cfg)
+    return {
+        marker_id: ControlValues(
+            speed=float(_controlled_card_speed(app, gamepad_speeds, marker_id)),
+            min_speed=float(cfg.marker.min_speed),
+            max_speed=float(cfg.marker.max_speed),
+            profile=profiles.get(marker_id, "off"),
+        )
+        for marker_id in app._controlled_ids
+    }
+
+
 def build_marker_visual_state(
     app: Any,
     *,
@@ -493,6 +521,7 @@ def build_marker_visual_state(
     network_alerts: list[str] | None = None,
     control_conflicts: Sequence[ControlConflict] = (),
     remote_controllers: Mapping[int, str] | None = None,
+    remote_values: Mapping[int, ControlValues] | None = None,
     latency_flash: float | None = None,
 ) -> OverlayState:
     """Build a new OverlayState for the renderer; it is never changed once handed over.
@@ -518,7 +547,7 @@ def build_marker_visual_state(
     velocity_states: dict[int, MarkerVelocityState] = app._marker_velocity_states
     prune_to_keep(velocity_states, controlled_set)
     # With the feature off every marker runs on Off: the real position, unpredicted and unsmoothed.
-    chosen = app._config.marker_prediction_profiles if feature_on(app._config, "output_prediction") else {}
+    chosen = _effective_profiles(app._config)
     profiles = {name: app._config.marker.prediction_profile(name) for name in set(chosen.values())}
     for marker_id in controlled_set:
         marker = app._server.get_marker(marker_id)
@@ -712,7 +741,7 @@ def build_marker_visual_state(
     show_sent = cfg.marker.predicted_position_visible
     view_input = cfg.marker.remote_input_visible
     view_output = cfg.marker.remote_output_visible
-    profiles = cfg.marker_prediction_profiles if feature_on(cfg, "output_prediction") else {}
+    remote_values = remote_values or {}
     for marker_id in app._viewer_ids:
         if marker_id in controlled_set:
             marker = app._server.get_marker(marker_id)
@@ -729,16 +758,21 @@ def build_marker_visual_state(
         # override) reads the per-marker value via the accessor so the
         # speed card stays consistent with what bumper / R / T edits
         # actually wrote.
-        speed = marker_speeds.get(marker_id)
-        if speed is None and marker_id in controlled_set:
-            speed = app.get_marker_move_speed(marker_id)
-        if speed is None and marker_id not in controlled_set:
-            vx, vy, vz = marker.speed
-            speed = (vx * vx + vy * vy + vz * vz) ** 0.5
-
+        # A marker another station controls shows that station's values when it sent them, else its PSN speed.
+        control = None
         if marker_id in controlled_set:
+            speed = _controlled_card_speed(app, marker_speeds, marker_id)
+            card_profile = chosen.get(marker_id, "")
             online = True
         else:
+            control = remote_values.get(marker_id)
+            if control is not None:
+                speed = control.speed
+                card_profile = "" if control.profile == "off" else control.profile
+            else:
+                vx, vy, vz = marker.speed
+                speed = (vx * vx + vy * vy + vz * vz) ** 0.5
+                card_profile = ""
             online = app._psn_receiver.is_marker_online(marker_id)
 
         color = _resolve_marker_color(app, marker_id)
@@ -818,7 +852,8 @@ def build_marker_visual_state(
                 control_conflict=marker_id in conflict_ids,
                 name=name,
                 marker_fader=marker_fader,
-                prediction_profile=profiles.get(marker_id, "") if is_controlled else "",
+                prediction_profile=card_profile,
+                speed_range=(control.min_speed, control.max_speed) if control is not None else None,
             )
         )
 

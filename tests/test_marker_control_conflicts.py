@@ -10,9 +10,10 @@ import pytest
 from openfollow.marker_catalog.control_conflicts import (
     ControlConflict,
     find_control_conflicts,
+    remote_control_values,
     single_remote_controllers,
 )
-from openfollow.marker_catalog.sync import PeerSelection
+from openfollow.marker_catalog.sync import ControlValues, PeerSelection
 
 pytestmark = pytest.mark.unit
 
@@ -62,6 +63,37 @@ def test_conflicts_come_by_marker_id_with_their_stations_in_name_order() -> None
 def test_a_conflict_serialises_for_the_stats_api() -> None:
     conflict = ControlConflict(marker_id=3, stations=("FOH", "Stage Left"), this_station=True)
     assert conflict.to_dict() == {"marker_id": 3, "stations": ["FOH", "Stage Left"], "this_station": True}
+
+
+_FAST = ControlValues(speed=2.0, min_speed=0.1, max_speed=3.0, profile="fast")
+
+
+def _driving(name: str, controlled: list[int], values: dict[int, ControlValues]) -> PeerSelection:
+    return PeerSelection(station_id=f"id-{name}", station_name=name, controlled_ids=controlled, control_values=values)
+
+
+def test_a_marker_one_peer_controls_shows_that_peers_values() -> None:
+    assert remote_control_values([1], [_driving("FOH", [5], {5: _FAST})]) == {5: _FAST}
+
+
+@pytest.mark.parametrize(
+    ("controlled", "peers"),
+    [
+        pytest.param([1], [_driving("FOH", [5], {})], id="peer-sent-no-values"),
+        pytest.param([1], [], id="no-station-controls-it"),
+        pytest.param([1], [_driving("FOH", [5], {5: _FAST}), _driving("Stage Left", [5], {5: _FAST})], id="two-peers"),
+        pytest.param([1], [_driving("FOH", [5], {5: _FAST}), _driving("Stage Left", [5], {})], id="two-one-silent"),
+        pytest.param([5], [_driving("FOH", [5], {5: _FAST})], id="this-station-controls-it"),
+    ],
+)
+def test_a_marker_without_one_clear_controller_shows_no_values(
+    controlled: list[int], peers: list[PeerSelection]
+) -> None:
+    assert remote_control_values(controlled, peers) == {}
+
+
+def test_values_a_peer_sent_for_a_marker_it_does_not_list_are_not_shown() -> None:
+    assert remote_control_values([], [_driving("FOH", [5], {6: _FAST})]) == {}
 
 
 def _addressed(name: str, controlled: list[int], address: str) -> PeerSelection:

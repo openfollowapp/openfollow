@@ -1141,6 +1141,103 @@ def test_collect_runtime_versions_names_the_loaded_pygame_build() -> None:
     assert pygame_rows == [f"  {'pygame':<29}pygame-ce {pygame.version.ver}, SDL {sdl}"]
 
 
+def _libndi_row(monkeypatch, *, path: str | None, available: tuple[bool, str]) -> str:
+    from openfollow.video.inputs import ndi
+
+    monkeypatch.setattr(ndi, "find_ndi_library", lambda: path)
+    monkeypatch.setattr(ndi.NdiInput, "is_available", classmethod(lambda cls: available))
+    monkeypatch.setattr(diag, "_run", lambda cmd, *, timeout_s=5.0, **_kw: (-1, "x"))
+    rows = [r for r in diag.collect_runtime_versions() if r.strip().startswith("libndi ")]
+    assert len(rows) == 1
+    return rows[0].split("libndi", 1)[1].strip()
+
+
+def test_libndi_row_reports_the_library_the_ndi_input_loads(monkeypatch) -> None:
+    """A station with the SDK and the GStreamer plugin but no ``NDIlib`` Python
+    module is the normal install, and must not read as missing."""
+    monkeypatch.setitem(sys.modules, "NDIlib", None)
+    row = _libndi_row(monkeypatch, path="/usr/local/lib/libndi.so", available=(True, ""))
+    assert row == "present (/usr/local/lib/libndi.so)"
+
+
+def test_libndi_row_is_not_present_when_the_lookup_finds_nothing(monkeypatch) -> None:
+    row = _libndi_row(monkeypatch, path=None, available=(False, "NDI® GStreamer plugin not installed"))
+    assert row == "[not found]"
+
+
+@pytest.mark.parametrize(
+    ("path", "available", "expected"),
+    [
+        (
+            "/usr/local/lib/libndi.so",
+            (False, "NDI® GStreamer plugin not installed"),
+            "present (/usr/local/lib/libndi.so), but the ndi input is unavailable - "
+            "NDI® GStreamer plugin not installed",
+        ),
+        (
+            None,
+            (True, ""),
+            "[not found] - the ndi input is available, but cannot list NDI sources without it",
+        ),
+    ],
+    ids=["library-without-input", "input-without-library"],
+)
+def test_libndi_row_names_a_disagreement_with_the_ndi_input(monkeypatch, path, available, expected) -> None:
+    assert _libndi_row(monkeypatch, path=path, available=available) == expected
+
+
+def test_libndi_row_survives_a_failing_lookup(monkeypatch) -> None:
+    from openfollow.video.inputs import ndi
+
+    def boom() -> str | None:
+        raise OSError("ldconfig failed")
+
+    monkeypatch.setattr(ndi, "find_ndi_library", boom)
+    monkeypatch.setattr(diag, "_run", lambda cmd, *, timeout_s=5.0, **_kw: (-1, "x"))
+    rows = [r for r in diag.collect_runtime_versions() if r.strip().startswith("libndi ")]
+    assert rows == [f"  {'libndi':<29}[unavailable: OSError('ldconfig failed')]"]
+
+
+def test_libndi_row_gives_up_on_a_lookup_that_outlasts_the_budget(monkeypatch) -> None:
+    from openfollow.video.inputs import ndi
+
+    release = threading.Event()
+    monkeypatch.setattr(ndi, "find_ndi_library", lambda: release.wait(30.0) and None)
+    monkeypatch.setattr(ndi.NdiInput, "is_available", classmethod(lambda cls: (True, "")))
+    monkeypatch.setattr(diag, "_run", lambda cmd, *, timeout_s=5.0, **_kw: (-1, "x"))
+    monkeypatch.setattr(diag, "_DEFAULT_SUBPROCESS_TIMEOUT_S", 0.3)
+    try:
+        started = time.monotonic()
+        rows = [r for r in diag.collect_runtime_versions() if r.strip().startswith("libndi ")]
+        assert time.monotonic() - started < 10.0
+    finally:
+        release.set()
+        assert diag._libndi_pool.acquire(timeout=5.0)
+        diag._libndi_pool.release()
+    assert rows == [f"  {'libndi':<29}[unavailable: libndi lookup timed out]"]
+
+
+def test_libndi_row_names_a_lookup_still_held_by_an_earlier_bundle(monkeypatch) -> None:
+    monkeypatch.setattr(diag, "_run", lambda cmd, *, timeout_s=5.0, **_kw: (-1, "x"))
+    assert diag._libndi_pool.acquire(timeout=5.0)
+    try:
+        rows = [r for r in diag.collect_runtime_versions() if r.strip().startswith("libndi ")]
+    finally:
+        diag._libndi_pool.release()
+    assert rows == [f"  {'libndi':<29}[unavailable: an earlier bundle's libndi lookup has not finished]"]
+
+
+def test_libndi_row_skips_the_lookup_when_the_budget_is_gone(monkeypatch) -> None:
+    from openfollow.video.inputs import ndi
+
+    called: list[bool] = []
+    monkeypatch.setattr(ndi, "find_ndi_library", lambda: called.append(True))
+    monkeypatch.setattr(diag, "_run", lambda cmd, *, timeout_s=5.0, **_kw: (-1, "x"))
+    rows = [r for r in diag.collect_runtime_versions(budget_s=0.0) if r.strip().startswith("libndi ")]
+    assert rows == [f"  {'libndi':<29}[skipped: runtime-section time budget (0s) exhausted]"]
+    assert called == []
+
+
 def test_pygame_build_flags_a_classic_pygame(monkeypatch) -> None:
     import pygame
 
@@ -2253,8 +2350,8 @@ def test_collect_bundle_never_hands_a_section_a_negative_cap(monkeypatch, no_hos
 
 
 def test_collect_bundle_clamps_the_runtime_section_to_the_remaining_budget(monkeypatch, no_host_probes) -> None:
-    """E1 issues up to five probes, so without a section budget its overshoot
-    past the deadline would be five caps rather than one."""
+    """E1 issues up to seven probes, so without a section budget its overshoot
+    past the deadline would be seven caps rather than one."""
     clock = _FrozenClock()
     monkeypatch.setattr(diag, "time", clock)
     seen: dict[str, float] = {}
@@ -2339,8 +2436,8 @@ def test_collect_storage_breakdown_budgets_the_mount_table_too(monkeypatch) -> N
 
 
 def test_collect_runtime_versions_stops_probing_when_its_budget_is_gone(monkeypatch) -> None:
-    """E1 fires up to five probes; a spent budget caps each at zero rather
-    than letting the section overshoot by five times the default."""
+    """E1 fires up to seven probes; a spent budget caps each at zero rather
+    than letting the section overshoot by seven times the default."""
     seen: list[float] = []
 
     def fake_run(cmd, *, timeout_s=5.0, **_kw):  # noqa: ARG001

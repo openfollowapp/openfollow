@@ -227,6 +227,7 @@ markers = [
     "smoke: import and basic startup smoke tests",
     "smoke_e2e: real-pipeline + PSN→output end-to-end smoke test (opt-in, not in `make ci`)",
     "hardware: reserved for future hardware-in-loop tests",
+    "host_ndi_lookup: runs the real libndi lookup instead of the conftest stub",
 ]
 
 [tool.coverage.run]

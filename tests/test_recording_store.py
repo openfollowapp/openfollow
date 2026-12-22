@@ -53,7 +53,15 @@ class TestRecordingNames:
         with pytest.raises(FileExistsError, match="no free recording name"):
             store.create_recording_dir(tmp_path, "s", "2026-12-17T07:08:09")
 
-    @pytest.mark.parametrize("station", ["", "  ", "///", "ÄÖÜ"])
+    @pytest.mark.parametrize(
+        ("station", "expected"),
+        [("Straße 2", "Strasse-2"), ("Bühne Links", "Buhne-Links"), ("Café Süd", "Cafe-Sud"), ("ÄÖÜ", "AOU")],
+    )
+    def test_a_station_name_is_spelled_in_ascii(self, tmp_path: Path, station: str, expected: str) -> None:
+        folder = store.create_recording_dir(tmp_path, station, "2026-12-17T07:08:09")
+        assert folder.name == f"{expected}-20261217-070809"
+
+    @pytest.mark.parametrize("station", ["", "  ", "///", "\ue000\U000f0000"])
     def test_a_station_name_with_nothing_usable_still_names_the_folder(self, tmp_path: Path, station: str) -> None:
         assert store.create_recording_dir(tmp_path, station, "2026-12-17T07:08:09").name == "station-20261217-070809"
 

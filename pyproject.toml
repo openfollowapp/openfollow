@@ -26,7 +26,7 @@ dependencies = [
     "multicast-expert>=1.6",
     # Floor is what Debian Trixie's python3-gi ships: a packaged install runs the
     # OS bindings, not the pip build (packaging/build-deb.sh drops the pip copy).
-    "PyGObject>=3.58.2",
+    "PyGObject>=3.50",
     "psutil>=5.9",
     "python-osc>=1.10.3",
     # USB MIDI support. mido is pure Python; python-rtmidi is C++ extension
@@ -50,7 +50,7 @@ dependencies = [
     "anyascii>=0.3.3",
     # The GL Operator Screen's OpenGL ES calls. Pure Python over the system libEGL and
     # libGLESv2 (both .deb Depends); imported only when the GL display starts.
-    "PyOpenGL>=3.1.7",
+    "PyOpenGL>=4.0.0",
     # The Operator Screen's keyboard state on Linux (``EVIOCGKEY``). C extension
     # built from sdist against the kernel's ``linux/input.h`` (``linux-libc-dev``).
     "evdev>=1.6; sys_platform == 'linux'",

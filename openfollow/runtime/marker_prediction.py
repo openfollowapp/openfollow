@@ -59,7 +59,7 @@ REVERSAL_ANGLE_DEG = 120.0
 REVERSAL_MIN_LEAD_M = 0.05
 REVERSAL_HOLD_S = 0.05
 # Turning ahead also counts a turn back within this long, however little of the prediction is left,
-# between two headings held at the speed a full prediction needs.
+# with the marker at the speed a full prediction needs before and after; only the new heading is held.
 REVERSAL_TURN_S = 0.25
 _REVERSAL_COS = math.cos(math.radians(REVERSAL_ANGLE_DEG))
 

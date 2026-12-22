@@ -4218,7 +4218,7 @@ class AppRuntimeServices:
 
         recording = self._recording
         if recording is not None and recording.writing:
-            recording.note_markers(marker_snapshot(self._app, self._remote_controllers))
+            recording.note_markers(marker_snapshot(self._app, self._remote_controllers, self._remote_control_values))
 
         # Replaced on the main thread; a state the render thread received at a refresh is never changed.
         # ``init_video`` assigns ``self._overlay_renderer`` before this path

@@ -10,10 +10,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from openfollow.configuration import feature_on
 from openfollow.recording import sync
+
+if TYPE_CHECKING:
+    from openfollow.marker_catalog.sync import ControlValues
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +46,8 @@ class ReceivedMarker:
     online: bool
     # Where its one controlling station's operator steers it, while that station's viewer stream says.
     operator: Vec3 | None = None
+    # The profile its one controlling station's catalog beacon names.
+    profile: str | None = None
 
 
 @dataclass(frozen=True)
@@ -54,10 +59,15 @@ class MarkerSnapshot:
 EMPTY_SNAPSHOT = MarkerSnapshot()
 
 
-def marker_snapshot(app: Any, remote_controllers: Mapping[int, str] | None = None) -> MarkerSnapshot:
+def marker_snapshot(
+    app: Any,
+    remote_controllers: Mapping[int, str] | None = None,
+    remote_values: Mapping[int, ControlValues] | None = None,
+) -> MarkerSnapshot:
     """The markers this station controls and the ones it receives, as they are this frame.
 
-    ``remote_controllers`` maps each received marker exactly one peer controls to that peer's address.
+    ``remote_controllers`` maps each received marker exactly one peer controls to that peer's address,
+    ``remote_values`` to the control values that peer's beacon sent, as the marker's card reads them.
     """
     cfg = app._config
     profiles = cfg.marker_prediction_profiles if feature_on(cfg, "output_prediction") else {}
@@ -88,6 +98,7 @@ def marker_snapshot(app: Any, remote_controllers: Mapping[int, str] | None = Non
                 continue
             source = remote_controllers.get(marker_id) if remote_controllers else None
             remote = psn_receiver.viewer_positions(marker_id, source) if source else None
+            values = remote_values.get(marker_id) if remote_values else None
             received.append(
                 ReceivedMarker(
                     marker_id,
@@ -95,6 +106,7 @@ def marker_snapshot(app: Any, remote_controllers: Mapping[int, str] | None = Non
                     marker.speed,
                     bool(psn_receiver.is_marker_online(marker_id)),
                     None if remote is None else remote.operator,
+                    None if values is None else values.profile,
                 )
             )
     return MarkerSnapshot(tuple(controlled), tuple(received))
@@ -128,6 +140,8 @@ def _received_row(m: ReceivedMarker) -> dict[str, Any]:
     entry: dict[str, Any] = {"id": m.marker_id, "pos": _vec(m.pos), "speed": _vec(m.speed), "online": m.online}
     if m.operator is not None:
         entry["operator"] = _vec(m.operator)
+    if m.profile is not None:
+        entry["profile"] = m.profile
     return entry
 
 

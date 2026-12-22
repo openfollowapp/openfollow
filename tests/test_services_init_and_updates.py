@@ -40,6 +40,7 @@ from openfollow.configuration import (
     apply_runtime_config_changes,
 )
 from openfollow.input.touch_remote import TouchRemote
+from openfollow.marker_catalog.sync import ControlValues
 from openfollow.net_egress import Egress
 from openfollow.net_utils import resolve_plane_source_ip as _REAL_RESOLVE_PLANE_SOURCE_IP
 from openfollow.psn.server import _UNCHANGED as _UNCHANGED_SENTINEL
@@ -1830,9 +1831,13 @@ class TestRecordingWiring:
         monkeypatch.setattr(services_module, "build_marker_visual_state", lambda app, **kw: object())
         snapshot = object()
         controllers = {4: "192.0.2.20"}
+        values = {4: ControlValues(1.0, 0.1, 3.0, "fast")}
         services._remote_controllers = controllers
+        services._remote_control_values = values
         monkeypatch.setattr(
-            services_module, "marker_snapshot", lambda app, remote: snapshot if remote is controllers else None
+            services_module,
+            "marker_snapshot",
+            lambda app, remote, remote_values: snapshot if remote is controllers and remote_values is values else None,
         )
         recording = _FakeRecording(writing=writing)
         services._recording = recording  # type: ignore[assignment]

@@ -4851,6 +4851,26 @@ def test_marker_config_hides_the_predicted_position_by_default() -> None:
     assert MarkerConfig().predicted_position_visible is False
 
 
+@pytest.mark.parametrize("field", ["remote_input_visible", "remote_output_visible"])
+@pytest.mark.parametrize(
+    ("raw", "want"),
+    [(True, True), ("yes", True), (False, False), ("off", False)],
+)
+def test_marker_config_remote_views_take_booleans(field: str, raw: object, want: bool) -> None:
+    assert getattr(MarkerConfig(**{field: raw}), field) is want
+
+
+@pytest.mark.parametrize(("field", "default"), [("remote_input_visible", True), ("remote_output_visible", False)])
+@pytest.mark.parametrize("raw", ["junk", None, 1])
+def test_marker_config_remote_views_fall_back_to_their_default(field: str, default: bool, raw: object) -> None:
+    assert getattr(MarkerConfig(**{field: raw}), field) is default
+
+
+def test_marker_config_views_remote_markers_as_input_by_default() -> None:
+    cfg = MarkerConfig()
+    assert (cfg.remote_input_visible, cfg.remote_output_visible) == (True, False)
+
+
 _PROFILE_TIMES = [
     (f"{profile}_{key}", hi)
     for profile in ("slow", "medium", "fast")

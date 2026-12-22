@@ -9,6 +9,8 @@ from two background threads, retrying a socket that will not open on a
 backoff and rebuilding one a transient send error broke.
 """
 
+from __future__ import annotations
+
 import contextlib
 import errno
 import logging
@@ -24,6 +26,7 @@ from openfollow.axes import IDENTITY, AxisMap
 from openfollow.packet_chunking import MAX_DATAGRAM_BYTES, chunk_to_datagrams
 from openfollow.psn.clock import psn_timestamp_usec
 from openfollow.psn.marker import Marker, is_marker_stale
+from openfollow.psn.viewer import VIEWER_GROUP, VIEWER_PORT, viewer_system_name
 from openfollow.retry_backoff import retry_with_backoff
 from openfollow.send_health import FailureCause, SendHealth
 
@@ -67,7 +70,11 @@ class PsnServer:
 
     Runs two background threads – one for data packets (60 fps default)
     and one for info packets (1 fps default).  Thread-safe via ``_lock``.
+    With *viewer_stream* it also sends the viewer stream (:class:`PsnViewerServer`)
+    on the same interface, started and stopped with it.
     """
+
+    _LABEL = "PSN"
 
     def __init__(
         self,
@@ -82,6 +89,7 @@ class PsnServer:
         clock: Callable[[], int] = psn_timestamp_usec,
         name_of: Callable[[int], str] | None = None,
         axes: AxisMap = IDENTITY,
+        viewer_stream: bool = False,
     ) -> None:
         self._system_name = system_name
         self._axes = axes
@@ -111,10 +119,11 @@ class PsnServer:
         self._data_thread: threading.Thread | None = None
         self._info_thread: threading.Thread | None = None
         self._socket_thread: threading.Thread | None = None
-        self._send_health = SendHealth("PSN")
+        self._send_health = SendHealth(self._LABEL)
         # What kept the multicast socket from opening last; names a streak a skipped send starts.
         self._open_error: FailureCause | None = None
         self._oversize_drops: int = 0
+        self._viewer: PsnViewerServer | None = PsnViewerServer(self) if viewer_stream else None
 
     def add_marker(self, marker_id: int, name: str) -> Marker:
         """Register new marker (marker_id must be >= 1), named by ``name_of`` when the server has one.
@@ -152,6 +161,11 @@ class PsnServer:
         """Whether this server's sends are leaving, data and info packets together."""
         return self._send_health
 
+    @property
+    def viewer(self) -> PsnViewerServer | None:
+        """The viewer stream this server sends beside its output, ``None`` without one."""
+        return self._viewer
+
     def start(self, *, retry_open: bool = True) -> None:
         """Open the network socket and start send threads.
 
@@ -187,6 +201,9 @@ class PsnServer:
         self._info_thread = threading.Thread(target=self._info_loop, args=(stop_event,), daemon=True, name="PSN-Info")
         self._data_thread.start()
         self._info_thread.start()
+        if self._viewer is not None:
+            # Retried in the background: the output it rides along with has already opened.
+            self._viewer.start_on(self._source_ip, self._source_iface)
 
     def bound_source_ip(self) -> str | None:
         """Address this server is sending from, or ``None`` when stopped.
@@ -207,6 +224,8 @@ class PsnServer:
     def stop(self) -> None:
         """Signal threads to stop, wait for them, then close the socket."""
         self._stop_event.set()
+        if self._viewer is not None:
+            self._viewer.stop()
         # Stop retry thread first so it can't mutate _socket/_exit_stack after close.
         if self._socket_thread is not None:
             self._socket_thread.join(timeout=_SOCKET_THREAD_JOIN_TIMEOUT_S)
@@ -272,7 +291,7 @@ class PsnServer:
         """Map the stage frame onto these wire axes from the next data packet on."""
         self._axes = axes
 
-    def __enter__(self) -> "PsnServer":
+    def __enter__(self) -> PsnServer:
         self.start()
         return self
 
@@ -299,7 +318,7 @@ class PsnServer:
             source_address = opened.getsockname()[:2]
         except Exception as exc:
             staging.close()
-            logger.warning("PSN multicast socket failed (attempt %d): %s", attempt, exc)
+            logger.warning("%s multicast socket failed (attempt %d): %s", self._LABEL, attempt, exc)
             if not self._resolve_stop(stop_event).is_set():
                 self._open_error = FailureCause.from_exception(exc)
             return False
@@ -325,7 +344,7 @@ class PsnServer:
             lambda number: self._try_open_multicast_socket_once(attempt=number, stop_event=stop), stop, first=2
         )
         if attempt is not None:
-            logger.info("PSN multicast socket connected on retry %d.", attempt)
+            logger.info("%s multicast socket connected on retry %d.", self._LABEL, attempt)
 
     def _recover_multicast_socket_background(self, stop_event: threading.Event | None = None) -> None:
         """Recover multicast socket after transient send failure (unbounded until stop_event)."""
@@ -493,14 +512,16 @@ class PsnServer:
         # A marker the frame loop has stopped writing publishes STATUS as
         # invalid: this thread keeps transmitting at full rate regardless, so
         # validity is the only field that can say the position is no longer live.
-        axes = self._axes
-        trackers = [t.to_psn_marker(stale=is_marker_stale(t), axes=axes) for t in markers]
+        trackers = [self._data_tracker(t) for t in markers]
 
         def encode(info: pypsn.PsnInfo, chunk: Sequence[pypsn.PsnTracker]) -> bytes:
             payload: bytes = pypsn.prepare_psn_data_packet_bytes(pypsn.PsnDataPacket(info=info, trackers=list(chunk)))
             return payload
 
         self._send_frame(self._next_data_frame_id(), trackers, encode, stop_event)
+
+    def _data_tracker(self, marker: Marker) -> pypsn.PsnTracker:
+        return marker.to_psn_marker(stale=is_marker_stale(marker), axes=self._axes)
 
     def _send_info_packet(self, stop_event: threading.Event | None = None) -> None:
         name, markers = self._snapshot_info()
@@ -535,3 +556,39 @@ class PsnServer:
             self._handle_send_error(exc, stop_event)
             return
         self._send_health.record_success()
+
+
+class PsnViewerServer(PsnServer):
+    """Sends the viewer stream: *source*'s markers and name, on the viewer group and port.
+
+    Position is what *source* sends, target position the operator position, both
+    in the stage frame. Started and stopped by *source*, on its interface.
+    """
+
+    _LABEL = "PSN viewer stream"
+
+    def __init__(self, source: PsnServer) -> None:
+        super().__init__(
+            mcast_ip=VIEWER_GROUP,
+            port=VIEWER_PORT,
+            data_fps=source._data_fps,
+            info_fps=source._info_fps,
+            clock=source._clock,
+        )
+        self._source = source
+
+    def start_on(self, source_ip: str, source_iface: str) -> None:
+        """Start on *source*'s interface, retrying a socket that will not open in the background."""
+        self._source_ip = source_ip
+        self._source_iface = source_iface
+        self.start()
+
+    def _snapshot_markers(self) -> list[Marker]:
+        return self._source._snapshot_markers()
+
+    def _snapshot_info(self) -> tuple[str, list[Marker]]:
+        name, markers = self._source._snapshot_info()
+        return viewer_system_name(name), markers
+
+    def _data_tracker(self, marker: Marker) -> pypsn.PsnTracker:
+        return marker.to_viewer_tracker(stale=is_marker_stale(marker))

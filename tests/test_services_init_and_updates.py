@@ -85,6 +85,7 @@ class _FakePsnServer:
         self._mcast_ip: str | None = None
         self.running = True
         self.set_mcast_ip_calls: list[str] = []
+        self.viewer: Any = None
 
     def bound_source_ip(self) -> str | None:
         return self._source_ip if self.running else None
@@ -610,6 +611,8 @@ class TestInitPsn:
         assert factory.instances[0].start_called is True
         assert factory.last_kwargs["source_ip"] == "10.0.0.1"
         assert factory.last_kwargs["source_iface"] == "eth0"
+        # The viewer stream rides on the PSN output, on its interface.
+        assert factory.last_kwargs["viewer_stream"] is True
 
     def test_names_markers_from_the_catalog(
         self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch
@@ -1026,13 +1029,16 @@ class TestInitPsnReceiver:
         monkeypatch.setattr(services_module, "PsnReceiver", _FakePsnReceiver)
         monkeypatch.setattr(services, "station_source_ip_or_none", lambda: "10.0.0.1")
         current: dict[str, tuple[str, int] | None] = {"address": ("192.0.2.10", 50000)}
-        services._app._server = SimpleNamespace(source_address=lambda: current["address"])
+        viewer = SimpleNamespace(source_address=lambda: ("192.0.2.10", 50001))
+        services._app._server = SimpleNamespace(source_address=lambda: current["address"], viewer=viewer)
         services.init_psn_receiver()
-        own_source = services._app._psn_receiver.kwargs["own_source"]
+        kwargs = services._app._psn_receiver.kwargs
+        own_source = kwargs["own_source"]
         assert own_source() == ("192.0.2.10", 50000)
         # The server's socket is rebuilt on recovery and rebind; the receiver follows it.
         current["address"] = ("192.0.2.10", 50002)
         assert own_source() == ("192.0.2.10", 50002)
+        assert (kwargs["viewer_stream"], kwargs["viewer_own_source"]()) == (True, ("192.0.2.10", 50001))
 
     def test_without_psn_output_the_receiver_drops_nothing(
         self,
@@ -1044,6 +1050,7 @@ class TestInitPsnReceiver:
         services._app._server = None
         services.init_psn_receiver()
         assert services._app._psn_receiver.kwargs["own_source"]() is None
+        assert services._app._psn_receiver.kwargs["viewer_own_source"]() is None
 
 
 class _GateReceiver:
@@ -1822,7 +1829,11 @@ class TestRecordingWiring:
     ) -> None:
         monkeypatch.setattr(services_module, "build_marker_visual_state", lambda app, **kw: object())
         snapshot = object()
-        monkeypatch.setattr(services_module, "marker_snapshot", lambda app: snapshot)
+        controllers = {4: "192.0.2.20"}
+        services._remote_controllers = controllers
+        monkeypatch.setattr(
+            services_module, "marker_snapshot", lambda app, remote: snapshot if remote is controllers else None
+        )
         recording = _FakeRecording(writing=writing)
         services._recording = recording  # type: ignore[assignment]
         services.update_marker_visuals(1 / 60)

@@ -262,7 +262,27 @@
                 <label for="marker-predicted-position-visible">Sent position</label>
                 <div class="checkbox-wrap checkbox-field inline">
                     <input type="checkbox" id="marker-predicted-position-visible" name="predicted_position_visible" {{'checked' if config.marker.predicted_position_visible else ''}}>
-                    <label for="marker-predicted-position-visible">Show as a ghost marker</label>
+                    <label for="marker-predicted-position-visible">Show where the outputs send it</label>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="group">
+        <h3 class="group-title">Remote Markers</h3>
+        <div class="fields-grid">
+            <div class="field checkbox-field">
+                <label for="marker-remote-input-visible">Remote input</label>
+                <div class="checkbox-wrap checkbox-field inline">
+                    <input type="checkbox" id="marker-remote-input-visible" name="remote_input_visible" {{'checked' if config.marker.remote_input_visible else ''}}>
+                    <label for="marker-remote-input-visible">View remote markers as input</label>
+                </div>
+            </div>
+            <div class="field checkbox-field">
+                <label for="marker-remote-output-visible">Remote output</label>
+                <div class="checkbox-wrap checkbox-field inline">
+                    <input type="checkbox" id="marker-remote-output-visible" name="remote_output_visible" {{'checked' if config.marker.remote_output_visible else ''}}>
+                    <label for="marker-remote-output-visible">View remote markers as output</label>
                 </div>
             </div>
         </div>

@@ -14,17 +14,21 @@ from __future__ import annotations
 
 import functools
 import logging
+import math
 import socket
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 
 import pypsn
 
 from openfollow.axes import IDENTITY, AxisMap
 from openfollow.net_utils import join_multicast_group_on_iface
-from openfollow.psn.marker import Marker
+from openfollow.psn.marker import MARKER_STALE_AFTER_S, Marker
+from openfollow.psn.viewer import VIEWER_GROUP, VIEWER_PORT
 from openfollow.receive_gate import ReceiveGate
+from openfollow.retry_backoff import retry_with_backoff
 
 logger = logging.getLogger(__name__)
 
@@ -45,13 +49,14 @@ class _RobustReceiver(pypsn.Receiver):  # type: ignore[misc]
         mcast_port: int,
         iface: str = "",
         own_source: Callable[[], tuple[str, int] | None] = lambda: None,
+        group: str = "",
     ) -> None:
         self._own_source = own_source
-        if iface:
-            # pypsn joins its group by address; a pinned interface is joined by index.
+        if iface or group:
+            # pypsn joins only its own group, by address; a pinned interface is joined by index.
             threading.Thread.__init__(self)
             self.callback = callback
-            self.socket = _pinned_socket(ip_addr, mcast_port, iface)
+            self.socket = _pinned_socket(ip_addr, mcast_port, iface, group or RECEIVE_GROUP)
         else:
             super().__init__(callback=callback, ip_addr=ip_addr, mcast_port=mcast_port)
         self._gate: ReceiveGate | None = None
@@ -130,13 +135,13 @@ DEFAULT_PORT = 56565
 RECEIVE_GROUP = "236.10.10.10"
 
 
-def _pinned_socket(ip_addr: str, port: int, iface: str) -> socket.socket:
-    """pypsn's POSIX receive socket, with the group joined on *iface* by index."""
+def _pinned_socket(ip_addr: str, port: int, iface: str, group: str = RECEIVE_GROUP) -> socket.socket:
+    """pypsn's POSIX receive socket, with *group* joined on *iface* by index."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
     try:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind((RECEIVE_GROUP, port))
-        join_multicast_group_on_iface(sock, RECEIVE_GROUP, ip_addr, iface)
+        sock.bind((group, port))
+        join_multicast_group_on_iface(sock, group, ip_addr, iface)
     except OSError:
         sock.close()
         raise
@@ -163,6 +168,9 @@ class PsnReceiver:
     Leave empty to listen on all interfaces (default behaviour). *source_iface*
     names that interface, so the membership is taken on it by index.
     While not *enabled* (the PSN input feature is off) it never binds.
+    With *viewer_stream* it also reads the viewer stream (:class:`PsnViewerReceiver`)
+    on the same interface, started and stopped with it; *viewer_own_source* is
+    where this station's own viewer stream comes from.
     """
 
     def __init__(
@@ -175,6 +183,8 @@ class PsnReceiver:
         enabled: bool = True,
         own_source: Callable[[], tuple[str, int] | None] = lambda: None,
         axes: AxisMap = IDENTITY,
+        viewer_stream: bool = False,
+        viewer_own_source: Callable[[], tuple[str, int] | None] = lambda: None,
     ) -> None:
         self._port = port
         # The station's PSN axis setting, undone on everything received.
@@ -197,6 +207,7 @@ class PsnReceiver:
         self._receiver: pypsn.Receiver | None = None
         # The running receive thread's token; a packet carrying any other is dropped.
         self._generation: object | None = None
+        self._viewer = PsnViewerReceiver(own_source=viewer_own_source) if viewer_stream else None
 
     @property
     def enabled(self) -> bool:
@@ -250,12 +261,18 @@ class PsnReceiver:
             return
         with self._lock:
             self._generation = generation
+            ignore_ids = set(self._ignore_ids)
         self._receiver = receiver
+        if self._viewer is not None:
+            self._viewer.set_ignore_ids(ignore_ids)
+            self._viewer.start(self._source_ip, self._source_iface)
 
     def stop(self) -> None:
         """Stop listening and release the receiver thread."""
         with self._lock:
             self._generation = None
+        if self._viewer is not None:
+            self._viewer.stop()
         if self._receiver is not None:
             self._receiver.stop()
             self._receiver = None
@@ -302,6 +319,14 @@ class PsnReceiver:
         """Update the set of marker IDs that will not be updated from the network."""
         with self._lock:
             self._ignore_ids = set(ignore_ids)
+        if self._viewer is not None:
+            self._viewer.set_ignore_ids(ignore_ids)
+
+    def viewer_positions(self, marker_id: int, source: str) -> ViewerPositions | None:
+        """The viewer stream's live positions of *marker_id* from the station at *source*, or ``None``."""
+        if self._viewer is None:
+            return None
+        return self._viewer.positions(marker_id, source)
 
     def _on_packet(self, data: object, sender: str = "", *, generation: object | None = None) -> None:
         """Callback invoked by pypsn on each received packet.
@@ -399,3 +424,163 @@ class PsnReceiver:
             self._last_seen.pop(tid, None)
             self._last_pos.pop(tid, None)
             self._wire_speed_sender.pop(tid, None)
+
+
+Vec3 = tuple[float, float, float]
+# A flood of (sender, id) pairs is refused past this many live entries.
+_VIEWER_MAX_ENTRIES = 1024
+
+
+@dataclass(frozen=True)
+class ViewerPositions:
+    """One viewer-stream tracker: what its station sends, and where its operator steers it."""
+
+    output: Vec3
+    operator: Vec3
+
+
+class PsnViewerReceiver:
+    """Reads the viewer stream, keeping each sender's latest positions per marker for 1 s.
+
+    Keyed by the datagram's source address, the address the sender's catalog
+    beacon comes from, so a tracker is only ever read as that station's. Status
+    0.0 (stale at the sender) drops the entry. Stage frame: no axes apply.
+    """
+
+    def __init__(
+        self,
+        *,
+        own_source: Callable[[], tuple[str, int] | None] = lambda: None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._own_source = own_source
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._ignore_ids: set[int] = set()
+        self._entries: dict[tuple[str, int], tuple[ViewerPositions, float]] = {}
+        self._last_sweep = -math.inf
+        self._receiver: _RobustReceiver | None = None
+        self._generation: object | None = None
+        self._stop_event = threading.Event()
+        self._retry_thread: threading.Thread | None = None
+
+    def start(self, source_ip: str, source_iface: str) -> None:
+        """Join the viewer group on the station interface, retrying a refused join on a backoff until stopped."""
+        stop = threading.Event()
+        self._stop_event = stop
+        if self._join(source_ip, source_iface, stop, attempt=1):
+            return
+        retry = threading.Thread(
+            target=retry_with_backoff,
+            args=(lambda number: self._join(source_ip, source_iface, stop, attempt=number), stop),
+            kwargs={"first": 2},
+            daemon=True,
+            name="PSN-ViewerJoin",
+        )
+        try:
+            retry.start()
+        except RuntimeError as exc:
+            logger.warning("PSN viewer stream join will not be retried: %s", exc)
+            return
+        self._retry_thread = retry
+
+    def stop(self) -> None:
+        """Leave the group and forget every entry."""
+        self._stop_event.set()
+        retry, self._retry_thread = self._retry_thread, None
+        if retry is not None:
+            retry.join(timeout=_RobustReceiver._JOIN_TIMEOUT_S)
+        with self._lock:
+            self._generation = None
+            self._entries.clear()
+            receiver, self._receiver = self._receiver, None
+        if receiver is not None:
+            receiver.stop()
+
+    def _join(self, source_ip: str, source_iface: str, stop: threading.Event, *, attempt: int) -> bool:
+        """One join; True once joined or stopped."""
+        generation = object()
+        try:
+            receiver = _RobustReceiver(
+                callback=functools.partial(self._on_packet, generation=generation),
+                ip_addr=source_ip or "0.0.0.0",
+                mcast_port=VIEWER_PORT,
+                iface=source_iface,
+                own_source=self._own_source,
+                group=VIEWER_GROUP,
+            )
+            receiver.daemon = True
+            receiver.start()
+        except (OSError, RuntimeError) as exc:
+            if not stop.is_set():
+                logger.warning("PSN viewer stream not joined (attempt %d): %s", attempt, exc)
+            return False
+        with self._lock:
+            # A join that outlived its generation's stop must not hand over its socket.
+            superseded = stop.is_set()
+            if not superseded:
+                self._generation = generation
+                self._receiver = receiver
+        if superseded:
+            receiver.stop()
+        elif attempt > 1:
+            logger.info("PSN viewer stream joined on retry %d.", attempt)
+        return True
+
+    def set_ignore_ids(self, ignore_ids: set[int]) -> None:
+        """This station's controlled markers: never read from the stream."""
+        with self._lock:
+            self._ignore_ids = set(ignore_ids)
+            for key in [key for key in self._entries if key[1] in self._ignore_ids]:
+                del self._entries[key]
+
+    def positions(self, marker_id: int, source: str) -> ViewerPositions | None:
+        """*marker_id*'s positions from the station at *source*, ``None`` when it sent none in the last second."""
+        with self._lock:
+            entry = self._entries.get((source, marker_id))
+        if entry is None or self._clock() - entry[1] >= MARKER_STALE_AFTER_S:
+            return None
+        return entry[0]
+
+    def _on_packet(self, data: object, sender: str = "", *, generation: object | None = None) -> None:
+        if not isinstance(data, pypsn.PsnDataPacket):
+            return
+        try:
+            now = self._clock()
+            with self._lock:
+                if generation is not None and generation is not self._generation:
+                    return
+                if now - self._last_sweep >= MARKER_STALE_AFTER_S:
+                    self._last_sweep = now
+                    for key in [key for key, (_, seen) in self._entries.items() if now - seen >= MARKER_STALE_AFTER_S]:
+                        del self._entries[key]
+                for tracker in data.trackers:
+                    tid = tracker.tracker_id
+                    if not isinstance(tid, int) or isinstance(tid, bool) or tid < 1 or tid in self._ignore_ids:
+                        continue
+                    key = (sender, tid)
+                    positions = _viewer_positions(tracker)
+                    if positions is None:
+                        self._entries.pop(key, None)
+                    elif key in self._entries or len(self._entries) < _VIEWER_MAX_ENTRIES:
+                        self._entries[key] = (positions, now)
+        except Exception:
+            logger.debug("Malformed PSN viewer packet ignored", exc_info=True)
+
+
+def _viewer_positions(tracker: pypsn.PsnTracker) -> ViewerPositions | None:
+    """A live tracker's two positions; ``None`` for one stale at its sender, or missing or non-finite values."""
+    try:
+        status = float(getattr(tracker, "status", 0.0))
+    except (TypeError, ValueError):
+        return None
+    if not status > 0.0:
+        return None
+    pos, target = tracker.pos, tracker.trgtpos
+    if pos is None or target is None:
+        return None
+    output = (float(pos.x), float(pos.y), float(pos.z))
+    operator = (float(target.x), float(target.y), float(target.z))
+    if not all(math.isfinite(value) for value in (*output, *operator)):
+        return None
+    return ViewerPositions(output, operator)

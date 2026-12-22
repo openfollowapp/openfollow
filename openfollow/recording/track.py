@@ -6,11 +6,13 @@ import json
 import logging
 import queue
 import threading
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from openfollow.configuration import feature_on
 from openfollow.recording import sync
 
 logger = logging.getLogger(__name__)
@@ -30,6 +32,7 @@ class ControlledMarker:
     sent: Vec3
     speed: Vec3
     status: float
+    profile: str = "off"
 
 
 @dataclass(frozen=True)
@@ -38,6 +41,8 @@ class ReceivedMarker:
     pos: Vec3
     speed: Vec3
     online: bool
+    # Where its one controlling station's operator steers it, while that station's viewer stream says.
+    operator: Vec3 | None = None
 
 
 @dataclass(frozen=True)
@@ -49,8 +54,13 @@ class MarkerSnapshot:
 EMPTY_SNAPSHOT = MarkerSnapshot()
 
 
-def marker_snapshot(app: Any) -> MarkerSnapshot:
-    """The markers this station controls and the ones it receives, as they are this frame."""
+def marker_snapshot(app: Any, remote_controllers: Mapping[int, str] | None = None) -> MarkerSnapshot:
+    """The markers this station controls and the ones it receives, as they are this frame.
+
+    ``remote_controllers`` maps each received marker exactly one peer controls to that peer's address.
+    """
+    cfg = app._config
+    profiles = cfg.marker_prediction_profiles if feature_on(cfg, "output_prediction") else {}
     controlled: list[ControlledMarker] = []
     controlled_ids = set(app._controlled_ids)
     server = app._server
@@ -59,7 +69,16 @@ def marker_snapshot(app: Any) -> MarkerSnapshot:
             marker = server.get_marker(marker_id)
             if marker is None:
                 continue
-            controlled.append(ControlledMarker(marker_id, marker.pos, marker.sent_pos, marker.speed, marker.status))
+            controlled.append(
+                ControlledMarker(
+                    marker_id,
+                    marker.pos,
+                    marker.sent_pos,
+                    marker.speed,
+                    marker.status,
+                    profiles.get(marker_id, "off"),
+                )
+            )
     received: list[ReceivedMarker] = []
     psn_receiver = app._psn_receiver
     if psn_receiver is not None:
@@ -67,8 +86,16 @@ def marker_snapshot(app: Any) -> MarkerSnapshot:
             marker = psn_receiver.get_marker(marker_id)
             if marker is None:
                 continue
+            source = remote_controllers.get(marker_id) if remote_controllers else None
+            remote = psn_receiver.viewer_positions(marker_id, source) if source else None
             received.append(
-                ReceivedMarker(marker_id, marker.pos, marker.speed, bool(psn_receiver.is_marker_online(marker_id)))
+                ReceivedMarker(
+                    marker_id,
+                    marker.pos,
+                    marker.speed,
+                    bool(psn_receiver.is_marker_online(marker_id)),
+                    None if remote is None else remote.operator,
+                )
             )
     return MarkerSnapshot(tuple(controlled), tuple(received))
 
@@ -83,13 +110,25 @@ def track_row(pts_s: float, t_s: float, wall: datetime | None, snapshot: MarkerS
     if wall is not None:
         row["time"] = (wall + timedelta(seconds=t_s)).isoformat(timespec="milliseconds")
     row["controlled"] = [
-        {"id": m.marker_id, "pos": _vec(m.pos), "sent": _vec(m.sent), "speed": _vec(m.speed), "status": m.status}
+        {
+            "id": m.marker_id,
+            "pos": _vec(m.pos),
+            "sent": _vec(m.sent),
+            "speed": _vec(m.speed),
+            "status": m.status,
+            "profile": m.profile,
+        }
         for m in snapshot.controlled
     ]
-    row["received"] = [
-        {"id": m.marker_id, "pos": _vec(m.pos), "speed": _vec(m.speed), "online": m.online} for m in snapshot.received
-    ]
+    row["received"] = [_received_row(m) for m in snapshot.received]
     return row
+
+
+def _received_row(m: ReceivedMarker) -> dict[str, Any]:
+    entry: dict[str, Any] = {"id": m.marker_id, "pos": _vec(m.pos), "speed": _vec(m.speed), "online": m.online}
+    if m.operator is not None:
+        entry["operator"] = _vec(m.operator)
+    return entry
 
 
 class TrackWriter:

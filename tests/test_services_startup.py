@@ -3333,6 +3333,37 @@ def test_a_sender_whose_sends_keep_failing_is_a_network_row(monkeypatch) -> None
     assert services.network_alerts() == [row.text]
 
 
+def test_the_viewer_streams_failing_sends_are_a_row_of_their_own(monkeypatch) -> None:
+    from openfollow.send_health import SEND_FAILING_ACTION, SendAlert, SendHealth
+
+    services = _build_services_with_psutil_backend(monkeypatch)
+    viewer = _failing_sender("PSN viewer stream", errno.EACCES, "239.255.50.51")
+    services._app._server = SimpleNamespace(send_health=SendHealth("PSN"), viewer=viewer)
+
+    row = SendAlert(f"PSN viewer stream: sends keep failing ({os.strerror(errno.EACCES)})", SEND_FAILING_ACTION)
+    assert services.network_alert_rows() == [row]
+
+
+def test_the_viewer_stream_is_part_of_psns_plane(monkeypatch) -> None:
+    from openfollow.runtime.network_observer import NetworkPlaneObserver, Plane
+    from openfollow.send_health import SendHealth
+
+    services = _build_services_with_psutil_backend(monkeypatch)
+    plane = Plane(
+        label="PSN",
+        resolve=lambda: ("", "down", "eth0"),
+        current=lambda: None,
+        apply=lambda _address: None,
+        suspend=lambda: None,
+    )
+    services._network_observer = NetworkPlaneObserver(planes=[plane], clock=lambda: 0.0)
+    services._network_observer.poll()
+    viewer = _failing_sender("PSN viewer stream", errno.ENETUNREACH, "239.255.50.51")
+    services._app._server = SimpleNamespace(send_health=SendHealth("PSN"), viewer=viewer)
+
+    assert services.network_alerts() == ["PSN: eth0 is down"]
+
+
 def test_macos_refusing_every_sender_is_one_row_naming_local_network(monkeypatch) -> None:
     from openfollow.send_health import LOCAL_NETWORK_ACTION, LOCAL_NETWORK_HUD_TEXT, LOCAL_NETWORK_TEXT
 

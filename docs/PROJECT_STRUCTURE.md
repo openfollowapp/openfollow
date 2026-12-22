@@ -77,7 +77,7 @@ from openfollow.services import AppRuntimeServices
 **Common changes:**
 - Overlay/HUD rendering → `video/overlay.py`
 - Config → `configuration.py`, `config.toml`
-- PSN protocol → `psn/server.py`, `psn/receiver.py`
+- PSN protocol → `psn/server.py`, `psn/receiver.py`, the viewer stream `psn/viewer.py`
 - Web API → `web/routes.py`
 - Camera/calibration → `scene/camera.py`, `scene/solver.py`, `scene/calibration_points.py` (calibration is the web `/wizard`)
 - Paths → `paths/`, `runtime/paths_runtime.py`, `osc/paths.py`, `runtime/overlay_draw_paths.py`

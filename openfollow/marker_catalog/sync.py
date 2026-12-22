@@ -139,6 +139,8 @@ class PeerSelection:
     last_seen: float = 0.0
     # Only for ids in ``controlled_ids``; a marker whose values were malformed has none.
     control_values: dict[int, ControlValues] = field(default_factory=dict)
+    # The beacon's source address, which the peer's PSN viewer stream comes from too.
+    address: str = ""
 
 
 def _entry_to_dict(entry: MarkerEntry) -> dict[str, object]:
@@ -598,6 +600,9 @@ class MarkerCatalogSync:
         sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
         try:
             bind_multicast_send_iface(sock, self._iface_ip, self._iface)
+            if self._iface_ip:
+                # Bound, so the beacon leaves from the address the PSN viewer stream is bound to and matched by.
+                sock.bind((self._iface_ip, 0))
         except OSError:
             sock.close()
             raise
@@ -923,16 +928,16 @@ class MarkerCatalogSync:
             try:
                 while not self._stop_event.is_set() and not self._rx_reopen.is_set():
                     try:
-                        data, _addr = sock.recvfrom(_MAX_RX_PACKET)
+                        data, addr = sock.recvfrom(_MAX_RX_PACKET)
                     except TimeoutError:
                         continue
                     except OSError:
                         continue
-                    self._handle_packet(data)
+                    self._handle_packet(data, addr[0])
             finally:
                 sock.close()
 
-    def _handle_packet(self, data: bytes) -> None:
+    def _handle_packet(self, data: bytes, sender_ip: str = "") -> None:
         decoded = _parse_beacon(data)
         if decoded is None:
             return
@@ -956,6 +961,7 @@ class MarkerCatalogSync:
             viewer_ids=_coerce_id_list(decoded.get("viewer_ids")),
             last_seen=now,
             control_values=_coerce_control_values(decoded.get("control_values"), controlled_ids),
+            address=sender_ip,
         )
         # Cap the table like discovery.MAX_PEERS: prune stale entries before
         # refusing a new station, so a flood of unique station_ids can't grow

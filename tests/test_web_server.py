@@ -5179,6 +5179,8 @@ _RESTORED_BY_A_FILE_ONLY = (
     "ui.developer_mode",
     "paths.show_paths",
     "marker.predicted_position_visible",
+    "marker.remote_input_visible",
+    "marker.remote_output_visible",
     "network.backend",
     "update_include_prereleases",
     "auto_update_check",
@@ -8140,7 +8142,56 @@ def test_marker_visuals_renders_the_predicted_position_group(live_server, shown:
     field = re.search(r'<input[^>]*name="predicted_position_visible"[^>]*>', group.group(1))
     assert field is not None
     assert ("checked" in field.group(0)) is shown
-    assert "Show as a ghost marker" in group.group(1)
+    assert "Show where the outputs send it" in group.group(1)
+
+
+@pytest.mark.parametrize(
+    ("form", "want"),
+    [
+        ({"remote_input_visible": "on", "remote_output_visible": "on"}, (True, True)),
+        ({"remote_output_visible": "on"}, (False, True)),
+        ({}, (False, False)),
+    ],
+)
+def test_marker_save_sets_how_remote_markers_are_viewed(
+    live_server, form: dict[str, str], want: tuple[bool, bool]
+) -> None:
+    server, base = live_server
+    cfg = load_config(server.config_path)
+    cfg.marker.remote_input_visible, cfg.marker.remote_output_visible = (not want[0], not want[1])
+    save_config(cfg, server.config_path)
+
+    status, _ = _post_form(base, "/section/marker", {"ball_visible": "on", **form})
+
+    assert status == 200
+    saved = load_config(server.config_path).marker
+    assert (saved.remote_input_visible, saved.remote_output_visible) == want
+
+
+@pytest.mark.parametrize(("view_input", "view_output"), [(True, False), (False, True)])
+def test_marker_visuals_renders_the_remote_markers_group(live_server, view_input: bool, view_output: bool) -> None:
+    server, base = live_server
+    cfg = load_config(server.config_path)
+    cfg.marker.remote_input_visible, cfg.marker.remote_output_visible = view_input, view_output
+    save_config(cfg, server.config_path)
+
+    status, body = _get(base, "/section/marker")
+
+    assert status == 200
+    group = re.search(
+        r'<div class="group">\s*<h3 class="group-title">Remote Markers</h3>(.*?)</div>\s*</div>\s*</div>\s*</div>',
+        body,
+        re.S,
+    )
+    assert group is not None
+    for name, shown, label in (
+        ("remote_input_visible", view_input, "View remote markers as input"),
+        ("remote_output_visible", view_output, "View remote markers as output"),
+    ):
+        field = re.search(rf'<input[^>]*name="{name}"[^>]*>', group.group(1))
+        assert field is not None
+        assert ("checked" in field.group(0)) is shown
+        assert label in group.group(1)
 
 
 _PROFILE_TIMES = [

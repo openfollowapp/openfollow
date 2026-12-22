@@ -7,7 +7,12 @@ from __future__ import annotations
 
 import pytest
 
-from openfollow.marker_catalog.control_conflicts import ControlConflict, find_control_conflicts, remote_control_values
+from openfollow.marker_catalog.control_conflicts import (
+    ControlConflict,
+    find_control_conflicts,
+    remote_control_values,
+    single_remote_controllers,
+)
 from openfollow.marker_catalog.sync import ControlValues, PeerSelection
 
 pytestmark = pytest.mark.unit
@@ -89,3 +94,27 @@ def test_a_marker_without_one_clear_controller_shows_no_values(
 
 def test_values_a_peer_sent_for_a_marker_it_does_not_list_are_not_shown() -> None:
     assert remote_control_values([], [_driving("FOH", [5], {6: _FAST})]) == {}
+
+
+def _addressed(name: str, controlled: list[int], address: str) -> PeerSelection:
+    return PeerSelection(station_id=f"id-{name}", station_name=name, controlled_ids=controlled, address=address)
+
+
+def test_a_marker_one_peer_controls_maps_to_that_peers_address() -> None:
+    peers = [_addressed("Stage Left", [4, 4, 5], "192.0.2.21"), _addressed("FOH", [6], "192.0.2.22")]
+    assert single_remote_controllers([1], peers) == {4: "192.0.2.21", 5: "192.0.2.21", 6: "192.0.2.22"}
+
+
+@pytest.mark.parametrize(
+    ("controlled", "peers"),
+    [
+        pytest.param([], [_addressed("A", [4], "192.0.2.21"), _addressed("B", [4], "192.0.2.22")], id="two-peers"),
+        pytest.param([4], [_addressed("A", [4], "192.0.2.21")], id="this-station-too"),
+        pytest.param([], [_addressed("A", [4], "")], id="no-address"),
+        pytest.param([], [], id="no-peers"),
+    ],
+)
+def test_a_marker_without_exactly_one_remote_controller_maps_to_none(
+    controlled: list[int], peers: list[PeerSelection]
+) -> None:
+    assert single_remote_controllers(controlled, peers) == {}

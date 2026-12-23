@@ -315,12 +315,18 @@ def test_an_unreadable_count_is_a_normal_try(tmp_path: Path, content: str) -> No
 
 
 @pytest.mark.parametrize(
-    ("result", "kept"),
-    [("success", False), ("timeout", False), ("exit-code", True), ("signal", True), ("core-dump", True), ("", True)],
+    ("job", "kept"),
+    [("echo 2553", False), ("echo", True), ("echo 0", True), ("exit 1", True)],
+    ids=["stop-or-restart", "ended-by-itself", "no-job", "systemctl-failed"],
 )
-def test_a_try_systemd_ended_is_not_counted(tmp_path: Path, result: str, kept: bool) -> None:
+def test_a_try_systemd_ended_is_not_counted(tmp_path: Path, job: str, kept: bool) -> None:
     _try_display(tmp_path)
-    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "SERVICE_RESULT": result}
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    systemctl = stubs / "systemctl"
+    systemctl.write_text(f'#!/bin/sh\n[ "$*" = "show -P Job openfollow.service" ] || exit 2\n{job}\n')
+    systemctl.chmod(0o755)
+    env = {"PATH": f"{stubs}:{os.environ.get('PATH', '/usr/bin:/bin')}"}
     subprocess.run(["sh", str(tmp_path / "session.sh"), "stopped"], env=env, check=True, timeout=10)
     assert (tmp_path / _ATTEMPTS).exists() is kept
 

@@ -59,7 +59,7 @@ The app and its web UI run inside Cage, so a display Cage cannot open would take
 | 4 | `headless`: a virtual display nobody sees | `unusable` |
 | 2, with no `/dev/dri/card*` | `headless` | `no-device` |
 
-- **What counts as failed:** `$XDG_RUNTIME_DIR/openfollow-kiosk-attempts` is written before Cage starts and removed by the session's own command, which runs only once Cage has a display. A crash of the app later is therefore not a failed try, and every restart and boot begins with the normal one. A failed fourth try also starts over. `ExecStopPost` (`session.sh stopped`) drops the count when systemd ended the try (`SERVICE_RESULT` `success` or `timeout`), so a stop or restart during Cage's start is no failure.
+- **What counts as failed:** `$XDG_RUNTIME_DIR/openfollow-kiosk-attempts` is written before Cage starts and removed by the session's own command, which runs only once Cage has a display. A crash of the app later is therefore not a failed try, and every restart and boot begins with the normal one. A failed fourth try also starts over. `ExecStopPost` (`session.sh stopped`) drops the count while the unit has a job, which only a stop or restart gives it (Cage exits 1 on a signal too, so the result cannot tell), so a stop or restart during Cage's start is no failure.
 - **Two normal tries**, because a graphics device still held by the splash or still appearing is over by the second.
 - **One line in the journal** names the cause; Cage's own errors stand above it.
 - **The app runs unchanged** on the virtual display, outputs included. It has a window and a HUD rate there, so `output_resolution` and the latency run ask the fallback whether anybody can see it (`KioskFallback.screen`).

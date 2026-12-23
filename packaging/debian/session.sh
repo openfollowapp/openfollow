@@ -16,9 +16,13 @@
 # start-pre) so it is not bounded by TimeoutStartSec.
 set -u
 export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-# The unit's ExecStopPost: a try systemd ended is no evidence about the display.
+# The unit's ExecStopPost: a try ended by a stop or restart is no evidence about
+# the display. Only then does the unit have a job; Cage exits 1 either way.
 if [ "${1:-}" = stopped ]; then
-  case ${SERVICE_RESULT:-} in success | timeout) rm -f "$XDG_RUNTIME_DIR/openfollow-kiosk-attempts" ;; esac
+  case $(systemctl show -P Job openfollow.service 2>/dev/null) in
+  '' | 0) ;;
+  *) rm -f "$XDG_RUNTIME_DIR/openfollow-kiosk-attempts" ;;
+  esac
   exit 0
 fi
 until [ -d "$XDG_RUNTIME_DIR" ]; do sleep 0.5; done

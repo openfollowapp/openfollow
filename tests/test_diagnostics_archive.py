@@ -507,6 +507,16 @@ def test_the_bundle_says_what_is_kept_and_how_the_last_run_ended(station: _Stati
     assert rows[-2:] == ["  bundles: 1, since 2026-12-24 20:00:00 UTC", "    2026-12-24 20:00:00 UTC  crash"]
 
 
+def test_the_bundle_names_only_the_newest_of_many_kept_bundles(station: _Station) -> None:
+    archive = station.archive(50 * 1000**2)
+    for kind in ["crash"] * 3 + ["stop"] * 50:
+        archive.save_bundle("x", kind)
+    rows = archive.summary()
+    listed = rows[rows.index("  bundles: 53, since 2026-12-24 20:00:00 UTC") + 1 :]
+    assert [row.split()[-1] for row in listed[:-1]] == ["stop"] * 50
+    assert listed[-1] == "    and 3 older ones"
+
+
 # -- the ZIP ------------------------------------------------------------------
 
 

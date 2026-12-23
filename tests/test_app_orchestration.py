@@ -669,6 +669,7 @@ class _FakeGLib:
         self.signals: list[tuple[int, int, object]] = []
         self.timeouts: list[tuple[int, object]] = []
         self.PRIORITY_HIGH = 300
+        self.SOURCE_CONTINUE = True
 
     def unix_signal_add(self, priority: int, sig: int, handler: object) -> None:
         self.signals.append((priority, sig, handler))
@@ -681,10 +682,16 @@ class _FakeGLib:
 class _FakeGtk:
     def __init__(self, raise_in_main: bool = False) -> None:
         self.main_called = 0
+        self.level = 1
+        self.quit_calls = 0
         self._raise = raise_in_main
 
+    def main_level(self) -> int:
+        return self.level
+
     def main_quit(self) -> None:
-        pass
+        self.quit_calls += 1
+        self.level = 0
 
     def main(self) -> None:
         self.main_called += 1
@@ -699,7 +706,7 @@ class TestRunNativeLoop:
         monkeypatch.setattr(repo, "GLib", glib, raising=False)
         monkeypatch.setattr(repo, "Gtk", gtk, raising=False)
 
-    def test_wires_sigint_and_sigterm_to_gtk_main_quit(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_wires_sigint_and_sigterm_to_end_the_loop(self, monkeypatch: pytest.MonkeyPatch) -> None:
         import signal as _signal
 
         glib = _FakeGLib()
@@ -709,12 +716,17 @@ class TestRunNativeLoop:
         app = _make_fake_app()
         orch.run_native_loop(app)
 
-        # Both SIGINT (dev Ctrl-C) and SIGTERM (systemd stop/restart) route to
-        # Gtk.main_quit so the graceful-shutdown finally always runs.
-        assert {sig for _prio, sig, _h in glib.signals} == {_signal.SIGINT, _signal.SIGTERM}
-        for priority, _sig, handler in glib.signals:
-            assert priority == glib.PRIORITY_HIGH
-            assert handler == gtk.main_quit
+        # Both SIGINT (dev Ctrl-C) and SIGTERM (systemd stop/restart) end the
+        # loop so the graceful-shutdown finally always runs.
+        assert {priority for priority, _sig, _h in glib.signals} == {glib.PRIORITY_HIGH}
+        handlers = {sig: handler for _prio, sig, handler in glib.signals}
+        assert handlers.keys() == {_signal.SIGINT, _signal.SIGTERM}
+        assert handlers[_signal.SIGINT] == gtk.main_quit
+
+        # A SIGTERM keeps its source: the one after it must not kill the teardown.
+        assert handlers[_signal.SIGTERM]() is True
+        assert handlers[_signal.SIGTERM]() is True
+        assert gtk.quit_calls == 1
 
     def test_shuts_down_when_start_hud_tick_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         glib, gtk = _FakeGLib(), _FakeGtk()

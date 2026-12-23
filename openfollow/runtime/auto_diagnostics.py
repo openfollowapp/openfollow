@@ -75,8 +75,8 @@ class FaultWatch:
         if video.get("connected"):
             self._video_connected, self._video_gave_up = True, False
             return []
-        # A source the operator changed or switched off is disconnected without a failure.
-        if video.get("failure", "none") == "none":
+        # A source the operator changed, switched off or never set is no fault.
+        if video.get("failure", "none") in ("none", "not_configured"):
             self._video_connected = False
             return []
         why = video.get("failure_text") or video.get("error_message") or str(video["failure"])

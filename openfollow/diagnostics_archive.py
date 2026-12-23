@@ -469,8 +469,14 @@ class DiagnosticsArchive:
             kept = [f for f in files if f.folder == folder]
             since = f", since {kept[-1].saved_at:%Y-%m-%d %H:%M:%S} UTC" if kept else ""
             rows.append(f"  {folder}: {len(kept)}{since}")
-        rows.extend(f"    {f.saved_at:%Y-%m-%d %H:%M:%S} UTC  {f.kind}" for f in files if f.folder == BUNDLES)
+        bundles = [f for f in files if f.folder == BUNDLES]
+        rows.extend(f"    {f.saved_at:%Y-%m-%d %H:%M:%S} UTC  {f.kind}" for f in bundles[:_SUMMARY_BUNDLES])
+        if len(bundles) > _SUMMARY_BUNDLES:
+            rows.append(f"    and {len(bundles) - _SUMMARY_BUNDLES} older ones")
         return rows
+
+
+_SUMMARY_BUNDLES = 50
 
 
 _ENDINGS = {

@@ -67,7 +67,14 @@ def run_native_loop(app: OpenFollowApp) -> None:
     # the ordered graceful teardown in the finally below is skipped on every
     # stop/restart. SIGINT only ever fires on a dev terminal Ctrl-C.
     GLib.unix_signal_add(GLib.PRIORITY_HIGH, _signal.SIGINT, Gtk.main_quit)
-    GLib.unix_signal_add(GLib.PRIORITY_HIGH, _signal.SIGTERM, Gtk.main_quit)
+
+    def quit_once() -> bool:
+        if Gtk.main_level():
+            Gtk.main_quit()
+        # Kept: without the source a second SIGTERM would kill the process in the middle of the teardown.
+        return bool(GLib.SOURCE_CONTINUE)
+
+    GLib.unix_signal_add(GLib.PRIORITY_HIGH, _signal.SIGTERM, quit_once)
 
     assert app._canvas is not None
     # start_hud_tick / timeout_add are inside the try so a failure there still

@@ -55,13 +55,21 @@ class TestFaultWatch:
 
     @pytest.mark.parametrize(
         "then",
-        [_video(), _video(source_type="srt", failure="network", pipeline_state="reconnecting"), {"video": None}],
-        ids=["switched-off", "another-source", "no-receiver"],
+        [
+            _video(),
+            _video(source_type="srt", failure="network", pipeline_state="reconnecting"),
+            {"video": None},
+            _video(failure="not_configured", pipeline_state="disconnected"),
+        ],
+        ids=["switched-off", "another-source", "no-receiver", "source-cleared"],
     )
     def test_what_the_operator_changed_is_no_fault(self, then: dict[str, Any]) -> None:
         watch = FaultWatch()
         _kinds(watch, _PLAYING)
         assert _kinds(watch, then) == []
+
+    def test_a_station_without_a_source_has_no_fault(self) -> None:
+        assert _kinds(FaultWatch(), _video(failure="not_configured", pipeline_state="disconnected")) == []
 
     @pytest.mark.parametrize(
         ("video", "why"),

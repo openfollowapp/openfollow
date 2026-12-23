@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import sys
+import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -22,6 +23,8 @@ if TYPE_CHECKING:
     from openfollow.app import OpenFollowApp
 
 logger = logging.getLogger(__name__)
+
+_POINTER_REASSERT_S = 0.5
 
 
 def operator_screen_size(app: OpenFollowApp) -> tuple[int, int]:
@@ -173,6 +176,10 @@ class GtkNativeSinkWindow:
         # button state once per frame there and synthesise the same pointer
         # events; a no-op elsewhere, where the GTK signal handlers work.
         self._pointer_poll = sys.platform == "darwin"
+        self._reassert_pointer = sys.platform != "darwin"
+        self._clock: Callable[[], float] = time.monotonic
+        self._pointer_reasserted_at = 0.0
+        self._pointer_err_log = ThrottledExceptionLogger(logger, "Pointer reassert failed")
         # Quartz batches the clicks of a fast flick into one event; libinput
         # sends one event per click instead.
         self._scroll_is_batched = sys.platform == "darwin"
@@ -320,34 +327,15 @@ class GtkNativeSinkWindow:
         if self._overlay_widget is None:
             self._set_pointer_visible(visible)
 
-    def _watch_seat(self) -> None:
-        """Re-assert the pointer state when an input device joins or leaves the seat."""
-        try:
-            seat = self._Gdk.Display.get_default().get_default_seat()
-            seat.connect("device-added", self._on_seat_changed)
-            seat.connect("device-removed", self._on_seat_changed)
-        except Exception:  # noqa: BLE001
-            logger.debug("Seat device signals unavailable; pointer state is not re-applied on hotplug", exc_info=True)
+    def _reassert_hidden_pointer(self) -> None:
+        """Send the blank cursor again while the pointer is meant to be hidden.
 
-    def _on_seat_changed(self, _seat: Any, _device: Any) -> None:
-        self._reapply_pointer()
-
-    def _on_pointer_enter(self, _widget: Any, _event: Any) -> bool:
-        self._reapply_pointer()
-        return False
-
-    def _reapply_pointer(self) -> None:
-        """Set the cursor again from the stored intent.
-
-        A pointer that appears after the cursor was set (a gamepad that
-        also registers a mouse device, a mouse plugged in later) is drawn
-        by the compositor with its default arrow until the client sets a
-        cursor for it; the base-visibility guard would skip that call.
+        Cage resets its cursor to the default arrow whenever an input device
+        with a pointer joins (a gamepad that also registers a mouse), and
+        tells the client nothing, so the blank cursor is sent on a timer.
         """
-        if self._overlay_widget is not None:
-            self._set_pointer_visible(True)
-        elif self._base_pointer_visible is not None:
-            self._set_pointer_visible(self._base_pointer_visible)
+        if self._overlay_widget is None and self._base_pointer_visible is False:
+            self._set_pointer_visible(False)
 
     def _set_pointer_visible(self, visible: bool) -> None:
         """Show or hide the mouse pointer."""
@@ -556,6 +544,13 @@ class GtkNativeSinkWindow:
             self.poll_pointer()
         except Exception:
             self._poll_err_log.log()
+        now = self._clock()
+        if self._reassert_pointer and now - self._pointer_reasserted_at >= _POINTER_REASSERT_S:
+            self._pointer_reasserted_at = now
+            try:
+                self._reassert_hidden_pointer()
+            except Exception:
+                self._pointer_err_log.log()
         # Redraw HUD independent of video buffer flow.
         if self._gl_display is not None:
             try:
@@ -594,7 +589,6 @@ class GtkNativeSinkWindow:
             | Gdk.EventMask.BUTTON_PRESS_MASK
             | Gdk.EventMask.BUTTON_RELEASE_MASK
             | Gdk.EventMask.POINTER_MOTION_MASK
-            | Gdk.EventMask.ENTER_NOTIFY_MASK
         )
         self._window.connect("key-press-event", self._on_key_press)
         self._window.connect("key-release-event", self._on_key_release)
@@ -605,8 +599,6 @@ class GtkNativeSinkWindow:
         self._window.connect("configure-event", self._on_configure)
         self._window.connect("delete-event", self._on_delete)
         self._window.connect("focus-out-event", self._on_focus_out)
-        self._window.connect("enter-notify-event", self._on_pointer_enter)
-        self._watch_seat()
 
     @staticmethod
     def _translate_key(event: Any) -> str:

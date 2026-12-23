@@ -668,7 +668,7 @@ class _FakeGLib:
     def __init__(self) -> None:
         self.signals: list[tuple[int, int, object]] = []
         self.timeouts: list[tuple[int, object]] = []
-        self.PRIORITY_HIGH = 300
+        self.PRIORITY_DEFAULT = 0
         self.SOURCE_CONTINUE = True
 
     def unix_signal_add(self, priority: int, sig: int, handler: object) -> None:
@@ -718,7 +718,8 @@ class TestRunNativeLoop:
 
         # Both SIGINT (dev Ctrl-C) and SIGTERM (systemd stop/restart) end the
         # loop so the graceful-shutdown finally always runs.
-        assert {priority for priority, _sig, _h in glib.signals} == {glib.PRIORITY_HIGH}
+        # Never above GDK's events: Gtk.main() could then hang in its last Wayland sync.
+        assert {priority for priority, _sig, _h in glib.signals} == {glib.PRIORITY_DEFAULT}
         handlers = {sig: handler for _prio, sig, handler in glib.signals}
         assert handlers.keys() == {_signal.SIGINT, _signal.SIGTERM}
         assert handlers[_signal.SIGINT] == gtk.main_quit

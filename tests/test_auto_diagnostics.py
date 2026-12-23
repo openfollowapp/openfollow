@@ -326,6 +326,38 @@ class TestStopBundle:
         rig.archive.ages[ad.RESTART] = 60.0
         assert rig.auto.begin_stop(ad.RESTART, "x") is None
 
+    def test_but_does_for_a_fault_that_has_no_bundle_yet(self, rig: _Rig) -> None:
+        rig.archive.ages[ad.RESTART] = 60.0
+        rig.auto.trigger(ad.VIDEO_LOST, "the feed dropped")
+        bundle = rig.auto.begin_stop(ad.RESTART, "x")
+        assert bundle is not None
+        bundle.finish()
+        assert rig.archive.saved == [(ad.RESTART, "x; the feed dropped")]
+
+    def test_and_for_a_fault_whose_bundle_it_would_cut_off(self, rig: _Rig) -> None:
+        rig.archive.ages[ad.RESTART] = 60.0
+        collecting, go_on = threading.Event(), threading.Event()
+
+        def build(reason: str, live_read: Callable[[], None] | None) -> str:
+            if live_read is None:
+                collecting.set()
+                assert go_on.wait(5)
+            return reason
+
+        rig.build = build
+        rig.auto.trigger(ad.VIDEO_LOST, "the feed dropped")
+        rig.now += ad.SETTLE_S
+        watch = threading.Thread(target=rig.auto.poll)
+        watch.start()
+        assert collecting.wait(5)
+        bundle = rig.auto.begin_stop(ad.RESTART, "x")
+        assert bundle is not None
+        bundle.finish()
+        assert rig.archive.saved == [(ad.RESTART, "x; the feed dropped")]
+        go_on.set()
+        watch.join(5)
+        assert rig.auto.begin_stop(ad.RESTART, "again") is None
+
     def test_a_bundle_that_fails_does_not_hold_the_stop(self, rig: _Rig) -> None:
         rig.build = lambda _reason, _live: str(1 / 0)
         bundle = rig.auto.begin_stop(ad.STOP, "x")

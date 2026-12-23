@@ -262,6 +262,8 @@ class DiagnosticsArchive:
             loose = sorted((m.group(1), p) for p in folder.iterdir() if (m := _LOOSE_BUNDLE_RE.fullmatch(p.name)))
         except OSError:
             return
+        if not os.access(folder, os.W_OK):
+            return  # what can't be deleted there would be copied again at every start
         for stamp, path in loose:
             with contextlib.suppress(OSError, ValueError):
                 saved_at = datetime.strptime(stamp, _STAMP).replace(tzinfo=UTC)
@@ -496,8 +498,14 @@ _CONTENTS = "contents.txt"
 
 
 def _read(saved: SavedFile) -> bytes:
-    data = saved.path.read_bytes()
-    return gzip.decompress(data) if saved.path.suffix == ".gz" else data
+    path = saved.path
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        # The writer closed this log since it was listed.
+        path = path.with_name(path.name + ".gz")
+        data = path.read_bytes()
+    return gzip.decompress(data) if path.suffix == ".gz" else data
 
 
 def _entry(name: str, saved_at: datetime) -> zipfile.ZipInfo:

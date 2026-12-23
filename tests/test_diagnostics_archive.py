@@ -221,8 +221,12 @@ class TestSettings:
             "'web_pin' = '4321'",
             '"web_pin"="4321"',
             "video_inputs = {rtsp = {rtsp_password = '4321'}}",
+            "web_pin = ['4321']",
+            "rtsp_password = {is = '4321'}",
+            "my_old_camera = 'rtsp://operator:4321@192.0.2.10/s'",
+            "notes = ['rtsp://operator:4321@192.0.2.10/s']",
         ],
-        ids=["multi-line", "quoted-key", "no-spaces", "inline-table"],
+        ids=["multi-line", "quoted-key", "no-spaces", "inline-table", "list", "table", "url-elsewhere", "url-in-list"],
     )
     def test_a_password_written_by_hand_in_any_form_is_removed(self, station: _Station, written: str) -> None:
         station.config.write_text(written)
@@ -474,6 +478,15 @@ class TestRuns:
         assert [f.kind for f in archive.files()] == ["manual", "manual"]
         assert sorted(p.name for p in loose.iterdir()) == ["notes.txt", "ofdiag-Zulu-20261399T100000Z.txt"]
 
+    def test_loose_bundles_that_cannot_be_deleted_are_left_alone(self, station: _Station, monkeypatch) -> None:
+        loose = station.folder / "loose"
+        loose.mkdir()
+        (loose / "ofdiag-Zulu-20261001T100000Z.txt").write_text("x")
+        monkeypatch.setattr(da.os, "access", lambda path, _mode: path != loose)
+        archive = station.archive()
+        archive._tidy((loose,))
+        assert archive.files() == []
+
     def test_a_loose_bundle_stays_when_the_archive_refuses_it(self, station: _Station) -> None:
         loose = station.folder / "loose"
         loose.mkdir()
@@ -554,6 +567,21 @@ class TestZip:
         files = _unzip(build_zip("b.txt", "now", archive, _START))
         assert f"bundles/{bad.name}: could not be read" in files["contents.txt"]
         assert [t for n, t in files.items() if n.startswith("bundles/")] == ["fine"]
+
+    def test_a_log_the_writer_closes_meanwhile_is_still_in_it(self, station: _Station, monkeypatch) -> None:
+        archive = station.archive()
+        _log(archive, "the minute it is about")
+        listed = archive.files
+
+        def files() -> list[da.SavedFile]:
+            found = listed()
+            archive._close_log()
+            return found
+
+        monkeypatch.setattr(archive, "files", files)
+        zipped = _unzip(build_zip("b.txt", "now", archive, _START))
+        assert "the minute it is about" in zipped["logs/00000001-20261224T200000Z.log"]
+        assert "could not be read" not in zipped["contents.txt"]
 
     def test_a_clock_before_1980_does_not_stop_it(self, station: _Station) -> None:
         station.wall = datetime(1970, 1, 1, tzinfo=UTC)

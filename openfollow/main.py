@@ -26,6 +26,8 @@ _RESTART_WINDOW = 300  # seconds
 
 
 def _exit_in_order(_signum: int, _frame: object) -> NoReturn:
+    # Once: a second signal must not cut the teardown short. No SIG_IGN, which child processes would inherit.
+    signal.signal(signal.SIGTERM, lambda *_a: None)
     sys.exit(0)
 
 

@@ -162,6 +162,8 @@ class AutoDiagnostics:
         self._watch = FaultWatch()
         self._pending: dict[str, str] = {}
         self._pending_since = 0.0
+        # What the bundle being collected is for; a stop would end it half way.
+        self._taking: dict[str, str] = {}
         self._taken_at: dict[str, float] = {}
         self._known_errors: set[tuple[str, str]] = set()
         self._stop: threading.Event | None = None
@@ -218,8 +220,9 @@ class AutoDiagnostics:
         with self._collecting:
             if stop is not None and stop.is_set():
                 return  # the stop takes its own bundle
-            pending, self._pending = self._pending, {}
-            self._take(pending, None)
+            self._taking, self._pending = self._pending, {}
+            self._take(self._taking, None)
+            self._taking = {}
 
     def _take(self, pending: Mapping[str, str], on_live_read: Callable[[], None] | None) -> None:
         for kind in pending:
@@ -235,10 +238,14 @@ class AutoDiagnostics:
             logger.info("Saved a diagnostics bundle: %s.", "; ".join(pending.values()))
 
     def begin_stop(self, kind: str, reason: str) -> StopBundle | None:
-        """Start the bundle of an orderly stop, beside whatever else is being collected; ``None`` when too recent."""
+        """Start the bundle of an orderly stop, beside whatever else is being collected.
+
+        ``None`` when one of this *kind* is too recent and no fault is left without a bundle.
+        """
         self.stop()
-        if self._too_recent(kind):
+        unsaved = {**self._taking, **self._pending}
+        if not unsaved and self._too_recent(kind):
             return None
-        # What was still waiting for its own bundle goes into this one.
-        pending = {kind: reason, **self._pending}
+        # The process ends before a fault still waiting for its bundle gets one.
+        pending = {kind: reason, **unsaved}
         return StopBundle(lambda on_live_read: self._take(pending, on_live_read))

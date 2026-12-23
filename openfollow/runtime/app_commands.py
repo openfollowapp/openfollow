@@ -181,9 +181,9 @@ def restart_app(app: OpenFollowApp) -> None:
     app._runtime_services.shutdown()
     assert app._canvas is not None
     app._canvas.close()
+    if app._diagnostics_archive is not None:
+        # ``main`` never gets to it: an exit inside a GLib callback ends the process there, an exec replaces it.
+        app._diagnostics_archive.close(clean=True)
     if os.environ.get("INVOCATION_ID"):
         sys.exit(0)
-    if app._diagnostics_archive is not None:
-        # The exec replaces the process, so ``main`` never gets to close it.
-        app._diagnostics_archive.close(clean=True)
     os.execv(sys.executable, [sys.executable] + sys.argv)  # nosec B606

@@ -438,10 +438,14 @@ def test_a_crash_takes_no_bundle_in_its_own_teardown(patched_main) -> None:
     assert [services.stop_kind for services in fake_app.services_generations] == ["", "stop"]
 
 
-def test_a_stop_during_startup_ends_in_order() -> None:
+def test_a_stop_during_startup_ends_in_order_whatever_follows(monkeypatch) -> None:
+    handlers: list[object] = []
+    monkeypatch.setattr(main_module.signal, "signal", lambda _signum, handler: handlers.append(handler))
     with pytest.raises(SystemExit) as excinfo:
         main_module._exit_in_order(15, None)
     assert not excinfo.value.code
+    (second,) = handlers
+    second(15, None)  # systemd signals what is left once Cage has gone; the teardown goes on
 
 
 def test_only_a_packaged_station_takes_over_loose_bundles(monkeypatch, tmp_path) -> None:

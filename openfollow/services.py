@@ -120,6 +120,7 @@ if TYPE_CHECKING:
         RttrpmOutputConfig,
         TriggerZonesConfig,
     )
+    from openfollow.diagnostics_archive import DiagnosticsArchive
     from openfollow.input.midi import StatusFlagValue
     from openfollow.network.adapter import (  # noqa: F401
         ApplyResult,
@@ -130,6 +131,7 @@ if TYPE_CHECKING:
     from openfollow.privilege import PrivilegeBroker  # noqa: F401
     from openfollow.privilege.readiness import PrivilegeWarning
     from openfollow.psn.marker import Marker
+    from openfollow.runtime.auto_diagnostics import AutoDiagnostics, StopBundle
     from openfollow.runtime.diagnostics_export import DiagnosticsExport
     from openfollow.video.detection import PersonDetector
     from openfollow.web import ConfigWebServer  # noqa: F401
@@ -1029,6 +1031,9 @@ class AppRuntimeServices:
         self.clock_sync = ClockSync(self._privilege_broker, self._discovered_stations, self._hears_stations)
         # Saving the diagnostics bundle to a drive; built with the web server it collects through.
         self.diagnostics_export: DiagnosticsExport | None = None
+        self.auto_diagnostics: AutoDiagnostics | None = None
+        # What ends this run, for the bundle its stop takes; empty after a crash, whose bundle the next run takes.
+        self.stop_kind = "stop"
         _ = Prompter  # keep import alive for typing.TYPE_CHECKING readers
 
         # Network adapter: auto-detect NM / dhcpcd / psutil at startup.
@@ -1757,9 +1762,9 @@ class AppRuntimeServices:
             return None
 
         def build() -> str:
-            from openfollow.web.routes import build_diagnostics_bundle
+            from openfollow.web.routes import build_diagnostics_text
 
-            return build_diagnostics_bundle(server)[1]
+            return build_diagnostics_text(server)
 
         return build
 
@@ -3494,6 +3499,7 @@ class AppRuntimeServices:
         from openfollow.web import ConfigWebServer  # noqa: F811
         from openfollow.web.routes import build_diagnostics_bundle
 
+        archive = self._app._diagnostics_archive
         broker = self._privilege_broker
         server = ConfigWebServer(
             config_path=self._app._config_path,
@@ -3610,6 +3616,7 @@ class AppRuntimeServices:
             media_list_provider=lambda: list_media(broker),
             media_scan_provider=lambda: scan_media(broker),
             web_bind_advisory_provider=self._web_bind_advisory,
+            diagnostics_archive=archive,
         )
         self.diagnostics_export = DiagnosticsExport(
             build=lambda: build_diagnostics_bundle(server),
@@ -3618,6 +3625,41 @@ class AppRuntimeServices:
         server.diagnostics_export = self.diagnostics_export
         self._app._web_server = server
         server.start()
+        if archive is not None:
+            self._start_auto_diagnostics(server, archive, self.diagnostics_export.collecting)
+
+    def _start_auto_diagnostics(
+        self, server: ConfigWebServer, archive: DiagnosticsArchive, collecting: threading.Lock
+    ) -> None:
+        from openfollow.runtime.auto_diagnostics import AutoDiagnostics
+        from openfollow.web.routes import build_diagnostics_text
+
+        self.auto_diagnostics = AutoDiagnostics(
+            archive,
+            lambda reason, on_live_read: build_diagnostics_text(server, reason=reason, on_live_read=on_live_read),
+            self.get_runtime_stats_snapshot,
+            self.network_plane_status,
+            collecting,
+        )
+        self.auto_diagnostics.start(crash_restarts=self._app._crash_restarts)
+
+    def _begin_stop_bundle(self) -> StopBundle | None:
+        """The bundle of this stop; returns once the running services have been read."""
+        auto = self.auto_diagnostics
+        if auto is None:
+            return None
+        if not self.stop_kind:
+            auto.stop()
+            return None
+        kind, reason = self.stop_kind, "OpenFollow was stopped"
+        if self._app._web_commands.is_update_busy():
+            kind, reason = "update", "OpenFollow was stopped by an update"
+        elif kind == "restart":
+            reason = "OpenFollow was restarted"
+        bundle = auto.begin_stop(kind, reason)
+        if bundle is not None:
+            bundle.wait_live_read()
+        return bundle
 
     def _psn_source_advisory(self) -> dict[str, str]:
         """Web provider: the PSN-source advisory recorded by the network start
@@ -5124,6 +5166,12 @@ class AppRuntimeServices:
             return
         self._shutdown_in_progress = True
         app = self._app
+        # Before anything is stopped: the bundle carries the state the station ran with.
+        stop_bundle: StopBundle | None = None
+        try:
+            stop_bundle = self._begin_stop_bundle()
+        except Exception:
+            logger.exception("Error starting the diagnostics bundle of this stop")
         # A detector still being built is dropped when it lands.
         self._detector_builds += 1
         # Each step is isolated (see ``_safe_stop``) so one failing
@@ -5177,3 +5225,5 @@ class AppRuntimeServices:
         # dispatcher's own state honest.
         self._safe_stop("MIDI fader dispatcher", self._midi_fader_dispatcher.detach)
         self._safe_stop("MIDI", self._midi.shutdown)
+        if stop_bundle is not None:
+            self._safe_stop("diagnostics bundle", stop_bundle.finish)

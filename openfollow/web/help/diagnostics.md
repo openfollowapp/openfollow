@@ -99,13 +99,23 @@ A row shows free space, total size and the share free. A USB storage device that
 
 ### Bundle & tools
 
-The support file, and actions on this station.
+The file for a support report.
 
 ::: linux
-- **Download diagnostics bundle** – one plain-text file, named `ofdiag-<station>-<UTC date and time>.txt`, with whether the platform is supported, the video signal, network, configuration, recent errors and a log tail, versions and power or USB faults. Credentials are always redacted. The station keeps its 50 newest.
+- **Download diagnostics bundle** – one ZIP file, named `ofdiag-<station>-<UTC date and time>.zip`. At its top is a text file on the station right now: whether the platform is supported, the video signal, network, configuration, recent errors and a log tail, versions and power or USB faults. Beside it is what the station kept from before, up to 30 MB, newest first:
+  - `bundles` – taken by the station itself when something went wrong and at every stop, restart and update.
+  - `settings` – a copy of the settings after every change.
+  - `logs` – the log, across restarts.
+
+  Credentials are always removed. The station keeps these itself, up to 200 MB on an NVMe and 50 MB elsewhere; the oldest go first.
 :::
 ::: macos
-- **Download diagnostics bundle** – one plain-text file, named `ofdiag-<station>-<UTC date and time>.txt`, with whether the platform is supported, the video signal, network, configuration, recent errors and a log tail, versions and USB faults. Credentials are always redacted. The station keeps its 50 newest.
+- **Download diagnostics bundle** – one ZIP file, named `ofdiag-<station>-<UTC date and time>.zip`. At its top is a text file on the station right now: whether the platform is supported, the video signal, network, configuration, recent errors and a log tail, versions and USB faults. Beside it is what the station kept from before, up to 30 MB, newest first:
+  - `bundles` – taken by the station itself when something went wrong and at every stop, restart and update.
+  - `settings` – a copy of the settings after every change.
+  - `logs` – the log, across restarts.
+
+  Credentials are always removed. The station keeps these itself, up to 200 MB on an NVMe and 50 MB elsewhere; the oldest go first.
 :::
 - **Save to USB storage device** – the same file, to the top level of a USB stick or SD card reader on this station. A device that can't be written stays in the list, unavailable, with the reason. A file already on the device is never overwritten. A device the station mounted itself is unmounted again before the save reports success. One save runs at a time.
 

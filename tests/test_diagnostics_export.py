@@ -53,9 +53,9 @@ class TestExport:
         writes: list[tuple[str, str, bytes]] = []
         export: DiagnosticsExport
 
-        def build() -> tuple[str, str]:
+        def build() -> tuple[str, bytes]:
             phases.append(export.status().phase)
-            return "ofdiag-rig.txt", "bündle"
+            return "ofdiag-rig.zip", b"PK"
 
         def write(media_id: str, filename: str, data: bytes) -> WriteResult:
             phases.append(export.status().phase)
@@ -65,19 +65,19 @@ class TestExport:
         export = DiagnosticsExport(build, write)
         status = _export(export)
         assert phases == [de.COLLECTING, de.WRITING]
-        assert writes == [("sda1", "ofdiag-rig.txt", "bündle".encode())]
+        assert writes == [("sda1", "ofdiag-rig.zip", b"PK")]
         assert status == ExportStatus(
             de.DONE,
             de.WEB,
             "SanDisk Ultra",
             True,
-            "Saved ofdiag-rig.txt to SanDisk Ultra.",
+            "Saved ofdiag-rig.zip to SanDisk Ultra.",
             1,
             "It can be removed now.",
         )
 
     def test_each_export_counts(self) -> None:
-        export = DiagnosticsExport(lambda: ("b.txt", ""), lambda *a: _saved("b.txt"))
+        export = DiagnosticsExport(lambda: ("b.txt", b""), lambda *a: _saved("b.txt"))
         _export(export)
         assert _export(export, de.HUD).generation == 2
 
@@ -91,10 +91,10 @@ class TestExport:
         ids=["collect-failed", "drive-refused", "write-crashed"],
     )
     def test_a_failure_is_reported_and_frees_the_slot(self, build_error, write_error, message) -> None:  # noqa: ANN001
-        def build() -> tuple[str, str]:
+        def build() -> tuple[str, bytes]:
             if build_error:
                 raise build_error
-            return "b.txt", "x"
+            return "b.txt", b"x"
 
         def write(*_a: object) -> WriteResult:
             if write_error:
@@ -105,14 +105,14 @@ class TestExport:
         status = _export(export)
         assert (status.phase, status.ok, status.message) == (de.DONE, False, message)
         # The slot is free again.
-        export._build, export._write = (lambda: ("b.txt", "x")), (lambda *a: _saved("b.txt"))
+        export._build, export._write = (lambda: ("b.txt", b"x")), (lambda *a: _saved("b.txt"))
         assert _export(export).ok is True
 
     def test_a_failure_with_its_own_next_step_keeps_it(self) -> None:
         def write(*_a: object) -> WriteResult:
             raise MediaError("b.txt was written, but it could not be unmounted.", action="Wait before removing it.")
 
-        status = _export(DiagnosticsExport(lambda: ("b.txt", "x"), write))
+        status = _export(DiagnosticsExport(lambda: ("b.txt", b"x"), write))
         assert (status.ok, status.message, status.action) == (
             False,
             "b.txt was written, but it could not be unmounted.",
@@ -120,7 +120,7 @@ class TestExport:
         )
 
     def test_the_last_result_of_each_origin_is_kept(self) -> None:
-        export = DiagnosticsExport(lambda: ("b.txt", "x"), lambda *a: _saved("b.txt"))
+        export = DiagnosticsExport(lambda: ("b.txt", b"x"), lambda *a: _saved("b.txt"))
         assert export.last_done(de.HUD) is None
         _export(export, de.HUD)
         _export(export, de.WEB)
@@ -133,7 +133,7 @@ class TestJournal:
     """Each save leaves one line in the journal, which the next bundle's log tail carries."""
 
     def test_a_saved_bundle_names_the_file_it_got_and_the_device(self, caplog: pytest.LogCaptureFixture) -> None:
-        export = DiagnosticsExport(lambda: ("ofdiag-rig.txt", "x"), lambda *a: _saved("ofdiag-rig-1.txt"))
+        export = DiagnosticsExport(lambda: ("ofdiag-rig.txt", b"x"), lambda *a: _saved("ofdiag-rig-1.txt"))
         with caplog.at_level(logging.DEBUG, logger=de.__name__):
             _export(export, de.HUD)
         assert [(r.levelno, r.getMessage()) for r in caplog.records] == [
@@ -144,7 +144,7 @@ class TestJournal:
         def write(*_a: object) -> WriteResult:
             raise MediaError("The USB storage device is full.")
 
-        export = DiagnosticsExport(lambda: ("ofdiag-rig.txt", "x"), write)
+        export = DiagnosticsExport(lambda: ("ofdiag-rig.txt", b"x"), write)
         with caplog.at_level(logging.DEBUG, logger=de.__name__):
             _export(export)
         assert [(r.levelno, r.getMessage()) for r in caplog.records] == [
@@ -157,9 +157,9 @@ class TestWorker:
         release = threading.Event()
         done = threading.Event()
 
-        def build() -> tuple[str, str]:
+        def build() -> tuple[str, bytes]:
             release.wait(5)
-            return "b.txt", "x"
+            return "b.txt", b"x"
 
         def write(*_a: object) -> WriteResult:
             done.set()
@@ -178,10 +178,10 @@ class TestWorker:
         release = threading.Event()
         entered = threading.Event()
 
-        def build() -> tuple[str, str]:
+        def build() -> tuple[str, bytes]:
             entered.set()
             release.wait(5)
-            return "b.txt", "x"
+            return "b.txt", b"x"
 
         export = DiagnosticsExport(build, lambda *a: _saved("b.txt"))
         assert export.start("sda1", "SanDisk Ultra", de.HUD) is True
@@ -190,12 +190,26 @@ class TestWorker:
         assert export.status().origin == de.HUD
         release.set()
 
+    def test_an_export_waits_for_a_bundle_the_station_is_taking(self) -> None:
+        built = threading.Event()
+
+        def build() -> tuple[str, bytes]:
+            built.set()
+            return "b.zip", b"x"
+
+        export = DiagnosticsExport(build, lambda *a: _saved("b.zip"))
+        with export.collecting:
+            assert export.start("sda1", "SanDisk Ultra", de.HUD) is True
+            assert export.status().phase == de.COLLECTING
+            assert not built.wait(0.05)
+        assert built.wait(5)
+
     def test_a_worker_that_cannot_start_reports_it_and_frees_the_slot(self, monkeypatch) -> None:  # noqa: ANN001
         def _refuse(self: threading.Thread) -> None:
             raise RuntimeError("can't start new thread")
 
         monkeypatch.setattr(de.threading.Thread, "start", _refuse)
-        export = DiagnosticsExport(lambda: ("b.txt", "x"), lambda *a: _saved("b.txt"))
+        export = DiagnosticsExport(lambda: ("b.txt", b"x"), lambda *a: _saved("b.txt"))
         assert export.start("sda1", "SanDisk Ultra", de.HUD) is True
         status = export.status()
         assert (status.phase, status.ok, status.message) == (de.DONE, False, "The export could not be started.")

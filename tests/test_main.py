@@ -17,6 +17,8 @@ Covers behaviour required by the spec, not the implementation:
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 import openfollow.main as main_module
@@ -27,6 +29,7 @@ pytestmark = pytest.mark.unit
 class _FakeRuntimeServices:
     def __init__(self, raise_on_shutdown: bool = False) -> None:
         self.shutdown_calls = 0
+        self.stop_kind = "stop"
         self._raise = raise_on_shutdown
 
     def shutdown(self) -> None:
@@ -55,12 +58,21 @@ class _FakeApp:
         # Crash-restart count handed to each construction, so a test can assert
         # the breaker's tally is what reaches the app (and thus the bundle).
         self.crash_restarts_seen: list[int] = []
+        self.archives_seen: list[object] = []
 
-    def __call__(self, config_path: str, *, log_ring: object = None, crash_restarts: int = 0) -> _FakeApp:
+    def __call__(
+        self,
+        config_path: str,
+        *,
+        log_ring: object = None,
+        crash_restarts: int = 0,
+        diagnostics_archive: object = None,
+    ) -> _FakeApp:
         # log_ring is forwarded by main.py for the diagnostics bundle's journalctl fallback.
         # The test fake just records the construction; the kwarg is captured but not exercised.
         self._call_log.append(config_path)
         self.crash_restarts_seen.append(crash_restarts)
+        self.archives_seen.append(diagnostics_archive)
         self._runtime_services = _FakeRuntimeServices(self._raise_on_shutdown)
         self.services_generations.append(self._runtime_services)
         return self
@@ -70,6 +82,34 @@ class _FakeApp:
             raise AssertionError("run() called more times than scripted")
         behaviour = self._behaviours.pop(0)
         behaviour()
+
+
+class _FakeArchive:
+    def __init__(self, config_path: str) -> None:
+        self.config_path = config_path
+        self.handler = object()
+        self.adopted: tuple[Path, ...] | None = None
+        self.closed: list[bool] = []
+
+    def start(self, adopt: tuple[Path, ...] = ()) -> None:
+        self.adopted = adopt
+
+    def close(self, *, clean: bool) -> None:
+        self.closed.append(clean)
+
+
+@pytest.fixture(autouse=True)
+def archives(monkeypatch: pytest.MonkeyPatch) -> list[_FakeArchive]:
+    """The archives ``main`` opens; the test process keeps its own SIGTERM handler."""
+    opened: list[_FakeArchive] = []
+
+    def _open(config_path: str) -> _FakeArchive:
+        opened.append(_FakeArchive(config_path))
+        return opened[-1]
+
+    monkeypatch.setattr(main_module, "DiagnosticsArchive", _open)
+    monkeypatch.setattr(main_module.signal, "signal", lambda *_a: None)
+    return opened
 
 
 class _FakeClock:
@@ -201,7 +241,7 @@ def test_constructor_crash_skips_teardown_and_restarts(monkeypatch) -> None:
     finally must skip the teardown (no AttributeError) and still restart."""
     calls = {"n": 0}
 
-    def _flaky_ctor(config_path: str, *, log_ring: object = None, crash_restarts: int = 0):
+    def _flaky_ctor(config_path: str, *, log_ring: object = None, crash_restarts: int = 0, **_kw: object):
         calls["n"] += 1
         if calls["n"] == 1:
             raise RuntimeError("ctor boom")
@@ -344,3 +384,71 @@ def test_crash_restart_count_reaches_each_app_generation(patched_main) -> None:
     # First generation is a cold start; each later one carries the count of
     # crashes that preceded it.
     assert fake_app.crash_restarts_seen == [0, 1, 2]
+
+
+# -- the diagnostics archive --------------------------------------------------
+
+
+def _end(how: BaseException | None):  # noqa: ANN202
+    def behaviour() -> None:
+        if how is not None:
+            raise how
+
+    return behaviour
+
+
+@pytest.mark.parametrize(
+    ("behaviour", "raised", "clean"),
+    [
+        (_end(None), None, True),
+        (_end(KeyboardInterrupt()), None, True),
+        (_end(SystemExit(0)), SystemExit, True),
+        (_end(SystemExit(1)), SystemExit, False),
+        (_end(GeneratorExit()), GeneratorExit, False),
+    ],
+    ids=["returned", "interrupted", "restart", "gave-up", "torn-down"],
+)
+def test_only_a_run_that_ended_in_order_closes_the_archive_as_clean(
+    patched_main, archives, behaviour, raised, clean
+) -> None:
+    patched_main(behaviours=[behaviour], times=[0.0])
+    if raised is None:
+        main_module.main()
+    else:
+        with pytest.raises(raised):
+            main_module.main()
+    assert [a.closed for a in archives] == [[clean]]
+
+
+def test_the_app_gets_the_archive_and_the_log_goes_to_it(patched_main, archives, monkeypatch) -> None:
+    _log, _clock, fake_app = patched_main(behaviours=[lambda: None], times=[0.0], argv=["openfollow", "/x/c.toml"])
+    logged_to: list[object] = []
+    monkeypatch.setattr(main_module, "setup_logging", lambda **kw: logged_to.extend(kw["extra_handlers"]))
+    main_module.main()
+    (archive,) = archives
+    assert archive.config_path == "/x/c.toml"
+    assert logged_to == [archive.handler]
+    assert fake_app.archives_seen == [archive]
+
+
+def test_a_crash_takes_no_bundle_in_its_own_teardown(patched_main) -> None:
+    """The next run takes it, once its services can be read."""
+    _log, _clock, fake_app = patched_main(behaviours=[_end(RuntimeError("boom")), lambda: None], times=[0.0])
+    main_module.main()
+    assert [services.stop_kind for services in fake_app.services_generations] == ["", "stop"]
+
+
+def test_a_stop_during_startup_ends_in_order() -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        main_module._exit_in_order(15, None)
+    assert not excinfo.value.code
+
+
+def test_only_a_packaged_station_takes_over_loose_bundles(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(main_module.Path, "home", lambda: tmp_path)
+    assert main_module._loose_bundle_folders() == ()
+    monkeypatch.setattr(main_module.sys, "prefix", "/opt/openfollow/venv")
+    assert main_module._loose_bundle_folders() == (
+        Path("/var/log/openfollow"),
+        tmp_path / ".openfollow" / "diagnostics",
+    )

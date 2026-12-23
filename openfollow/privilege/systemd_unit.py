@@ -107,7 +107,7 @@ ExecStart=/usr/bin/cage -- /bin/sh -c '{cage_session}'
 Restart=always
 RestartSec=5
 TimeoutStartSec=60
-TimeoutStopSec=15
+TimeoutStopSec=40
 Environment=XDG_RUNTIME_DIR=/run/user/{uid}
 Environment=WLR_BACKENDS=drm,libinput
 Environment=WLR_RENDERER=gles2

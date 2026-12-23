@@ -6,7 +6,9 @@
 Collecting the bundle takes up to ~20 s, which neither the GTK main loop nor a
 web request may wait on: the Operator Screen and the web UI both start an export
 on a worker thread (``start``) and read ``status()`` while it runs. They share
-one slot, so a second export while one runs is refused.
+one slot, so a second export while one runs is refused. ``collecting`` is held
+while a bundle is collected, by the bundles the station takes by itself too: an
+export that starts during one collects after it.
 """
 
 from __future__ import annotations
@@ -47,15 +49,16 @@ class ExportStatus:
 
 
 class DiagnosticsExport:
-    """Builds the bundle and saves it to a drive; ``build`` returns ``(filename, text)``."""
+    """Builds the bundle and saves it to a drive; ``build`` returns ``(filename, data)``."""
 
     def __init__(
         self,
-        build: Callable[[], tuple[str, str]],
+        build: Callable[[], tuple[str, bytes]],
         write: Callable[[str, str, bytes], WriteResult],
     ) -> None:
         self._build = build
         self._write = write
+        self.collecting = threading.Lock()
         self._slot = threading.Lock()
         self._lock = threading.Lock()
         self._status = ExportStatus()
@@ -99,14 +102,15 @@ class DiagnosticsExport:
     def _export(self, media_id: str) -> None:
         """Holds the slot on entry and releases it in ``_finish``, whatever happens."""
         try:
-            filename, text = self._build()
+            with self.collecting:
+                filename, data = self._build()
         except Exception:
             logger.exception("Collecting the diagnostics bundle failed.")
             self._finish(False, "The diagnostics could not be collected.")
             return
         self._set_phase(WRITING)
         try:
-            result = self._write(media_id, filename, text.encode("utf-8"))
+            result = self._write(media_id, filename, data)
         except MediaError as exc:
             logger.warning("Saving the diagnostics bundle to %s failed: %s", self.status().drive, exc)
             self._finish(False, str(exc), exc.action)

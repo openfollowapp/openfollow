@@ -14,7 +14,6 @@ import errno
 import logging
 import os
 import platform
-import re
 import socket
 import subprocess
 import sys
@@ -2474,111 +2473,14 @@ def test_collect_failure_extract_honours_a_timeout_override(monkeypatch) -> None
 
 
 # ---------------------------------------------------------------------------
-# On-disk writer + retention
+# File name
 # ---------------------------------------------------------------------------
-
-
-def test_write_bundle_to_disk_round_trip(tmp_path) -> None:
-    path = diag.write_bundle_to_disk(
-        "hello",
-        system_name="Rig One",
-        root=tmp_path,
-        retention=10,
-    )
-    assert path is not None
-    assert path.exists()
-    assert path.read_text() == "hello"
-    assert re.fullmatch(r"ofdiag-Rig_One-\d{8}T\d{6}Z\.txt", path.name)
-
-
-def test_the_station_keeps_its_fifty_newest_bundles(tmp_path) -> None:
-    base = datetime(2026, 9, 28, 10, 0, 0, tzinfo=UTC)
-    stamps = [base + timedelta(minutes=i) for i in range(51)]
-    for ts in stamps:
-        diag.write_bundle_to_disk("x", system_name="rig", root=tmp_path, ts=ts)
-    kept = sorted(p.name for p in tmp_path.iterdir())
-    assert kept == [diag.bundle_filename("rig", ts) for ts in stamps[1:]]
-
-
-def test_write_bundle_to_disk_uses_the_timestamp_it_is_given(tmp_path) -> None:
-    ts = datetime(2026, 9, 28, 10, 15, 0, tzinfo=UTC)
-    path = diag.write_bundle_to_disk("x", system_name="rig", root=tmp_path, ts=ts)
-    assert path is not None and path.name == diag.bundle_filename("rig", ts)
-
-
-def test_write_bundle_to_disk_retention_prunes(tmp_path) -> None:
-    base_ts = datetime(2026, 1, 1, tzinfo=UTC)
-    # Pre-populate the dir with five "old" bundles for one system.
-    for i in range(5):
-        f = tmp_path / diag.bundle_filename(
-            "rig",
-            base_ts.replace(hour=i),
-        )
-        f.write_text(f"old{i}")
-    # Write a new one at the latest timestamp; retention=3 should
-    # leave the three most recent (2 old + 1 new) and unlink the rest.
-    new = diag.write_bundle_to_disk(
-        "new",
-        system_name="rig",
-        root=tmp_path,
-        retention=3,
-    )
-    assert new is not None and new.exists()
-    remaining = sorted(p.name for p in tmp_path.iterdir())
-    assert len(remaining) == 3
-    assert new.name in remaining
-
-
-def test_retention_counts_every_station_name_newest_by_timestamp(tmp_path) -> None:
-    """A renamed station's bundles are pruned too, oldest first by the time in
-    the name: its old name sorts after the new one, so a sort by name would
-    delete the bundle just written."""
-    base_ts = datetime(2026, 1, 1, tzinfo=UTC)
-    for i in range(4):
-        (tmp_path / diag.bundle_filename("Zulu-Rig", base_ts.replace(hour=i))).write_text("old")
-    new = diag.write_bundle_to_disk("new", system_name="Alpha", root=tmp_path, retention=2, ts=base_ts.replace(day=2))
-    assert new is not None
-    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(
-        [new.name, diag.bundle_filename("Zulu-Rig", base_ts.replace(hour=3))]
-    )
-
-
-def test_retention_leaves_every_other_file_alone(tmp_path) -> None:
-    """Bundles in the earlier ``openfollow-diagnostics-…`` shape, or anything else
-    in the directory, are neither counted nor pruned, so a new bundle survives
-    its own prune."""
-    others = [f"openfollow-diagnostics-rig-2026010{i}T000000Z-0.4.3-arm64.txt" for i in range(1, 10)]
-    others += ["openfollow-diagnostics-rig-20251231T000000Z-0.4.3-arm64.txt", "notes.txt", "ofdiag-rig-latest.txt"]
-    for name in others:
-        (tmp_path / name).write_text("keep")
-    new = diag.write_bundle_to_disk("new", system_name="rig", root=tmp_path, retention=1)
-    assert new is not None and new.exists()
-    assert sorted(p.name for p in tmp_path.iterdir()) == sorted([*others, new.name])
-
-
-def test_write_bundle_to_disk_failure_returns_none(monkeypatch, tmp_path) -> None:
-    def boom(*_a, **_kw):
-        raise OSError("readonly")
-
-    monkeypatch.setattr(Path, "write_text", boom)
-    out = diag.write_bundle_to_disk("x", system_name="rig", root=tmp_path)
-    assert out is None
 
 
 def test_sanitise_name_replaces_unsafe_chars() -> None:
     assert diag._sanitise_name("rig 1/2") == "rig_1_2"
     # Empty / all-stripped → fallback.
     assert diag._sanitise_name("///") == "openfollow"
-
-
-def test_default_disk_root_falls_back_to_home(monkeypatch, tmp_path) -> None:
-    # /var/log/openfollow doesn't exist or isn't writable on dev hosts;
-    # default_disk_root should pick the per-user fallback.
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setattr("pathlib.Path.home", lambda: Path(str(tmp_path)))
-    monkeypatch.setattr(diag.os, "access", lambda *a, **kw: False)
-    root = diag.default_disk_root()
-    assert root == Path(str(tmp_path)) / ".openfollow" / "diagnostics"
 
 
 def test_bundle_filename_shape() -> None:
@@ -3750,53 +3652,49 @@ def test_collect_log_tail_journalctl_returns_empty(monkeypatch) -> None:
     assert lines == ["ringline"]
 
 
-def test_default_disk_root_uses_var_log_when_writable(monkeypatch) -> None:
-    monkeypatch.setattr(Path, "exists", lambda self: str(self) == "/var/log/openfollow")
-    monkeypatch.setattr(diag.os, "access", lambda path, mode: True)
-    assert diag.default_disk_root() == Path("/var/log/openfollow")
+# --- E5d and the bundle of a stop ---------------------------------------------
 
 
-def test_write_bundle_to_disk_handles_mkdir_failure(monkeypatch, tmp_path) -> None:
-    def boom(self, *a, **kw):
-        raise PermissionError("readonly")
-
-    monkeypatch.setattr(Path, "mkdir", boom)
-    out = diag.write_bundle_to_disk(
-        "x",
-        system_name="rig",
-        root=tmp_path / "nope",
-    )
-    assert out is None
-
-
-def test_prune_old_bundles_handles_iterdir_oserror(monkeypatch, tmp_path) -> None:
-    def boom(self):
-        raise OSError("denied")
-
-    monkeypatch.setattr(Path, "iterdir", boom)
-    diag._prune_old_bundles(tmp_path, 3)  # must not raise
+@pytest.mark.parametrize(
+    ("provider", "rows"),
+    [
+        (None, ["  [not applicable: no diagnostics archive]"]),
+        (lambda: ["  Folder: /archive"], ["  Folder: /archive"]),
+        (lambda: 1 / 0, ["  [unavailable: saved_diagnostics: ZeroDivisionError('division by zero')]"]),
+    ],
+    ids=["unwired", "read", "failed"],
+)
+def test_the_bundle_says_what_the_station_keeps(provider, rows) -> None:
+    assert diag.collect_saved_diagnostics(diag.DiagnosticsProviders(saved_diagnostics=provider)) == rows
 
 
-def test_prune_old_bundles_handles_unlink_oserror(monkeypatch, tmp_path) -> None:
-    base_ts = datetime(2026, 1, 1, tzinfo=UTC)
-    for i in range(3):
-        (tmp_path / diag.bundle_filename("rig", base_ts.replace(hour=i))).write_text("x")
+def test_a_stop_is_told_once_the_running_services_were_read(monkeypatch) -> None:
+    """The services may go then: everything read afterwards asks the host, not them."""
+    monkeypatch.setattr(diag, "_run", lambda *a, **kw: (1, "[unavailable]"))
+    order: list[str] = []
+    live = {
+        "collect_runtime_state": "a3",
+        "collect_config": "c",
+        "collect_usb": "e8",
+        "collect_gamepad_runtime": "e9",
+        "collect_recent_io": "f",
+    }
+    host = {"collect_source_reachability": "a5", "collect_cpu": "e4", "collect_device_permissions": "g"}
+    for name, label in {**live, **host}.items():
+        monkeypatch.setattr(diag, name, lambda *_a, label=label: order.append(label) or ["  x"])
+    bundle = diag.collect_bundle(reason="OpenFollow was stopped", on_live_read=lambda: order.append("read"))
+    split = order.index("read")
+    assert set(order[:split]) == set(live.values())
+    assert set(order[split + 1 :]) == set(host.values())
+    text = diag.format_bundle(bundle)
+    assert text.splitlines()[1] == "taken by the station: OpenFollow was stopped"
+    # Printed in the usual order whatever order it was read in.
+    headers = [line for line in text.splitlines() if line.startswith("=== ")]
+    assert headers == [f"=== {header} ===" for header, _attr in diag._BUNDLE_SECTIONS]
 
-    def boom(self, *a, **kw):
-        raise PermissionError("readonly")
 
-    monkeypatch.setattr(Path, "unlink", boom)
-    # Must not raise even though every unlink fails.
-    diag._prune_old_bundles(tmp_path, 0)
-    assert len(list(tmp_path.iterdir())) == 3  # unlinks all swallowed
-
-
-def test_prune_old_bundles_negative_retention_clamped_to_zero(tmp_path) -> None:
-    base_ts = datetime(2026, 1, 1, tzinfo=UTC)
-    for i in range(2):
-        (tmp_path / diag.bundle_filename("rig", base_ts.replace(hour=i))).write_text("x")
-    diag._prune_old_bundles(tmp_path, -5)
-    assert list(tmp_path.iterdir()) == []  # retention < 0 clamped to 0
+def test_a_bundle_an_operator_asked_for_names_no_reason() -> None:
+    assert "taken by the station" not in diag.format_bundle(diag.DiagnosticsBundle())
 
 
 # --- Branch-coverage filler tests --------------------------------------------
@@ -4203,6 +4101,7 @@ def _io_server(**overrides: Any) -> Any:
         "get_detection_install_status": lambda: {},
         "network_planes_provider": lambda: [],
         "read_address_sources": lambda: [],
+        "diagnostics_archive": SimpleNamespace(summary=lambda: ["  Folder: /archive"]),
     }
     base.update(overrides)
     return SimpleNamespace(**base)
@@ -4322,6 +4221,7 @@ def test_build_diagnostics_providers_wires_io_fields() -> None:
     assert providers.gamepad_runtime is server.gamepad_runtime_provider
     assert providers.network_planes is server.network_planes_provider
     assert providers.address_sources is server.read_address_sources
+    assert providers.saved_diagnostics is server.diagnostics_archive.summary
 
 
 # ---------------------------------------------------------------------------

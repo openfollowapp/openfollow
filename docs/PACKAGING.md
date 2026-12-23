@@ -63,6 +63,7 @@ is Pi-only).
 /var/lib/openfollow/                       service user home + WorkingDirectory (config.toml)
 /var/lib/openfollow/config.example.toml    first-boot seed; bootstrap copies it to config.toml
 /var/lib/openfollow/backups/               pre-update settings archives (*.ofbackup) + last-backup.json
+/var/lib/openfollow/diagnostics/           logs, settings copies and bundles the station keeps (on /mnt/nvme/openfollow/diagnostics with an NVMe)
 ```
 
 The example is shipped into `/var/lib/openfollow/` (not just `/usr/share`) because

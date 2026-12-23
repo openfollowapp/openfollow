@@ -53,7 +53,8 @@ ExecStart=/usr/bin/cage -- /bin/sh -c 'kanshi & {{ poetry_bin }} run python -m o
 Restart=always
 RestartSec=5
 TimeoutStartSec=60
-TimeoutStopSec=15
+# A stop collects a diagnostics bundle, up to 28 s.
+TimeoutStopSec=40
 Environment=XDG_RUNTIME_DIR=/run/user/{{ openfollow_user_uid_value }}
 Environment=WLR_BACKENDS=drm,libinput
 Environment=WLR_RENDERER=gles2

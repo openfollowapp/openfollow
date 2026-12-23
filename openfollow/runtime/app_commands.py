@@ -177,9 +177,13 @@ def restart_app(app: OpenFollowApp) -> None:
     Outside systemd (dev ``poetry run``) nothing would respawn us, so fall back
     to the re-exec.
     """
+    app._runtime_services.stop_kind = "restart"
     app._runtime_services.shutdown()
     assert app._canvas is not None
     app._canvas.close()
     if os.environ.get("INVOCATION_ID"):
         sys.exit(0)
+    if app._diagnostics_archive is not None:
+        # The exec replaces the process, so ``main`` never gets to close it.
+        app._diagnostics_archive.close(clean=True)
     os.execv(sys.executable, [sys.executable] + sys.argv)  # nosec B606

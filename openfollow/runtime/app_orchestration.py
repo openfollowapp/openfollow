@@ -77,6 +77,9 @@ def run_native_loop(app: OpenFollowApp) -> None:
         GLib.timeout_add(_FRAME_INTERVAL_MS, app._run_frame)
         GLib.timeout_add(_NETWORK_WAIT_POLL_MS, app._run_network_wait)
         Gtk.main()
+    except Exception:
+        app._runtime_services.stop_kind = ""
+        raise
     finally:
         app._runtime_services.shutdown()
 

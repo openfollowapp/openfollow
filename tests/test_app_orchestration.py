@@ -87,6 +87,7 @@ class _RecordingServices:
         self.marker_visual_dts: list[float] = []
         self.zone_dts: list[float] = []
         self.runtime_stats_calls = 0
+        self.stop_kind = "stop"
         self._frame_metrics = SimpleNamespace(add_frame=self._record_frame_time)
         self.shutdown_calls = 0
 
@@ -730,6 +731,8 @@ class TestRunNativeLoop:
         with pytest.raises(RuntimeError, match="canvas init failed"):
             orch.run_native_loop(app)
         assert app._runtime_services.shutdown_calls == 1
+        # A crash: the next run takes its bundle.
+        assert app._runtime_services.stop_kind == ""
         assert gtk.main_called == 0
 
     def test_starts_a_hud_only_tick_on_canvas(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -770,6 +773,7 @@ class TestRunNativeLoop:
         app = _make_fake_app()
         orch.run_native_loop(app)
         assert app._runtime_services.shutdown_calls == 1
+        assert app._runtime_services.stop_kind == "stop"
 
     def test_shuts_down_services_even_when_main_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         glib, gtk = _FakeGLib(), _FakeGtk(raise_in_main=True)

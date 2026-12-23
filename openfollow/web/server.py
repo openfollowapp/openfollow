@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer
 
 if TYPE_CHECKING:
+    from openfollow.diagnostics_archive import DiagnosticsArchive
     from openfollow.input.touch_remote import TouchRemote
     from openfollow.logging_setup import RingBufferLogHandler
     from openfollow.network.adapter import ApplyResult
@@ -489,6 +490,8 @@ class ConfigWebServer:
         # The same listing for diagnostics, raising where the picker's lists nothing.
         media_scan_provider: Callable[[], list[Media]] | None = None,
         diagnostics_export: DiagnosticsExport | None = None,
+        # The logs, settings and bundles kept across restarts; None where unwired.
+        diagnostics_archive: DiagnosticsArchive | None = None,
         web_bind_advisory_provider: (Callable[[], dict[str, str]] | None) = None,
     ) -> None:
         self._config_path = os.path.abspath(config_path)
@@ -597,6 +600,7 @@ class ConfigWebServer:
         self.media_list_provider = media_list_provider
         self.media_scan_provider = media_scan_provider
         self.diagnostics_export = diagnostics_export
+        self.diagnostics_archive = diagnostics_archive
         self._started_at = time.monotonic()
         self._app = Bottle()
         # Guards the HTTP-server slot assignment in ``_run`` against ``stop()``.

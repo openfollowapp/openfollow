@@ -26,4 +26,5 @@ How it works is in the [network guide](../architecture/network.md#station-clock-
 - [x] Clock row, `/api/stats`, bundle section A7
 - [x] Help, guides, tests
 - [x] Hardware check: two wired Pis without internet, one browser; a reboot; a revoked grant
-- [ ] Hardware check: stations on Wi-Fi; a Mac on the same LAN
+- [x] Hardware check: a Mac on the same LAN; a browser running on a station; the grant from the `.deb`
+- [ ] Hardware check: stations on Wi-Fi

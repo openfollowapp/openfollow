@@ -314,6 +314,10 @@ class ClockSync:
             return False
         if self._steady() < self._set_retry_at:
             return False
+        if self._os_synchronised():
+            # Its NTP client moved the clock since the last look; the next evaluation takes that as the source.
+            self._os_checked_at = None
+            return True
         blocked = "The clock could not be set exactly enough."
         for _ in range(2):  # the second one knows how long a set takes on this system
             if not self._set_clock(self._broker, source.offset + self._steady() + self._set_lead):

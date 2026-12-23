@@ -56,7 +56,7 @@ A red box names each output that is not reaching the network, the same rows the 
 - **Overlay redraw rate** – Operator Screen pictures per second. `0.0 fps` with no screen is normal.
 - **Clock** – where this station's time comes from: **NTP** (an internet time server), **Browser** (the computer a page of this web interface was opened on) or the name of the station it follows. Offline, opening the web interface of one station sets every station on the network. **Not synced** (grey) – no source yet; a browser on a station itself does not count.
 ::: linux
-  Orange means the clock is more than a quarter of a second off and could not be set, with the reason.
+  Orange means the clock is more than 0.12 seconds off and could not be set, with the reason.
 :::
 ::: macos
   A Mac never changes its clock. It counts as NTP and gives its time to the other stations, so keep *Set time and date automatically* on. Orange means its clock is more than 2 seconds off the station it follows.

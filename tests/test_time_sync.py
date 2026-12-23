@@ -218,5 +218,5 @@ def test_set_clock_returns_false_on_privilege_error() -> None:
 
 
 def test_drift_threshold_constant_is_small() -> None:
-    # Close enough to line up log lines, far enough above a LAN's delays; pin the contract.
-    assert pytest.approx(0.25) == time_sync.DRIFT_THRESHOLD_S
+    # Two stations on opposite sides stay within 0.25 s, far enough above a LAN's delays; pin the contract.
+    assert pytest.approx(0.12) == time_sync.DRIFT_THRESHOLD_S

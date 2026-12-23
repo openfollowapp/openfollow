@@ -138,17 +138,29 @@ def test_one_browser_brings_every_offline_station_into_step(lan: Lan) -> None:
     lan.run()
     stations[0].browser()
     lan.run()
-    assert [abs(s.off_by) <= 0.25 for s in stations] == [True, True, True]
+    assert [abs(s.off_by) <= 0.12 for s in stations] == [True, True, True]
     assert [s.follows for s in stations] == ["browser", "a", "a"]
 
 
 def test_a_follower_stays_within_the_threshold_of_the_browser_not_of_the_source(lan: Lan) -> None:
-    source, follower = lan.station("a", off_by=0.2), lan.station("b", off_by=0.45)
+    source, follower = lan.station("a", off_by=0.1), lan.station("b", off_by=0.22)
     lan.run()
     source.browser()
     lan.run()
     assert source.sets == []
-    assert abs(follower.off_by) <= 0.25
+    assert abs(follower.off_by) <= 0.12
+
+
+def test_two_stations_on_opposite_sides_stay_within_a_quarter_of_a_second(lan: Lan) -> None:
+    lan.station("source")
+    ahead, behind = lan.station("a", off_by=0.2), lan.station("b", off_by=-0.2)
+    lan.stations[0].sync.ntp_answer(lan.true_time())
+    lan.run()
+    assert (ahead.follows, behind.follows) == ("source", "source")
+    ahead.off_by, behind.off_by = 0.119, -0.119
+    lan.run()
+    assert abs(ahead.off_by - behind.off_by) <= 0.25
+    assert (len(ahead.sets), len(behind.sets)) == (1, 1)
 
 
 def test_a_second_browser_changes_nothing_while_a_reference_exists(lan: Lan) -> None:
@@ -180,7 +192,7 @@ def test_a_reboot_drops_the_source_and_a_peer_or_the_next_browser_gives_the_time
     b.browser()
     lan.run()
     assert (a.follows, b.follows) == ("b", "browser")
-    assert abs(a.off_by) <= 0.25
+    assert abs(a.off_by) <= 0.12
 
 
 def test_without_the_grant_nothing_is_set_and_the_status_says_why(lan: Lan) -> None:
@@ -198,14 +210,14 @@ def test_without_the_grant_nothing_is_set_and_the_status_says_why(lan: Lan) -> N
     a.granted = True
     lan.run()
     assert (a.follows, a.sync.status()["not_set_because"]) == ("browser", "")
-    assert abs(a.off_by) <= 0.25
+    assert abs(a.off_by) <= 0.12
 
 
 # -- picking the reference ------------------------------------------------------
 
 
-def test_the_threshold_is_a_quarter_of_a_second(lan: Lan) -> None:
-    near, far = lan.station("near", off_by=0.2), lan.station("far", off_by=0.3)
+def test_the_threshold_is_0_12_seconds(lan: Lan) -> None:
+    near, far = lan.station("near", off_by=0.11), lan.station("far", off_by=0.13)
     near.sync.evaluate()
     near.sync.ntp_answer(lan.true_time())
     far.sync.evaluate()
@@ -359,6 +371,18 @@ def test_a_clock_the_system_keeps_by_ntp_is_never_set_by_another_station(lan: La
     assert (b.follows, b.sets) == ("ntp", [])
 
 
+def test_a_fresh_system_sync_is_not_undone(lan: Lan) -> None:
+    a = lan.station("a")
+    lan.run()
+    a.browser(off_by=5.0)
+    lan.run(40.0)
+    assert (len(a.sets), a.off_by) == (1, pytest.approx(5.0, abs=1e-3))
+    # An uplink appears: the system corrects the clock right after the last look at its state.
+    a.os_synced, a.off_by = True, 0.0
+    lan.run(4.0)
+    assert (len(a.sets), a.off_by, a.follows) == (1, 0.0, "ntp")
+
+
 def test_a_mac_never_sets_its_clock_but_gives_the_time(lan: Lan) -> None:
     mac, pi = lan.station("mac", platform="darwin", os_synced=True), lan.station("pi", off_by=80.0)
     lan.run()
@@ -421,7 +445,7 @@ def test_a_failed_set_by_the_stations_own_source_is_retried_too(lan: Lan) -> Non
     a.set_works = True
     lan.run(70.0)
     assert (len(a.sets), a.follows) == (2, "ntp")
-    assert abs(a.off_by) <= 0.25
+    assert abs(a.off_by) <= 0.12
 
 
 def test_a_slow_set_is_made_up_for(lan: Lan) -> None:
@@ -460,13 +484,13 @@ def test_a_clock_moved_by_hand_is_put_back_while_the_source_holds(lan: Lan) -> N
     a.sync.ntp_answer(lan.true_time())
     a.off_by = 3600.0
     lan.run()
-    assert abs(a.off_by) <= 0.25
+    assert abs(a.off_by) <= 0.12
 
 
 @pytest.mark.parametrize(
     ("station", "answer_off_by", "expected"),
     [
-        ({}, 0.2, "clock within 0.20s of NTP; not set"),
+        ({}, 0.1, "clock within 0.10s of NTP; not set"),
         ({"off_by": -10.0}, 0.0, "clock set (drift was 10.0s)"),
         ({"off_by": -10.0, "granted": False}, 0.0, "NOT set (drift 10.0s): No permission to set the clock."),
         ({"os_synced": True}, 10.0, "the system's own NTP sync stands"),

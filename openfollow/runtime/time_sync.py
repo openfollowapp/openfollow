@@ -37,8 +37,8 @@ _NTP_PORT = 123
 _MIN_PLAUSIBLE_EPOCH = 1_735_689_600  # 2025-01-01T00:00:00Z
 _MAX_PLAUSIBLE_EPOCH = 4_102_444_800  # 2100-01-01T00:00:00Z
 
-# Above what a LAN delays a beacon by, so the clock is not moved for noise; log lines still line up.
-DRIFT_THRESHOLD_S = 0.25
+# To the reference. Two stations on opposite sides of it stay within a quarter of a second of each other.
+DRIFT_THRESHOLD_S = 0.12
 
 
 def _ntp_to_unix(timestamp: bytes) -> float:

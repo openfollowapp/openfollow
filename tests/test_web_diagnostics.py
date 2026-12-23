@@ -5100,25 +5100,6 @@ def test_collect_uplink_reports_a_reachable_uplink() -> None:
     assert "periodic backstop" in joined
 
 
-def test_collect_uplink_separates_no_observation_from_no_uplink() -> None:
-    """With both checks off nothing was ever asked, and reporting that as
-    offline would be a guess about a network nobody queried."""
-    status = _uplink(
-        time_sync={
-            "enabled": False,
-            "target": "ptbtime1.ptb.de",
-            "outcome": "not attempted",
-            "detail": "",
-            "age_s": None,
-        },
-        update_check={"enabled": False, "target": "o/r", "outcome": "not attempted", "detail": "", "age_s": None},
-        last_cycle_age_s=None,
-    )
-    joined = "\n".join(diag.collect_uplink(diag.DiagnosticsProviders(online_sync_status=lambda: status)))
-    assert "not observed (both checks disabled)" in joined
-    assert "never" in joined
-
-
 def test_collect_uplink_reports_enabled_but_not_yet_attempted() -> None:
     """Enabled and skipped is still no observation: a host that cannot set its
     clock never sends an NTP packet, so it has learned nothing about the LAN."""

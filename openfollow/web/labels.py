@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 
 class FeatureLabel(NamedTuple):
@@ -168,3 +168,26 @@ def video_error_token(failure_text: str, error_message: str, action: str) -> str
 
     shown = (failure_text or error_message) + "\x00" + action
     return hashlib.sha256(shown.encode("utf-8")).hexdigest()[:12]
+
+
+def clock_source_label(kind: str | None, peer: dict[str, str] | None) -> str:
+    """Where a clock's time comes from: the station it follows, else NTP or a browser."""
+    if peer:
+        return peer.get("name") or peer.get("ip") or "Another station"
+    return {"ntp": "NTP", "browser": "Browser"}.get(kind or "", "Not synced")
+
+
+def _duration(seconds: float) -> str:
+    for unit, size in (("days", 86400), ("h", 3600), ("min", 60)):
+        if seconds >= 2 * size:
+            return f"{seconds / size:.0f} {unit}"
+    return f"{seconds:.1f} s" if seconds < 10 else f"{seconds:.0f} s"
+
+
+def clock_chip(clock: dict[str, Any]) -> tuple[str, str, str]:
+    """The Clock row: chip class, chip word, and why the clock is off where it could not be set."""
+    source = clock.get("source")
+    word = clock_source_label(source, clock.get("peer"))
+    if clock.get("not_set_because"):
+        return "warn", word, f"Off by {_duration(abs(clock.get('difference_s') or 0.0))}. {clock['not_set_because']}"
+    return ("ok" if source else ""), word, ""

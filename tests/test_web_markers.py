@@ -673,7 +673,7 @@ class TestCatalogPolling:
                 station_name="OpenFollow bright-fox",
                 controlled_ids=[1],
                 viewer_ids=[1],
-                last_seen=time.time(),
+                last_seen=time.monotonic(),
             )
         )
         status, body = _request(base, "/api/markers/catalog")
@@ -726,7 +726,9 @@ class TestCatalogConflicts:
         base, catalog, sync, stats = live_server_with_stats
         catalog.upsert(1, "A", "#ff0000")
         sync.peers.append(
-            PeerSelection(station_id="peer-x", station_name="Stage Left", controlled_ids=[1], last_seen=time.time())
+            PeerSelection(
+                station_id="peer-x", station_name="Stage Left", controlled_ids=[1], last_seen=time.monotonic()
+            )
         )
         stats["marker_conflicts"] = []
         _, body = _request(base, "/api/markers/catalog")

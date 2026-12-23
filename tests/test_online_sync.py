@@ -17,15 +17,15 @@ from typing import Any
 import pytest
 
 from openfollow.runtime import online_sync
+from openfollow.runtime.clock_sync import MAX_SOURCE_AGE_S
 from openfollow.runtime.online_sync import OnlineSyncWorker, _is_real_ip
 
 pytestmark = pytest.mark.unit
 
 
-def test_periodic_interval_is_daily() -> None:
-    # Pin the cadence: startup + IP-change cover the time-critical cases; the
-    # periodic backstop runs once a day, not every few hours.
-    assert online_sync._PERIODIC_INTERVAL_S == 24 * 3600.0
+def test_periodic_interval_confirms_ntp_before_the_source_expires() -> None:
+    # Gentle on the external servers, yet the station never drops to a browser between two syncs.
+    assert 20 * 3600.0 < online_sync._PERIODIC_INTERVAL_S < MAX_SOURCE_AGE_S - 600.0
 
 
 class _Commands:
@@ -44,7 +44,6 @@ class _Commands:
 
 def _cfg(**over: Any) -> SimpleNamespace:
     base: dict[str, Any] = {
-        "auto_time_sync": True,
         "auto_update_check": True,
         "time_sync_server": "ptbtime1.ptb.de",
         "update_github_repo": "owner/repo",
@@ -58,32 +57,28 @@ def _worker(
     *,
     cfg: SimpleNamespace | None = None,
     commands: _Commands | None = None,
-    broker: Any = "BROKER",
     can_set_clock: bool = True,
     ntp_query: Any = None,
-    set_clock: Any = None,
+    ntp_answer: Any = None,
     update_check: Any = None,
     now: Any = None,
-    wall: Any = None,
     ip: str = "192.168.1.5",
-    periodic_interval: float = 24 * 3600.0,
+    periodic_interval: float = online_sync._PERIODIC_INTERVAL_S,
     retry_interval: float = 300.0,
     min_cycle_interval: float = 60.0,
 ) -> OnlineSyncWorker:
     return OnlineSyncWorker(
         config_provider=lambda: cfg or _cfg(),
         ip_provider=lambda: ip,
-        broker=broker,
+        ntp_answer=ntp_answer or (lambda epoch: "taken"),
         web_commands=commands or _Commands(),
         version="0.3.0",
         periodic_interval=periodic_interval,
         retry_interval=retry_interval,
         min_cycle_interval=min_cycle_interval,
         ntp_query=ntp_query or (lambda s, t: 1_735_700_000.0),
-        set_clock=set_clock or (lambda b, e: True),
         update_check=update_check or (lambda repo, ver, **kw: {"available": False, "latest": ""}),
         monotonic=now or (lambda: 0.0),
-        wall_clock=wall or (lambda: 1_735_700_000.0),
         platform_can_set_clock=can_set_clock,
     )
 
@@ -177,63 +172,38 @@ def test_check_update_swallows_bad_repo_type() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_sync_time_sets_clock_on_drift() -> None:
-    calls: list[int] = []
+def test_sync_time_hands_the_answer_over_and_reports_what_came_of_it() -> None:
+    answers: list[float] = []
     w = _worker(
         ntp_query=lambda s, t: 1_735_700_100.0,
-        wall=lambda: 1_735_700_000.0,  # 100 s behind -> correct it
-        set_clock=lambda b, e: calls.append(e) or True,
+        ntp_answer=lambda epoch: answers.append(epoch) or "clock set",
     )
-    w._sync_time(_cfg())
-    assert calls == [1_735_700_100]
+    health = w._sync_time(_cfg())
+    assert answers == [1_735_700_100.0]
+    assert (health.outcome, health.detail) == ("reached", "clock set")
 
 
-def test_sync_time_skips_within_threshold() -> None:
-    calls: list[int] = []
-    w = _worker(
-        ntp_query=lambda s, t: 1_735_700_000.5,
-        wall=lambda: 1_735_700_000.0,  # 0.5 s drift -> no set
-        set_clock=lambda b, e: calls.append(e) or True,
-    )
-    w._sync_time(_cfg())
-    assert calls == []
+def _no_route(server: str, timeout: float) -> float:
+    raise OSError("no route to host")
 
 
-def test_sync_time_skips_on_non_linux() -> None:
-    calls: list[int] = []
-    w = _worker(can_set_clock=False, set_clock=lambda b, e: calls.append(e) or True)
-    w._sync_time(_cfg())
-    assert calls == []
-
-
-def test_sync_time_skips_without_broker() -> None:
-    calls: list[int] = []
-    w = _worker(broker=None, set_clock=lambda b, e: calls.append(e) or True)
-    w._sync_time(_cfg())
-    assert calls == []
-
-
-def test_sync_time_skips_on_ntp_error() -> None:
-    calls: list[int] = []
-
-    def _boom(server: str, timeout: float) -> float:
-        raise OSError("no route to host")
-
-    w = _worker(ntp_query=_boom, set_clock=lambda b, e: calls.append(e) or True)
-    w._sync_time(_cfg())
-    assert calls == []
-
-
-def test_sync_time_skips_implausible_epoch() -> None:
-    calls: list[int] = []
-    w = _worker(ntp_query=lambda s, t: 100.0, set_clock=lambda b, e: calls.append(e) or True)
-    w._sync_time(_cfg())
-    assert calls == []
+@pytest.mark.parametrize(
+    "station",
+    [
+        pytest.param({"can_set_clock": False}, id="sets its own clock"),
+        pytest.param({"ntp_query": _no_route}, id="no answer"),
+        pytest.param({"ntp_query": lambda s, t: 100.0}, id="implausible answer"),
+    ],
+)
+def test_sync_time_hands_nothing_over_without_a_usable_answer(station: dict[str, Any]) -> None:
+    answers: list[float] = []
+    _worker(ntp_answer=lambda epoch: answers.append(epoch) or "", **station)._sync_time(_cfg())
+    assert answers == []
 
 
 def test_sync_time_passes_configured_server() -> None:
     seen: list[str] = []
-    w = _worker(ntp_query=lambda s, t: seen.append(s) or 1_735_700_100.0, wall=lambda: 1_735_700_000.0)
+    w = _worker(ntp_query=lambda s, t: seen.append(s) or 1_735_700_100.0)
     w._sync_time(_cfg(time_sync_server="time.cloudflare.com"))
     assert seen == ["time.cloudflare.com"]
 
@@ -243,35 +213,20 @@ def test_sync_time_passes_configured_server() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_run_cycle_respects_disabled_flags() -> None:
-    cmds = _Commands()
-    ntp_calls: list[int] = []
-    w = _worker(
-        cfg=_cfg(auto_time_sync=False, auto_update_check=False),
-        commands=cmds,
-        ntp_query=lambda s, t: ntp_calls.append(1) or 1_735_700_100.0,
-        update_check=lambda r, v, **kw: {"available": True, "latest": "9.9"},
-    )
-    w._run_cycle("test")
-    assert ntp_calls == []  # time-sync skipped
-    assert cmds.values == []  # update-check skipped
-
-
 def test_run_cycle_time_sync_runs_before_update_check() -> None:
     order: list[str] = []
     w = _worker(
         ntp_query=lambda s, t: order.append("ntp") or 1_735_700_100.0,
-        wall=lambda: 1_735_700_000.0,
-        set_clock=lambda b, e: order.append("set") or True,
+        ntp_answer=lambda epoch: order.append("clock") or "",
         update_check=lambda r, v, **kw: order.append("update") or {"available": False, "latest": ""},
     )
     w._run_cycle("test")
-    assert order == ["ntp", "set", "update"]
+    assert order == ["ntp", "clock", "update"]
 
 
 def test_run_cycle_marks_online_when_github_reached() -> None:
     w = _worker(
-        cfg=_cfg(auto_time_sync=False, auto_update_check=True),
+        ntp_query=_no_route,
         update_check=lambda r, v, **kw: {"available": False, "latest": ""},
     )
     assert w._online is False
@@ -280,12 +235,11 @@ def test_run_cycle_marks_online_when_github_reached() -> None:
 
 
 def test_run_cycle_marks_online_when_ntp_reached_without_setting() -> None:
-    # NTP reachable but drift below threshold: clock not set, yet we DID reach
-    # the network, so the daily cadence should take over.
+    # Whatever the answer did to the clock, the network was reached, so the
+    # daily cadence should take over.
     w = _worker(
-        cfg=_cfg(auto_time_sync=True, auto_update_check=False),
+        cfg=_cfg(auto_update_check=False),
         ntp_query=lambda s, t: 1_735_700_000.5,
-        wall=lambda: 1_735_700_000.0,  # drift 0.5 s < threshold
     )
     w._run_cycle("test")
     assert w._online is True
@@ -296,19 +250,12 @@ def test_run_cycle_marks_offline_when_unreachable() -> None:
         raise RuntimeError("offline")
 
     w = _worker(
-        cfg=_cfg(auto_time_sync=False, auto_update_check=True),
+        ntp_query=_no_route,
         update_check=_boom,
     )
     w._online = True  # was online previously
     w._run_cycle("test")
     assert w._online is False  # couldn't reach -> back to retry cadence
-
-
-def test_run_cycle_leaves_online_untouched_when_both_flags_off() -> None:
-    w = _worker(cfg=_cfg(auto_time_sync=False, auto_update_check=False))
-    w._online = True
-    w._run_cycle("test")
-    assert w._online is True  # no network work attempted -> verdict unchanged
 
 
 # ---------------------------------------------------------------------------
@@ -390,6 +337,32 @@ def test_maybe_cycle_fires_periodic_when_online_and_due() -> None:
     assert fired == ["periodic"]
 
 
+def test_a_lost_ntp_reply_is_asked_again_without_another_release_check() -> None:
+    now = {"t": 0.0}
+    replies: list[Any] = [OSError("lost"), OSError("lost"), 1_735_700_100.0]
+    checks: list[int] = []
+
+    def _ntp(_server: str, _timeout: float) -> float:
+        reply = replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return float(reply)
+
+    w = _worker(
+        now=lambda: now["t"],
+        ntp_query=_ntp,
+        update_check=lambda *_a, **_k: checks.append(1) or {"available": False},
+    )
+    w._last_ip = "192.168.1.5"
+    w._run_cycle("startup")
+    assert w._online is True
+    for now["t"], left in ((100.0, 2), (300.0, 1), (400.0, 1), (600.0, 0), (1200.0, 0)):
+        w._maybe_cycle()
+        assert len(replies) == left
+    assert w.health()["time_sync"]["outcome"] == "reached"
+    assert checks == [1]
+
+
 def test_maybe_cycle_online_not_due_within_daily_window() -> None:
     # Online and only minutes since the last cycle: the retry cadence must NOT
     # apply once online – wait for the daily backstop.
@@ -401,22 +374,6 @@ def test_maybe_cycle_online_not_due_within_daily_window() -> None:
     w._last_cycle_monotonic = 0.0  # 400 s < daily 86_400
     w._maybe_cycle()
     assert fired == []
-
-
-def test_maybe_cycle_skips_when_both_flags_disabled() -> None:
-    # Nothing to do -> don't even resolve the IP (interface enumeration).
-    probes = {"n": 0}
-    w = _worker(cfg=_cfg(auto_time_sync=False, auto_update_check=False))
-    fired = _spy_cycle(w)
-
-    def _ip() -> str:
-        probes["n"] += 1
-        return "192.168.1.9"
-
-    w._ip_provider = _ip  # type: ignore[assignment]
-    w._last_ip = "192.168.1.5"
-    w._maybe_cycle()
-    assert fired == [] and probes["n"] == 0
 
 
 # ---------------------------------------------------------------------------
@@ -431,7 +388,7 @@ def test_platform_can_set_clock_defaults_to_linux_check() -> None:
     w = OnlineSyncWorker(
         config_provider=_cfg,
         ip_provider=lambda: "192.168.1.5",
-        broker=None,
+        ntp_answer=lambda epoch: "",
         web_commands=_Commands(),
         version="0.3.0",
     )
@@ -645,12 +602,12 @@ def test_health_reports_reached_with_what_happened() -> None:
     health = w.health()
     assert health["online"] is True
     assert health["time_sync"]["outcome"] == "reached"
-    assert "not set" in health["time_sync"]["detail"]
+    assert health["time_sync"]["detail"] == "taken"
     assert health["update_check"]["detail"] == "update available: 0.4.3"
 
 
 def test_health_ages_run_on_the_monotonic_clock() -> None:
-    """This worker *moves the wall clock*, so an age computed across a
+    """What this worker learns *moves the wall clock*, so an age computed across a
     successful sync would be fiction - the very window most likely to be read."""
     clock = _MonoClock()
     w = _worker(now=clock, ntp_query=_raiser(TimeoutError("x")), update_check=_raiser(OSError("y")))
@@ -671,7 +628,7 @@ def test_health_cadence_follows_the_online_verdict() -> None:
             raise OSError("Network is unreachable")
         return {"available": False}
 
-    w = _worker(cfg=_cfg(auto_time_sync=False), update_check=_update)
+    w = _worker(ntp_query=_no_route, update_check=_update)
     w._run_cycle("startup")
     assert w.health()["cadence_s"] == 300.0
     # Driven through a real cycle rather than by poking ``_online``: the
@@ -679,16 +636,7 @@ def test_health_cadence_follows_the_online_verdict() -> None:
     # the flag directly would assert on a state the worker cannot reach.
     reachable["ok"] = True
     w._run_cycle("retry")
-    assert w.health()["cadence_s"] == 24 * 3600.0
-
-
-def test_health_marks_disabled_checks_as_not_attempted() -> None:
-    w = _worker(cfg=_cfg(auto_time_sync=False, auto_update_check=False))
-    w._run_cycle("startup")
-    health = w.health()
-    assert health["time_sync"]["outcome"] == "not attempted"
-    assert health["time_sync"]["detail"] == "auto_time_sync is off"
-    assert health["update_check"]["detail"] == "auto_update_check is off"
+    assert w.health()["cadence_s"] == online_sync._PERIODIC_INTERVAL_S
 
 
 def test_health_marks_a_host_that_cannot_set_its_clock_as_not_attempted() -> None:
@@ -698,7 +646,7 @@ def test_health_marks_a_host_that_cannot_set_its_clock_as_not_attempted() -> Non
     w._run_cycle("startup")
     health = w.health()
     assert health["time_sync"]["outcome"] == "not attempted"
-    assert "clock-set unavailable" in health["time_sync"]["detail"]
+    assert "sets its own clock" in health["time_sync"]["detail"]
 
 
 def test_a_skipped_target_does_not_decide_the_online_verdict() -> None:
@@ -712,7 +660,7 @@ def test_a_skipped_target_does_not_decide_the_online_verdict() -> None:
 
 
 def test_health_reports_a_blank_repo_as_not_attempted() -> None:
-    w = _worker(cfg=_cfg(auto_time_sync=False, update_github_repo="  "))
+    w = _worker(cfg=_cfg(update_github_repo="  "))
     w._run_cycle("startup")
     assert w.health()["update_check"]["outcome"] == "not attempted"
     assert "no update_github_repo" in w.health()["update_check"]["detail"]
@@ -729,7 +677,7 @@ def test_health_reports_an_implausible_epoch_as_reached() -> None:
 
 
 def test_health_reports_up_to_date() -> None:
-    w = _worker(cfg=_cfg(auto_time_sync=False), update_check=lambda *_a, **_k: {"available": False})
+    w = _worker(update_check=lambda *_a, **_k: {"available": False})
     w._run_cycle("startup")
     assert "up to date" in w.health()["update_check"]["detail"]
 
@@ -756,13 +704,6 @@ def test_health_reports_the_configured_targets_before_any_cycle() -> None:
     assert health["update_check"]["target"] == "owner/repo"
 
 
-def test_health_reports_disabled_checks_before_any_cycle() -> None:
-    w = _worker(cfg=_cfg(auto_time_sync=False, auto_update_check=False))
-    health = w.health()
-    assert health["time_sync"]["enabled"] is False
-    assert health["update_check"]["enabled"] is False
-
-
 def test_health_keeps_a_recorded_row_over_the_live_config() -> None:
     """Once a cycle has run, the row describes what that cycle actually did -
     a config edited afterwards must not rewrite history."""
@@ -772,32 +713,3 @@ def test_health_keeps_a_recorded_row_over_the_live_config() -> None:
     assert health["time_sync"]["outcome"] == "unreachable"
     assert health["update_check"]["outcome"] == "not attempted"
     assert health["update_check"]["enabled"] is False
-
-
-def test_health_says_so_when_the_clock_could_not_be_set() -> None:
-    """``set_system_clock`` returns False - it never raises - when the
-    ``system.set_clock`` grant is absent or was revoked since the cached state
-    was read. Reaching the server is still the connectivity fact, but
-    reporting "clock set" regardless would put a plain untruth in the bundle."""
-    w = _worker(
-        cfg=_cfg(auto_update_check=False),
-        ntp_query=lambda _s, _t: 1_735_700_000.0,
-        wall=lambda: 1_700_000_000.0,
-        set_clock=lambda _b, _e: False,
-    )
-    w._run_cycle("startup")
-    health = w.health()
-    assert health["time_sync"]["outcome"] == "reached"  # connectivity is unchanged
-    assert "NOT set" in health["time_sync"]["detail"]
-    assert "system.set_clock grant" in health["time_sync"]["detail"]
-
-
-def test_health_reports_a_clock_that_was_actually_set() -> None:
-    w = _worker(
-        cfg=_cfg(auto_update_check=False),
-        ntp_query=lambda _s, _t: 1_735_700_000.0,
-        wall=lambda: 1_700_000_000.0,
-        set_clock=lambda _b, _e: True,
-    )
-    w._run_cycle("startup")
-    assert "clock set (drift was" in w.health()["time_sync"]["detail"]

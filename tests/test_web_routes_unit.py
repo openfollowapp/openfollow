@@ -25,7 +25,7 @@ Targeted helpers:
   re-run.
 * ``_apply_import_data`` applying every section from one import.
 
-``_is_private_peer_ip`` and ``_load_json_body`` already have parametrised
+``is_private_peer_ip`` and ``_load_json_body`` already have parametrised
 coverage in :mod:`tests.test_web_helpers`; we rely on those rather than
 duplicating here.
 """
@@ -418,7 +418,7 @@ class TestApplyMaskFields:
 
 
 # --------------------------------------------------------------------------- #
-# _is_private_peer_ip – LAN/public matrix lives in tests/test_web_helpers.py.
+# is_private_peer_ip – LAN/public matrix lives in tests/test_web_helpers.py.
 # Only the IPv6 loopback edge case was new here; it has been folded into the
 # existing parametrized test to keep the SSRF policy in one place.
 # --------------------------------------------------------------------------- #

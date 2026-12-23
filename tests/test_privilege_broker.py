@@ -97,14 +97,14 @@ class TestProbe:
     def test_set_clock_probe_satisfies_epoch_bounded_rule(self, broker, monkeypatch) -> None:
         """Regression: system.set_clock must probe with a token the epoch-bounded
         sudoers rule accepts. A fake sudo that NOPASSWDs only when the trailing
-        ``date -s`` arg matches ``@[0-9]+`` reports PASSWORDLESS with the
-        substituted ``@0`` probe; the raw ``_`` placeholder would fail the rule
+        ``date -s`` arg matches the rule's regex reports PASSWORDLESS with the
+        substituted ``@0.000`` probe; the raw ``_`` placeholder would fail the rule
         and read NEEDS_PASSWORD even with the grant installed."""
         monkeypatch.setattr("openfollow.privilege.broker.shutil.which", lambda name: "/usr/bin/sudo")
 
         def _handler(argv, **kw):
             slot = argv[-1]  # sudo -n -ll /usr/bin/date -s <slot>
-            if re.fullmatch(r"@[0-9]+", slot):
+            if re.fullmatch(r"@[0-9]+[.][0-9]{3}", slot):
                 return (0, _NOPASSWD_LISTING, "")
             return (1, "", "sudo: sorry, user is not allowed to execute that command")
 

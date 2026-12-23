@@ -280,7 +280,7 @@ def test_configwebserver_get_local_peer_info_reflects_identity(
     assert peer.ip == srv.local_ip
     # Version must reflect the real package version, not the "0.1.0" placeholder.
     assert peer.version == openfollow.__version__
-    # last_seen is time.time() – sanity-check monotonic direction rather than
+    # last_seen is time.monotonic() – sanity-check monotonic direction rather than
     # an exact value, which would be flaky.
     assert peer.last_seen > 0.0
 
@@ -902,7 +902,7 @@ def test_configwebserver_on_peer_discovered_logs(tmp_path, monkeypatch, caplog) 
         ip="10.1.2.3",
         web_port=9000,
         version="0.1.0",
-        last_seen=time.time(),
+        last_seen=time.monotonic(),
     )
 
     with caplog.at_level("INFO", logger="openfollow.web.server"):

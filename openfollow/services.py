@@ -64,6 +64,8 @@ from openfollow.recording import store as recording_store
 from openfollow.recording.service import RecordingRefused, RecordingService
 from openfollow.recording.track import marker_snapshot
 from openfollow.rttrpm import RttrpmServer
+from openfollow.runtime.clock_sync import STATE_FILE as CLOCK_STATE_FILE
+from openfollow.runtime.clock_sync import ClockSync
 from openfollow.runtime.frame_timing import NOMINAL_FRAME_DT
 from openfollow.runtime.latency_probe import MEDIA_GALLERY, FailureReason, LatencyProbe, monotonic_us
 from openfollow.runtime.latency_warning import LatencyWarning
@@ -131,6 +133,7 @@ if TYPE_CHECKING:
     from openfollow.runtime.diagnostics_export import DiagnosticsExport
     from openfollow.video.detection import PersonDetector
     from openfollow.web import ConfigWebServer  # noqa: F401
+    from openfollow.web.discovery import PeerInfo
 
 # The Operator Screen row for an RTTrPM output stranded on loopback.
 _RTTRPM_LOOPBACK_FLAG = "rttrpm_loopback"
@@ -1018,6 +1021,7 @@ class AppRuntimeServices:
             prompter=_prompt_for_password if web_commands is not None else None,
         )
         self.station_power = StationPower(self._privilege_broker)
+        self.clock_sync = ClockSync(self._privilege_broker, self._discovered_stations, self._hears_stations)
         # Saving the diagnostics bundle to a drive; built with the web server it collects through.
         self.diagnostics_export: DiagnosticsExport | None = None
         _ = Prompter  # keep import alive for typing.TYPE_CHECKING readers
@@ -1975,12 +1979,24 @@ class AppRuntimeServices:
         observer = self._network_observer
         return [asdict(status) for status in observer.snapshot()] if observer is not None else []
 
+    def _discovered_stations(self) -> list[PeerInfo]:
+        web = getattr(self._app, "_web_server", None)
+        return web.get_peers() if web is not None else []
+
+    def _hears_stations(self) -> bool:
+        web = getattr(self._app, "_web_server", None)
+        return web is not None and web.beacon_receiver.is_alive
+
+    def init_clock_sync(self) -> None:
+        """Start keeping the clock in step; its source is kept beside the config file across a restart."""
+        self.clock_sync.start(Path(self._app._config_path).resolve().parent / CLOCK_STATE_FILE)
+
     def init_online_sync(self) -> None:
         """Start the background online-sync worker.
 
-        On startup / IP change, when the LAN has internet, it syncs the system
-        clock (NTP) and checks GitHub for a newer release. Fails silently
-        offline; never prompts for a password.
+        On startup / IP change, when the LAN has internet, it asks the NTP
+        server for the time and checks GitHub for a newer release. Fails
+        silently offline; never prompts for a password.
         """
         import openfollow
         from openfollow.runtime.online_sync import OnlineSyncWorker
@@ -1989,7 +2005,7 @@ class AppRuntimeServices:
         self._online_sync = OnlineSyncWorker(
             config_provider=lambda: app._config,
             ip_provider=self._resolved_source_ip,
-            broker=self._privilege_broker,
+            ntp_answer=self.clock_sync.ntp_answer,
             web_commands=app._web_commands,
             version=openfollow.__version__,
         )
@@ -3493,6 +3509,7 @@ class AppRuntimeServices:
             runtime_stats_provider=self.get_runtime_stats_snapshot,
             crash_restarts_provider=lambda: int(getattr(self._app, "_crash_restarts", 0)),
             online_sync_status_provider=self._online_sync_status_provider,
+            clock_sync=self.clock_sync,
             preview_snapshot_provider=self._preview_provider.get_snapshot,
             zone_state_provider=self._get_zone_states_snapshot,
             zone_diagnostics_provider=self._get_zone_diagnostics_snapshot,
@@ -5055,6 +5072,7 @@ class AppRuntimeServices:
         # use, rather than a literal that drifts when the constant moves.
         playback["stale_after_s"] = float(MARKER_STALE_AFTER_S)
         snapshot["surface_lock"] = {"locked": is_surface_locked(self._app)}
+        snapshot["clock"] = self.clock_sync.status()
         return snapshot
 
     def _safe_stop(self, name: str, fn: Callable[[], Any]) -> None:
@@ -5114,6 +5132,7 @@ class AppRuntimeServices:
         online_sync = getattr(self, "_online_sync", None)
         if online_sync is not None:
             self._safe_stop("online sync", online_sync.stop)
+        self._safe_stop("clock sync", self.clock_sync.stop)
         if self._person_detector is not None:
             self._safe_stop("person detector", self._person_detector.stop)
         if self._system_stats is not None:

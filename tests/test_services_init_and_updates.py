@@ -25,6 +25,7 @@ import socket
 import threading
 from dataclasses import asdict, replace
 from datetime import datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -1783,12 +1784,37 @@ class TestInitOnlineSync:
 
         assert created["started"] is True
         assert isinstance(services._online_sync, _FakeWorker)
-        # Wiring: broker, web_commands, version, and a config provider that
+        # Wiring: the clock, web_commands, version, and a config provider that
         # reads the live config.
-        assert created["broker"] is services._privilege_broker
+        assert created["ntp_answer"] == services.clock_sync.ntp_answer
         assert created["web_commands"] is services._app._web_commands
         assert created["config_provider"]() is services._app._config
         assert created["ip_provider"] == services._resolved_source_ip
+
+
+class TestClockSync:
+    def test_starts_with_its_source_kept_beside_the_config(
+        self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        started: list[Path] = []
+        monkeypatch.setattr(services.clock_sync, "start", started.append)
+        services._app._config_path = str(tmp_path / "config.toml")
+        services.init_clock_sync()
+        assert started == [tmp_path / "clock-source.json"]
+
+    def test_the_stats_carry_its_status(self, services: AppRuntimeServices) -> None:
+        services._app._last_frame_completed = None
+        services._app._frame_stalled = False
+        assert services.get_runtime_stats_snapshot()["clock"]["source"] is None
+
+    def test_it_hears_the_stations_the_web_server_discovered(self, services: AppRuntimeServices) -> None:
+        services._app._web_server = None
+        assert (services._discovered_stations(), services._hears_stations()) == ([], False)
+        services._app._web_server = SimpleNamespace(
+            get_peers=lambda: ["peer"], beacon_receiver=SimpleNamespace(is_alive=True)
+        )
+        assert services._hears_stations() is True
+        assert services._discovered_stations() == ["peer"]
 
 
 class _FakeRecording:

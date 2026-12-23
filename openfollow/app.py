@@ -594,6 +594,7 @@ class OpenFollowApp:
             (self._init_marker_catalog_sync, "marker catalog sync"),
             (self._sync_system_hostname, "hostname sync"),
             (self._reconcile_station_fqdn, "station FQDN reconcile"),
+            (svc.init_clock_sync, "clock sync"),
             (svc.init_online_sync, "online sync"),
             (svc.init_station_power, "station power"),
         ):

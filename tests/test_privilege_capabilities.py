@@ -98,8 +98,8 @@ def test_set_clock_registered() -> None:
 
 
 def test_set_clock_allows_epoch_arg() -> None:
-    # A bare ``@<digits>`` token is the only accepted tail.
-    SYSTEM_SET_CLOCK.assert_argv_allowed(["/usr/bin/date", "-s", "@1735700000"])
+    # A bare ``@<digits>.<ms>`` token is the only accepted tail.
+    SYSTEM_SET_CLOCK.assert_argv_allowed(["/usr/bin/date", "-s", "@1735700000.123"])
 
 
 @pytest.mark.parametrize(
@@ -107,9 +107,12 @@ def test_set_clock_allows_epoch_arg() -> None:
     [
         "now",  # human time string – not epoch
         "@",  # no digits
-        "@12 34",  # embedded space
-        "1735700000",  # missing the ``@`` absolute-epoch marker
-        "@12;reboot",  # command injection attempt
+        "@12.345 34",  # embedded space
+        "@12",  # no milliseconds
+        "@12.3456",
+        "@12x345",  # the dot is literal
+        "1735700000.123",  # missing the ``@`` absolute-epoch marker
+        "@12.345;reboot",  # command injection attempt
         "-r/etc/shadow",  # option injection (read ref file)
     ],
 )
@@ -120,21 +123,21 @@ def test_set_clock_rejects_non_epoch_tail(tail: str) -> None:
 
 def test_set_clock_rejects_extra_args() -> None:
     with pytest.raises(ValueError):
-        SYSTEM_SET_CLOCK.assert_argv_allowed(["/usr/bin/date", "-s", "@1735700000", "@1"])
+        SYSTEM_SET_CLOCK.assert_argv_allowed(["/usr/bin/date", "-s", "@1735700000.123", "@1.000"])
 
 
 def test_set_clock_sudoers_pattern_is_anchored_not_glob() -> None:
     # Must NOT be a bare trailing ``*`` (that would allow arbitrary date args).
-    assert SYSTEM_SET_CLOCK.sudoers_pattern == "/usr/bin/date ^-s @[0-9]+$"
+    assert SYSTEM_SET_CLOCK.sudoers_pattern == "/usr/bin/date ^-s @[0-9]+[.][0-9]{3}$"
 
 
 def test_set_clock_probe_command_uses_epoch_token() -> None:
-    # The bare ``_`` placeholder can't satisfy ``^@[0-9]+$``, so the probe must
-    # fill the slot with a concrete ``@<digits>`` token; otherwise ``sudo -n
+    # The bare ``_`` placeholder can't satisfy the epoch regex, so the probe must
+    # fill the slot with a concrete token; otherwise ``sudo -n
     # -ll`` finds no covering rule and the capability reads NEEDS_PASSWORD even
     # with the grant installed.
     cmd = SYSTEM_SET_CLOCK.probe_command()
-    assert cmd == ("/usr/bin/date", "-s", "@0")
+    assert cmd == ("/usr/bin/date", "-s", "@0.000")
     assert re.fullmatch(_EPOCH_ARG_RE, cmd[-1]) is not None
 
 
@@ -381,7 +384,8 @@ def test_a_regex_rule_admits_its_own_probe(cap: Capability) -> None:
 @pytest.mark.parametrize(
     ("cap", "args", "admitted"),
     [
-        (SYSTEM_SET_CLOCK, "-s @1700000000", True),
+        (SYSTEM_SET_CLOCK, "-s @1700000000.123", True),
+        (SYSTEM_SET_CLOCK, "-s @1700000000", False),
         (SYSTEM_SET_CLOCK, "-s @abc", False),
         (SYSTEM_SET_CLOCK, "-s @1 -u", False),
         (SYSTEM_SET_CLOCK, "-s 2020-01-01", False),

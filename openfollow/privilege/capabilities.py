@@ -514,23 +514,23 @@ DEVICE_VISUDO_VALIDATE = Capability(
     sudoers_pattern="/usr/sbin/visudo -cf *",
 )
 
-# Anchored sudoers regex matching ONE ``@<epoch-seconds>`` token. The auto
+# Anchored sudoers regex matching ONE ``@<epoch-seconds>.<ms>`` token. The auto
 # time-sync sets the clock to an absolute Unix instant; bounding the slot to
-# ``@<digits>`` (not a ``*``) keeps the grant from being turned into an
+# ``@<digits>.<3 digits>`` (not a ``*``) keeps the grant from being turned into an
 # arbitrary ``date`` invocation that could set a time string with spaces /
 # options. ``@`` makes ``date -s`` parse the value as absolute UTC seconds.
-_EPOCH_ARG_RE = "^@[0-9]+$"
+_EPOCH_ARG_RE = "^@[0-9]+[.][0-9]{3}$"
 
 SYSTEM_SET_CLOCK = Capability(
     name="system.set_clock",
     probe_argv=("/usr/bin/date", "-s", _PROBE_PLACEHOLDER),
     description="Set the system clock from a trusted time source",
-    # Anchored ``@<digits>`` regex, NOT a trailing ``*`` – see _EPOCH_ARG_RE.
+    # Anchored regex, NOT a trailing ``*`` – see _EPOCH_ARG_RE.
     sudoers_pattern=f"/usr/bin/date {_regex_args('-s', _EPOCH_ARG_RE)}",
     arg_pattern=_EPOCH_ARG_RE,
     # The bare ``_`` placeholder can't satisfy the epoch regex, so probe with a
-    # concrete ``@<digits>`` token or ``sudo -n -ll`` never matches the rule.
-    probe_arg="@0",
+    # concrete token or ``sudo -n -ll`` never matches the rule.
+    probe_arg="@0.000",
 )
 
 

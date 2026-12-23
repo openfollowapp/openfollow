@@ -884,3 +884,32 @@ IPV4_RESOLVER = BoundedResolver(
     max_in_flight=MAX_LOOKUPS_IN_FLIGHT,
     thread_name="ipv4-dns",
 )
+
+
+def is_private_peer_ip(ip: str) -> bool:
+    """Return True iff ``ip`` is an address another station can plausibly have, so one to dial or believe.
+
+    OpenFollow peer sync is LAN-only by design: peers are discovered via
+    link-local UDP multicast. Refusing non-private destinations closes an
+    SSRF vector where a crafted beacon advertises an attacker-chosen
+    (public or internal-service) target, which the broadcast helpers
+    would otherwise POST to – leaking auth credentials and hitting
+    arbitrary services inside the trust boundary.
+
+    ``ipaddress.IPv4Address.is_private`` already covers RFC 1918, loopback,
+    and link-local ranges, which matches the set of addresses a legitimate
+    peer can plausibly have. Loopback and link-local (169.254/16, a real
+    no-DHCP LAN class) stay allowed by design – loopback peers are used in
+    tests. ``0.0.0.0`` / ``::`` are rejected (never a real peer; dial
+    localhost on many stacks), and IPv4-mapped IPv6 is evaluated on its
+    embedded IPv4 so a mapped public address can't slip past the check.
+    """
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    if addr.is_unspecified:
+        return False
+    return addr.is_private

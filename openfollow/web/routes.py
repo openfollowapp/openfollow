@@ -139,6 +139,7 @@ from openfollow.net_utils import (
     IPV4_RESOLVER,
     BoundedResolver,
     get_local_ipv4_addresses,
+    is_private_peer_ip,
     serves_every_interface,
 )
 from openfollow.network.adapter import (
@@ -172,6 +173,7 @@ from openfollow.recording.service import RecordingRefused
 from openfollow.runtime import station_power
 from openfollow.runtime.diagnostics_export import WEB, ExportStatus, status_lines
 from openfollow.runtime.latency_probe import MEDIA_GALLERY, LatencyFailure
+from openfollow.runtime.time_sync import is_plausible_epoch
 from openfollow.scene.edge_snap import LumaBand, NearEdge
 from openfollow.station_fqdn import canonical_host, fqdn_problem
 from openfollow.surface_lock import SOURCE_API, SOURCE_WEB, SurfaceLock
@@ -492,6 +494,10 @@ def _get_local_ips() -> list[str]:
 def _client_address() -> str:
     """The connection's peer address; ``request.remote_addr`` would trust a client-set X-Forwarded-For."""
     return str(request.environ.get("REMOTE_ADDR") or "").strip()
+
+
+# A clock report is one short number; anything longer is not one.
+_CLOCK_REPORT_MAX_BYTES = 256
 
 
 def _is_on_device_request() -> bool:
@@ -3688,7 +3694,7 @@ _FILE_IMPORT_FIELDS: dict[str, tuple[str, ...]] = {
     "marker": _MARKER_VIEW_FIELDS,
 }
 # Read once at startup: the reload never applies them, so an import takes effect at the next start.
-_STARTUP_ONLY_FIELDS = ("update_include_prereleases", "auto_update_check", "auto_time_sync", "time_sync_server")
+_STARTUP_ONLY_FIELDS = ("update_include_prereleases", "auto_update_check", "time_sync_server")
 
 
 def _apply_file_import_data(cfg: AppConfig, data: dict[str, Any]) -> None:
@@ -4401,7 +4407,7 @@ def _build_diagnostics_providers(
                 "name": p.name,
                 "ip": p.ip,
                 "web_port": p.web_port,
-                "last_seen_age_s": f"{max(0.0, time.time() - p.last_seen):.1f}",
+                "last_seen_age_s": f"{max(0.0, time.monotonic() - p.last_seen):.1f}",
                 "psn_axes": p.psn_axes,
                 "psn_group": p.psn_group,
             }
@@ -4580,35 +4586,6 @@ def _format_uptime(seconds: float) -> str:
     return f"{hours}h {mins}m"
 
 
-def _is_private_peer_ip(ip: str) -> bool:
-    """Return True iff ``ip`` is safe to target for peer broadcast.
-
-    OpenFollow peer sync is LAN-only by design: peers are discovered via
-    link-local UDP multicast. Refusing non-private destinations closes an
-    SSRF vector where a crafted beacon advertises an attacker-chosen
-    (public or internal-service) target, which the broadcast helpers
-    would otherwise POST to – leaking auth credentials and hitting
-    arbitrary services inside the trust boundary.
-
-    ``ipaddress.IPv4Address.is_private`` already covers RFC 1918, loopback,
-    and link-local ranges, which matches the set of addresses a legitimate
-    peer can plausibly have. Loopback and link-local (169.254/16, a real
-    no-DHCP LAN class) stay allowed by design – loopback peers are used in
-    tests. ``0.0.0.0`` / ``::`` are rejected (never a real peer; dial
-    localhost on many stacks), and IPv4-mapped IPv6 is evaluated on its
-    embedded IPv4 so a mapped public address can't slip past the check.
-    """
-    try:
-        addr = ipaddress.ip_address(ip)
-    except ValueError:
-        return False
-    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
-        addr = addr.ipv4_mapped
-    if addr.is_unspecified:
-        return False
-    return addr.is_private
-
-
 # Outbound peer connections may only target a plausible OpenFollow web port.
 # A homogeneous fleet serves on the same configured ``web_port``; port 80 and
 # the fallback ports a station serves when its own is taken (``server.
@@ -4627,7 +4604,7 @@ def _is_allowed_peer_port(port: int, expected_port: int) -> bool:
 
 def _peer_probe_refusal(ip: str, port: int, expected_port: int) -> str:
     """Why the Station Network row may not check a station's web UI, or ``""``: the broadcast's own gates."""
-    if not _is_private_peer_ip(ip):
+    if not is_private_peer_ip(ip):
         return "Not a private address"
     if not _is_allowed_peer_port(port, expected_port):
         return f"Serves on port {port}"
@@ -4693,7 +4670,7 @@ def _send_config_to_peer(
     ip: str, port: int, section: str, data: dict[str, Any], pin: str = "", *, expected_port: int, sender: str
 ) -> bool:
     """Send config update to a remote peer, marked as a push from ``sender``."""
-    if not _is_private_peer_ip(ip):
+    if not is_private_peer_ip(ip):
         logger.warning("Refusing peer broadcast to non-private IP: %s", ip)
         return False
     if not _is_allowed_peer_port(port, expected_port):
@@ -4721,7 +4698,7 @@ def _send_config_import_to_peer(
     ip: str, port: int, data: dict[str, Any], pin: str = "", *, expected_port: int, sender: str
 ) -> bool:
     """Send full config to a remote peer via the import endpoint, marked as a push from ``sender``."""
-    if not _is_private_peer_ip(ip):
+    if not is_private_peer_ip(ip):
         logger.warning("Refusing peer broadcast to non-private IP: %s", ip)
         return False
     if not _is_allowed_peer_port(port, expected_port):
@@ -10576,6 +10553,29 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         """Return live runtime statistics."""
         response.content_type = "application/json"
         return json.dumps(server.get_runtime_stats())
+
+    @app.get("/api/clock")
+    def api_clock() -> Any:
+        """This station's time source; a page also times it, to correct the clock it reports."""
+        response.content_type = "application/json"
+        clock = server.clock_sync
+        return json.dumps(clock.status() if clock is not None else {})
+
+    @app.post("/api/clock")
+    def api_clock_report() -> Any:
+        """A page reports its browser's clock, in ms since 1970."""
+        response.content_type = "application/json"
+        try:
+            data = json.loads(request.body.read(_CLOCK_REPORT_MAX_BYTES + 1))
+        except ValueError:
+            data = None
+        now_ms = data.get("now_ms") if isinstance(data, dict) else None
+        if isinstance(now_ms, bool) or not isinstance(now_ms, (int, float)) or not is_plausible_epoch(now_ms / 1000):
+            response.status = 400
+            return json.dumps({"error": "now_ms must be the current time in ms since 1970."})
+        clock = server.clock_sync
+        taken = clock is not None and clock.report_browser(now_ms / 1000, _client_address())
+        return json.dumps({"taken": taken})
 
     @app.get("/api/video/snapshot")
     def api_video_snapshot() -> Any:

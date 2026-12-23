@@ -16,7 +16,7 @@ from openfollow.web.peer_reachability import ANSWERS, CHECKING, NOT_ANSWERING, N
 
 pytestmark = pytest.mark.unit
 
-_LOCAL = PeerInfo(name="Stage Left", ip="192.0.2.10", web_port=80, version="0.4.3", last_seen=time.time())
+_LOCAL = PeerInfo(name="Stage Left", ip="192.0.2.10", web_port=80, version="0.4.3", last_seen=time.monotonic())
 
 
 def _render(*peers: PeerInfo, state: str = ANSWERS, detail: str = "Answers in 3 ms", version: str = "") -> str:
@@ -25,7 +25,7 @@ def _render(*peers: PeerInfo, state: str = ANSWERS, detail: str = "Answers in 3 
 
 
 def _peer(name: str = "Stage Right", ip: str = "192.0.2.11", port: int = 80) -> PeerInfo:
-    return PeerInfo(name=name, ip=ip, web_port=port, version="0.4.3", last_seen=time.time())
+    return PeerInfo(name=name, ip=ip, web_port=port, version="0.4.3", last_seen=time.monotonic())
 
 
 @pytest.mark.parametrize("state", [ANSWERS, CHECKING, NOT_ANSWERING, NOT_CHECKED, NOT_HEARD])

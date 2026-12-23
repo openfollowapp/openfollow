@@ -41,7 +41,6 @@ class _Station:
 
     def __init__(self, answers: dict[str, Probe | Exception] | None = None, refused: dict[str, str] | None = None):
         self.now = 1000.0
-        self.wall = 50_000.0
         self.answers = answers if answers is not None else {}
         self.refused = refused or {}
         self.checked: list[str] = []
@@ -52,7 +51,6 @@ class _Station:
             check=self._check,
             spawn=self.pending.append,
             clock=lambda: self.now,
-            wall=lambda: self.wall,
         )
 
     def _check(self, ip: str, _port: int) -> Probe:
@@ -74,7 +72,7 @@ class _Station:
     def heard(
         self, name: str = "Stage Right", ip: str = "192.0.2.11", version: str = _VERSION, age_s: float = 0.0
     ) -> PeerInfo:
-        return PeerInfo(name=name, ip=ip, web_port=80, version=version, last_seen=self.wall - age_s)
+        return PeerInfo(name=name, ip=ip, web_port=80, version=version, last_seen=self.now - age_s)
 
 
 pytestmark = pytest.mark.unit

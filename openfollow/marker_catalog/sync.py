@@ -136,7 +136,7 @@ class PeerSelection:
     station_name: str
     controlled_ids: list[int] = field(default_factory=list)
     viewer_ids: list[int] = field(default_factory=list)
-    last_seen: float = 0.0
+    last_seen: float = 0.0  # ``time.monotonic()``
     # Only for ids in ``controlled_ids``; a marker whose values were malformed has none.
     control_values: dict[int, ControlValues] = field(default_factory=dict)
     # The beacon's source address, which the peer's PSN viewer stream comes from too.
@@ -535,7 +535,7 @@ class MarkerCatalogSync:
 
     def get_peer_selections(self) -> list[PeerSelection]:
         """Return non-stale peer selections (excluding self)."""
-        now = time.time()
+        now = time.monotonic()
         with self._peer_lock:
             self._prune_stale_peers_locked(now)
             return list(self._peer_selections.values())
@@ -952,7 +952,7 @@ class MarkerCatalogSync:
 
         # Record peer selection for UI display (subject to MAX_PEER_SELECTIONS cap), regardless of catalog merge.
         station_name = _sanitize_text(decoded.get("station_name", ""), _STATION_NAME_MAX_LEN)
-        now = time.time()
+        now = time.monotonic()
         controlled_ids = _coerce_id_list(decoded.get("controlled_ids"))
         peer = PeerSelection(
             station_id=sender_id,

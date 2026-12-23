@@ -312,7 +312,6 @@ def test_load_config_missing_file_uses_defaults(temp_config_path) -> None:
 def test_online_sync_defaults() -> None:
     cfg = AppConfig()
     assert cfg.auto_update_check is True
-    assert cfg.auto_time_sync is True
     assert cfg.update_include_prereleases is False
     assert cfg.time_sync_server == "ptbtime1.ptb.de"
 
@@ -323,14 +322,6 @@ def test_online_sync_defaults() -> None:
 )
 def test_auto_update_check_coercion(value: object, expected: bool) -> None:
     assert AppConfig(auto_update_check=value).auto_update_check is expected  # type: ignore[arg-type]
-
-
-@pytest.mark.parametrize(
-    "value,expected",
-    [(True, True), (False, False), ("yes", True), ("no", False), ("garbage", True), (None, True)],
-)
-def test_auto_time_sync_coercion(value: object, expected: bool) -> None:
-    assert AppConfig(auto_time_sync=value).auto_time_sync is expected  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
@@ -2441,7 +2432,6 @@ def test_apply_runtime_leaves_the_update_and_time_sync_settings_for_the_next_sta
         update_github_repo="stage-crew/openfollow",
         update_include_prereleases=True,
         auto_update_check=False,
-        auto_time_sync=False,
         time_sync_server="ntp.example.com",
     )
 
@@ -2449,7 +2439,7 @@ def test_apply_runtime_leaves_the_update_and_time_sync_settings_for_the_next_sta
 
     kept = app._config
     assert (kept.update_github_repo, kept.update_include_prereleases) == ("openfollowapp/openfollow", False)
-    assert (kept.auto_update_check, kept.auto_time_sync, kept.time_sync_server) == (True, True, "ptbtime1.ptb.de")
+    assert (kept.auto_update_check, kept.time_sync_server) == (True, "ptbtime1.ptb.de")
     assert app._web_commands.restart_requested is False
 
 

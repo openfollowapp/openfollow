@@ -748,7 +748,7 @@ def test_a_station_row_checks_the_web_ui_while_the_list_is_polled(live_server) -
     server, base, _ = live_server
     port = int(base.rsplit(":", 1)[1])
     server.beacon_receiver._peers[f"127.0.0.1:{port}"] = PeerInfo(
-        name="Loopback", ip="127.0.0.1", web_port=port, version="0.1.0", last_seen=time.time()
+        name="Loopback", ip="127.0.0.1", web_port=port, version="0.1.0", last_seen=time.monotonic()
     )
     status, body, _ = _get(base, "/section/overview")
     assert status == 200
@@ -758,7 +758,7 @@ def test_a_station_row_checks_the_web_ui_while_the_list_is_polled(live_server) -
     while '<span class="peer-detail">Answers in ' not in body:
         assert time.monotonic() < deadline, body
         time.sleep(0.1)
-        server.beacon_receiver._peers[f"127.0.0.1:{port}"].last_seen = time.time()
+        server.beacon_receiver._peers[f"127.0.0.1:{port}"].last_seen = time.monotonic()
         _, body, _ = _get(base, "/section/overview")
     assert '<a class="peer-item online"' in body
 
@@ -787,7 +787,7 @@ def test_the_check_asks_for_a_file_a_station_with_a_pin_serves_without_a_login(l
 def test_a_station_on_a_public_address_is_never_checked(live_server) -> None:
     server, base, _ = live_server
     server.beacon_receiver._peers["8.8.8.8:80"] = PeerInfo(
-        name="public", ip="8.8.8.8", web_port=80, version="0.1.0", last_seen=time.time()
+        name="public", ip="8.8.8.8", web_port=80, version="0.1.0", last_seen=time.monotonic()
     )
     _, body, _ = _get(base, "/section/overview")
     assert '<span class="stat-chip warn">Not checked</span>' in body

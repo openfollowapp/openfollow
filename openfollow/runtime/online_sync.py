@@ -2,13 +2,12 @@
 # Copyright (C) 2026 OpenFollow Project
 # Copyright (C) 2026 Michel Honold and Paul Hermann
 """Background worker: on startup and on IP change, if the LAN has internet,
-sync the system clock (NTP) and check GitHub for a newer release.
+ask the NTP server for the time and check GitHub for a newer release.
 
 The show LAN normally has no uplink. When it briefly does (e.g. during setup),
 this opportunistically corrects the clock and surfaces an "update available"
-box. Every network step fails silently offline – nothing here is on the
-data path, and the clock-set never prompts for a password (it runs only when
-the sudoers grant is already in place).
+box. Every network step fails silently offline, and nothing here is on the
+data path. What the time does to the clock is ``ClockSync``'s decision.
 
 Ordering inside a cycle is deliberate: NTP time-sync runs BEFORE the GitHub
 HTTPS check, so a stale clock (no RTC) is corrected first and TLS certificate
@@ -22,20 +21,14 @@ import logging
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from openfollow.runtime.deb_update import check_for_update
-from openfollow.runtime.time_sync import (
-    DRIFT_THRESHOLD_S,
-    is_plausible_epoch,
-    query_ntp,
-    set_system_clock,
-)
+from openfollow.runtime.time_sync import is_plausible_epoch, query_ntp
 
 if TYPE_CHECKING:
     from openfollow.configuration import AppConfig
-    from openfollow.privilege.broker import PrivilegeBroker
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +37,8 @@ _POLL_INTERVAL_S = 15.0
 # don't need to be chattier than that; startup and IP-change triggers cover the
 # time-critical cases, so this is just the long-running-session backstop. Kept
 # deliberately gentle on the external NTP / GitHub servers.
-_PERIODIC_INTERVAL_S = 24 * 3600.0
+# Under a day, so NTP is confirmed again before ``MAX_SOURCE_AGE_S`` ends it as a time source.
+_PERIODIC_INTERVAL_S = 23 * 3600.0
 # Retry cadence while we've NOT yet reached the network. An uplink can appear
 # after boot without the device's own IP changing (static / DHCP-reserved show
 # Pi), so retry every few minutes until a cycle succeeds, then relax to daily.
@@ -129,7 +123,8 @@ class OnlineSyncWorker:
         *,
         config_provider: Callable[[], AppConfig],
         ip_provider: Callable[[], str],
-        broker: PrivilegeBroker | None,
+        # Takes the server's time; returns what came of it, for the diagnostics bundle.
+        ntp_answer: Callable[[float], str],
         web_commands: Any,
         version: str,
         poll_interval: float = _POLL_INTERVAL_S,
@@ -140,15 +135,13 @@ class OnlineSyncWorker:
         ntp_timeout: float = _NTP_TIMEOUT_S,
         # Injectable for hermetic tests; default to the real implementations.
         ntp_query: Callable[[str, float], float] = query_ntp,
-        set_clock: Callable[[Any, int], bool] = set_system_clock,
         update_check: Callable[..., dict[str, Any]] = check_for_update,
         monotonic: Callable[[], float] = time.monotonic,
-        wall_clock: Callable[[], float] = time.time,
         platform_can_set_clock: bool | None = None,
     ) -> None:
         self._config_provider = config_provider
         self._ip_provider = ip_provider
-        self._broker = broker
+        self._ntp_answer = ntp_answer
         self._web_commands = web_commands
         self._version = version
         self._poll_interval = poll_interval
@@ -158,10 +151,8 @@ class OnlineSyncWorker:
         self._initial_delay = initial_delay
         self._ntp_timeout = ntp_timeout
         self._ntp_query = ntp_query
-        self._set_clock = set_clock
         self._update_check = update_check
         self._now = monotonic
-        self._wall_now = wall_clock
         if platform_can_set_clock is None:
             import sys
 
@@ -227,9 +218,6 @@ class OnlineSyncWorker:
 
     def _maybe_cycle(self) -> None:
         cfg = self._config_provider()
-        # Nothing enabled -> don't even resolve the IP (interface enumeration).
-        if not (cfg.auto_time_sync or cfg.auto_update_check):
-            return
         ip = self._ip_provider()
         changed = ip != self._last_ip
         self._last_ip = ip
@@ -247,22 +235,24 @@ class OnlineSyncWorker:
             self._run_cycle("ip-change")
         elif due_periodic:
             self._run_cycle("periodic" if self._online else "retry")
+        elif self._time_retry_due():
+            # The release check alone keeps the daily cadence; a lost NTP reply must not end the time source.
+            self._health = replace(self._health, time_sync=self._sync_time(cfg))
+
+    def _time_retry_due(self) -> bool:
+        last = self._health.time_sync
+        return (
+            last.outcome == OUTCOME_UNREACHABLE
+            and last.at is not None
+            and self._now() - last.at >= self._retry_interval
+        )
 
     def _run_cycle(self, reason: str) -> None:
         self._last_cycle_monotonic = self._now()
         cfg = self._config_provider()
         logger.debug("online-sync cycle (%s)", reason)
         # NTP first so the clock is correct before the HTTPS update check.
-        time_sync = (
-            self._sync_time(cfg)
-            if cfg.auto_time_sync
-            else TargetHealth(
-                enabled=False,
-                target=str(cfg.time_sync_server),
-                outcome=OUTCOME_SKIPPED,
-                detail="auto_time_sync is off",
-            )
-        )
+        time_sync = self._sync_time(cfg)
         update_check = (
             self._check_update(cfg)
             if cfg.auto_update_check
@@ -328,29 +318,28 @@ class OnlineSyncWorker:
             "last_reason": health.last_reason,
             "last_cycle_age_s": age(health.last_cycle_at),
             "cycles": health.cycles,
-            "time_sync": target(health.time_sync, bool(cfg.auto_time_sync), str(cfg.time_sync_server)),
+            "time_sync": target(health.time_sync, True, str(cfg.time_sync_server)),
             "update_check": target(health.update_check, bool(cfg.auto_update_check), str(cfg.update_github_repo)),
         }
 
     # ----- actions -------------------------------------------------------
 
     def _sync_time(self, cfg: AppConfig) -> TargetHealth:
-        """Sync the clock from NTP and report what happened.
+        """Ask the NTP server for the time and report what happened.
 
         "Reached" means the server answered, whether or not the clock needed
-        moving. A host with no way to set its clock - not Linux, or no broker -
-        skips without asking the network anything. One that lacks only the
-        grant still asks: the answer is what proves the server reachable, which
-        the uplink verdict is built from, and the detail names the missing
-        grant. Do not gate the query on the grant to make the two cases match.
+        moving. A host that sets its own clock (not Linux) skips without asking
+        the network anything. One that lacks only the grant still asks: the
+        answer is what proves the server reachable, which the uplink verdict is
+        built from, and the detail names what kept the clock from being set.
         """
         server = str(cfg.time_sync_server)
-        if not self._can_set_clock or self._broker is None:
+        if not self._can_set_clock:
             return TargetHealth(
                 enabled=True,
                 target=server,
                 outcome=OUTCOME_SKIPPED,
-                detail="clock-set unavailable on this host (not Linux, or no privilege grant)",
+                detail="this system sets its own clock",
             )
         try:
             epoch = self._ntp_query(server, self._ntp_timeout)
@@ -372,33 +361,11 @@ class OnlineSyncWorker:
                 detail=f"answered with an implausible epoch ({epoch}); ignored",
                 at=self._now(),
             )
-        drift = abs(epoch - self._wall_now())
-        if drift < DRIFT_THRESHOLD_S:
-            logger.debug("Clock within %.1fs of NTP (drift %.2fs); not setting.", DRIFT_THRESHOLD_S, drift)
-            return TargetHealth(
-                enabled=True,
-                target=server,
-                outcome=OUTCOME_REACHED,
-                detail=f"clock within {drift:.2f}s of NTP; not set",
-                at=self._now(),
-            )
-        # ``set_system_clock`` returns False - never raises - when the
-        # ``system.set_clock`` grant is absent or was revoked since the cached
-        # state was read, or when the command itself fails. Reaching the
-        # server is still the connectivity fact the uplink section reports, so
-        # the outcome stands and only the detail changes; saying "clock set"
-        # regardless would put a plain untruth in the bundle.
-        applied = self._set_clock(self._broker, round(epoch))
-        detail = (
-            f"clock set (drift was {drift:.1f}s)"
-            if applied
-            else f"answered, but the clock was NOT set (drift {drift:.1f}s; needs the system.set_clock grant)"
-        )
         return TargetHealth(
             enabled=True,
             target=server,
             outcome=OUTCOME_REACHED,
-            detail=detail,
+            detail=self._ntp_answer(epoch),
             at=self._now(),
         )
 

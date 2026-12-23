@@ -83,7 +83,7 @@ ranges. Diagnostics bundles stay in the support channel.
 | `markers` | Marker catalog, marker control and visibility |
 | `scene` | Camera model and calibration solver |
 | `config` | Config model, validation, import / export / peer transfer |
-| `network` | Interfaces, IP configuration, discovery, name resolution |
+| `network` | Interfaces, IP configuration, discovery, name resolution, the station clock |
 | `diagnostics` | Diagnostics bundle, statistics, export to a drive |
 | `update` | Updater, What's new, online sync |
 | `packaging` | `.deb`, image, macOS bundle, privilege grants, settings backup |
@@ -161,8 +161,9 @@ included, must work with the WAN cable unplugged.
      `update_github_repo` only, operator-clicked ([update](docs/architecture/update.md));
   2. detection **model export** (`/section/detection/export`), needs the
      `export` extra and an uplink, a workstation task ([detection](docs/architecture/detection.md));
-  3. the **online-sync worker** (`runtime/online_sync.py`): NTP clock set plus
-     the update-check, on startup and IP change, config-gated, fail-silent,
+  3. the **online-sync worker** (`runtime/online_sync.py`): an NTP query
+     (always on) plus the update-check (config-gated), on startup, on IP change
+     and once a day, retried every 5 minutes without an answer, fail-silent,
      never blocking, never prompting for a password ([update](docs/architecture/update.md#online-sync));
   4. the diagnostics bundle's **video-source reachability probe** (section A5):
      one bounded TCP connect plus DNS lookup to the operator's own video host,
@@ -326,6 +327,8 @@ Each of these has broken before or would break silently. The guides hold the why
 - A pinned plane **fails closed**; only the web UI fails open.
 - **Simple network mode never holds a per-plane pin**: `enforce_network_mode` runs in
   `AppConfig.__post_init__` and after every `apply_section_data`.
+- The wall clock is corrected at runtime (`runtime/clock_sync.py`): an age or timeout never
+  reads `time.time()`. A time taken from another station is never offered on.
 - `uses_interface` reads config only, never live addresses.
 - The network backend is read once per render (`NetworkAdapter.read_network()`):
   never loop `get_state` per interface in a view.
@@ -391,7 +394,7 @@ Read the guide before changing code in its paths.
 | `video/` (not detection), `video/inputs/`, `privilege/camera_config.py` | [video](docs/architecture/video.md) |
 | `video/overlay.py`, `video/hud_render.py`, `video/gl_*.py`, `runtime/overlay_*`, `window.py`, on-screen menus | [hud](docs/architecture/hud.md) |
 | `psn/`, `otp/`, `rttrpm/`, `axes.py`, the OSC transmitter, `packet_chunking.py`, `send_health.py`, the stall watchdog | [outputs](docs/architecture/outputs.md) |
-| `net_utils.py`, `net_adapters.py`, `network/`, `station_fqdn.py`, `runtime/network_observer.py`, `web/discovery.py`, any `*_iface` field | [network](docs/architecture/network.md) |
+| `net_utils.py`, `net_adapters.py`, `network/`, `station_fqdn.py`, `runtime/network_observer.py`, `runtime/clock_sync.py`, `web/discovery.py`, any `*_iface` field | [network](docs/architecture/network.md) |
 | `input/`, `binding_conflicts.py`, the OSC listener | [input](docs/architecture/input.md) |
 | `video/detection.py`, `video/tracking.py`, `runtime/services_detection_pin.py`, `model_seed.py` | [detection](docs/architecture/detection.md) |
 | `zones/` | [zones](docs/architecture/zones.md) |

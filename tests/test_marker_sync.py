@@ -290,7 +290,7 @@ class TestPeerTableHardening:
 
     def test_cap_prunes_stale_before_refusing(self) -> None:
         sync = _make_sync()
-        old = time.time() - (marker_sync.PEER_TIMEOUT + 100)
+        old = time.monotonic() - (marker_sync.PEER_TIMEOUT + 100)
         with sync._peer_lock:
             for i in range(marker_sync.MAX_PEER_SELECTIONS):
                 sync._peer_selections[f"stale-{i}"] = PeerSelection(
@@ -1669,14 +1669,14 @@ class TestPeerExpiry:
             station_name="Stale",
             controlled_ids=[],
             viewer_ids=[],
-            last_seen=time.time() - 1000,
+            last_seen=time.monotonic() - 1000,
         )
         sync._peer_selections["y"] = PeerSelection(
             station_id="y",
             station_name="Fresh",
             controlled_ids=[],
             viewer_ids=[],
-            last_seen=time.time(),
+            last_seen=time.monotonic(),
         )
         peers = sync.get_peer_selections()
         ids = [p.station_id for p in peers]
@@ -2278,8 +2278,8 @@ class TestControlValuesOnTheWire:
                 control_values={3: _FAST},
             )
         )
-        later = time.time() + marker_sync.PEER_TIMEOUT + 0.5
-        with patch.object(marker_sync.time, "time", return_value=later):
+        later = time.monotonic() + marker_sync.PEER_TIMEOUT + 0.5
+        with patch.object(marker_sync.time, "monotonic", return_value=later):
             assert sync.get_peer_selections() == []
 
 

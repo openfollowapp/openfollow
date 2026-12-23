@@ -214,6 +214,11 @@ main and the login page); the help's own command run as written (the warning
 is gone after the reboot); LightDM masked; and GDM, whose unit is an alias,
 installed and then masked.
 
+A station without a usable display is tried by replacing `-device
+virtio-gpu-pci,addr=0x3` in `start.sh`: with `-device bochs-display,addr=0x3`
+Cage has no 3D acceleration (software rendering), with no graphics device at
+all it runs without an Operator Screen.
+
 ## What it cannot show
 
 - **The Operator Screen.** The VM has no display; OpenFollow runs, and its log

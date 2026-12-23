@@ -11642,7 +11642,7 @@ def test_the_desktop_help_shows_the_command(live_server) -> None:
     assert "su - -c 'systemctl set-default multi-user.target &amp;&amp; reboot'" in body
 
 
-@pytest.mark.parametrize("doc", ["desktop", "system-permissions"])
+@pytest.mark.parametrize("doc", ["desktop", "kiosk-display", "system-permissions"])
 def test_the_help_a_login_page_box_opens_needs_no_login(pin_protected_server, doc: str) -> None:
     _, base, _ = pin_protected_server
     status, body = _get(base, f"/help/{doc}.html")
@@ -11741,6 +11741,31 @@ def test_a_failing_privilege_check_shows_the_page_without_the_box(live_server) -
     status, body = _get(base, "/")
     assert status == 200
     assert _PRIVILEGE_BOX not in body
+
+
+@pytest.mark.parametrize(("reason", "css"), [("software", "warning"), ("no-device", "error"), ("unusable", "error")])
+def test_every_page_names_a_missing_display(monkeypatch, pin_protected_server, reason: str, css: str) -> None:
+    from openfollow import kiosk_display
+
+    fallback = kiosk_display.detect({kiosk_display.KIOSK_DISPLAY_ENV: reason})
+    monkeypatch.setattr(kiosk_display, "current", lambda: fallback)
+    _, base, _ = pin_protected_server
+    body = _get(base, "/login")[1]
+    box = f'<div class="notice {css} kiosk-warning">'
+    assert body.count(box) == 1
+    assert fallback is not None and f"<div>{fallback.title}</div>" in body
+    assert 'data-help-open="kiosk-display"' in body
+
+
+@pytest.mark.parametrize("path", ["/", "/about", "/wizard"])
+def test_a_page_with_navigation_shows_the_display_box_once(monkeypatch, live_server, path: str) -> None:
+    from openfollow import kiosk_display
+
+    _, base = live_server
+    assert 'kiosk-warning">' not in _get(base, path)[1]
+    fallback = kiosk_display.detect({kiosk_display.KIOSK_DISPLAY_ENV: "no-device"})
+    monkeypatch.setattr(kiosk_display, "current", lambda: fallback)
+    assert _get(base, path)[1].count('<div class="notice error kiosk-warning">') == 1
 
 
 def test_the_system_permissions_help_explains_both_fixes(live_server) -> None:

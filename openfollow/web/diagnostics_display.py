@@ -18,7 +18,7 @@ import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from openfollow import wayland_outputs
+from openfollow import kiosk_display, wayland_outputs
 from openfollow.wayland_outputs import OutputHead, OutputMode, WaylandError
 from openfollow.web import diagnostics
 
@@ -267,6 +267,9 @@ def collect_displays(
         return max(0.0, min(limit, deadline - time.monotonic()))
 
     rows, connected = collect_drm(drm_root)
+    fallback = kiosk_display.detect(environ)
+    if fallback is not None:
+        rows += ["", _row("Kiosk session", f"fell back ({fallback.reason}): {fallback.title}")]
     rows += collect_layout(connected, environ=environ, timeout_s=cap(_LAYOUT_TIMEOUT_S), reader=layout_reader)
     rows.append("")
     journal = read_display_journal(unit, cap(diagnostics._DEFAULT_SUBPROCESS_TIMEOUT_S))

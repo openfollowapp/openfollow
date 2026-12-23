@@ -233,3 +233,90 @@ def test_the_session_never_evaluates_what_the_helper_prints(tmp_path: Path) -> N
 def test_the_session_ignores_a_bad_value_but_keeps_the_good_ones(tmp_path: Path) -> None:
     helper = _helper_printing("layout=de", "variant=no dead", "source=config", "options=a b")
     assert _run_session(tmp_path, helper) == {"XKB_DEFAULT_LAYOUT": "de", "OPENFOLLOW_KEYBOARD_SOURCE": "config"}
+
+
+# --- the display the packaged session gives Cage ------------------------------
+
+_CARDS = "/dev/dri/card*"
+_ATTEMPTS = "openfollow-kiosk-attempts"
+_NORMAL = ("drm,libinput", "gles2", None)
+_SOFTWARE = ("drm,libinput", "pixman", "software")
+
+
+def _try_display(tmp_path: Path, *, card: bool = True, works: bool = False) -> tuple[tuple[str | None, ...], str]:
+    """One start of the unit: the backends, renderer and fallback Cage got, and what the session logged.
+
+    ``works`` runs the session's own command, as Cage does once it has a display.
+    """
+    text = (_repo_root() / _SESSION).read_text()
+    for literal in (_CARDS, "/opt/openfollow/venv/bin/python -m openfollow.main"):
+        assert literal in text, f"session.sh no longer names {literal}"
+    dri = tmp_path / "dri"
+    dri.mkdir(exist_ok=True)
+    (dri / "card0").unlink(missing_ok=True)
+    if card:
+        (dri / "card0").touch()
+    seen = tmp_path / "cage-env"
+    cage = tmp_path / "cage"
+    run_command = 'shift; exec "$@"' if works else "exit 1"
+    cage.write_text(f'#!/bin/sh\nenv > "{seen}"\n{run_command}\n')
+    cage.chmod(0o755)
+    script = tmp_path / "session.sh"
+    script.write_text(
+        text.replace("/usr/bin/cage", str(cage))
+        .replace(_HELPER, str(tmp_path / "no-helper"))
+        .replace(_RUNTIME_DIR, f'"{tmp_path}"')
+        .replace(_CARDS, f"{dri}/card*")
+        .replace("/opt/openfollow/venv/bin/python -m openfollow.main", "true")
+    )
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "WLR_BACKENDS": "drm,libinput",
+        "WLR_RENDERER": "gles2",
+        "OPENFOLLOW_KIOSK_DISPLAY": "stale",
+    }
+    run = subprocess.run(["sh", str(script)], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=10)
+    got = dict(line.partition("=")[::2] for line in seen.read_text().splitlines())
+    return tuple(got.get(k) for k in ("WLR_BACKENDS", "WLR_RENDERER", "OPENFOLLOW_KIOSK_DISPLAY")), run.stderr
+
+
+def test_a_device_cage_cannot_use_ends_in_software_then_no_screen_then_starts_over(tmp_path: Path) -> None:
+    tries = [_try_display(tmp_path) for _ in range(5)]
+    assert [got for got, _ in tries] == [_NORMAL, _NORMAL, _SOFTWARE, ("headless", "pixman", "unusable"), _NORMAL]
+    assert "software rendering" in tries[2][1]
+    assert "no display the kiosk can use: Cage could not start" in tries[3][1]
+
+
+def test_without_a_graphics_device_the_second_try_has_no_screen(tmp_path: Path) -> None:
+    assert _try_display(tmp_path, card=False)[0] == _NORMAL
+    got, log = _try_display(tmp_path, card=False)
+    assert got == ("headless", "pixman", "no-device")
+    assert "no display the kiosk can use: this station has no graphics device" in log
+
+
+def test_a_device_that_appears_after_the_first_try_is_used(tmp_path: Path) -> None:
+    _try_display(tmp_path, card=False)
+    assert _try_display(tmp_path)[0] == _NORMAL
+
+
+@pytest.mark.parametrize("failures", [0, 1, 2, 3])
+def test_once_the_app_started_the_next_start_is_a_normal_try(tmp_path: Path, failures: int) -> None:
+    for _ in range(failures):
+        _try_display(tmp_path)
+    _try_display(tmp_path, works=True)
+    assert not (tmp_path / _ATTEMPTS).exists()
+    assert _try_display(tmp_path)[0] == _NORMAL
+
+
+@pytest.mark.parametrize("content", ["", "x\n", "-1\n", "4\n", "2; id\n", "99999999999999999999\n"])
+def test_an_unreadable_count_is_a_normal_try(tmp_path: Path, content: str) -> None:
+    (tmp_path / _ATTEMPTS).write_text(content)
+    assert _try_display(tmp_path)[0] == _NORMAL
+
+
+def test_the_session_names_only_fallbacks_the_app_knows() -> None:
+    from openfollow.kiosk_display import KIOSK_DISPLAY_ENV, detect
+
+    named = re.findall(rf"{KIOSK_DISPLAY_ENV}=(\S+)", (_repo_root() / _SESSION).read_text())
+    assert sorted(named) == ["no-device", "software", "unusable"]
+    assert all(detect({KIOSK_DISPLAY_ENV: name}) is not None for name in named)

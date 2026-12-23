@@ -46,7 +46,25 @@ Section E11 ([`web/diagnostics_display.py`](../../openfollow/web/diagnostics_dis
 - **Compositor:** every head Cage announces through wlr-output-management, enabled or not, with mode, position, scale and transform; then whether the enabled ones are mirrored (one position) or extended, and which connected connectors are not shown. [`wayland_outputs.py`](../../openfollow/wayland_outputs.py) is a read-only stdlib client: it binds `zwlr_output_manager_v1` at version 2, reads to the manager's `done` and disconnects without creating a configuration. Cage logs nothing when an output's first commit fails, so this reading is the only evidence of it.
 - **Session:** this boot's unit journal, read once: kanshi's last verdict (applied, failed, no profile matched) with the modes its last profile could not set, and the wlroots / Cage lines (told apart from the app's by the `[file.c:line]` tag) that mention outputs, modes, swapchains, connectors or the DRM backend, collapsed, capped and through `redact_log_line`. Then the default boot target and the display manager, running or not.
 
-Each part says why when it could not be read, so a missing reading never reads as no display.
+Each part says why when it could not be read, so a missing reading never reads as no display. A session that fell back (next section) has a `Kiosk session` row.
+
+## Kiosk display fallback (`kiosk_display.py`)
+
+The app and its web UI run inside Cage, so a display Cage cannot open would take the web UI with it. `packaging/debian/session.sh` therefore tries, one per start of the unit (systemd restarts it 5 s after a failure):
+
+| Try | Cage | `OPENFOLLOW_KIOSK_DISPLAY` |
+|---|---|---|
+| 1, 2 | the unit's own settings (`drm`, `gles2`) | unset |
+| 3 | `drm` with the `pixman` renderer: the CPU draws | `software` |
+| 4 | `headless`: a virtual display nobody sees | `unusable` |
+| 2, with no `/dev/dri/card*` | `headless` | `no-device` |
+
+- **What counts as failed:** `$XDG_RUNTIME_DIR/openfollow-kiosk-attempts` is written before Cage starts and removed by the session's own command, which runs only once Cage has a display. A crash of the app later is therefore not a failed try, and every restart and boot begins with the normal one. A failed fourth try also starts over.
+- **Two normal tries**, because a graphics device still held by the splash or still appearing is over by the second.
+- **One line in the journal** names the cause; Cage's own errors stand above it.
+- **The app runs unchanged** on the virtual display, outputs included. It has a window and a HUD rate there, so `output_resolution` and the latency run ask the fallback whether anybody can see it (`KioskFallback.screen`).
+
+`kiosk_display.current()` reads the variable once. Surfaces: a box on every page (`partials/kiosk_warning.tpl`, red without a screen, orange with software rendering, `?` opens the `kiosk-display` help), the This Station box and its announcer from `system.kiosk_display` in `/api/stats` (`null` on a normal display), a corner row on the Operator Screen, section E11, and one warning in the log. Developer mode does not hide it. The Ansible, self-installed and development launchers have no fallback.
 
 ## Platform support (`platform_support.py`)
 

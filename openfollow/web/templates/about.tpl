@@ -25,6 +25,7 @@
     <button type="button" class="tab-btn" data-tab="about-third-party">Third-party notices</button>
     <button type="button" class="tab-btn" data-tab="about-written-offer">Written offer</button>
 </div>
+% include('partials/kiosk_warning.tpl', kiosk_warning=get('kiosk_warning'))
 % include('partials/platform_warning.tpl', platform_warning=get('platform_warning'))
 % include('partials/privilege_warning.tpl', privilege_warning=get('privilege_warning'))
 

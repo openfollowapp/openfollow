@@ -20,7 +20,7 @@ from openfollow.axes import psn_axes_alert
 from openfollow.platform_support import STEP as PLATFORM_STEP
 from openfollow.platform_support import PlatformSupport
 
-__all__ = ["DiagnosticsAlerts", "PowerAlert", "diagnostics_alerts"]
+__all__ = ["DiagnosticsAlerts", "StationAlert", "diagnostics_alerts"]
 
 DETECTION_MISSING_STEP = "Install them from the Person Detection section, then restart."
 
@@ -34,19 +34,19 @@ def _read_out(text: str, action: str) -> str:
 
 
 @dataclass(frozen=True)
-class PowerAlert:
+class StationAlert:
     # "error" while it lasts, "caution" once only the since-boot flag is left.
     level: str
     text: str
     step: str = ""
 
 
-UNDER_VOLTAGE_NOW = PowerAlert(
+UNDER_VOLTAGE_NOW = StationAlert(
     "error", "Power supply under voltage now.", "Use a 5 V 5 A supply or unplug bus-powered USB devices."
 )
-THROTTLED_NOW = PowerAlert("error", "CPU throttled now: the Pi is too hot.", "Check the fan and airflow.")
-UNDER_VOLTAGE_SINCE_BOOT = PowerAlert("caution", "Under voltage reported since the station last started.")
-THROTTLED_SINCE_BOOT = PowerAlert("caution", "CPU throttling reported since the station last started.")
+THROTTLED_NOW = StationAlert("error", "CPU throttled now: the Pi is too hot.", "Check the fan and airflow.")
+UNDER_VOLTAGE_SINCE_BOOT = StationAlert("caution", "Under voltage reported since the station last started.")
+THROTTLED_SINCE_BOOT = StationAlert("caution", "CPU throttling reported since the station last started.")
 
 
 @dataclass(frozen=True)
@@ -60,11 +60,13 @@ class DiagnosticsAlerts:
     # The missing-packages line.
     detection: str | None
     # Supply and throttling, errors first.
-    power: tuple[PowerAlert, ...] = ()
+    power: tuple[StationAlert, ...] = ()
     # A source over the station's limits, and its step.
     video_limits: tuple[str, str] | None = None
     # The unsupported platform's title and its step.
     platform: tuple[str, str] | None = None
+    # The kiosk session's fallback: its level, title and step.
+    kiosk: StationAlert | None = None
     # Stations on other PSN axes, and the step.
     psn_axes: tuple[str, str] | None = None
 
@@ -73,6 +75,8 @@ class DiagnosticsAlerts:
         out = [_read_out(*self.video)] if self.video is not None else []
         if self.video_limits is not None:
             out.append(" ".join(part for part in self.video_limits if part))
+        if self.kiosk is not None:
+            out.append(_read_out(self.kiosk.text, self.kiosk.step))
         if self.platform is not None:
             out.append("{}. {}".format(*self.platform))
         out.extend(_read_out(*row) for row in self.network)
@@ -135,8 +139,15 @@ def diagnostics_alerts(stats: Mapping[str, Any]) -> DiagnosticsAlerts:
         power=_power_alerts(power),
         video_limits=limits_alert,
         platform=_platform_alert(platform),
+        kiosk=_kiosk_alert(system.get("kiosk_display") or {}),
         psn_axes=psn_axes_alert((stats.get("psn_axes") or {}).get("differing_peers") or []),
     )
+
+
+def _kiosk_alert(kiosk: Mapping[str, Any]) -> StationAlert | None:
+    if not kiosk.get("title"):
+        return None
+    return StationAlert(str(kiosk.get("level") or "error"), str(kiosk["title"]), str(kiosk.get("step") or ""))
 
 
 def _platform_alert(platform: Mapping[str, Any]) -> tuple[str, str] | None:
@@ -146,10 +157,10 @@ def _platform_alert(platform: Mapping[str, Any]) -> tuple[str, str] | None:
     return title, str(platform.get("step") or PLATFORM_STEP)
 
 
-def _power_alerts(power: Mapping[str, Any]) -> tuple[PowerAlert, ...]:
+def _power_alerts(power: Mapping[str, Any]) -> tuple[StationAlert, ...]:
     under_voltage = bool(power.get("under_voltage"))
-    errors: list[PowerAlert] = []
-    cautions: list[PowerAlert] = []
+    errors: list[StationAlert] = []
+    cautions: list[StationAlert] = []
     if under_voltage:
         errors.append(UNDER_VOLTAGE_NOW)
     elif power.get("under_voltage_since_boot"):

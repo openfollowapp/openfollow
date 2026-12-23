@@ -251,6 +251,14 @@ def _supported_platform(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _normal_kiosk_display(monkeypatch):
+    """No test may depend on the session it runs in; one that cares sets ``kiosk_display.current`` itself."""
+    from openfollow import kiosk_display
+
+    monkeypatch.setattr(kiosk_display, "current", lambda: None)
+
+
+@pytest.fixture(autouse=True)
 def _sudo_installed(monkeypatch: pytest.MonkeyPatch) -> None:
     """No page may depend on the host's sudo; a test that cares sets ``readiness.sudo_installed`` itself."""
     from openfollow.privilege import readiness

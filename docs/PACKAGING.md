@@ -130,8 +130,10 @@ sudo apt-get install -y ./openfollow_*.deb   # or: sudo dpkg -i ./openfollow_*.d
 The target must run **Debian 13 (Trixie) / Python 3.13** (Raspberry Pi OS is
 Trixie-based): the bundled venv is stamped `python3 (>= 3.13), (<< 3.14)`, so an
 older-Python host (Ubuntu 24.04, Debian 12) refuses the install. The service is a
-Cage/DRM kiosk, so the machine also needs a GPU + display – it will not come up on
-a headless server / VM.
+Cage/DRM kiosk, so the Operator Screen needs a GPU + display. Without one, or on a
+VM without 3D acceleration, the session falls back to software rendering or to no
+screen at all, and the web UI says so
+([diagnostics](architecture/diagnostics.md#kiosk-display-fallback-kiosk_displaypy)).
 
 `postinst` creates the user, enables linger, and starts the service. Open the
 web UI at `http://<host-ip>/`. On a host that boots to a desktop (a display

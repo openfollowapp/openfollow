@@ -107,6 +107,12 @@
         <div class="stat-panel-head">
             <h3 class="stat-panel-title">This Station</h3>
         </div>
+% if alerts.kiosk is not None:
+        <div class="notice {{'error' if alerts.kiosk.level == 'error' else 'warning'}}">
+            <div>{{alerts.kiosk.text}}</div>
+            <div class="notice-sub">{{alerts.kiosk.step}}</div>
+        </div>
+% end
 % if alerts.platform is not None:
         <div class="notice error">
             <div>{{alerts.platform[0]}}</div>

@@ -406,6 +406,7 @@
   <button type="button" class="wizard-step-btn" data-step="{{_i}}" onclick="wizardGo({{_i}})">{{_i + 1}}. {{_label}}</button>
 % end
 </nav>
+% include('partials/kiosk_warning.tpl', kiosk_warning=get('kiosk_warning'))
 % include('partials/platform_warning.tpl', platform_warning=get('platform_warning'))
 % include('partials/privilege_warning.tpl', privilege_warning=get('privilege_warning'))
 

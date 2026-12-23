@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 
-from openfollow import platform_support
+from openfollow import kiosk_display, platform_support
 from openfollow.axes import psn_axes_row
 from openfollow.configuration import (
     ControllerButtonTrigger,
@@ -853,6 +853,11 @@ class AppRuntimeServices:
         support = platform_support.current()
         if not support.supported:
             logger.warning("%s. %s", support.title, support.step)
+        fallback = kiosk_display.current()
+        if fallback is not None:
+            logger.warning("%s. %s", fallback.title, fallback.step)
+        # The kiosk runs on a virtual display: the Operator Screen draws, and nobody can see it.
+        self._no_screen = fallback is not None and not fallback.screen
         self._camera_setup_lock = threading.Lock()
         # Central registry of input-binding ownership, pre-populated with
         # the movement-key reservations under owner "system:movement".
@@ -4304,7 +4309,7 @@ class AppRuntimeServices:
         if probe.active:
             return
         source_type = self._app._config.video_source_type
-        if self._hud_render is None:
+        if self._hud_render is None or self._no_screen:
             probe.refuse(FailureReason.NO_DISPLAY)
         elif source_type == MEDIA_GALLERY:
             probe.refuse(FailureReason.MEDIA_GALLERY)
@@ -4684,7 +4689,7 @@ class AppRuntimeServices:
         station too - with no compositor frame clock it never draws, and its
         allocation falls back to exactly that requested pair.
         """
-        if hud_fps <= 0.0:
+        if hud_fps <= 0.0 or self._no_screen:
             return None
         getter = getattr(self._app._canvas, "get_canvas_size", None)
         if getter is None:
@@ -4716,6 +4721,7 @@ class AppRuntimeServices:
                 "output_resolution": None,
                 "power": PowerState().to_dict(),
                 "platform": platform_support.stats_entry(cfg),
+                "kiosk_display": kiosk_display.stats_entry(),
             },
             "video": {
                 "source_type": cfg.video_source_type,
@@ -5025,6 +5031,7 @@ class AppRuntimeServices:
                 "output_resolution": self._canvas_resolution(hud_fps),
                 "power": power.to_dict(),
                 "platform": platform_support.stats_entry(cfg),
+                "kiosk_display": kiosk_display.stats_entry(),
             },
             "video": video_snapshot,
             "controllers": {

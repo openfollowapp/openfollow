@@ -314,6 +314,22 @@ def test_an_unreadable_count_is_a_normal_try(tmp_path: Path, content: str) -> No
     assert _try_display(tmp_path)[0] == _NORMAL
 
 
+@pytest.mark.parametrize(
+    ("result", "kept"),
+    [("success", False), ("timeout", False), ("exit-code", True), ("signal", True), ("core-dump", True), ("", True)],
+)
+def test_a_try_systemd_ended_is_not_counted(tmp_path: Path, result: str, kept: bool) -> None:
+    _try_display(tmp_path)
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "SERVICE_RESULT": result}
+    subprocess.run(["sh", str(tmp_path / "session.sh"), "stopped"], env=env, check=True, timeout=10)
+    assert (tmp_path / _ATTEMPTS).exists() is kept
+
+
+def test_the_unit_reports_every_stop_to_the_session() -> None:
+    unit = _launcher_text("packaging/debian/openfollow.service").splitlines()
+    assert "ExecStopPost=-/usr/share/openfollow/session.sh stopped" in unit
+
+
 def test_the_session_names_only_fallbacks_the_app_knows() -> None:
     from openfollow.kiosk_display import KIOSK_DISPLAY_ENV, detect
 

@@ -16,6 +16,11 @@
 # start-pre) so it is not bounded by TimeoutStartSec.
 set -u
 export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+# The unit's ExecStopPost: a try systemd ended is no evidence about the display.
+if [ "${1:-}" = stopped ]; then
+  case ${SERVICE_RESULT:-} in success | timeout) rm -f "$XDG_RUNTIME_DIR/openfollow-kiosk-attempts" ;; esac
+  exit 0
+fi
 until [ -d "$XDG_RUNTIME_DIR" ]; do sleep 0.5; done
 # Keyboard layout: the station's setting, else /etc/default/keyboard, else us.
 # Read line by line, never evaluated; nothing is exported without the helper.

@@ -37,8 +37,12 @@ _KANSHI_RE = re.compile(
     r"|wlr-output-management|failed to connect to display"
 )
 _WLR_TAG_RE = re.compile(r"\[[\w./-]+\.c:\d+\]")
-_WLR_TOPIC_RE = re.compile(r"output|swapchain|mode|connector|crtc|commit|drm", re.IGNORECASE)
-_JOURNAL_GREP = _KANSHI_RE.pattern + r"|\[[\w./-]+\.c:\d+\]"
+_WLR_TOPIC_RE = re.compile(
+    r"output|swapchain|mode|connector|crtc|commit|drm|backend|renderer|rendering|EGL context", re.IGNORECASE
+)
+# session.sh's own line when it falls back.
+_FALLBACK_RE = re.compile(r"no display the kiosk can use|Cage could not start with")
+_JOURNAL_GREP = _KANSHI_RE.pattern + "|" + _FALLBACK_RE.pattern + r"|\[[\w./-]+\.c:\d+\]"
 _JOURNAL_MAX_LINES = 200
 _SESSION_LOG_MAX_LINES = 40
 _JOURNAL_STAMP_RE = re.compile(r"^[A-Z][a-z]{2} [ \d]\d \d{2}:\d{2}:\d{2}")
@@ -175,7 +179,7 @@ def read_display_journal(unit: str | None, timeout_s: float) -> list[str] | str:
 
 
 def _is_session_line(line: str) -> bool:
-    if _KANSHI_RE.search(line):
+    if _KANSHI_RE.search(line) or _FALLBACK_RE.search(line):
         return True
     tag = _WLR_TAG_RE.search(line)
     return tag is not None and _WLR_TOPIC_RE.search(line, tag.start()) is not None

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from pathlib import Path
 
@@ -376,6 +377,28 @@ def test_the_session_log_keeps_the_graphics_stack_and_drops_the_app() -> None:
 def test_the_station_name_never_lets_a_wlroots_line_through() -> None:
     line = "Nov 03 10:00:01 output-mode-1 openfollow[812]: [ERROR] [render/egl.c:208] eglQueryDeviceStringEXT"
     assert dd.session_log_rows([line])[-1] == "    [none]"
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "00:00:10.016 [ERROR] [backend/backend.c:253] Found 0 GPUs, cannot create backend",
+        "00:00:00.047 [ERROR] [render/egl.c:571] Failed to initialize EGL context",
+        "00:00:00.047 [ERROR] [../cage.c:330] Unable to create the wlroots renderer",
+    ],
+)
+def test_the_session_log_keeps_why_cage_could_not_start(message: str) -> None:
+    assert f"    {_j(message)}" in dd.session_log_rows([_j(message)])
+
+
+def test_the_session_log_keeps_every_fallback_line_the_launcher_prints() -> None:
+    """The journal is read through the same patterns, so a line they miss is not in the bundle at all."""
+    script = (Path(__file__).parents[1] / "packaging/debian/session.sh").read_text(encoding="utf-8")
+    printed = re.findall(r'^  echo "(.*)" >&2$', script, re.MULTILINE)
+    assert len(printed) == 3
+    for message in printed:
+        assert f"    {_j(message)}" in dd.session_log_rows([_j(message)])
+        assert re.search(dd._JOURNAL_GREP, message)
 
 
 def test_a_reconnect_cycle_is_collapsed() -> None:

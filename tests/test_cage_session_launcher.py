@@ -336,6 +336,20 @@ def test_the_unit_reports_every_stop_to_the_session() -> None:
     assert "ExecStopPost=-/usr/share/openfollow/session.sh stopped" in unit
 
 
+def test_only_a_fallback_leaves_the_mode_to_the_card(tmp_path: Path) -> None:
+    """kanshi gets the pinned 1080p layout in a normal session, and every layout named is in the package."""
+    used = []
+    for _ in range(4):
+        _try_display(tmp_path)
+        env = (tmp_path / "cage-env").read_text().splitlines()
+        used += [line.partition("=")[2] for line in env if line.startswith("OPENFOLLOW_KANSHI_CONFIG=")]
+    normal, fallback = "/usr/share/openfollow/kanshi.config", "/usr/share/openfollow/kanshi-fallback.config"
+    assert used == [normal, normal, fallback, fallback]
+    build = (_repo_root() / "packaging/build-deb.sh").read_text()
+    for path in (normal, fallback):
+        assert f'"$SHARE/{Path(path).name}"' in build
+
+
 def test_the_session_names_only_fallbacks_the_app_knows() -> None:
     from openfollow.kiosk_display import KIOSK_DISPLAY_ENV, detect
 

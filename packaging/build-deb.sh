@@ -317,6 +317,7 @@ else
   chmod 0644 "$SHARE/models"/*.onnx
 fi
 install -m 0644 "$DEBIAN_DIR/kanshi.config"                       "$SHARE/kanshi.config"
+install -m 0644 "$DEBIAN_DIR/kanshi-fallback.config"              "$SHARE/kanshi-fallback.config"
 install -m 0644 "$REPO_ROOT/config.example.toml"                 "$SHARE/config.example.toml"
 # First-boot seed: bootstrap_config_if_missing() looks for the example next to
 # config.toml – i.e. the service's WorkingDirectory (/var/lib/openfollow) – so a

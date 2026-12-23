@@ -64,6 +64,7 @@ fi
 case $attempts in 1 | 2 | 3) ;; *) attempts=0 ;; esac
 set -- /dev/dri/card*
 unset OPENFOLLOW_KIOSK_DISPLAY
+export OPENFOLLOW_KANSHI_CONFIG=/usr/share/openfollow/kanshi.config
 if [ "$attempts" -ge 1 ] && [ ! -e "$1" ]; then
   attempts=3
   export OPENFOLLOW_KIOSK_DISPLAY=no-device WLR_BACKENDS=headless WLR_RENDERER=pixman
@@ -74,6 +75,9 @@ elif [ "$attempts" -eq 3 ]; then
 elif [ "$attempts" -eq 2 ]; then
   export OPENFOLLOW_KIOSK_DISPLAY=software WLR_RENDERER=pixman
   echo "Cage could not start with 3D acceleration, see its errors above. Starting with software rendering." >&2
+fi
+if [ -n "${OPENFOLLOW_KIOSK_DISPLAY:-}" ]; then
+  OPENFOLLOW_KANSHI_CONFIG=/usr/share/openfollow/kanshi-fallback.config
 fi
 echo "$((attempts + 1))" >"$XDG_RUNTIME_DIR/openfollow-kiosk-attempts"
 # kanshi runs *inside* the Cage session (it needs the Wayland display) to apply
@@ -92,4 +96,4 @@ echo "$((attempts + 1))" >"$XDG_RUNTIME_DIR/openfollow-kiosk-attempts"
 # signalling it, so a stop that lands before the app has started hangs until
 # TimeoutStopSec kills the session.
 exec /usr/bin/cage -- /bin/sh -c \
-  'rm -f "$XDG_RUNTIME_DIR/openfollow-kiosk-attempts"; kanshi -c /usr/share/openfollow/kanshi.config & /opt/openfollow/venv/bin/python -m openfollow.main; rc=$?; kill "$!" 2>/dev/null; exit $rc'
+  'rm -f "$XDG_RUNTIME_DIR/openfollow-kiosk-attempts"; kanshi -c "$OPENFOLLOW_KANSHI_CONFIG" & /opt/openfollow/venv/bin/python -m openfollow.main; rc=$?; kill "$!" 2>/dev/null; exit $rc'

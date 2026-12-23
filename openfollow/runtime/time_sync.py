@@ -15,6 +15,7 @@ import logging
 import os
 import socket
 import struct
+import time
 
 from openfollow.privilege.broker import PrivilegeBroker, PrivilegeError
 from openfollow.privilege.capabilities import SYSTEM_SET_CLOCK, CapabilityState
@@ -36,27 +37,27 @@ _NTP_PORT = 123
 _MIN_PLAUSIBLE_EPOCH = 1_735_689_600  # 2025-01-01T00:00:00Z
 _MAX_PLAUSIBLE_EPOCH = 4_102_444_800  # 2100-01-01T00:00:00Z
 
-# Don't churn the clock for sub-second noise; only correct meaningful drift.
-DRIFT_THRESHOLD_S = 2.0
+# Above what a LAN delays a beacon by, so the clock is not moved for noise; log lines still line up.
+DRIFT_THRESHOLD_S = 0.25
 
 
-def _ntp_seconds_to_unix(seconds: int) -> float:
-    """Convert an NTP-era seconds field to Unix epoch, era-aware.
+def _ntp_to_unix(timestamp: bytes) -> float:
+    """Convert a 64-bit NTP timestamp (seconds, fraction) to Unix epoch, era-aware.
 
     Values at/above the NTP epoch offset are era 0 (1968-2036); smaller values
     have wrapped into era 1 (2036-2172), so the feature keeps working past the
     2036-02-07 rollover instead of returning a negative epoch.
     """
-    if seconds >= _NTP_EPOCH_OFFSET:
-        return float(seconds - _NTP_EPOCH_OFFSET)
-    return float(seconds + _NTP_ERA1_OFFSET)
+    seconds, fraction = struct.unpack("!II", timestamp)
+    era = -_NTP_EPOCH_OFFSET if seconds >= _NTP_EPOCH_OFFSET else _NTP_ERA1_OFFSET
+    return float(seconds + era + fraction / 0x1_0000_0000)
 
 
 def query_ntp(server: str, timeout: float = 5.0) -> float:
     """Return *server*'s current wall-clock time as Unix epoch seconds.
 
-    Minimal SNTP client (RFC 4330): one UDP request, parse the transmit
-    timestamp from the reply. Raises ``OSError`` (network) or ``ValueError``
+    Minimal SNTP client (RFC 4330): one UDP request; the reply's transmit
+    timestamp plus half the time the packets were under way. Raises ``OSError`` (network) or ``ValueError``
     (empty server / malformed reply / spoofed reply); the caller swallows both.
 
     Anti-spoofing: the socket is ``connect()``-ed so the kernel only delivers
@@ -74,18 +75,23 @@ def query_ntp(server: str, timeout: float = 5.0) -> float:
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.settimeout(timeout)
         sock.connect((server, _NTP_PORT))
+        sent_at = time.monotonic()
         sock.send(bytes(request))
         data = sock.recv(48)
+        round_trip = time.monotonic() - sent_at
     if len(data) < 48:
         raise ValueError(f"short NTP reply ({len(data)} bytes)")
     # Originate timestamp: bytes 24-31, must echo the nonce we sent.
     if data[24:32] != nonce:
         raise ValueError("NTP reply originate timestamp does not echo the request nonce")
-    # Transmit timestamp: bytes 40-47, seconds in the first 4 (big-endian).
-    seconds: int = struct.unpack("!I", data[40:44])[0]
-    if seconds == 0:
+    # Transmit timestamp: bytes 40-47, whole seconds in the first 4.
+    if data[40:44] == bytes(4):
         raise ValueError("NTP reply has a zero transmit timestamp")
-    return _ntp_seconds_to_unix(seconds)
+    transmitted = _ntp_to_unix(data[40:48])
+    # The server held the request from its receive timestamp (bytes 32-39) on; a nonsense one counts as no time.
+    held = transmitted - _ntp_to_unix(data[32:40])
+    under_way = round_trip - held if 0 <= held <= round_trip else round_trip
+    return transmitted + under_way / 2
 
 
 def is_plausible_epoch(epoch: float) -> bool:
@@ -93,8 +99,8 @@ def is_plausible_epoch(epoch: float) -> bool:
     return _MIN_PLAUSIBLE_EPOCH <= epoch <= _MAX_PLAUSIBLE_EPOCH
 
 
-def set_system_clock(broker: PrivilegeBroker | None, epoch: int) -> bool:
-    """Set the system clock to *epoch* (Unix seconds) via ``date -s @<epoch>``.
+def set_system_clock(broker: PrivilegeBroker | None, epoch: float) -> bool:
+    """Set the system clock to *epoch* (Unix seconds) via ``date -s @<epoch>``, to the millisecond.
 
     Returns ``True`` on success. Returns ``False`` (logged, never raised) when
     the value is implausible, the broker is missing, the capability is not
@@ -107,9 +113,8 @@ def set_system_clock(broker: PrivilegeBroker | None, epoch: int) -> bool:
     """
     if broker is None:
         return False
-    epoch = int(epoch)
     if not is_plausible_epoch(epoch):
-        logger.warning("Refusing to set the clock to an implausible epoch (%d).", epoch)
+        logger.warning("Refusing to set the clock to an implausible epoch (%.3f).", epoch)
         return False
     if broker.state(SYSTEM_SET_CLOCK) is not CapabilityState.PASSWORDLESS:
         logger.debug("Clock-set not granted passwordless; skipping auto time-sync.")
@@ -120,7 +125,7 @@ def set_system_clock(broker: PrivilegeBroker | None, epoch: int) -> bool:
         # background thread.
         broker.run(
             SYSTEM_SET_CLOCK,
-            ["/usr/bin/date", "-s", f"@{epoch}"],
+            ["/usr/bin/date", "-s", f"@{epoch:.3f}"],
             reason="Sync system clock from a trusted time source",
             timeout=10,
             allow_prompt=False,
@@ -128,5 +133,5 @@ def set_system_clock(broker: PrivilegeBroker | None, epoch: int) -> bool:
     except PrivilegeError as exc:
         logger.debug("Clock-set failed: %s", exc)
         return False
-    logger.info("System clock set from trusted time source (epoch %d).", epoch)
+    logger.info("System clock set from trusted time source (epoch %.3f).", epoch)
     return True

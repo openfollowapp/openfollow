@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import socket as _socket
 import struct
+from types import SimpleNamespace
 
 import pytest
 
@@ -28,14 +29,18 @@ pytestmark = pytest.mark.unit
 _NTP_OFFSET = 2_208_988_800
 
 
-def _ntp_reply(unix_epoch: int) -> bytes:
-    """48-byte SNTP reply carrying *unix_epoch* in the transmit timestamp.
+def _ntp_time(unix_epoch: float) -> bytes:
+    seconds = int(unix_epoch)
+    return struct.pack("!II", (seconds + _NTP_OFFSET) % 2**32, int((unix_epoch - seconds) * 2**32))
+
+
+def _ntp_reply(unix_epoch: float, received: float | None = None) -> bytes:
+    """48-byte SNTP reply carrying *unix_epoch* in the transmit timestamp, *received* in the receive one.
 
     The NTP seconds field wraps mod 2**32, so a post-2036 (era 1) epoch is
     represented the same way a real server would send it.
     """
-    ntp_secs = (unix_epoch + _NTP_OFFSET) % (2**32)
-    return b"\x00" * 40 + struct.pack("!I", ntp_secs) + b"\x00" * 4
+    return bytes(32) + (_ntp_time(received) if received is not None else bytes(8)) + _ntp_time(unix_epoch)
 
 
 class _FakeSocket:
@@ -84,10 +89,29 @@ def _patch_socket(monkeypatch: pytest.MonkeyPatch, reply: bytes, *, echo_nonce: 
 
 def test_query_ntp_parses_transmit_timestamp(monkeypatch: pytest.MonkeyPatch) -> None:
     fake = _patch_socket(monkeypatch, _ntp_reply(1_735_700_000))
-    assert query_ntp("ptbtime1.ptb.de") == pytest.approx(1_735_700_000.0)
+    assert query_ntp("ptbtime1.ptb.de") == pytest.approx(1_735_700_000.0, abs=0.1)
     # The socket was connect()-ed to the NTP server (so only its replies land).
     assert fake.connected == ("ptbtime1.ptb.de", 123)
     assert fake.sent and len(fake.sent[0]) == 48
+
+
+@pytest.mark.parametrize(
+    ("received", "expected"),
+    [
+        (1_735_700_000.5, 0.6),  # under way for the whole 0.2 s
+        (1_735_700_000.375, 0.5375),  # held by the server for 0.125 s of them
+        (None, 0.6),  # a server that names no receive time
+        (1_735_700_009.0, 0.6),  # received after it answered
+        (1_735_699_000.0, 0.6),  # held for longer than the answer took
+    ],
+)
+def test_query_ntp_reads_the_fraction_and_adds_half_the_way(
+    monkeypatch: pytest.MonkeyPatch, received: float | None, expected: float
+) -> None:
+    _patch_socket(monkeypatch, _ntp_reply(1_735_700_000.5, received))
+    now = iter([50.0, 50.2])
+    monkeypatch.setattr(time_sync, "time", SimpleNamespace(monotonic=lambda: next(now)))
+    assert query_ntp("ptbtime1.ptb.de") - 1_735_700_000 == pytest.approx(expected, abs=1e-4)
 
 
 def test_query_ntp_rejects_unechoed_nonce(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -103,7 +127,7 @@ def test_query_ntp_handles_era1_rollover(monkeypatch: pytest.MonkeyPatch) -> Non
     # not a negative value that silently disables time-sync forever.
     future = 2_500_000_000  # ~2049, inside the plausibility window
     _patch_socket(monkeypatch, _ntp_reply(future))
-    assert query_ntp("ptbtime1.ptb.de") == pytest.approx(float(future))
+    assert query_ntp("ptbtime1.ptb.de") == pytest.approx(float(future), abs=0.1)
 
 
 def test_query_ntp_rejects_empty_server() -> None:
@@ -157,11 +181,11 @@ def test_is_plausible_epoch(epoch: int, expected: bool) -> None:
 
 def test_set_clock_passwordless_runs_date() -> None:
     broker = FakeBroker()
-    assert set_system_clock(broker, 1_735_700_000) is True
+    assert set_system_clock(broker, 1_735_700_000.1234) is True
     assert len(broker.calls) == 1
     call = broker.calls[0]
     assert call.capability is SYSTEM_SET_CLOCK
-    assert call.argv == ["/usr/bin/date", "-s", "@1735700000"]
+    assert call.argv == ["/usr/bin/date", "-s", "@1735700000.123"]
     # A background sync must never be able to pop a password prompt.
     assert call.allow_prompt is False
 
@@ -194,5 +218,5 @@ def test_set_clock_returns_false_on_privilege_error() -> None:
 
 
 def test_drift_threshold_constant_is_small() -> None:
-    # The worker only corrects meaningful drift; pin the contract.
-    assert pytest.approx(2.0) == time_sync.DRIFT_THRESHOLD_S
+    # Close enough to line up log lines, far enough above a LAN's delays; pin the contract.
+    assert pytest.approx(0.25) == time_sync.DRIFT_THRESHOLD_S

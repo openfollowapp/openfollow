@@ -141,6 +141,7 @@ _PEER = {"name": "Stage Left", "ip": "192.0.2.11"}
         ({"source": "ntp", "peer": {"name": "", "ip": "192.0.2.11"}}, ("ok", "192.0.2.11", "")),
         ({"source": "ntp", "peer": {"name": "", "ip": ""}}, ("ok", "Another station", "")),
         ({"not_set_because": "Why.", "difference_s": -42.0}, ("warn", "Not synced", "Off by 42 s. Why.")),
+        ({"not_set_because": "Why.", "difference_s": 0.44}, ("warn", "Not synced", "Off by 0.4 s. Why.")),
         ({"not_set_because": "Why.", "difference_s": 600.0}, ("warn", "Not synced", "Off by 10 min. Why.")),
         ({"not_set_because": "Why.", "difference_s": 36000.0}, ("warn", "Not synced", "Off by 10 h. Why.")),
         ({"not_set_because": "Why.", "difference_s": 864000.0}, ("warn", "Not synced", "Off by 10 days. Why.")),
@@ -195,15 +196,15 @@ def test_the_bundle_names_source_correction_and_disagreement() -> None:
     )
     assert "Source:             Stage Left" in text
     assert "Last confirmed:     42 s ago" in text
-    assert "Source minus clock: -0.3 s\n" in text
-    assert "+812.0 s 90 s ago, by Browser" in text
-    assert "Equal sources that disagree: 2\n    Stage Right: +7.0 s\n    NTP of this station: -4.0 s" in text
+    assert "Source minus clock: -0.30 s\n" in text
+    assert "+812.00 s 90 s ago, by Browser" in text
+    assert "Equal sources that disagree: 2\n    Stage Right: +7.00 s\n    NTP of this station: -4.00 s" in text
 
 
 def test_the_bundle_says_why_the_clock_was_not_set() -> None:
     text = _collect({"clock": {"unset_source": "browser", "difference_s": 100.0, "not_set_because": "Why."}})
     assert "Source:             Not synced" in text
-    assert "+100.0 s (source: Browser)" in text
+    assert "+100.00 s (source: Browser)" in text
     assert "Clock not set:      Why." in text
     assert "none since the application started" in text
 

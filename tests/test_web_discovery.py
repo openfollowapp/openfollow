@@ -92,6 +92,27 @@ def test_a_beacons_time_becomes_the_peers_clock(monkeypatch) -> None:
     assert clock == discovery_module.ClockSource("ntp", 1.8e9 - 1000.0, 995.0, "ab", "Node", "10.0.0.10")
 
 
+def test_a_delayed_beacon_does_not_move_the_peers_clock(monkeypatch) -> None:
+    """A delay only makes the time read late, so the least delayed of the last eight counts."""
+    now = [1000.0]
+    monkeypatch.setattr(discovery_module, "steady_now", lambda: now[0])
+    receiver = BeaconReceiver()
+
+    def hear(delay: float, **changed: object) -> float:
+        fields = _TIME | {"time": 1.8e9 + now[0] - delay} | changed
+        now[0] += 2.0
+        receiver._handle_packet(_beacon_bytes(**fields), "10.0.0.10")
+        (peer,) = receiver.get_peers()
+        assert peer.clock is not None
+        return peer.clock.offset - 1.8e9 + 2.0
+
+    assert [round(hear(delay), 3) for delay in (0.3, 0.0, 0.4)] == [-0.3, 0.0, 0.0]
+    # Once the quick one has left the window, a time that really is lower counts.
+    assert [round(hear(0.4), 3) for _ in range(7)] == [0.0] * 6 + [-0.4]
+    # Another source starts over: its time owes nothing to the one before.
+    assert round(hear(5.0, time_source="browser"), 3) == -5.0
+
+
 @pytest.mark.parametrize(
     "bad",
     [

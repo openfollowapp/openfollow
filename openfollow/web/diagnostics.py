@@ -737,12 +737,12 @@ def collect_clock(p: DiagnosticsProviders) -> list[str]:
     if difference is not None:
         unset = clock.get("unset_source")
         against = f" (source: {clock_source_label(unset, None)})" if unset else ""
-        rows.append(f"  Source minus clock: {difference:+.1f} s{against}")
+        rows.append(f"  Source minus clock: {difference:+.2f} s{against}")
     rows.append(f"  Clock not set:      {clock.get('not_set_because') or '-'}")
     correction = clock.get("last_correction")
     if correction:
         rows.append(
-            f"  Last correction:    {correction['seconds']:+.1f} s {_fmt_age(correction['age_s'])}, "
+            f"  Last correction:    {correction['seconds']:+.2f} s {_fmt_age(correction['age_s'])}, "
             f"by {clock_source_label(correction['source'], correction['peer'])}"
         )
     else:
@@ -751,7 +751,7 @@ def collect_clock(p: DiagnosticsProviders) -> list[str]:
     rows.append(f"  Equal sources that disagree: {len(disagreeing)}")
     rows.extend(
         f"    {clock_source_label(other['source'], other if other['ip'] else None)}"
-        f"{'' if other['ip'] else ' of this station'}: {other['difference_s']:+.1f} s"
+        f"{'' if other['ip'] else ' of this station'}: {other['difference_s']:+.2f} s"
         for other in disagreeing
     )
     return rows

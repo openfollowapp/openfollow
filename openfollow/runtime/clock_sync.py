@@ -41,6 +41,8 @@ _RANK = {BROWSER: 1, NTP: 2}
 MAX_SOURCE_AGE_S = 24 * 3600.0
 # Syncs this close count as equally old: a beacon's age is a few ms off, and each station must pick the same one.
 TIE_S = 5.0
+# How far a clock this application cannot set, or a second source, may be off before it is reported.
+TOLERANCE_S = 2.0
 
 STATE_FILE = "clock-source.json"
 _TICK_S = 2.0
@@ -49,6 +51,7 @@ _LISTEN_FIRST_S = 6.0
 _REPORT_VALID_S = 10.0
 _OS_CHECK_S = 30.0
 _SET_RETRY_S = 60.0
+_MAX_SET_LEAD_S = 1.0
 
 
 def steady_now() -> float:
@@ -132,7 +135,7 @@ class ClockSync:
         peers: Callable[[], Iterable[PeerInfo]],
         listening: Callable[[], bool],
         *,
-        set_clock: Callable[[PrivilegeBroker | None, int], bool] = set_system_clock,
+        set_clock: Callable[[PrivilegeBroker | None, float], bool] = set_system_clock,
         os_synchronised: Callable[[], bool] = os_reports_synchronised,
         boot_id: Callable[[], str] = read_boot_id,
         local_ips: Callable[[], set[str]] = get_local_ipv4_addresses,
@@ -159,6 +162,7 @@ class ClockSync:
         self._os_checked_at: float | None = None
         self._os_synced = False
         self._set_retry_at = float("-inf")
+        self._set_lead = 0.0  # how long a clock-set takes to act, measured at each one
         self._listening_since: float | None = None
         self._state_path: Path | None = None
         self._saved: ClockSource | None = None
@@ -300,7 +304,7 @@ class ClockSync:
     def _follow(self, source: ClockSource) -> bool:
         """Whether the clock is within the threshold of *source*, set by it first when it is not."""
         drift = source.offset + self._steady() - self._wall()
-        if abs(drift) <= DRIFT_THRESHOLD_S:
+        if abs(drift) <= (DRIFT_THRESHOLD_S if self._linux else TOLERANCE_S):
             return True
         if not self._linux:
             self._blocked = "macOS sets its own clock."
@@ -310,15 +314,22 @@ class ClockSync:
             return False
         if self._steady() < self._set_retry_at:
             return False
-        if not self._set_clock(self._broker, round(source.offset + self._steady())):
-            self._blocked = "The system refused to set the clock."
-            self._set_retry_at = self._steady() + _SET_RETRY_S
-            return False
-        # Setting the clock clears the system's own NTP state.
-        self._os_checked_at = None
-        self._correction = (drift, source, self._steady())
-        logger.info("Clock corrected by %+.1f s (%s).", drift, source.name or source.ip or source.kind)
-        return True
+        blocked = "The clock could not be set exactly enough."
+        for _ in range(2):  # the second one knows how long a set takes on this system
+            if not self._set_clock(self._broker, source.offset + self._steady() + self._set_lead):
+                blocked = "The system refused to set the clock."
+                break
+            left = source.offset + self._steady() - self._wall()
+            self._set_lead = min(max(self._set_lead + left, 0.0), _MAX_SET_LEAD_S)
+            # Setting the clock clears the system's own NTP state.
+            self._os_checked_at = None
+            self._correction = (drift, source, self._steady())
+            if abs(left) <= DRIFT_THRESHOLD_S:
+                logger.info("Clock corrected by %+.2f s (%s).", drift, source.name or source.ip or source.kind)
+                return True
+        self._blocked = blocked
+        self._set_retry_at = self._steady() + _SET_RETRY_S
+        return False
 
     @staticmethod
     def _conflicting(reference: ClockSource | None, sources: list[ClockSource]) -> tuple[ClockSource, ...]:
@@ -329,7 +340,7 @@ class ClockSync:
             for source in sources
             if source is not reference
             and source.kind == reference.kind
-            and abs(source.offset - reference.offset) > DRIFT_THRESHOLD_S
+            and abs(source.offset - reference.offset) > TOLERANCE_S
         )
 
     # ----- state across restarts of the application ----------------------

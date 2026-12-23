@@ -61,6 +61,8 @@ _TRANSIENT_SEND_ERRNOS: frozenset[int] = frozenset(
 BEACON_NAME_MAX_LEN = 128  # cap untrusted field length to prevent overflow
 BEACON_VERSION_MAX_LEN = 32
 BEACON_TIME_STATION_MAX_LEN = 16
+# Beacons a station's time is taken from: the least delayed of them is the closest.
+_CLOCK_WINDOW = 8
 
 
 @dataclass
@@ -78,6 +80,8 @@ class PeerInfo:
     psn_group: str = ""
     # The direct time source it offers; ``None`` when it has none.
     clock: ClockSource | None = None
+    # The clock offsets its last beacons gave, newest last.
+    clock_offsets: tuple[float, ...] = ()
 
     @property
     def address(self) -> str:
@@ -154,6 +158,19 @@ def _offered_clock(packet: BeaconPacket, ip: str) -> ClockSource | None:
     return ClockSource(
         packet.time_source, packet.time - now, now - packet.time_sync_age, packet.time_station, packet.name, ip
     )
+
+
+def _least_delayed(clock: ClockSource | None, before: PeerInfo | None) -> tuple[ClockSource | None, tuple[float, ...]]:
+    """*clock* at the offset of the least delayed recent beacon, and the offsets to keep for the next one.
+
+    A delay on the way (Wi-Fi power save, a busy station) only ever makes the time read late, so the highest is closest.
+    """
+    if clock is None:
+        return None, ()
+    known = before.clock if before is not None else None
+    same = known is not None and (known.kind, known.station) == (clock.kind, clock.station)
+    offsets = (*(before.clock_offsets if before is not None and same else ()), clock.offset)[-_CLOCK_WINDOW:]
+    return replace(clock, offset=max(offsets)), offsets
 
 
 def _time_fields(d: dict[str, object]) -> dict[str, Any]:
@@ -642,6 +659,7 @@ class BeaconReceiver:
                 if len(self._peers) >= MAX_PEERS:
                     self._note_peer_cap()
                     return
+            clock, clock_offsets = _least_delayed(_offered_clock(packet, sender_ip), self._peers.get(key))
             self._peers[key] = PeerInfo(
                 name=packet.name,
                 ip=sender_ip,
@@ -650,7 +668,8 @@ class BeaconReceiver:
                 last_seen=now,
                 psn_axes=packet.psn_axes,
                 psn_group=packet.psn_group,
-                clock=_offered_clock(packet, sender_ip),
+                clock=clock,
+                clock_offsets=clock_offsets,
             )
             peer = self._peers[key]
             if is_new:

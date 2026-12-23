@@ -18,7 +18,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.skipif(shutil.which("node") is None,
 _SCRIPT = Path(__file__).parent.parent / "openfollow" / "web" / "static" / "js" / "clock-report.js"
 
 _BROWSER = """
-var clock = 0, roundTrip = 80, ok = true, down = false, posts = [], gets = 0, every = null, onShown = null;
+var clock = 0, roundTrip = 40, trips = [], ok = true, down = false, posts = [], gets = 0, every = null, onShown = null;
 var window = {
     document: { hidden: false, addEventListener: function (type, fn) { onShown = fn; } },
     performance: { now: function () { return clock; } },
@@ -28,7 +28,7 @@ var window = {
         if (url !== '/api/clock') throw new Error(url);
         if (down) throw new TypeError('Failed to fetch');
         if (opts.method === 'POST') { posts.push(JSON.parse(opts.body).now_ms); return { ok: true }; }
-        gets += 1; clock += roundTrip; return { ok: ok };
+        gets += 1; clock += trips.length ? trips.shift() : roundTrip; return { ok: ok };
     }
 };
 """
@@ -54,7 +54,14 @@ def _run(before: str, after: str) -> Any:
 
 
 def test_a_page_reports_at_once_with_half_the_round_trip_added() -> None:
-    assert _run("", "") == {"posts": [1_800_000_000_000 + 80 + 40], "gets": 1, "every": 60000}
+    assert _run("", "") == {"posts": [1_800_000_000_000 + 40 + 20], "gets": 1, "every": 60000}
+
+
+def test_the_shortest_of_up_to_five_round_trips_counts() -> None:
+    out = _run("trips = [900, 80, 300, 200, 100];", "")
+    assert (out["gets"], out["posts"]) == (5, [1_800_000_000_000 + 1580 + 40])
+    out = _run("trips = [900, 30];", "")
+    assert (out["gets"], out["posts"]) == (2, [1_800_000_000_000 + 930 + 15])
 
 
 @pytest.mark.parametrize("before", ["roundTrip = 2500;", "ok = false;", "down = true;"])

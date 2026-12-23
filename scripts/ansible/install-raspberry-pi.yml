@@ -1070,7 +1070,7 @@
           {{ openfollow_user }} ALL=(root) NOPASSWD: /usr/bin/systemctl reload dhcpcd
           {{ openfollow_user }} ALL=(root) NOPASSWD: /usr/bin/journalctl -u *
           {{ openfollow_user }} ALL=(root) NOPASSWD: /usr/bin/systemd-run --collect --unit=openfollow-self-update /usr/share/openfollow/apply-update.sh /tmp/openfollow-update-*
-          {{ openfollow_user }} ALL=(root) NOPASSWD: /usr/bin/date ^-s @[0-9]+$
+          {{ openfollow_user }} ALL=(root) NOPASSWD: /usr/bin/date ^-s @[0-9]+[.][0-9]{3}$
           {{ openfollow_user }} ALL=(root) NOPASSWD: /usr/share/openfollow/camera-setup ^write (automatic|(imx|ov|arducam|irs)[a-z0-9_-]*,cam[01])$
           {{ openfollow_user }} ALL=(root) NOPASSWD: /usr/share/openfollow/camera-setup ^load (imx|ov|arducam|irs)[a-z0-9_-]*,cam[01]$
           {{ openfollow_user }} ALL=(root) NOPASSWD: /usr/share/openfollow/camera-setup ^unload (imx|ov|arducam|irs)[a-z0-9_-]*,cam[01]$

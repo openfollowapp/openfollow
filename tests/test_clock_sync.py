@@ -71,7 +71,8 @@ class Station:
         self.reachable = True
         self.listening = True
         self.set_works = True
-        self.sets: list[int] = []
+        self.set_takes = 0.0
+        self.sets: list[float] = []
         self.platform = platform
         self.sync = self.new_process()
 
@@ -97,8 +98,9 @@ class Station:
     def wall(self) -> float:
         return self.lan.true_time() + self.off_by
 
-    def _set(self, _broker: Any, epoch: int) -> bool:
+    def _set(self, _broker: Any, epoch: float) -> bool:
         self.sets.append(epoch)
+        self.lan.now += self.set_takes
         if self.set_works:
             self.off_by = epoch - self.lan.true_time()
         return self.set_works
@@ -136,17 +138,17 @@ def test_one_browser_brings_every_offline_station_into_step(lan: Lan) -> None:
     lan.run()
     stations[0].browser()
     lan.run()
-    assert [abs(s.off_by) <= 2.0 for s in stations] == [True, True, True]
+    assert [abs(s.off_by) <= 0.25 for s in stations] == [True, True, True]
     assert [s.follows for s in stations] == ["browser", "a", "a"]
 
 
 def test_a_follower_stays_within_the_threshold_of_the_browser_not_of_the_source(lan: Lan) -> None:
-    source, follower = lan.station("a", off_by=1.9), lan.station("b", off_by=3.5)
+    source, follower = lan.station("a", off_by=0.2), lan.station("b", off_by=0.45)
     lan.run()
     source.browser()
     lan.run()
     assert source.sets == []
-    assert abs(follower.off_by) <= 2.0
+    assert abs(follower.off_by) <= 0.25
 
 
 def test_a_second_browser_changes_nothing_while_a_reference_exists(lan: Lan) -> None:
@@ -178,7 +180,7 @@ def test_a_reboot_drops_the_source_and_a_peer_or_the_next_browser_gives_the_time
     b.browser()
     lan.run()
     assert (a.follows, b.follows) == ("b", "browser")
-    assert abs(a.off_by) <= 2.0
+    assert abs(a.off_by) <= 0.25
 
 
 def test_without_the_grant_nothing_is_set_and_the_status_says_why(lan: Lan) -> None:
@@ -196,19 +198,20 @@ def test_without_the_grant_nothing_is_set_and_the_status_says_why(lan: Lan) -> N
     a.granted = True
     lan.run()
     assert (a.follows, a.sync.status()["not_set_because"]) == ("browser", "")
-    assert abs(a.off_by) <= 2.0
+    assert abs(a.off_by) <= 0.25
 
 
 # -- picking the reference ------------------------------------------------------
 
 
-def test_the_threshold_is_two_seconds(lan: Lan) -> None:
-    near, far = lan.station("near", off_by=2.0), lan.station("far", off_by=2.5)
+def test_the_threshold_is_a_quarter_of_a_second(lan: Lan) -> None:
+    near, far = lan.station("near", off_by=0.2), lan.station("far", off_by=0.3)
     near.sync.evaluate()
     near.sync.ntp_answer(lan.true_time())
     far.sync.evaluate()
     assert near.sets == []
     assert len(far.sets) == 1
+    assert far.off_by == pytest.approx(0.0, abs=1e-3)
 
 
 def test_ntp_replaces_a_running_browser_source(lan: Lan) -> None:
@@ -418,7 +421,38 @@ def test_a_failed_set_by_the_stations_own_source_is_retried_too(lan: Lan) -> Non
     a.set_works = True
     lan.run(70.0)
     assert (len(a.sets), a.follows) == (2, "ntp")
-    assert abs(a.off_by) <= 2.0
+    assert abs(a.off_by) <= 0.25
+
+
+def test_a_slow_set_is_made_up_for(lan: Lan) -> None:
+    a = lan.station("a", off_by=60.0)
+    a.set_takes = 0.5
+    a.sync.ntp_answer(lan.true_time())
+    assert (len(a.sets), a.follows) == (2, "ntp")
+    assert a.off_by == pytest.approx(0.0, abs=1e-3)
+    assert a.sync.status()["last_correction"]["seconds"] == pytest.approx(-60.0)
+
+    a.off_by = 60.0
+    lan.run(4.0)
+    assert len(a.sets) == 3  # it knows by now
+    assert a.off_by == pytest.approx(0.0, abs=1e-3)
+
+
+def test_a_set_too_slow_to_make_up_for_waits_a_minute(lan: Lan) -> None:
+    a = lan.station("a", off_by=60.0)
+    a.set_takes = 3.0
+    assert "The clock could not be set exactly enough." in a.sync.ntp_answer(lan.true_time())
+    lan.run(30.0)
+    assert len(a.sets) == 2
+    assert a.follows is None
+
+
+def test_a_mac_reports_its_clock_only_from_two_seconds_on(lan: Lan) -> None:
+    mac, pi = lan.station("mac", platform="darwin", os_synced=True), lan.station("pi")
+    pi.sync.ntp_answer(lan.true_time() + 1.5)
+    lan.run(60.0)
+    assert (mac.follows, mac.sync.status()["not_set_because"]) == ("pi", "")
+    assert mac.sync.status()["disagreeing"] == []
 
 
 def test_a_clock_moved_by_hand_is_put_back_while_the_source_holds(lan: Lan) -> None:
@@ -426,13 +460,13 @@ def test_a_clock_moved_by_hand_is_put_back_while_the_source_holds(lan: Lan) -> N
     a.sync.ntp_answer(lan.true_time())
     a.off_by = 3600.0
     lan.run()
-    assert abs(a.off_by) <= 2.0
+    assert abs(a.off_by) <= 0.25
 
 
 @pytest.mark.parametrize(
     ("station", "answer_off_by", "expected"),
     [
-        ({}, 0.5, "clock within 0.50s of NTP; not set"),
+        ({}, 0.2, "clock within 0.20s of NTP; not set"),
         ({"off_by": -10.0}, 0.0, "clock set (drift was 10.0s)"),
         ({"off_by": -10.0, "granted": False}, 0.0, "NOT set (drift 10.0s): No permission to set the clock."),
         ({"os_synced": True}, 10.0, "the system's own NTP sync stands"),

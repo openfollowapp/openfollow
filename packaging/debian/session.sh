@@ -16,6 +16,15 @@
 # start-pre) so it is not bounded by TimeoutStartSec.
 set -u
 export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+# The unit's ExecStopPost: a try ended by a stop or restart is no evidence about
+# the display. Only then does the unit have a job; Cage exits 1 either way.
+if [ "${1:-}" = stopped ]; then
+  case $(systemctl show -P Job openfollow.service 2>/dev/null) in
+  '' | 0) ;;
+  *) rm -f "$XDG_RUNTIME_DIR/openfollow-kiosk-attempts" ;;
+  esac
+  exit 0
+fi
 until [ -d "$XDG_RUNTIME_DIR" ]; do sleep 0.5; done
 # Keyboard layout: the station's setting, else /etc/default/keyboard, else us.
 # Read line by line, never evaluated; nothing is exported without the helper.
@@ -43,6 +52,34 @@ if [ -n "$kb_layout" ] && [ -n "$kb_source" ]; then
   if [ -n "$kb_model" ]; then export XKB_DEFAULT_MODEL="$kb_model"; fi
   if [ -n "$kb_options" ]; then export XKB_DEFAULT_OPTIONS="$kb_options"; fi
 fi
+# Which display Cage gets. The first two tries are the normal one, so a graphics
+# device still held or still appearing costs a retry, not the picture. Then the
+# CPU draws (pixman), and last the app runs on a virtual display nobody sees, so
+# the web UI answers and says why. The file counts the tries whose app never
+# started; the app's start removes it, so a restart begins with the normal try.
+attempts=''
+if [ -r "$XDG_RUNTIME_DIR/openfollow-kiosk-attempts" ]; then
+  read -r attempts <"$XDG_RUNTIME_DIR/openfollow-kiosk-attempts"
+fi
+case $attempts in 1 | 2 | 3) ;; *) attempts=0 ;; esac
+set -- /dev/dri/card*
+unset OPENFOLLOW_KIOSK_DISPLAY
+export OPENFOLLOW_KANSHI_CONFIG=/usr/share/openfollow/kanshi.config
+if [ "$attempts" -ge 1 ] && [ ! -e "$1" ]; then
+  attempts=3
+  export OPENFOLLOW_KIOSK_DISPLAY=no-device WLR_BACKENDS=headless WLR_RENDERER=pixman
+  echo "no display the kiosk can use: this station has no graphics device. Starting without an Operator Screen." >&2
+elif [ "$attempts" -eq 3 ]; then
+  export OPENFOLLOW_KIOSK_DISPLAY=unusable WLR_BACKENDS=headless WLR_RENDERER=pixman
+  echo "no display the kiosk can use: Cage could not start on the graphics device, see its errors above. Starting without an Operator Screen." >&2
+elif [ "$attempts" -eq 2 ]; then
+  export OPENFOLLOW_KIOSK_DISPLAY=software WLR_RENDERER=pixman
+  echo "Cage could not start with 3D acceleration, see its errors above. Starting with software rendering." >&2
+fi
+if [ -n "${OPENFOLLOW_KIOSK_DISPLAY:-}" ]; then
+  OPENFOLLOW_KANSHI_CONFIG=/usr/share/openfollow/kanshi-fallback.config
+fi
+echo "$((attempts + 1))" >"$XDG_RUNTIME_DIR/openfollow-kiosk-attempts"
 # kanshi runs *inside* the Cage session (it needs the Wayland display) to apply
 # the multi-output layout (mirror all HDMI outputs). -c points at the
 # package-managed config (the openfollow user has no ~/.config/kanshi/config,
@@ -59,4 +96,4 @@ fi
 # signalling it, so a stop that lands before the app has started hangs until
 # TimeoutStopSec kills the session.
 exec /usr/bin/cage -- /bin/sh -c \
-  'kanshi -c /usr/share/openfollow/kanshi.config & /opt/openfollow/venv/bin/python -m openfollow.main; rc=$?; kill "$!" 2>/dev/null; exit $rc'
+  'rm -f "$XDG_RUNTIME_DIR/openfollow-kiosk-attempts"; kanshi -c "$OPENFOLLOW_KANSHI_CONFIG" & /opt/openfollow/venv/bin/python -m openfollow.main; rc=$?; kill "$!" 2>/dev/null; exit $rc'

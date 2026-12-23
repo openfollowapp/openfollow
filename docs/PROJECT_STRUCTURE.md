@@ -18,6 +18,7 @@ openfollow/              # Single unified package
 │   ├── network.py       # Junctions between active paths, walking a locked marker
 │   └── engine.py        # Locked markers: pull, slide, switch, record
 ├── lens_model.py        # The division lens model's validity rule and pull-back (stdlib-only; config, web and solver read it)
+├── kiosk_display.py     # What the kiosk session fell back to without a usable display
 ├── keyboard_layout.py   # Kiosk session keyboard layout resolver (stdlib-only; also the .deb helper)
 ├── button_names.py      # Gamepad button names and symbols per pad family (stdlib-only; HUD and web read it)
 ├── send_health.py       # Whether each sender's datagrams are leaving; refused-send status rows

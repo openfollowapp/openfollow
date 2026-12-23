@@ -14,7 +14,7 @@ from typing import Any
 
 import numpy.typing as npt
 
-from openfollow import platform_support
+from openfollow import kiosk_display, platform_support
 from openfollow.button_names import name_style
 from openfollow.configuration import (
     MOUSE3D_AXES,
@@ -1102,6 +1102,10 @@ def build_marker_visual_state(
         state.status_flags.append(
             ("platform", f"{platform_support.current().title}. {platform_support.SHORT_STEP}", "error")
         )
+
+    fallback = kiosk_display.current()
+    if fallback is not None:
+        state.status_flags.append(("kiosk_display", fallback.title, fallback.level))
 
     # Gravest first, each level in the order above: the badge shows a few rows
     # and folds the rest into "+N more", which must never hide a fault behind a notice.

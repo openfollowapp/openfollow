@@ -22,7 +22,8 @@ def latency_unavailable(stats: Mapping[str, Any]) -> FailureReason | None:
     video = stats.get("video") or {}
     if video.get("source_type") == MEDIA_GALLERY:
         return FailureReason.MEDIA_GALLERY
-    if stats.get("hud") is None:
+    kiosk = (stats.get("system") or {}).get("kiosk_display") or {}
+    if stats.get("hud") is None or kiosk.get("screen") is False:
         return FailureReason.NO_DISPLAY
     # The published phase is the furthest the feed reached, so a feed that stopped still reads decoding.
     if not (video.get("connected") and video.get("phase") == "decoding"):

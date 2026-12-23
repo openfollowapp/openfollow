@@ -2899,6 +2899,16 @@ class TestUnsupportedPlatform:
         assert _build(_build_app()).settings_platform_warning == ""
 
 
+@pytest.mark.parametrize(("reason", "level"), [("software", "caution"), ("no-device", "error")])
+def test_a_kiosk_fallback_is_a_corner_row(monkeypatch: pytest.MonkeyPatch, reason: str, level: str) -> None:
+    from openfollow import kiosk_display
+
+    fallback = kiosk_display.detect({kiosk_display.KIOSK_DISPLAY_ENV: reason})
+    assert fallback is not None
+    monkeypatch.setattr(kiosk_display, "current", lambda: fallback)
+    assert _build(_build_app()).status_flags == [("kiosk_display", fallback.title, level)]
+
+
 class TestTheLastPicture:
     """While the display holds a lost source's last picture the HUD says so, and says when video is back."""
 

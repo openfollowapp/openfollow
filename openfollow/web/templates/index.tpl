@@ -9,6 +9,7 @@
     <button type="button" class="tab-btn" data-tab="output">Output</button>
     <button type="button" class="tab-btn" data-tab="detection" data-feature="detection">Person Detection</button>
 </div>
+% include('partials/kiosk_warning.tpl', kiosk_warning=get('kiosk_warning'))
 % include('partials/platform_warning.tpl', platform_warning=get('platform_warning'))
 % include('partials/privilege_warning.tpl', privilege_warning=get('privilege_warning'))
 

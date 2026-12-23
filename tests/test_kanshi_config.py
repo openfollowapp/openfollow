@@ -93,3 +93,11 @@ def test_any_connector_gets_a_1080p_profile(connected: list[str]) -> None:
 )
 def test_pi_hdmi_ports_keep_their_own_profiles(connected: list[str], profile: str) -> None:
     assert _first_match(connected) == profile
+
+
+def test_the_fallback_layout_mirrors_and_leaves_the_mode_to_the_card() -> None:
+    """A virtual graphics card with 16 MB cannot hold the buffers of a pinned 1920x1080."""
+    path = Path(inspect.getsourcefile(_kanshi_config) or "").resolve().parents[1] / "packaging" / "debian"
+    text = (path / "kanshi-fallback.config").read_text()
+    outputs = [ln.strip() for ln in text.splitlines() if ln.strip().startswith("output ")]
+    assert outputs == ["output * position 0,0 enable"] * 2 + ["output * enable"]

@@ -1005,3 +1005,57 @@ def test_a_released_hold_still_pairs_with_the_next_axis() -> None:
     _pairs(a, _SPLITS_TO_HOLD - 1)
     a._handle_axis("x", "/marker/1/x", 3.0)
     assert a.flush_updates() == {}
+
+
+# ---------------------------------------------------------------------------
+# Recording
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("args", [(), (1,), (0,), ("x", 2)])
+def test_recording_start_and_stop_ignore_their_arguments(args: tuple[Any, ...]) -> None:
+    a = _adapter()
+    a._handle_recording(True, "/recording/start", *args)
+    assert a.flush_recording() == [True]
+    a._handle_recording(False, "/recording/stop", *args)
+    assert a.flush_recording() == [False]
+    assert a.flush_recording() == []
+
+
+@pytest.mark.parametrize(
+    ("sent", "kept"),
+    [
+        ([True, True, True], [True]),
+        ([True, False], [True, False]),
+        ([False, True], [False, True]),
+        ([True, False] * 50, [True, False]),
+        ([True, False] * 50 + [True], [False, True]),
+    ],
+)
+def test_a_burst_keeps_only_what_decides_the_recording(sent: list[bool], kept: list[bool]) -> None:
+    a = _adapter()
+    for start in sent:
+        a._handle_recording(start, "/recording/x")
+    assert a.flush_recording() == kept
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(not _PYTHONOSC_AVAILABLE, reason="python-osc not installed")
+@pytest.mark.parametrize("address", ["/recording/start", "/recording/stop"])
+@pytest.mark.parametrize("allowed", [[], ["192.0.2.1"]])
+def test_a_recording_command_obeys_the_sender_allowlist(allowed: list[str], address: str) -> None:
+    svc = OscService()
+    adapter, port = _listening_adapter(svc, allowed_sender_ips=allowed)
+    try:
+        svc.send(address, [1], host="127.0.0.1", port=port)
+        deadline = time.monotonic() + (0.2 if allowed else 1.0)
+        got: list[bool] = []
+        while time.monotonic() < deadline and not got:
+            got = adapter.flush_recording()
+            if not got:
+                time.sleep(0.01)
+        assert got == ([] if allowed else [address.endswith("start")])
+    finally:
+        adapter.stop()
+        svc.shutdown()
+    assert not {"/recording/start", "/recording/stop"} & set(svc._subscriptions)

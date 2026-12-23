@@ -244,6 +244,7 @@ def _dummy_app(cfg: AppConfig | None = None) -> SimpleNamespace:
         _canvas=FakeCanvas(),
         _camera=None,
         _video_receiver=None,
+        _input_manager=None,
         _video_logged=True,
     )
 

@@ -7,10 +7,18 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
+from openfollow.configuration import feature_on
 from openfollow.recording import store
-from openfollow.recording.service import IDLE, PAUSED, RecordingStatus
+from openfollow.recording.service import (
+    IDLE,
+    PAUSED,
+    REFUSED_FULL,
+    REFUSED_RUNNING,
+    REFUSED_SOURCE,
+    RecordingStatus,
+)
 from openfollow.video.inputs import get_input_class
 
 logger = logging.getLogger(__name__)
@@ -24,9 +32,11 @@ class RecordingControl(Protocol):
     @property
     def recording(self) -> RecordingService | None: ...  # pragma: no cover - Protocol method body, never executed
 
-    def start_recording(self, started_at: str) -> str: ...  # pragma: no cover - Protocol method body, never executed
+    def start_recording(
+        self, started_at: str | None, *, by: str
+    ) -> str: ...  # pragma: no cover - Protocol method body, never executed
 
-    def stop_recording(self) -> None: ...  # pragma: no cover - Protocol method body, never executed
+    def stop_recording(self, *, by: str) -> bool: ...  # pragma: no cover - Protocol method body, never executed
 
 
 @dataclass(frozen=True)
@@ -214,6 +224,68 @@ def _running_view(
     )
     chip = ("ok", "Recording") if status.state != PAUSED else ("info", "Paused")
     return RecorderView(*chip, lines, (*notices, *sd_card), running=True, can_act=True)
+
+
+RECORDING_OFF = "Recording is switched off on this station."
+
+
+def recorder_state(control: RecordingControl | None, cfg: AppConfig) -> dict[str, Any]:
+    """The recorder as the JSON API gives it. No stream URL: this is read by other devices."""
+    service = control.recording if control is not None else None
+    status = service.status() if service is not None else RecordingStatus()
+    running = status.state != IDLE
+    disk = None
+    if service is not None:
+        try:
+            disk = store.storage(service.root)
+        except OSError:
+            pass
+    recordable = _source(cfg)[1]
+    if service is None or not feature_on(cfg, "recording"):
+        reason = RECORDING_OFF
+    elif running:
+        reason = REFUSED_RUNNING
+    elif not recordable:
+        reason = REFUSED_SOURCE
+    elif disk is None:
+        reason = "The recording storage cannot be read."
+    elif disk.free_bytes < store.RESERVE_BYTES:
+        reason = REFUSED_FULL
+    else:
+        reason = None
+    size, current = 0, None
+    if running and service is not None:
+        folder = service.root / status.name
+        size = store.folder_bytes(folder)
+        if status.current_file:
+            current = {"name": status.current_file, "size_bytes": store.file_bytes(folder / status.current_file)}
+    return {
+        "state": status.state,
+        "name": status.name or None,
+        "started_at": status.started_at or None,
+        "elapsed_s": status.elapsed_s,
+        "files": status.files,
+        "size_bytes": size,
+        "current_file": current,
+        "source": {"type": cfg.video_source_type, "recordable": recordable},
+        "storage": {
+            "kind": disk.kind,
+            "free_bytes": disk.free_bytes,
+            "total_bytes": disk.total_bytes,
+            "reserve_bytes": store.RESERVE_BYTES,
+        }
+        if disk is not None
+        else None,
+        "can_start": reason is None,
+        "reason": reason,
+        "last": {
+            "name": status.last_name,
+            "end_reason": status.last_end_reason,
+            "end_detail": status.last_end_detail,
+        }
+        if status.last_name
+        else None,
+    }
 
 
 def _ended(entry: store.RecordingEntry) -> tuple[str, str]:

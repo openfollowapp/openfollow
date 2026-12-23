@@ -948,6 +948,9 @@ class TestRecordingService:
             pipeline.set_state(Gst.State.PLAYING)
             _Live.wait_for(lambda: (service.poll(), service.status().frames)[1] >= 3)
             assert _meta(service, name).files[0].started_s == 4.5
+            assert service.status().current_file == f"{name}-01.mkv"
+            service.pipeline_closing()
+            assert service.status().current_file == ""
             service.stop()
         finally:
             pipeline.set_state(Gst.State.NULL)

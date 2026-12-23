@@ -24,6 +24,7 @@ import logging
 import socket
 import threading
 from dataclasses import asdict, replace
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -1791,7 +1792,7 @@ class TestInitOnlineSync:
 
 
 class _FakeRecording:
-    def __init__(self, order: list[str] | None = None, *, writing: bool = False, active: bool = False) -> None:
+    def __init__(self, order: list[str] | None = None, *, writing: bool = False, active: bool = True) -> None:
         self.order = order if order is not None else []
         self.writing = writing
         self.active = active
@@ -1803,10 +1804,12 @@ class _FakeRecording:
         if self.start_error is not None:
             raise self.start_error
         self.started.append((started_at, kwargs))
+        self.active = True
         return "Stage-20261217-193005"
 
     def stop(self, reason: str = "operator", detail: str = "") -> None:
         self.order.append(f"recording:{reason}")
+        self.active = False
 
     def wait_finished(self) -> bool:
         self.order.append("recording:finished")
@@ -1877,7 +1880,7 @@ class TestRecordingWiring:
         cfg = services._app._config
         cfg.psn_system_name, cfg.video_source_type = "Stage", "rtsp"
 
-        assert services.start_recording("2026-12-17T19:30:05+01:00") == "Stage-20261217-193005"
+        assert services.start_recording("2026-12-17T19:30:05+01:00", by="web UI") == "Stage-20261217-193005"
 
         assert len(main_loop) == 1
         started_at, kwargs = recording.started[0]
@@ -1907,7 +1910,7 @@ class TestRecordingWiring:
         services._app._video_receiver = self._receiver()
         server = object()
         services._app._web_server = server  # type: ignore[assignment]
-        services.start_recording("2026-12-17T19:30:05+01:00")
+        services.start_recording("2026-12-17T19:30:05+01:00", by="web UI")
         build = recording.started[0][1]["diagnostics"]
         assert build() == "A1. Station\n"
         assert built == [server]
@@ -1928,7 +1931,25 @@ class TestRecordingWiring:
         services._recording = recording  # type: ignore[assignment]
         services._app._video_receiver = self._receiver()
         with pytest.raises(RecordingRefused, match=message):
-            services.start_recording("2026-12-17T19:30:05+01:00")
+            services.start_recording("2026-12-17T19:30:05+01:00", by="web UI")
+
+    def test_a_folder_that_cannot_be_written_is_logged_with_its_cause_but_not_for_every_repeated_osc_start(
+        self, services: AppRuntimeServices, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        recording = _FakeRecording(active=False)
+        services._recording = recording  # type: ignore[assignment]
+        services._app._video_receiver = self._receiver()
+        for n in range(5):
+            # The folder's name is in the error, and changes with the clock.
+            recording.start_error = OSError(30, "Read-only file system", f"/rec/Stage-{n}")
+            self._osc(services, True)
+        assert len(caplog.records) == 1
+        assert "Read-only file system" in caplog.text
+        caplog.clear()
+        services._on_main_thread = lambda work: work()  # type: ignore[assignment]
+        with pytest.raises(RecordingRefused):
+            services.start_recording(None, by="API")
+        assert "Read-only file system" in caplog.text
 
     def test_a_start_the_running_config_has_not_switched_on_is_refused(self, services: AppRuntimeServices) -> None:
         services._on_main_thread = lambda work: work()  # type: ignore[assignment]
@@ -1937,7 +1958,7 @@ class TestRecordingWiring:
         services._app._video_receiver = self._receiver()
         services._app._config.ui.shown_features = []
         with pytest.raises(RecordingRefused, match="still being switched on"):
-            services.start_recording("2026-12-17T19:30:05+01:00")
+            services.start_recording("2026-12-17T19:30:05+01:00", by="web UI")
         assert recording.started == []
 
     @pytest.mark.parametrize("missing", ["recording", "receiver"])
@@ -1946,7 +1967,7 @@ class TestRecordingWiring:
         services._recording = None if missing == "recording" else _FakeRecording()  # type: ignore[assignment]
         services._app._video_receiver = None if missing == "receiver" else self._receiver()
         with pytest.raises(RecordingRefused, match="no video pipeline"):
-            services.start_recording("2026-12-17T19:30:05+01:00")
+            services.start_recording("2026-12-17T19:30:05+01:00", by="web UI")
 
     def test_a_main_loop_that_does_not_answer_refuses_the_start(
         self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch
@@ -1956,7 +1977,7 @@ class TestRecordingWiring:
         services._on_main_thread = pending.append  # type: ignore[assignment]
         services._recording = _FakeRecording()  # type: ignore[assignment]
         with pytest.raises(RecordingRefused, match="did not answer in time"):
-            services.start_recording("2026-12-17T19:30:05+01:00")
+            services.start_recording("2026-12-17T19:30:05+01:00", by="web UI")
         assert len(pending) == 1
 
     def test_work_the_web_gave_up_on_never_happens(
@@ -1969,7 +1990,7 @@ class TestRecordingWiring:
         services._recording = recording  # type: ignore[assignment]
         services._app._video_receiver = self._receiver()
         with pytest.raises(RecordingRefused, match="nothing was changed"):
-            services.start_recording("2026-12-17T19:30:05+01:00")
+            services.start_recording("2026-12-17T19:30:05+01:00", by="web UI")
         pending[0]()
         assert recording.started == []
 
@@ -1995,7 +2016,7 @@ class TestRecordingWiring:
 
         services._on_main_thread = on_main_thread  # type: ignore[assignment]
         threading.Timer(0.2, release.set).start()
-        services.stop_recording()
+        services.stop_recording(by="web UI")
         assert started.is_set() and release.is_set()
 
     def test_a_stop_from_the_web_runs_on_the_main_loop(self, services: AppRuntimeServices) -> None:
@@ -2003,10 +2024,80 @@ class TestRecordingWiring:
         services._on_main_thread = lambda work: (main_loop.append(work), work())  # type: ignore[assignment,func-returns-value]
         recording = _FakeRecording()
         services._recording = recording  # type: ignore[assignment]
-        services.stop_recording()
+        assert services.stop_recording(by="web UI") is True
         assert (len(main_loop), recording.order) == (1, ["recording:operator"])
+        assert services.stop_recording(by="web UI") is False
         services._recording = None
-        services.stop_recording()
+        assert services.stop_recording(by="web UI") is False
+        assert recording.order == ["recording:operator"]
+
+    def test_a_start_that_names_no_time_takes_the_stations_clock(self, services: AppRuntimeServices) -> None:
+        services._on_main_thread = lambda work: work()  # type: ignore[assignment]
+        recording = _FakeRecording(active=False)
+        services._recording = recording  # type: ignore[assignment]
+        services._app._video_receiver = self._receiver()
+        before = datetime.now().astimezone()
+        services.start_recording(None, by="API")
+        named = datetime.fromisoformat(recording.started[0][0])
+        assert named.utcoffset() == before.utcoffset()
+        assert timedelta(milliseconds=-1) <= named - before < timedelta(seconds=30)
+
+    def _osc(self, services: AppRuntimeServices, *commands: bool) -> None:
+        services._app._input_manager = SimpleNamespace(take_osc_recording=lambda: list(commands))
+        services.poll_recording()
+
+    def test_osc_starts_and_stops_a_recording_and_the_log_says_so(
+        self, services: AppRuntimeServices, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        recording = _FakeRecording(active=False)
+        services._recording = recording  # type: ignore[assignment]
+        services._app._video_receiver = self._receiver()
+        with caplog.at_level("INFO"):
+            self._osc(services, True)
+            self._osc(services, False)
+        assert (len(recording.started), recording.order) == (1, ["poll", "recording:operator", "poll"])
+        assert "was started by: OSC" in caplog.text and "being stopped by: OSC" in caplog.text
+
+    @pytest.mark.parametrize("active", [True, False])
+    def test_an_osc_command_for_what_is_already_so_changes_nothing(
+        self, services: AppRuntimeServices, caplog: pytest.LogCaptureFixture, active: bool
+    ) -> None:
+        recording = _FakeRecording(active=active)
+        services._recording = recording  # type: ignore[assignment]
+        services._app._video_receiver = self._receiver()
+        self._osc(services, active)
+        assert (recording.started, recording.order, recording.active) == ([], ["poll"], active)
+        assert not caplog.records
+
+    def test_osc_starts_nothing_while_the_feature_is_off(
+        self, services: AppRuntimeServices, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        recording = _FakeRecording(active=False)
+        services._recording = recording  # type: ignore[assignment]
+        services._app._video_receiver = self._receiver()
+        services._app._config.ui.shown_features = []
+        self._osc(services, True)
+        assert recording.started == [] and not caplog.records
+
+    def test_a_repeated_refused_osc_start_is_logged_once_in_a_while(
+        self, services: AppRuntimeServices, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        now = [100.0]
+        monkeypatch.setattr(services_module, "time", SimpleNamespace(monotonic=lambda: now[0]))
+        recording = _FakeRecording(active=False)
+        recording.start_error = RecordingRefused("No room.")
+        services._recording = recording  # type: ignore[assignment]
+        services._app._video_receiver = self._receiver()
+        refused = lambda: [r.getMessage() for r in caplog.records if "not started over OSC" in r.message]  # noqa: E731
+        self._osc(services, True)
+        self._osc(services, True)
+        assert refused() == ["Recording not started over OSC: No room."]
+        recording.start_error = RecordingRefused("Wrong source.")
+        self._osc(services, True)
+        assert len(refused()) == 2
+        now[0] += 5.0
+        self._osc(services, True)
+        assert len(refused()) == 3
 
     def test_shutdown_ends_the_recording_and_lets_its_files_finish_before_the_video_stops(
         self, services: AppRuntimeServices

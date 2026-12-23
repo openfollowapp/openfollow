@@ -642,6 +642,16 @@ class InputManager:
         if surface is not None:
             self.app._surface_lock.request(surface, SOURCE_OSC)
 
+    def take_osc_recording(self) -> list[bool]:
+        """The recording starts and stops asked for over OSC; read by housekeeping, whatever screen is open."""
+        if self.osc_handler is None:
+            return []
+        try:
+            return self.osc_handler.flush_recording()
+        except Exception:
+            self._osc_apply_err_log.log()
+            return []
+
     def _apply_osc_positions(self, paths: PathEngine | None) -> None:
         """OSC position jumps: a full triple overwrites every axis, a single axis keeps the others."""
         if self.osc_handler is None:

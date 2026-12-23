@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import locale
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -16,7 +17,7 @@ from openfollow.configuration import AppConfig
 from openfollow.recording import store
 from openfollow.recording.service import RecordingService
 from openfollow.web import recording_view
-from openfollow.web.recording_view import Notice, RecordingRow, recorder_view, recordings_view
+from openfollow.web.recording_view import Notice, RecordingRow, recorder_state, recorder_view, recordings_view
 
 pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("recordings_end")]
 
@@ -363,3 +364,98 @@ def german_time_names() -> Any:
 def test_a_start_names_its_month_in_english_whatever_the_locale() -> None:
     texts = [recording_view.format_started(f"2026-{month:02d}-17T19:30:00") for month in range(1, 13)]
     assert texts == [f"17 {name} 2026, 19:30" for name in _MONTHS]
+
+
+class TestRecorderState:
+    """The recorder as the JSON API gives it."""
+
+    @pytest.fixture()
+    def cfg(self) -> AppConfig:
+        cfg = _cfg()
+        cfg.ui.shown_features = ["recording"]
+        return cfg
+
+    def test_idle(self, control: SimpleNamespace, disk: dict[str, Any], cfg: AppConfig) -> None:
+        assert recorder_state(control, cfg) == {
+            "state": "idle",
+            "name": None,
+            "started_at": None,
+            "elapsed_s": 0.0,
+            "files": 0,
+            "size_bytes": 0,
+            "current_file": None,
+            "source": {"type": "rtsp", "recordable": True},
+            "storage": {
+                "kind": "nvme",
+                "free_bytes": 412 * _GB,
+                "total_bytes": 476 * _GB,
+                "reserve_bytes": 2 * _GB,
+            },
+            "can_start": True,
+            "reason": None,
+            "last": None,
+        }
+
+    def test_running_gives_its_age_and_its_sizes(
+        self,
+        control: SimpleNamespace,
+        disk: dict[str, Any],
+        cfg: AppConfig,
+        clock: _Clock,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        name = _start(control)
+        folder = control.recording.root / name
+        for file in folder.iterdir():
+            file.unlink()
+        (folder / f"{name}-01.mkv").write_bytes(b"x" * 300)
+        (folder / f"{name}-02.mkv").write_bytes(b"x" * 70)
+        clock.now += 754.2
+        control.recording.poll()
+        running = replace(control.recording.status(), state="recording", files=2, current_file=f"{name}-02.mkv")
+        monkeypatch.setattr(control.recording, "status", lambda: running)
+        state = recorder_state(control, cfg)
+        assert (state["state"], state["name"], state["elapsed_s"]) == ("recording", name, 754.2)
+        assert (state["files"], state["size_bytes"]) == (2, 370)
+        assert state["current_file"] == {"name": f"{name}-02.mkv", "size_bytes": 70}
+        (folder / f"{name}-02.mkv").unlink()
+        assert recorder_state(control, cfg)["current_file"]["size_bytes"] == 0
+
+    @pytest.mark.parametrize(
+        ("source", "disk_state", "features", "reason"),
+        [
+            ("rtsp", {}, [], "Recording is switched off on this station."),
+            ("ndi", {}, ["recording"], "Only RTSP, RTP and SRT video can be recorded."),
+            ("rtsp", {"error": OSError(5, "gone")}, ["recording"], "The recording storage cannot be read."),
+            ("rtsp", {"free": 2 * _GB - 1}, ["recording"], "Less than 2 GB free on the recording disk."),
+        ],
+    )
+    def test_says_why_a_start_is_not_possible(
+        self,
+        control: SimpleNamespace,
+        disk: dict[str, Any],
+        source: str,
+        disk_state: dict[str, Any],
+        features: list[str],
+        reason: str,
+    ) -> None:
+        disk.update(disk_state)
+        cfg = _cfg(source)
+        cfg.ui.shown_features = features
+        state = recorder_state(control, cfg)
+        assert (state["can_start"], state["reason"]) == (False, reason)
+        assert (state["storage"] is None) == ("error" in disk_state)
+
+    def test_the_last_recordings_end_stays_while_the_next_runs(
+        self, control: SimpleNamespace, disk: dict[str, Any], cfg: AppConfig
+    ) -> None:
+        name = _start(control)
+        control.recording.stop(store.END_DISK_FULL, "less than 2 GB free")
+        _start(control, "2026-12-17T22:00:00+01:00")
+        last = recorder_state(control, cfg)["last"]
+        assert last == {"name": name, "end_reason": "disk_full", "end_detail": "less than 2 GB free"}
+
+    def test_never_gives_the_stream_url(self, control: SimpleNamespace, disk: dict[str, Any], cfg: AppConfig) -> None:
+        cfg.rtsp_url = "rtsp://user:secret@198.51.100.7/s"
+        _start(control)
+        assert "198.51.100.7" not in repr(recorder_state(control, cfg))

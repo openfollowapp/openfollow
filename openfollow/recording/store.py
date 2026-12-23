@@ -36,6 +36,8 @@ _LOCAL_DIRNAME = "recordings"
 # Free space a recording never eats into: models, media, backups and updates share the disk.
 RESERVE_GB = 2
 RESERVE_BYTES = RESERVE_GB * 1000**3
+# A station without a clock battery starts in 1970; the calendar ends with year 9999, and a track counts on.
+_EARLIEST_START_YEAR, _LATEST_START_YEAR = 1970, 9998
 
 META_NAME = "recording.json"
 CONFIG_NAME = "config.json"
@@ -120,6 +122,16 @@ def storage(path: Path) -> Storage:
 def _station_slug(station: str) -> str:
     slug = _UNSAFE_NAME_CHARS.sub("-", ascii_spelling(station).strip()).strip("-")
     return slug[:40] or "station"
+
+
+def parse_start_time(started_at: Any) -> datetime:
+    """*started_at* as a time the track can count on from; ``ValueError`` when it is none."""
+    if not isinstance(started_at, str):
+        raise ValueError(f"not an ISO 8601 time: {started_at!r}")
+    started = datetime.fromisoformat(started_at)
+    if not _EARLIEST_START_YEAR <= started.year <= _LATEST_START_YEAR:
+        raise ValueError(f"not a time a recording can start at: {started_at!r}")
+    return started
 
 
 def _time_stamp(started_at: str) -> str:
@@ -341,6 +353,14 @@ def folder_bytes(folder: Path) -> int:
         if stat.S_ISREG(st.st_mode):
             total += st.st_size
     return total
+
+
+def file_bytes(path: Path) -> int:
+    """The size of *path*, 0 when it is not there."""
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
 
 
 def list_recordings(root: Path, skip: Collection[str] = ()) -> list[RecordingEntry]:

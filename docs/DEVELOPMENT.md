@@ -340,7 +340,7 @@ Use this only if you can’t (or don’t want to) use Ansible.
    task install && task start
    ```
 
-   `task install` copies `config/openfollow.service` as-is – it uses the static unit `config/openfollow.service`, which defaults to `User=pi` and `WorkingDirectory=/home/pi/openfollow`. If your setup uses another account/path (for example `openfollow`), update `User=`, `WorkingDirectory=`, `ExecStart=`, and `/run/user/<uid>` references there, then run `sudo loginctl enable-linger <user>`.
+   `task install` copies `config/openfollow.service` as-is – it uses the static unit `config/openfollow.service`, which defaults to `User=pi` and `WorkingDirectory=/home/pi/openfollow`. If your setup uses another account/path (for example `openfollow`), update `User=`, `WorkingDirectory=`, `ExecStart=`, `ExecStop=`, and `/run/user/<uid>` references there, then run `sudo loginctl enable-linger <user>`.
 
 ## Managing the service
 

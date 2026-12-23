@@ -30,6 +30,7 @@ ExecStartPre=+-/usr/share/openfollow/stop-splash.sh 1.5
 # then launches Cage. It must derive the uid at runtime (id -u): a system unit's
 # %U is the manager uid (0), not User=, so %U here would be wrong.
 ExecStart=/usr/share/openfollow/session.sh
+ExecStop=-/usr/share/openfollow/session.sh stopping
 ExecStopPost=-/usr/share/openfollow/session.sh stopped
 Restart=always
 RestartSec=5

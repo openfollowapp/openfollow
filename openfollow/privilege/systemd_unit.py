@@ -104,6 +104,7 @@ WorkingDirectory={repo_dir}
 PermissionsStartOnly=true
 ExecStartPre=/bin/bash -c 'until [ -d /run/user/{uid} ]; do sleep 0.5; done'
 ExecStart=/usr/bin/cage -- /bin/sh -c '{cage_session}'
+ExecStop=-/bin/sh {repo_dir}/packaging/debian/session.sh stopping
 Restart=always
 RestartSec=5
 TimeoutStartSec=60

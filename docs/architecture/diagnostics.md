@@ -40,7 +40,7 @@ A report often comes days after the show, when the settings have changed and the
 - **How the last run ended:** `running` holds the boot id while a run lasts and is removed when it ends in order (a stop, a restart, Ctrl-C). Found at a start, it means a crash or kill in the same boot, a power loss or reset in another, and `unclean` where the system names no boot (macOS).
 - **Device-local:** never in the settings export, a push or the pre-update backup.
 - **The ZIP** (`build_zip`): the bundle as text, then `bundles/`, `settings/` and `logs/`, unpacked, newest first until 30 MB (the USB helper writes 32 MB), then `contents.txt`, which explains the folders and says how many older files were left out and where they are. A recording keeps the bundle as text, without the archive.
-- **Section E5d** of the bundle says where the archive is, how full, how the last run ended, and lists the saved bundles.
+- **Section E5d** of the bundle says where the archive is, how full, how the last run ended, and lists the newest 50 saved bundles.
 - A packaged station takes over bundles found loose in `/var/log/openfollow` and `~/.openfollow/diagnostics`.
 
 ## Automatic bundles (`runtime/auto_diagnostics.py`)
@@ -59,6 +59,7 @@ A report often comes days after the show, when the settings have changed and the
 - **Faults that belong together share a bundle:** it is taken 3 s after the first one, named by it, and its second line names them all.
 - **One per kind in 10 min,** counted across restarts by the saved bundles, so a crash loop does not push the logs out.
 - **A stop** (`StopBundle`): `AppRuntimeServices.shutdown` starts the bundle first and waits up to 6 s until the running services have been read (`_LIVE_SECTIONS` in `web/diagnostics.py`), stops them while the rest is collected, and ends by waiting for it, at most 28 s after the stop request. **Keep `TimeoutStopSec` (40 s, every unit template) and the shutdown page's `SHUTDOWN_SETTLE_MS` above that.** A crash's own teardown takes none: the next run does.
+- **The app ends before Cage** (`ExecStop`, `packaging/debian/session.sh stopping`, every unit template): systemd would signal both at once, and GTK ends the process, or hangs in it, as soon as its display goes, so no orderly stop would run. The script signals the app, waits for it, and kills it after 34 s (15 s when Cage has died). A stop before the app runs kills Cage, which would otherwise wait for it. The app also keeps its SIGTERM handler for the whole teardown.
 
 ## Runtime state (A3)
 

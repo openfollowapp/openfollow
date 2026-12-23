@@ -24,6 +24,8 @@ ExecStartPre=/bin/bash -c 'until [ -d /run/user/1000 ]; do sleep 0.5; done'
 
 # Run on HDMI display via Cage (Wayland kiosk compositor)
 ExecStart=/usr/bin/cage -- /home/pi/.local/bin/poetry run python -m openfollow.main
+# Ends the app before Cage, while its display is still there.
+ExecStop=-/bin/sh /home/pi/openfollow/packaging/debian/session.sh stopping
 
 # Auto-restart on crash / exit
 Restart=always
@@ -31,7 +33,8 @@ RestartSec=5
 
 # Timeout settings
 TimeoutStartSec=60
-TimeoutStopSec=15
+# A stop collects a diagnostics bundle, up to 28 s.
+TimeoutStopSec=40
 
 # Environment variables for Wayland/Cage
 Environment=XDG_RUNTIME_DIR=/run/user/1000

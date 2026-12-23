@@ -50,6 +50,8 @@ ExecStartPre=/bin/sleep 2
 # Cage session non-empty, so with the old `exec python` Cage stayed alive after
 # the app died (zombie app, black screen) and systemd never respawned.
 ExecStart=/usr/bin/cage -- /bin/sh -c 'kanshi & {{ poetry_bin }} run python -m openfollow.main; rc=$?; kill "$!" 2>/dev/null; exit $rc'
+# Ends the app before Cage, while its display is still there.
+ExecStop=-/bin/sh {{ openfollow_repo_dir }}/packaging/debian/session.sh stopping
 Restart=always
 RestartSec=5
 TimeoutStartSec=60

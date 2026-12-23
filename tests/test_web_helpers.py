@@ -26,12 +26,12 @@ from openfollow.configuration import (
 )
 from openfollow.input.control_frame import ControlFrame
 from openfollow.lens_model import lens_warp_is_valid
+from openfollow.net_utils import is_private_peer_ip
 from openfollow.web.embedded_browser import APPLICATION_NAME
 from openfollow.web.routes import (
     _as_int_list,
     _as_ip_list,
     _config_dict_redacted,
-    _is_private_peer_ip,
     _is_valid_service_name,
     _is_valid_web_pin,
     apply_section_data,
@@ -1376,7 +1376,6 @@ def test_an_import_without_a_marker_selection_keeps_this_stations() -> None:
         ("network.backend", "nm", "wifi", "auto"),
         ("update_include_prereleases", True, "abc", False),
         ("auto_update_check", False, None, True),
-        ("auto_time_sync", False, 3, True),
         ("time_sync_server", "ntp.example.com", "  ", "ptbtime1.ptb.de"),
     ],
 )
@@ -3074,7 +3073,7 @@ def test_apply_section_data_unknown_section_returns_false(unknown_section: str) 
     ],
 )
 def test_is_private_peer_ip_accepts_lan_addresses(ip: str) -> None:
-    assert _is_private_peer_ip(ip) is True
+    assert is_private_peer_ip(ip) is True
 
 
 @pytest.mark.parametrize(
@@ -3092,7 +3091,7 @@ def test_is_private_peer_ip_accepts_lan_addresses(ip: str) -> None:
     ],
 )
 def test_is_private_peer_ip_rejects_non_lan_addresses(ip: str) -> None:
-    assert _is_private_peer_ip(ip) is False
+    assert is_private_peer_ip(ip) is False
 
 
 def test_apply_section_data_general_rejects_invalid_service_name(monkeypatch) -> None:

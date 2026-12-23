@@ -124,13 +124,11 @@ class PeerReachability:
         check: Callable[[str, int], Probe] = probe,
         spawn: Callable[[Callable[[], None]], None] = _spawn,
         clock: Callable[[], float] = time.monotonic,
-        wall: Callable[[], float] = time.time,
     ) -> None:
         self._refusal = refusal
         self._check = check
         self._spawn = spawn
         self._clock = clock
-        self._wall = wall
         self._lock = threading.Lock()
         self._heard: set[str] = set()
         self._results: dict[str, tuple[Probe, float]] = {}
@@ -138,7 +136,7 @@ class PeerReachability:
 
     def rows(self, peers: Iterable[PeerInfo], departed: Iterable[PeerInfo], local_version: str) -> list[PeerRow]:
         """The rows for the stations heard now, then those no longer heard; starts the checks that are due."""
-        now, wall = self._clock(), self._wall()
+        now = self._clock()
         heard = {peer.address: peer for peer in peers}
         candidates: list[tuple[float, PeerInfo]] = []
         rows: list[PeerRow] = []
@@ -166,7 +164,7 @@ class PeerReachability:
             due = [peer for _, peer in candidates[: max(0, MAX_IN_FLIGHT - len(self._in_flight))]]
             self._in_flight.update(peer.address for peer in due)
         rows.extend(
-            self._row(peer, NOT_HEARD, _since(wall - peer.last_seen), local_version)
+            self._row(peer, NOT_HEARD, _since(now - peer.last_seen), local_version)
             for peer in departed
             if peer.address not in heard
         )

@@ -1,7 +1,7 @@
 % # Status & Diagnostics' live boxes, polled every second (see partials/diagnostics.tpl).
 % # ``stats`` is the runtime snapshot, ``cards`` the web and discovery figures
 % # (``_build_diagnostics_cards``). Person Detection shows through ``data-feature``.
-% from openfollow.web.labels import pretty_label, video_error_token, video_signal_label
+% from openfollow.web.labels import clock_chip, pretty_label, video_error_token, video_signal_label
 % from openfollow.web.live_alerts import DETECTION_MISSING_STEP, diagnostics_alerts
 % system = stats.get("system", {})
 % video = stats.get("video", {})
@@ -64,6 +64,7 @@
 % else:
 %     frame_clock_state = "Running"
 % end
+% clock_class, clock_word, clock_detail = clock_chip(stats.get("clock") or {})
 % frame_clock_chip = "off" if frame_stalled else ("ok" if frame_age is not None else "info")
 
 <div class="stats-columns diag-bento">
@@ -184,6 +185,13 @@
             <div class="metric-row">
                 <dt class="metric-label">Overlay redraw rate</dt>
                 <dd class="metric-value">{{'%.1f fps' % system.get('hud_fps', 0.0)}}</dd>
+            </div>
+            <div class="metric-row">
+                <dt class="metric-label">Clock</dt>
+                <dd class="metric-value">
+                    <span class="stat-chip{{(' ' + clock_class) if clock_class else ''}}">{{clock_word}}</span>
+                    {{clock_detail}}
+                </dd>
             </div>
             <div class="metric-row">
                 <dt class="metric-label">Frame clock</dt>

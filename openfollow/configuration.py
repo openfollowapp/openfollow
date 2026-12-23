@@ -3365,11 +3365,9 @@ class AppConfig:
     update_include_prereleases: bool = False
 
     # On startup and whenever the device IP changes, if the LAN has internet:
-    # auto-check GitHub for a newer release (drives the Software Update box) and
-    # sync the system clock from a trusted NTP server (Pis have no RTC and
-    # drift). Both are gated, fail silently offline, and default on.
+    # check GitHub for a newer release (drives the Software Update box).
     auto_update_check: bool = True
-    auto_time_sync: bool = True
+    # The NTP server asked then; without an answer the clock follows a browser or another station.
     time_sync_server: str = "ptbtime1.ptb.de"
 
     # Markers – id 0 is reserved as "ignored" on the PSN wire, so
@@ -3539,7 +3537,6 @@ class AppConfig:
         import can't feed a non-bool / non-string into the updater or the online-sync worker."""
         self.update_include_prereleases = _coerce_bool(self.update_include_prereleases, False)
         self.auto_update_check = _coerce_bool(self.auto_update_check, True)
-        self.auto_time_sync = _coerce_bool(self.auto_time_sync, True)
         self.surface_locked = _coerce_bool(self.surface_locked, False)
         self.time_sync_server = _coerce_str(self.time_sync_server, "ptbtime1.ptb.de").strip() or "ptbtime1.ptb.de"
 

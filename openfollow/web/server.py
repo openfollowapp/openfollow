@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from openfollow.logging_setup import RingBufferLogHandler
     from openfollow.network.adapter import ApplyResult
     from openfollow.privilege.readiness import PrivilegeWarning
+    from openfollow.runtime.clock_sync import ClockSync
     from openfollow.runtime.diagnostics_export import DiagnosticsExport
     from openfollow.runtime.latency_warning import LatencyWarning
     from openfollow.runtime.removable_media import Media
@@ -379,6 +380,8 @@ class ConfigWebServer:
         runtime_stats_provider: Callable[[], dict[str, Any]] | None = None,
         crash_restarts_provider: Callable[[], int] | None = None,
         online_sync_status_provider: (Callable[[], dict[str, Any]] | None) = None,
+        # Takes the browsers' clock reports and gives the beacon its time fields.
+        clock_sync: ClockSync | None = None,
         preview_snapshot_provider: Callable[[], bytes | None] | None = None,
         zone_state_provider: Callable[[], list[tuple[int, bool, int]]] | None = None,
         zone_diagnostics_provider: (Callable[[int], dict[str, Any] | None] | None) = None,
@@ -520,6 +523,7 @@ class ConfigWebServer:
         self._runtime_stats_provider = runtime_stats_provider
         self.crash_restarts_provider = crash_restarts_provider
         self.online_sync_status_provider = online_sync_status_provider
+        self.clock_sync = clock_sync
         self._preview_snapshot_provider = preview_snapshot_provider
         self._zone_state_provider = zone_state_provider
         self._zone_diagnostics_provider = zone_diagnostics_provider
@@ -631,6 +635,7 @@ class ConfigWebServer:
             iface=beacon_iface,
             psn_axes=psn_axes,
             psn_group=psn_group,
+            time_fields=clock_sync.beacon_fields if clock_sync is not None else None,
         )
         self._beacon_receiver = BeaconReceiver(
             on_peer_discovered=self._on_peer_discovered,
@@ -1096,7 +1101,7 @@ class ConfigWebServer:
             ip=self._local_ip,
             web_port=self.display_port,
             version=openfollow.__version__,
-            last_seen=time.time(),
+            last_seen=time.monotonic(),
             psn_axes=self._psn_axes,
             psn_group=self._psn_group,
         )

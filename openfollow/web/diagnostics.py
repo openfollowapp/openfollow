@@ -46,6 +46,7 @@ from openfollow.power_health import THROTTLE_BIT_LABELS, parse_throttled
 from openfollow.privilege import settings_backup
 from openfollow.privilege.device_repair import full_hostname
 from openfollow.uri_redaction import redact_uri, redact_uris_in_text
+from openfollow.web.labels import clock_source_label
 
 if TYPE_CHECKING:
     from openfollow.runtime.removable_media import Media
@@ -688,10 +689,9 @@ def collect_uplink(p: DiagnosticsProviders) -> list[str]:
     update_check = status.get("update_check") or {}
     attempted = any((t.get("age_s") is not None) for t in (time_sync, update_check))
     if not attempted:
-        disabled = not (time_sync.get("enabled") or update_check.get("enabled"))
         # No observation is not the same as no uplink, and saying "offline"
         # here would be an outright guess about a network nobody asked about.
-        verdict = "not observed (both checks disabled)" if disabled else "not observed yet"
+        verdict = "not observed yet"
     elif status.get("online"):
         verdict = "internet reachable"
     else:
@@ -716,6 +716,44 @@ def collect_uplink(p: DiagnosticsProviders) -> list[str]:
     ]
     rows.extend(_uplink_target_rows("Time sync:", time_sync))
     rows.extend(_uplink_target_rows("Update check:", update_check))
+    return rows
+
+
+def collect_clock(p: DiagnosticsProviders) -> list[str]:
+    """What the station's clock follows, so log lines of several stations can be lined up."""
+    if p.runtime_stats is None:
+        return ["  [not applicable: runtime stats not wired]"]
+    stats, err = _safely_value(p.runtime_stats, "runtime_stats", {})
+    if err is not None:
+        return [f"  {err}"]
+    clock = (stats or {}).get("clock")
+    if not clock:
+        return ["  [not applicable: clock sync not running]"]
+    difference = clock.get("difference_s")
+    rows = [
+        f"  Source:             {clock_source_label(clock.get('source'), clock.get('peer'))}",
+        f"  Last confirmed:     {_fmt_age(clock.get('age_s'))}",
+    ]
+    if difference is not None:
+        unset = clock.get("unset_source")
+        against = f" (source: {clock_source_label(unset, None)})" if unset else ""
+        rows.append(f"  Source minus clock: {difference:+.1f} s{against}")
+    rows.append(f"  Clock not set:      {clock.get('not_set_because') or '-'}")
+    correction = clock.get("last_correction")
+    if correction:
+        rows.append(
+            f"  Last correction:    {correction['seconds']:+.1f} s {_fmt_age(correction['age_s'])}, "
+            f"by {clock_source_label(correction['source'], correction['peer'])}"
+        )
+    else:
+        rows.append("  Last correction:    none since the application started")
+    disagreeing = clock.get("disagreeing") or []
+    rows.append(f"  Equal sources that disagree: {len(disagreeing)}")
+    rows.extend(
+        f"    {clock_source_label(other['source'], other if other['ip'] else None)}"
+        f"{'' if other['ip'] else ' of this station'}: {other['difference_s']:+.1f} s"
+        for other in disagreeing
+    )
     return rows
 
 
@@ -3288,6 +3326,7 @@ class DiagnosticsBundle:
     a4_uplink: list[str] = field(default_factory=list)
     a5_source_reach: list[str] = field(default_factory=list)
     a6_bind_map: list[str] = field(default_factory=list)
+    a7_clock: list[str] = field(default_factory=list)
     b_discovery: list[str] = field(default_factory=list)
     c_config: list[str] = field(default_factory=list)
     d_failures: list[str] = field(default_factory=list)
@@ -3319,6 +3358,7 @@ _BUNDLE_SECTIONS: tuple[tuple[str, str], ...] = (
     ("A4. Uplink status", "a4_uplink"),
     ("A5. Video source reachability", "a5_source_reach"),
     ("A6. Network bind map", "a6_bind_map"),
+    ("A7. Clock", "a7_clock"),
     ("B. Discovery / peers", "b_discovery"),
     ("C. Effective config", "c_config"),
     ("D. Recent failures", "d_failures"),
@@ -3442,6 +3482,7 @@ def collect_bundle(
         "a4_uplink": lambda: collect_uplink(p),
         "a5_source_reach": lambda: collect_source_reachability(p),
         "a6_bind_map": lambda: collect_network_bind_map(p),
+        "a7_clock": lambda: collect_clock(p),
         "b_discovery": lambda: collect_discovery(p),
         "c_config": lambda: collect_config(p),
         "d_failures": lambda: collect_recent_failures(

@@ -75,6 +75,63 @@ def test_beacon_packet_rejects_bool_port(port: bool) -> None:
     assert BeaconPacket.from_bytes(_beacon_bytes(web_port=port)) is None
 
 
+_TIME = {"time": 1.8e9, "time_source": "ntp", "time_sync_age": 5, "time_station": "ab"}
+
+
+def test_a_beacon_without_time_fields_offers_no_clock() -> None:
+    receiver = BeaconReceiver()
+    receiver._handle_packet(_beacon_bytes(), "10.0.0.10")
+    assert receiver.get_peers()[0].clock is None
+
+
+def test_a_beacons_time_becomes_the_peers_clock(monkeypatch) -> None:
+    monkeypatch.setattr(discovery_module, "steady_now", lambda: 1000.0)
+    receiver = BeaconReceiver()
+    receiver._handle_packet(_beacon_bytes(**_TIME), "10.0.0.10")
+    clock = receiver.get_peers()[0].clock
+    assert clock == discovery_module.ClockSource("ntp", 1.8e9 - 1000.0, 995.0, "ab", "Node", "10.0.0.10")
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"time": None},
+        {"time": True},
+        {"time": "abc"},
+        {"time": float("nan")},
+        {"time": 12.0},
+        {"time": 10**400},
+        {"time_sync_age": None},
+        {"time_sync_age": True},
+        {"time_sync_age": -1},
+        {"time_sync_age": 24 * 3600 + 1},
+        {"time_source": ""},
+        {"time_source": "gps"},
+        {"time_source": ["ntp"]},
+    ],
+)
+def test_unusable_time_fields_keep_the_station_but_offer_no_clock(bad: dict[str, object]) -> None:
+    receiver = BeaconReceiver()
+    receiver._handle_packet(_beacon_bytes(**(_TIME | bad)), "10.0.0.10")
+    (peer,) = receiver.get_peers()
+    assert (peer.name, peer.clock) == ("Node", None)
+
+
+def test_a_clock_correction_ages_no_peer(monkeypatch) -> None:
+    receiver = BeaconReceiver()
+    receiver._handle_packet(_beacon_bytes(), "10.0.0.10")
+    monkeypatch.setattr(discovery_module.time, "time", lambda: 4e9)
+    assert len(receiver.get_peers()) == 1
+
+
+def test_the_local_addresses_are_read_right_after_boot(monkeypatch) -> None:
+    monkeypatch.setattr(discovery_module.time, "monotonic", lambda: 5.0)
+    monkeypatch.setattr(discovery_module, "get_local_ipv4_addresses", lambda: {"10.0.0.1"})
+    receiver = BeaconReceiver()
+    receiver.set_local_port(80)
+    assert receiver._is_local("10.0.0.1", 80) is True
+
+
 def test_beacon_packet_rejects_non_dict_json() -> None:
     assert BeaconPacket.from_bytes(b"[]") is None
     assert BeaconPacket.from_bytes(b'"openfollow"') is None
@@ -111,7 +168,7 @@ def test_beacon_packet_coerces_non_string_name_to_empty() -> None:
 
 def test_beacon_receiver_prunes_stale_peers() -> None:
     receiver = BeaconReceiver()
-    now = time.time()
+    now = time.monotonic()
     receiver._peers = {
         "old:80": PeerInfo("Old", "10.0.0.10", 80, "0.1.0", now - 60.0),
         "new:80": PeerInfo("New", "10.0.0.11", 80, "0.1.0", now),
@@ -133,7 +190,7 @@ def _fill_peers(receiver: BeaconReceiver, count: int, *, last_seen: float) -> No
 def test_handle_packet_refuses_new_peer_when_table_full_of_live_peers() -> None:
     discovered: list[PeerInfo] = []
     receiver = BeaconReceiver(on_peer_discovered=discovered.append)
-    _fill_peers(receiver, MAX_PEERS, last_seen=time.time())
+    _fill_peers(receiver, MAX_PEERS, last_seen=time.monotonic())
 
     receiver._handle_packet(_beacon_bytes(web_port=9999), "192.168.1.1")
 
@@ -146,7 +203,7 @@ def test_handle_packet_refuses_new_peer_when_table_full_of_live_peers() -> None:
 
 def test_handle_packet_prunes_stale_then_inserts_when_table_full() -> None:
     receiver = BeaconReceiver()
-    _fill_peers(receiver, MAX_PEERS, last_seen=time.time() - 100.0)  # all stale
+    _fill_peers(receiver, MAX_PEERS, last_seen=time.monotonic() - 100.0)  # all stale
 
     receiver._handle_packet(_beacon_bytes(web_port=9999), "192.168.1.1")
 
@@ -157,7 +214,7 @@ def test_handle_packet_prunes_stale_then_inserts_when_table_full() -> None:
 
 def test_handle_packet_cap_warning_is_throttled(caplog) -> None:
     receiver = BeaconReceiver()
-    _fill_peers(receiver, MAX_PEERS, last_seen=time.time())
+    _fill_peers(receiver, MAX_PEERS, last_seen=time.monotonic())
 
     with caplog.at_level("WARNING", logger="openfollow.web.discovery"):
         receiver._handle_packet(_beacon_bytes(web_port=1111), "192.168.1.1")
@@ -173,7 +230,7 @@ def test_handle_packet_cap_warning_fires_near_boot(caplog, monkeypatch) -> None:
     # when the throttle timestamp initialised to 0.0).
     monkeypatch.setattr(discovery_module.time, "monotonic", lambda: 5.0)
     receiver = BeaconReceiver()
-    _fill_peers(receiver, MAX_PEERS, last_seen=time.time())
+    _fill_peers(receiver, MAX_PEERS, last_seen=time.monotonic())
 
     with caplog.at_level("WARNING", logger="openfollow.web.discovery"):
         receiver._handle_packet(_beacon_bytes(web_port=1111), "192.168.1.1")
@@ -193,11 +250,11 @@ def test_is_local_does_not_cache_timestamp_on_lookup_failure(monkeypatch) -> Non
     # Failed lookup must not advance the cache timestamp (else the empty set is
     # trusted for the whole TTL and this host self-lists as a peer).
     assert receiver._is_local("10.0.0.1", 80) is False
-    assert receiver._local_ips_ts == 0.0
+    assert receiver._local_ips_ts == float("-inf")
 
     # The next packet retries; a successful refresh caches and stamps it.
     monkeypatch.setattr(discovery_module, "get_local_ipv4_addresses", lambda: {"10.0.0.1"})
-    monkeypatch.setattr(discovery_module.time, "time", lambda: 123.0)
+    monkeypatch.setattr(discovery_module.time, "monotonic", lambda: 123.0)
     assert receiver._is_local("10.0.0.1", 80) is True
     assert receiver._local_ips_ts == 123.0
 
@@ -207,7 +264,7 @@ def test_beacon_receiver_detects_local_packets_with_iface_ip(monkeypatch) -> Non
     receiver.set_local_port(80)
 
     monkeypatch.setattr(discovery_module, "get_local_ipv4_addresses", lambda: {"10.0.0.1"})
-    monkeypatch.setattr(discovery_module.time, "time", lambda: 100.0)
+    monkeypatch.setattr(discovery_module.time, "monotonic", lambda: 100.0)
 
     assert receiver._is_local("10.0.0.1", 80) is True
     assert receiver._is_local("10.0.0.9", 80) is True
@@ -363,14 +420,14 @@ def test_peer_info_address_is_ip_port_string() -> None:
 
 
 def test_peer_info_is_online_true_when_last_seen_is_recent(monkeypatch) -> None:
-    monkeypatch.setattr(discovery_module.time, "time", lambda: 100.0)
+    monkeypatch.setattr(discovery_module.time, "monotonic", lambda: 100.0)
     peer = PeerInfo(name="A", ip="10.0.0.1", web_port=80, version="0.1.0", last_seen=99.0)
     assert peer.is_online is True
 
 
 def test_peer_info_is_online_false_when_last_seen_is_old(monkeypatch) -> None:
     # PEER_TIMEOUT is 6.0s; fake a "now" well beyond that.
-    monkeypatch.setattr(discovery_module.time, "time", lambda: 200.0)
+    monkeypatch.setattr(discovery_module.time, "monotonic", lambda: 200.0)
     peer = PeerInfo(name="A", ip="10.0.0.1", web_port=80, version="0.1.0", last_seen=100.0)
     assert peer.is_online is False
 
@@ -1362,7 +1419,7 @@ def test_beacon_receiver_counts_self_filtered_packets() -> None:
     receiver = BeaconReceiver()
     receiver._local_port = 80
     receiver._local_ips = {"127.0.0.1"}
-    receiver._local_ips_ts = time.time() + 1000  # skip refresh
+    receiver._local_ips_ts = time.monotonic() + 1000  # skip refresh
 
     receiver._handle_packet(
         _beacon_bytes(name="self", web_port=80),
@@ -1377,7 +1434,7 @@ def test_beacon_receiver_counts_remote_packets() -> None:
     receiver = BeaconReceiver()
     receiver._local_port = 99
     receiver._local_ips = set()
-    receiver._local_ips_ts = time.time() + 1000
+    receiver._local_ips_ts = time.monotonic() + 1000
 
     receiver._handle_packet(
         _beacon_bytes(name="remote", web_port=80),
@@ -1565,7 +1622,7 @@ def test_beacon_receiver_update_iface_ip_resets_self_filter_cache() -> None:
     receiver = BeaconReceiver(iface_ip="10.0.0.1")
     receiver._local_ips_ts = 99999.0  # pretend a recent self-filter refresh
     receiver.update_iface_ip("10.0.0.2")
-    assert receiver._local_ips_ts == 0.0  # forced re-resolve on the next packet
+    assert receiver._local_ips_ts == float("-inf")  # forced re-resolve on the next packet
 
 
 def test_beacon_receiver_recv_loop_returns_on_reopen() -> None:
@@ -1695,7 +1752,7 @@ def test_a_peer_keeps_the_psn_group_its_beacon_named() -> None:
 
 
 def _peer(name: str, ip: str, age_s: float) -> PeerInfo:
-    return PeerInfo(name, ip, 80, "0.1.0", time.time() - age_s)
+    return PeerInfo(name, ip, 80, "0.1.0", time.monotonic() - age_s)
 
 
 def _departed(receiver: BeaconReceiver) -> list[PeerInfo]:

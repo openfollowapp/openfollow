@@ -102,6 +102,9 @@ class _FakeRuntimeServices:
     def init_virtual_faders(self) -> None:
         self.calls.append("init_virtual_faders")
 
+    def init_clock_sync(self) -> None:
+        self.calls.append("init_clock_sync")
+
     def init_online_sync(self) -> None:
         self.calls.append("init_online_sync")
         if "online_sync" in self.init_errors:
@@ -385,6 +388,7 @@ class TestRun:
             "init_input_manager",
             "init_midi",
             "init_virtual_faders",
+            "init_clock_sync",
             "init_online_sync",
             "init_station_power",
         ]

@@ -1,0 +1,27 @@
+# Plan: station clocks in step on an offline show LAN
+
+A Pi without an RTC battery keeps the time it booted with, and an offline show
+LAN has no NTP server to correct it. Log lines and diagnostics bundles of
+several stations then cannot be lined up. The stations agree on one reference
+(NTP, else a web browser, else another station) and follow it to within 2 s.
+
+How it works is in the [network guide](../architecture/network.md#station-clock-runtimeclock_syncpy).
+
+## Decisions
+
+| Question | Decision |
+|---|---|
+| When is a Mac an NTP source? | Always. macOS has no unprivileged way to ask. It counts as freshly confirmed at each look, so a station with an older NTP answer of its own leads it |
+| A browser running on a station | Ignored: it shows that station's own clock |
+| An equal source that yields to an older one | Kept but not offered; it takes over once the older one is no longer heard |
+| The time in the beacon | The reference's time, not the station's clock, so a follower stays within 2 s of the browser |
+
+## Checklist
+
+- [x] `ClockSync`: sources, ranking, expiry, boot id, setting the clock, status
+- [x] Online sync hands the NTP answer over; `auto_time_sync` removed
+- [x] Beacon time fields, validated; peer ages on the monotonic clock
+- [x] `/api/clock` and `clock-report.js`
+- [x] Clock row, `/api/stats`, bundle section A7
+- [x] Help, guides, tests
+- [ ] Hardware check: two Pis without internet, one browser; a reboot; a revoked grant

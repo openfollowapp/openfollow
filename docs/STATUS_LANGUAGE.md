@@ -130,8 +130,10 @@ Interface Assignment Address column for a function that cannot send, and in a
 Station Network row "Web UI not answering" and "Not checked" (caution) and
 "Not heard" (error), each followed by what the check saw; a
 labelled adapter that is not plugged in reads "Not connected" in the neutral
-chip on the Network Interface card, where nothing is failing. A row places a
-chip, it never restyles one.
+chip on the Network Interface card, where nothing is failing. The Clock row
+names the time source in the success chip, "Not synced" in the neutral one, and
+turns to caution, followed by the reason, while the clock is wrong and could
+not be set. A row places a chip, it never restyles one.
 
 ### Small row pills
 

@@ -3634,7 +3634,7 @@ def test_broadcast_to_peers_runs_sends_in_parallel(monkeypatch) -> None:
     from openfollow.web.routes import _broadcast_to_peers
 
     peers = [
-        PeerInfo(name=f"P{i}", ip=f"10.0.0.{10 + i}", web_port=80, version="0.1.0", last_seen=_time.time())
+        PeerInfo(name=f"P{i}", ip=f"10.0.0.{10 + i}", web_port=80, version="0.1.0", last_seen=_time.monotonic())
         for i in range(10)
     ]
 
@@ -3663,8 +3663,8 @@ def test_broadcast_to_peers_honours_overall_timeout(monkeypatch) -> None:
     from openfollow.web.discovery import PeerInfo
     from openfollow.web.routes import _broadcast_to_peers
 
-    fast = PeerInfo("Fast", "10.0.0.10", 80, "0.1.0", _time.time())
-    slow = PeerInfo("Slow", "10.0.0.11", 80, "0.1.0", _time.time())
+    fast = PeerInfo("Fast", "10.0.0.10", 80, "0.1.0", _time.monotonic())
+    slow = PeerInfo("Slow", "10.0.0.11", 80, "0.1.0", _time.monotonic())
 
     def _send(peer: PeerInfo) -> bool:
         if peer.name == "Slow":
@@ -3687,8 +3687,8 @@ def test_broadcast_to_peers_reports_exception_as_failure() -> None:
     from openfollow.web.discovery import PeerInfo
     from openfollow.web.routes import _broadcast_to_peers
 
-    good = PeerInfo("Good", "10.0.0.10", 80, "0.1.0", _time.time())
-    bad = PeerInfo("Bad", "10.0.0.11", 80, "0.1.0", _time.time())
+    good = PeerInfo("Good", "10.0.0.10", 80, "0.1.0", _time.monotonic())
+    bad = PeerInfo("Bad", "10.0.0.11", 80, "0.1.0", _time.monotonic())
 
     def _send(peer: PeerInfo) -> bool:
         if peer.name == "Bad":
@@ -3724,7 +3724,7 @@ def test_broadcast_to_peers_caps_max_workers() -> None:
 
     peer_count = _BROADCAST_MAX_WORKERS + 8
     peers = [
-        PeerInfo(name=f"P{i}", ip=f"10.0.0.{10 + i}", web_port=80, version="0.1.0", last_seen=_time.time())
+        PeerInfo(name=f"P{i}", ip=f"10.0.0.{10 + i}", web_port=80, version="0.1.0", last_seen=_time.monotonic())
         for i in range(peer_count)
     ]
 
@@ -3762,7 +3762,11 @@ def test_broadcast_to_peers_caps_max_peers() -> None:
     peer_count = _BROADCAST_MAX_PEERS + overflow
     peers = [
         PeerInfo(
-            name=f"P{i}", ip=f"10.0.{(i // 256) % 256}.{i % 256}", web_port=80, version="0.1.0", last_seen=_time.time()
+            name=f"P{i}",
+            ip=f"10.0.{(i // 256) % 256}.{i % 256}",
+            web_port=80,
+            version="0.1.0",
+            last_seen=_time.monotonic(),
         )
         for i in range(peer_count)
     ]
@@ -3818,7 +3822,11 @@ def test_broadcast_to_peers_total_thread_count_bounded_under_rapid_broadcasts() 
     def _do_broadcast(idx: int) -> None:
         peers = [
             PeerInfo(
-                name=f"P{i}", ip=f"10.{idx}.{i // 256}.{i % 256}", web_port=80, version="0.1.0", last_seen=_time.time()
+                name=f"P{i}",
+                ip=f"10.{idx}.{i // 256}.{i % 256}",
+                web_port=80,
+                version="0.1.0",
+                last_seen=_time.monotonic(),
             )
             for i in range(peers_per_broadcast)
         ]
@@ -3901,7 +3909,7 @@ def test_broadcast_to_peers_releases_slot_when_thread_spawn_fails(monkeypatch) -
         return True
 
     peers = [
-        PeerInfo(name=f"P{i}", ip=f"10.0.0.{10 + i}", web_port=80, version="0.1.0", last_seen=_time.time())
+        PeerInfo(name=f"P{i}", ip=f"10.0.0.{10 + i}", web_port=80, version="0.1.0", last_seen=_time.monotonic())
         for i in range(5)
     ]
 
@@ -3931,7 +3939,7 @@ def test_broadcast_to_peers_workers_are_daemon_threads() -> None:
         return True
 
     peers = [
-        PeerInfo(name=f"P{i}", ip=f"10.0.0.{10 + i}", web_port=80, version="0.1.0", last_seen=_time.time())
+        PeerInfo(name=f"P{i}", ip=f"10.0.0.{10 + i}", web_port=80, version="0.1.0", last_seen=_time.monotonic())
         for i in range(3)
     ]
 
@@ -5184,7 +5192,6 @@ _RESTORED_BY_A_FILE_ONLY = (
     "network.backend",
     "update_include_prereleases",
     "auto_update_check",
-    "auto_time_sync",
     "time_sync_server",
 )
 _CHANGED_STRINGS = (

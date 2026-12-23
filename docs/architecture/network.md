@@ -1,6 +1,6 @@
 # Network
 
-Covers `net_utils.py`, `net_adapters.py`, `network/`, `station_fqdn.py`, `runtime/network_observer.py`, and every `*_iface` field. The rules that apply everywhere are in [CLAUDE.md](../../CLAUDE.md).
+Covers `runtime/clock_sync.py`, `net_utils.py`, `net_adapters.py`, `network/`, `station_fqdn.py`, `runtime/network_observer.py`, and every `*_iface` field. The rules that apply everywhere are in [CLAUDE.md](../../CLAUDE.md).
 
 ## Network mode (`network_mode`)
 `"simple"` or `"advanced"`, device-local and in `_DEVICE_IDENTITY_FIELDS` (never exported, pushed or reset). **Simple never holds a per-plane pin**: `enforce_network_mode` clears every per-plane pin and `web_bind_iface` in `AppConfig.__post_init__` and after every `apply_section_data`, so a hand-edited or crafted pin is cleared at load; `web_bind` (config-only) is left alone. `PLANE_PIN_FIELDS` is the one list of those pins; `plane_pins` lists what is set. The field is read case- and space-blind, and a config without it, or with a value that still does not read, takes the mode its pins imply (`_coerce_network_mode`: Advanced when a per-plane pin or `web_bind_iface` is set, VLANs and labels aside), so a typo never erases a pin. `_bootstrap_station_identity` saves a missing mode once, and never over a file that does not parse. Labels name interfaces in both modes.
@@ -84,6 +84,21 @@ An OSC destination whose client cannot be created (a name that does not resolve,
 - `iface_ip` used for both `IP_MULTICAST_IF` (send) and `IP_ADD_MEMBERSHIP` (receive)
 - Self-filtering: `iface_ip` explicitly added to `_local_ips` to prevent self-listing
 - **Beacon validation** (`BeaconPacket.from_bytes`): `web_port` must be an `int` in `[1, 65535]` (bool rejected – it's an `int` subclass); `name` / `version` strings are capped (`BEACON_NAME_MAX_LEN`, `BEACON_VERSION_MAX_LEN`) and non-printable characters are stripped. Malformed datagrams are silently dropped – a crafted beacon cannot stuff unbounded strings into the peer list or redirect broadcasts to privileged ports.
+
+- **Peer age** (`PeerInfo.last_seen`, and `PeerSelection.last_seen` in the marker-catalog sync) is `time.monotonic()`: the station corrects its wall clock at runtime, and a wall-clock age would drop every peer at that moment.
+- **Time fields**: `time`, `time_source` (`ntp` / `browser` / empty), `time_sync_age` in seconds and `time_station`, a random id per process. They are read for each beacon as it goes out. A beacon without them, or with one that is not usable, lists the station and offers no time.
+
+## Station clock (`runtime/clock_sync.py`)
+A Pi without an RTC battery boots with a stale clock and an offline show LAN has no NTP, so the stations agree on one reference and follow it. Second accuracy is the goal; PSN and OTP timestamps stay on the time since process start and never read this clock.
+
+- **Direct sources**, by rank: `ntp` (the online-sync worker's answer, or a clock the system keeps by NTP itself: `timedatectl`'s `NTPSynchronized` on Linux, always on macOS, which has no unprivileged answer), then `browser`. A direct source lasts 24 h and one boot: `clock-source.json` beside the config file carries the boot id, so a restart of the application keeps it and a reboot drops it.
+- **One reference per LAN** (`best_source`): the highest rank, then the oldest sync; syncs within 5 s of each other count as equally old and the lowest `time_station` wins, so every station picks the same one. A system-synced clock counts as confirmed at each look, so an older single sync of the same rank leads it. A Linux station whose system keeps the clock by NTP follows only itself: the system would set back whatever another station set. A station whose own source loses does not offer it, but keeps it and takes over when the better one is no longer heard.
+- **No chains**: only a station's own source goes into the beacon, never a followed one.
+- **The beacon carries the reference's time**, not the station's clock: a clock may stand up to 2 s beside its source, and a follower of the clock could end up 4 s off.
+- **Browser**: `static/js/clock-report.js` posts `Date.now()` plus half the round trip to `/api/clock` when a page opens or is shown again, and every minute while it is visible. It counts only when no station offers a source, and not in the first 6 s of listening for beacons, before the others were heard. A report from an address of this or another station is ignored: that browser shows the station's own clock. The About page and the login page report nothing.
+- **Setting**: a difference over 2 s is corrected through the `system.set_clock` grant, only while it is passwordless, never with a prompt, and a failed set is tried again after a minute. A station that cannot set a wrong clock keeps its source but does not offer it; the Clock row, `/api/stats` (`clock`) and section A7 of the bundle say why. macOS never sets its clock.
+- **Steady time** (`steady_now`) is `CLOCK_BOOTTIME`: no correction moves it and it runs on during suspend. Never compute a source's age from the wall clock.
+- Peer time is taken from private addresses only and is not signed: anyone on the show LAN can offer a time.
 
 ## IP enumeration
 `get_local_ipv4_addresses()` in `net_utils.py` uses `psutil.net_if_addrs()` – complete enumeration including all adapters.

@@ -35,6 +35,9 @@
  <script src="/assets/js/camera-model.js?v={{_asset_v}}"></script>
  <script src="/assets/js/picture-polygon.js?v={{_asset_v}}"></script>
  <script src="/assets/js/poll-gate.js?v={{_asset_v}}"></script>
+ % if defined('config') and config:
+ <script src="/assets/js/clock-report.js?v={{_asset_v}}"></script>
+ % end
  <style>
  :root {
  color-scheme: dark;

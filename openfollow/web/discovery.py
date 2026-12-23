@@ -20,7 +20,8 @@ import socket
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
+from typing import Any
 
 from openfollow.axes import IDENTITY, AxisMap
 from openfollow.net_utils import (
@@ -29,6 +30,8 @@ from openfollow.net_utils import (
     join_multicast_group_on_iface,
     multicast_ipv4,
 )
+from openfollow.runtime.clock_sync import BROWSER, MAX_SOURCE_AGE_S, NTP, ClockSource, steady_now
+from openfollow.runtime.time_sync import is_plausible_epoch
 from openfollow.send_health import FailureCause, SendHealth
 
 logger = logging.getLogger(__name__)
@@ -57,6 +60,7 @@ _TRANSIENT_SEND_ERRNOS: frozenset[int] = frozenset(
 
 BEACON_NAME_MAX_LEN = 128  # cap untrusted field length to prevent overflow
 BEACON_VERSION_MAX_LEN = 32
+BEACON_TIME_STATION_MAX_LEN = 16
 
 
 @dataclass
@@ -67,11 +71,13 @@ class PeerInfo:
     ip: str
     web_port: int
     version: str
-    last_seen: float
+    last_seen: float  # ``time.monotonic()``: a clock correction must not age every peer at once
     # The PSN axes it sends and reads by, as an ``AxisMap`` code; "" when its beacon named none we read.
     psn_axes: str = IDENTITY.code
     # The multicast group it sends PSN to; "" when its beacon named none we read.
     psn_group: str = ""
+    # The direct time source it offers; ``None`` when it has none.
+    clock: ClockSource | None = None
 
     @property
     def address(self) -> str:
@@ -79,7 +85,7 @@ class PeerInfo:
 
     @property
     def is_online(self) -> bool:
-        return (time.time() - self.last_seen) < PEER_TIMEOUT
+        return (time.monotonic() - self.last_seen) < PEER_TIMEOUT
 
 
 @dataclass
@@ -92,6 +98,11 @@ class BeaconPacket:
     version: str = "0.1.0"
     psn_axes: str = IDENTITY.code
     psn_group: str = ""
+    # The time as this station's source gives it, "" when it has none, and the seconds since that source's sync.
+    time: float = 0.0
+    time_source: str = ""
+    time_sync_age: float = 0.0
+    time_station: str = ""
 
     def to_bytes(self) -> bytes:
         return json.dumps(asdict(self)).encode("utf-8")
@@ -106,7 +117,8 @@ class BeaconPacket:
         and non-printable characters are stripped from ``name`` /
         ``version``. A beacon without ``psn_axes`` comes from a station that
         sends the stage axes; one that is not a valid code reads as ``""``, and
-        so does a ``psn_group`` that is not an IPv4 multicast address.
+        so does a ``psn_group`` that is not an IPv4 multicast address. Time
+        fields that are missing or not usable read as no time source.
         """
         try:
             d = json.loads(data.decode("utf-8"))
@@ -131,7 +143,31 @@ class BeaconPacket:
             version=version,
             psn_axes=axes.code if axes is not None else "",
             psn_group=multicast_ipv4(d.get("psn_group", "")),
+            **_time_fields(d),
         )
+
+
+def _offered_clock(packet: BeaconPacket, ip: str) -> ClockSource | None:
+    if not packet.time_source:
+        return None
+    now = steady_now()
+    return ClockSource(
+        packet.time_source, packet.time - now, now - packet.time_sync_age, packet.time_station, packet.name, ip
+    )
+
+
+def _time_fields(d: dict[str, object]) -> dict[str, Any]:
+    """The beacon's time fields; none at all when one of them is not usable."""
+    epoch, source, age = d.get("time"), d.get("time_source"), d.get("time_sync_age")
+    if source not in (NTP, BROWSER):
+        return {}
+    for value in (epoch, age):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return {}
+    if not is_plausible_epoch(epoch) or not 0 <= age <= MAX_SOURCE_AGE_S:  # type: ignore[arg-type,operator]
+        return {}
+    station = _sanitize_beacon_text(d.get("time_station"), BEACON_TIME_STATION_MAX_LEN)
+    return {"time": epoch, "time_source": source, "time_sync_age": age, "time_station": station}
 
 
 def clean_peer_name(value: object) -> str:
@@ -164,12 +200,15 @@ class BeaconSender:
         iface: str = "",
         psn_axes: str = IDENTITY.code,
         psn_group: str = "",
+        time_fields: Callable[[], dict[str, Any]] | None = None,
     ) -> None:
         self._packet = BeaconPacket(
             name=name, web_port=web_port, version=version, psn_axes=psn_axes, psn_group=psn_group
         )
         self._iface_ip = iface_ip
         self._iface = iface
+        # The time fields, read for each beacon as it goes out.
+        self._time_fields = time_fields
         self._stop_event = threading.Event()
         # Set by ``update_iface_ip`` to make the send loop drop and rebuild its
         # socket so beacons egress from the new source interface.
@@ -275,6 +314,11 @@ class BeaconSender:
             raise
         return sock
 
+    def _beacon(self) -> bytes:
+        if self._time_fields is None:
+            return self._packet.to_bytes()
+        return replace(self._packet, **self._time_fields()).to_bytes()
+
     def _run(self) -> None:
         # Recovery state: we rebuild the socket on transient send errors
         # (interface change, VPN toggle). Unknown exceptions are caught
@@ -303,7 +347,7 @@ class BeaconSender:
                         self._stop_event.wait(BEACON_INTERVAL)
                         continue
 
-                data = self._packet.to_bytes()
+                data = self._beacon()
                 try:
                     sock.sendto(data, (BEACON_MCAST_GROUP, BEACON_PORT))
                     self._send_health.record_success()
@@ -388,7 +432,7 @@ class BeaconReceiver:
     ) -> None:
         self._peers: dict[str, PeerInfo] = {}  # ip:port -> PeerInfo
         self._departed: dict[str, PeerInfo] = {}  # ip:port -> its last beacon, for DEPARTED_KEEP_S
-        self._first_seen: dict[str, float] = {}  # ip:port -> its first beacon, wall clock
+        self._first_seen: dict[str, float] = {}  # ip:port -> its first beacon
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -400,7 +444,7 @@ class BeaconReceiver:
         self._reopen = threading.Event()
         self._local_port: int | None = None  # To filter out self
         self._local_ips: set[str] = set()
-        self._local_ips_ts: float = 0.0  # timestamp of last refresh
+        self._local_ips_ts = float("-inf")  # monotonic, of the last refresh
         # Counters for diagnostics bundle.
         # ``packets_received`` includes self-filtered + ignored
         # packets so a "no packets at all" host can still be
@@ -438,7 +482,7 @@ class BeaconReceiver:
         # Force the self-filter cache to re-resolve so the new IP is recognised
         # as local immediately; otherwise our own looped-back beacon passes the
         # filter and we self-list as a peer until the next TTL refresh.
-        self._local_ips_ts = 0.0
+        self._local_ips_ts = float("-inf")
         self.reopen()
 
     def reopen(self) -> None:
@@ -466,14 +510,14 @@ class BeaconReceiver:
 
     def get_peers(self) -> list[PeerInfo]:
         """Return list of discovered peers, removing stale ones."""
-        now = time.time()
+        now = time.monotonic()
         with self._lock:
             self._prune_stale_locked(now)
             return list(self._peers.values())
 
     def get_peers_and_departed(self) -> tuple[list[PeerInfo], list[PeerInfo]]:
         """The peers heard now, and in one snapshot those no longer heard, most recently heard first."""
-        now = time.time()
+        now = time.monotonic()
         with self._lock:
             self._prune_stale_locked(now)
             departed = sorted(self._departed.values(), key=lambda peer: peer.last_seen, reverse=True)
@@ -566,7 +610,7 @@ class BeaconReceiver:
                 self._reopen.clear()
                 return
             try:
-                data, addr = sock.recvfrom(1024)
+                data, addr = sock.recvfrom(2048)
                 self._handle_packet(data, addr[0])
             except TimeoutError:
                 continue
@@ -585,7 +629,7 @@ class BeaconReceiver:
             return
 
         key = f"{sender_ip}:{packet.web_port}"
-        now = time.time()
+        now = time.monotonic()
 
         with self._lock:
             is_new = key not in self._peers
@@ -606,6 +650,7 @@ class BeaconReceiver:
                 last_seen=now,
                 psn_axes=packet.psn_axes,
                 psn_group=packet.psn_group,
+                clock=_offered_clock(packet, sender_ip),
             )
             peer = self._peers[key]
             if is_new:
@@ -640,7 +685,7 @@ class BeaconReceiver:
             return False
         if port != self._local_port:
             return False
-        now = time.time()
+        now = time.monotonic()
         if now - self._local_ips_ts > _LOCAL_IP_CACHE_TTL:
             try:
                 self._local_ips = get_local_ipv4_addresses()

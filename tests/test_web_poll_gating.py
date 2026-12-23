@@ -156,6 +156,7 @@ _SCRIPT_POLLS: dict[tuple[str, str], tuple[str, str] | None] = {
     ("base.tpl", "pollPushedSettings"): ("pollPushedSettings", "if (document.hidden && baseline) return;"),
     ("base.tpl", "list"): ("list", "if (!document.hidden) {"),
     ("base.tpl", "poll"): ("poll", "if (!document.hidden) {"),
+    ("clock-report.js", "reportClock"): ("reportClock", "if (root.document.hidden) return;"),
     ("detect-input.js", "poll"): ("poll", "if (document.hidden) {"),
     ("video_source.tpl", "refresh"): ("refresh", "pollShown(cb)"),
     ("zone_editor.tpl", ""): ("isZoneEditorVisible", "pollShown(section)"),

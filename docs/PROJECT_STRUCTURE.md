@@ -21,6 +21,7 @@ openfollow/              # Single unified package
 ├── keyboard_layout.py   # Kiosk session keyboard layout resolver (stdlib-only; also the .deb helper)
 ├── button_names.py      # Gamepad button names and symbols per pad family (stdlib-only; HUD and web read it)
 ├── send_health.py       # Whether each sender's datagrams are leaving; refused-send status rows
+├── runtime/clock_sync.py # The station clock's source: NTP, a browser or another station
 ├── retry_backoff.py     # 2 s doubling to 60 s retry for failed network opens and rebinds
 ├── window.py            # GTK native sink window wrapper
 ├── recording/           # Video recording: the branch on the record tee, the session, its folders and marker track

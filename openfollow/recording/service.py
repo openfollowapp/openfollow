@@ -29,6 +29,11 @@ RECORDING = "recording"
 # Recording, with no video to write: the feed is down or the source cannot be recorded.
 PAUSED = "paused"
 
+# Why a start is refused, as an operator reads it: when it is tried, and in the state the API gives.
+REFUSED_RUNNING = "A recording is already running."
+REFUSED_SOURCE = "Only RTSP, RTP and SRT video can be recorded."
+REFUSED_FULL = f"Less than {store.RESERVE_GB} GB free on the recording disk."
+
 _SPACE_CHECK_S = 1.0
 # Closed branches whose late bus messages are still the recording's.
 _RECENT_BRANCHES = 4
@@ -44,6 +49,8 @@ class RecordingStatus:
     elapsed_s: float = 0.0
     files: int = 0
     frames: int = 0
+    # The video file being written, "" while none is.
+    current_file: str = ""
     free_bytes: int | None = None
     # How the last recording ended, and the detail an operator reads.
     last_name: str = ""
@@ -205,23 +212,23 @@ class RecordingService:
         recordable: bool,
         diagnostics: Callable[[], str] | None = None,
     ) -> str:
-        """Start a recording named after the browser's *started_at*; return its name.
+        """Start a recording named after *started_at*, the clock time of whoever starts it; return its name.
 
         *tap* is the live pipeline and its record tee, when there is one now;
         *recordable* says whether the current source can be recorded at all.
         *diagnostics* builds the station's diagnostics bundle, kept in the folder.
         """
         if self.active:
-            raise RecordingRefused("A recording is already running.")
+            raise RecordingRefused(REFUSED_RUNNING)
         if not recordable:
-            raise RecordingRefused("Only RTSP, RTP and SRT video can be recorded.")
+            raise RecordingRefused(REFUSED_SOURCE)
         try:
-            started = datetime.fromisoformat(started_at)
-        except (TypeError, ValueError):
-            raise RecordingRefused("The start time sent by the browser is not readable.") from None
+            started = store.parse_start_time(started_at)
+        except ValueError:
+            raise RecordingRefused("The start time is not readable.") from None
         free = self._free_bytes(self._root)
         if free < store.RESERVE_BYTES:
-            raise RecordingRefused(f"Less than {store.RESERVE_GB} GB free on the recording disk.")
+            raise RecordingRefused(REFUSED_FULL)
         folder = store.create_recording_dir(self._root, station, started_at)
         # Claimed before its metadata exists, so the web never lists or deletes it.
         self._claimed = folder.name
@@ -469,5 +476,9 @@ class RecordingService:
             elapsed_s=round(self._clock() - self._started_mono, 1),
             files=len(self._meta.files),
             frames=branch.frames if branch is not None else 0,
+            current_file=branch.path.name if branch is not None else "",
             free_bytes=self._free,
+            last_name=self._status.last_name,
+            last_end_reason=self._status.last_end_reason,
+            last_end_detail=self._status.last_end_detail,
         )

@@ -22,6 +22,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, replace
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -95,7 +96,7 @@ from openfollow.runtime.still_image import RecoveryNotice
 from openfollow.runtime_metrics import FrameMetrics
 from openfollow.scene.camera import Camera
 from openfollow.send_health import OSC_SEND_FAILING_ACTION, SendAlert, SendHealth, SendHealthStatus, send_alerts
-from openfollow.surface_lock import is_surface_locked
+from openfollow.surface_lock import SOURCE_OSC, is_surface_locked
 from openfollow.system_stats import SystemStatsCollector
 from openfollow.video.failure import ConnectionPhase, SourceKind, VideoFailure, failure_action, failure_sentence
 from openfollow.video.hud_render import HudRenderThread
@@ -827,6 +828,8 @@ def _start_daemon(work: Callable[[], None]) -> None:
 
 # How long a web request waits for the main loop to start or stop a recording.
 _RECORDING_ANSWER_S = 5.0
+# How often the same refusal of an OSC start is logged while a sender repeats it.
+_OSC_REFUSAL_REPEAT_S = 5.0
 
 
 def _idle_add_once(work: Callable[[], None]) -> None:
@@ -866,6 +869,8 @@ class AppRuntimeServices:
         self._overlay_renderer: CairoOverlayRenderer | None = None  # set in init_video
         self._hud_render: HudRenderThread | None = None  # set in init_video when there is a screen
         self._recording: RecordingService | None = None  # set in init_video
+        # The last OSC start refused, and when it was logged.
+        self._osc_refusal = ("", 0.0)
         self._latency_probe = LatencyProbe()
         # The display's monotonic clock in µs; the probe's frames, flashes and steps all read it.
         self._monotonic_us: Callable[[], int] = monotonic_us
@@ -1666,22 +1671,55 @@ class AppRuntimeServices:
 
     def poll_recording(self) -> None:
         """Housekeeping: a recording stops before its disk fills, and when the feature is switched off."""
+        manager = self._app._input_manager
+        commands = manager.take_osc_recording() if manager is not None else []
         recording = self._recording
         if recording is None:
             return
-        if recording.active and not self._app._config.ui.feature_on("recording"):
-            recording.stop()
+        if not self._app._config.ui.feature_on("recording"):
+            if recording.active:
+                recording.stop()
+            commands = []
+        for start in commands:
+            self._apply_osc_recording(start)
         recording.poll()
 
-    def start_recording(self, started_at: str) -> str:
-        """Web thread: start a recording on the main loop; its name, or ``RecordingRefused`` with the reason."""
-        return cast(str, self._answer_from_main_loop(lambda: self._start_recording_now(started_at)))
+    def _apply_osc_recording(self, start: bool) -> None:
+        """An OSC start or stop; one that asks for what is already so changes nothing."""
+        assert self._recording is not None
+        if not start:
+            self._stop_recording_now(by=SOURCE_OSC)
+        elif not self._recording.active:
+            try:
+                self._start_recording_now(None, by=SOURCE_OSC)
+            except RecordingRefused as exc:
+                self._log_osc_refusal(f"{exc} ({exc.__cause__})" if exc.__cause__ else str(exc), key=str(exc))
 
-    def stop_recording(self) -> None:
-        """Web thread: stop the running recording on the main loop."""
-        self._answer_from_main_loop(self._stop_recording_now)
+    def _log_osc_refusal(self, reason: str, *, key: str) -> None:
+        # A sender that repeats its message must not fill the log.
+        now = time.monotonic()
+        last_key, last_at = self._osc_refusal
+        if key != last_key or now - last_at >= _OSC_REFUSAL_REPEAT_S:
+            logger.warning("Recording not started over OSC: %s", reason)
+            self._osc_refusal = (key, now)
 
-    def _start_recording_now(self, started_at: str) -> str:
+    def start_recording(self, started_at: str | None, *, by: str) -> str:
+        """Web thread: start a recording on the main loop; its name, or ``RecordingRefused`` with the reason.
+
+        *started_at* is the caller's clock time, ``None`` for the station's; *by* names the caller in the log.
+        """
+        try:
+            return cast(str, self._answer_from_main_loop(lambda: self._start_recording_now(started_at, by=by)))
+        except RecordingRefused as exc:
+            if exc.__cause__ is not None:
+                logger.warning("Recording not started: %s", exc.__cause__)
+            raise
+
+    def stop_recording(self, *, by: str) -> bool:
+        """Web thread: stop the running recording on the main loop; ``False`` when none was running."""
+        return cast(bool, self._answer_from_main_loop(lambda: self._stop_recording_now(by=by)))
+
+    def _start_recording_now(self, started_at: str | None, *, by: str) -> str:
         recording, receiver = self._recording, self._app._video_receiver
         if recording is None or receiver is None:
             raise RecordingRefused("This station has no video pipeline to record from.")
@@ -1689,8 +1727,10 @@ class AppRuntimeServices:
         # Housekeeping would stop a recording the running config does not have switched on yet.
         if not cfg.ui.feature_on("recording"):
             raise RecordingRefused("Recording is still being switched on. Start again in a moment.")
+        if started_at is None:
+            started_at = datetime.now().astimezone().isoformat(timespec="milliseconds")
         try:
-            return recording.start(
+            name = recording.start(
                 started_at,
                 station=cfg.psn_system_name,
                 source_type=cfg.video_source_type,
@@ -1701,8 +1741,9 @@ class AppRuntimeServices:
                 diagnostics=self._recording_diagnostics(),
             )
         except OSError as exc:
-            logger.warning("Recording not started: %s", exc)
-            raise RecordingRefused("The recording folder could not be written.") from None
+            raise RecordingRefused("The recording folder could not be written.") from exc
+        logger.info("Recording %s was started by: %s", name, by)
+        return name
 
     def _recording_diagnostics(self) -> Callable[[], str] | None:
         """What builds the diagnostics bundle a recording keeps, when there is a web server to build it from."""
@@ -1717,9 +1758,13 @@ class AppRuntimeServices:
 
         return build
 
-    def _stop_recording_now(self, reason: str = recording_store.END_OPERATOR) -> None:
-        if self._recording is not None:
-            self._recording.stop(reason)
+    def _stop_recording_now(self, reason: str = recording_store.END_OPERATOR, *, by: str = "") -> bool:
+        if self._recording is None or not self._recording.active:
+            return False
+        if by:
+            logger.info("Recording is being stopped by: %s", by)
+        self._recording.stop(reason)
+        return True
 
     def _answer_from_main_loop(self, work: Callable[[], Any]) -> Any:
         done = threading.Event()

@@ -11,6 +11,7 @@ import logging
 import math
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from typing import Any
 
@@ -67,6 +68,9 @@ class OscMarkerAdapter:
     # Surface Lock per address; arguments are ignored like the park addresses'.
     _SURFACE_PATTERNS: dict[str, bool] = {"/surface/lock": True, "/surface/unlock": False}
 
+    # Start or stop a recording; arguments are ignored like the park addresses'.
+    _RECORDING_PATTERNS: dict[str, bool] = {"/recording/start": True, "/recording/stop": False}
+
     # Alias kept for external callers that reference ``PATTERN``.
     PATTERN = _TRIPLE_PATTERN
 
@@ -104,6 +108,8 @@ class OscMarkerAdapter:
         self._pending_parks: list[tuple[int | None, bool]] = []
         self._pending_profiles: list[tuple[int | None, str]] = []
         self._pending_surface: bool | None = None
+        # The last two suffice: with a repeated command dropped, they leave the state the whole run would.
+        self._pending_recording: deque[bool] = deque(maxlen=2)
         self._started = False
 
     def _all_patterns(self) -> tuple[str, ...]:
@@ -113,6 +119,7 @@ class OscMarkerAdapter:
             *self._PARK_PATTERNS,
             self._PREDICTION_PATTERN,
             *self._SURFACE_PATTERNS,
+            *self._RECORDING_PATTERNS,
         )
 
     def start(self) -> None:
@@ -133,6 +140,8 @@ class OscMarkerAdapter:
         self._service.subscribe(self._PREDICTION_PATTERN, self._handle_prediction)
         for pattern, locked in self._SURFACE_PATTERNS.items():
             self._service.subscribe(pattern, functools.partial(self._handle_surface, locked))
+        for pattern, start in self._RECORDING_PATTERNS.items():
+            self._service.subscribe(pattern, functools.partial(self._handle_recording, start))
         try:
             self._service.start_listener(
                 self._port,
@@ -232,6 +241,13 @@ class OscMarkerAdapter:
             locked, self._pending_surface = self._pending_surface, None
         return locked
 
+    def flush_recording(self) -> list[bool]:
+        """Return the recording starts (``True``) and stops asked for, in arrival order, and clear them."""
+        with self._lock:
+            commands = list(self._pending_recording)
+            self._pending_recording.clear()
+        return commands
+
     def flush_profiles(self) -> list[tuple[int | None, str]]:
         """Return the prediction profiles asked for, in arrival order (``None``: every marker), and clear them."""
         with self._lock:
@@ -325,6 +341,12 @@ class OscMarkerAdapter:
     def _handle_surface(self, locked: bool, address: str, *_args: Any) -> None:
         with self._lock:
             self._pending_surface = locked
+        logger.debug("OSC → %s", address)
+
+    def _handle_recording(self, start: bool, address: str, *_args: Any) -> None:
+        with self._lock:
+            if not self._pending_recording or self._pending_recording[-1] != start:
+                self._pending_recording.append(start)
         logger.debug("OSC → %s", address)
 
     def _handle_prediction(self, address: str, *args: Any) -> None:

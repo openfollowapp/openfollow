@@ -28,6 +28,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("every_feature_on
 
 _GB = 1000**3
 _STARTED = "2026-12-17T19:30:05.250+01:00"
+_STATION_TIME = "2026-12-18T20:00:00+01:00"
 
 
 class _Control:
@@ -36,13 +37,15 @@ class _Control:
     def __init__(self, root: Path) -> None:
         self.recording: RecordingService | None = RecordingService(None, root=root, free_bytes=lambda _p: 100 * _GB)
         self.refusal: str | None = None
+        self.calls: list[tuple[str, str | None, str]] = []
 
-    def start_recording(self, started_at: str) -> str:
+    def start_recording(self, started_at: str | None, *, by: str) -> str:
+        self.calls.append(("start", started_at, by))
         if self.refusal is not None:
             raise RecordingRefused(self.refusal)
         assert self.recording is not None
         return self.recording.start(
-            started_at,
+            started_at or _STATION_TIME,
             station="Stage",
             source_type="rtsp",
             source="rtsp://198.51.100.7/s",
@@ -51,9 +54,12 @@ class _Control:
             recordable=True,
         )
 
-    def stop_recording(self) -> None:
+    def stop_recording(self, *, by: str) -> bool:
+        self.calls.append(("stop", None, by))
         assert self.recording is not None
+        ran = self.recording.active
         self.recording.stop()
+        return ran
 
 
 @pytest.fixture()
@@ -111,8 +117,8 @@ def _key(html: str, part: str) -> str:
 
 def _finished(control: _Control, started_at: str = _STARTED) -> str:
     assert control.recording is not None
-    name = control.start_recording(started_at)
-    control.stop_recording()
+    name = control.start_recording(started_at, by="test")
+    control.stop_recording(by="test")
     return name
 
 
@@ -194,7 +200,7 @@ def test_a_refused_start_says_why(live) -> None:  # noqa: ANN001
 def test_a_refused_stop_says_why(live, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ANN001
     base, _path, control = live
 
-    def refuse() -> None:
+    def refuse(*, by: str) -> None:
         raise RecordingRefused("The station did not answer in time.")
 
     monkeypatch.setattr(control, "stop_recording", refuse)
@@ -263,7 +269,7 @@ def test_a_download_is_the_recordings_folder_as_a_zip(live) -> None:  # noqa: AN
 def test_only_a_finished_recording_downloads(live) -> None:  # noqa: ANN001
     base, _path, control = live
     _finished(control)
-    running = control.start_recording("2026-12-17T20:00:00+01:00")
+    running = control.start_recording("2026-12-17T20:00:00+01:00", by="test")
     status, _, body = _request(base, "GET", f"/recordings/{running}.zip")
     assert (status, body) == (409, b"A recording that is running cannot be downloaded.")
     status, _, body = _request(base, "GET", "/recordings/Stage-20000101-000000.zip")
@@ -294,7 +300,7 @@ def test_delete_removes_a_finished_recording(live) -> None:  # noqa: ANN001
 
 def test_the_running_recording_cannot_be_deleted(live) -> None:  # noqa: ANN001
     base, _path, control = live
-    running = control.start_recording(_STARTED)
+    running = control.start_recording(_STARTED, by="test")
     status, _, body = _request(base, "POST", "/section/recording/delete", {"name": running})
     assert status == 409
     assert json.loads(body) == {"error": "A recording that is running cannot be deleted.", "action": ""}
@@ -367,3 +373,124 @@ def test_a_recordings_folder_that_cannot_be_read_keeps_the_page(live, monkeypatc
     status, _, body = _request(base, "GET", "/section/recording/list?key=stale")
     assert status == 200
     assert "cannot be read" in body.decode()
+
+
+def _api(base: str, method: str, path: str, body: bytes | None = None) -> tuple[int, dict[str, Any]]:
+    req = urllib.request.Request(f"{base}{path}", data=body, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=5) as r:
+            assert r.headers["Content-Type"].startswith("application/json")
+            return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        assert e.headers["Content-Type"].startswith("application/json")
+        return e.code, json.loads(e.read())
+
+
+def test_the_api_starts_reads_and_stops_a_recording(live) -> None:  # noqa: ANN001
+    base, _path, control = live
+    status, idle = _api(base, "GET", "/api/recording")
+    assert (status, idle["state"], idle["name"], idle["can_start"], idle["last"]) == (200, "idle", None, True, None)
+
+    status, started = _api(base, "POST", "/api/recording/start")
+    assert status == 200
+    # Without a frame yet it is paused, as the web chip says.
+    assert (started["state"], started["name"]) == ("paused", "Stage-20261218-200000")
+    assert started["started_at"] == _STATION_TIME
+    assert started["size_bytes"] > 0
+    assert (started["can_start"], started["reason"]) == (False, "A recording is already running.")
+
+    status, stopped = _api(base, "POST", "/api/recording/stop")
+    assert (status, stopped["state"], stopped["can_start"]) == (200, "idle", True)
+    assert stopped["last"] == {"name": "Stage-20261218-200000", "end_reason": "operator", "end_detail": ""}
+    assert control.calls == [("start", None, "API"), ("stop", None, "API")]
+
+
+@pytest.mark.parametrize("body", [b"{}", b"  "])
+def test_an_api_start_that_names_no_time_leaves_it_to_the_station(live, body: bytes) -> None:  # noqa: ANN001
+    base, _path, control = live
+    assert _api(base, "POST", "/api/recording/start", body)[0] == 200
+    assert control.calls == [("start", None, "API")]
+
+
+def test_an_api_start_takes_the_callers_time(live) -> None:  # noqa: ANN001
+    base, _path, _control = live
+    status, state = _api(base, "POST", "/api/recording/start", json.dumps({"started_at": _STARTED}).encode())
+    assert (status, state["name"], state["started_at"]) == (200, "Stage-20261217-193005", _STARTED)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [b"{", b"[]", b"null", b"\xff"]
+    + [
+        json.dumps({"started_at": v}).encode()
+        for v in (None, 5, True, "", "yesterday", ["2026-12-17"], "9999-12-31T23:59:59", "0001-01-01")
+    ],
+)
+def test_a_malformed_api_start_is_a_400_and_starts_nothing(live, body: bytes) -> None:  # noqa: ANN001
+    base, _path, control = live
+    status, answer = _api(base, "POST", "/api/recording/start", body)
+    assert status == 400 and answer["error"]
+    assert control.calls == []
+
+
+def test_an_api_start_while_one_runs_is_refused_and_leaves_it_running(live) -> None:  # noqa: ANN001
+    base, _path, _control = live
+    name = _api(base, "POST", "/api/recording/start")[1]["name"]
+    assert _api(base, "POST", "/api/recording/start") == (409, {"error": "A recording is already running."})
+    assert _api(base, "GET", "/api/recording")[1]["name"] == name
+
+
+def test_an_api_stop_with_nothing_running_is_refused(live) -> None:  # noqa: ANN001
+    base, _path, _control = live
+    assert _api(base, "POST", "/api/recording/stop") == (409, {"error": "No recording is running."})
+
+
+def test_an_api_stop_the_station_does_not_answer_is_refused(live, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ANN001
+    base, _path, control = live
+
+    def no_answer(*, by: str) -> bool:
+        raise RecordingRefused("The station did not answer in time, so nothing was changed.")
+
+    monkeypatch.setattr(control, "stop_recording", no_answer)
+    status, answer = _api(base, "POST", "/api/recording/stop")
+    assert (status, "did not answer" in answer["error"]) == (409, True)
+
+
+@pytest.mark.parametrize("off", ["feature", "service"])
+def test_the_api_starts_and_stops_nothing_while_recording_is_off_but_says_so(live, off: str) -> None:  # noqa: ANN001
+    base, config_path, control = live
+    if off == "feature":
+        cfg = load_config(config_path)
+        cfg.ui.shown_features = []
+        save_config(cfg, config_path)
+    else:
+        control.recording = None
+    refused = {"error": "Recording is switched off on this station."}
+    assert _api(base, "POST", "/api/recording/start") == (403, refused)
+    assert _api(base, "POST", "/api/recording/stop") == (403, refused)
+    assert control.calls == []
+    status, state = _api(base, "GET", "/api/recording")
+    assert (status, state["state"], state["can_start"], state["reason"]) == (200, "idle", False, refused["error"])
+
+
+@pytest.mark.parametrize(("method", "path"), [("GET", ""), ("POST", "/start"), ("POST", "/stop")])
+def test_the_api_asks_for_the_web_pin(live, method: str, path: str) -> None:  # noqa: ANN001
+    base, config_path, control = live
+    cfg = load_config(config_path)
+    cfg.web_pin = "24681357"
+    save_config(cfg, config_path)
+    req = urllib.request.Request(f"{base}/api/recording{path}", method=method, headers={"Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=5) as r:
+            # A page request is sent to the login page instead.
+            assert "/api/recording" not in r.url
+    except urllib.error.HTTPError as e:
+        assert e.code in (401, 403)
+    assert control.calls == []
+
+
+def test_the_web_buttons_name_themselves_in_the_log(live) -> None:  # noqa: ANN001
+    base, _path, control = live
+    _start(base)
+    _request(base, "POST", "/section/recording/stop")
+    assert control.calls == [("start", _STARTED, "web UI"), ("stop", None, "web UI")]

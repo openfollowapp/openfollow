@@ -4,10 +4,11 @@
 """Markers locked onto the active paths, and where each movement source may put them.
 
 Runs on the frame loop. Every movement source asks the engine before it writes a
-locked marker and writes what it answers, so a locked marker is on its path in
-every write and no output ever carries a position off it. A marker pressed onto
-a path keeps moving under its input while the path pulls it in, harder and harder
-until it is on it. Locks and recording live in memory only.
+locked marker and writes what it answers, so once a marker is on its path no
+output carries a position off it, except while it eases across to a nearer
+stretch. A marker pressed onto a path keeps moving under its input while the
+path pulls it in, harder and harder until it is on it. Locks and recording live
+in memory only.
 """
 
 from __future__ import annotations
@@ -103,7 +104,7 @@ def _curve_of(path: PathConfig) -> PathCurve | None:
 
 def _changes_over(was: Point, now: Point, moved: float) -> bool:
     """Whether the point on the path left its stretch when the position it follows moved ``moved`` metres."""
-    return math.dist(was[:2], now[:2]) > _AIM_PER_MOVE * moved + _AIM_CREEP_M
+    return math.dist(was, now) > _AIM_PER_MOVE * moved + _AIM_CREEP_M
 
 
 def _ease(u: float) -> float:

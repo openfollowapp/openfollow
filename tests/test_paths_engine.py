@@ -148,6 +148,21 @@ class TestPull:
             assert math.dist(before, at) < 0.1
         assert at == pytest.approx((1.0, 2.0, 2.0 - 1 / 6))
 
+    @pytest.mark.parametrize("beside", [False, True])
+    def test_where_a_path_bridges_itself_the_height_never_jumps(self, beside: bool) -> None:
+        bridge = _path("bridge", [(0, 0, 0), (4, 4, 0), (4, 0, 3), (0, 4, 3)], active=True)
+        engine = _engine(bridge, slide_time=1.0)
+        engine.press(1, (1.0, 1.0, 0.0))
+        engine.tick(1.0)
+        follow = engine.constrain if beside else engine.project
+        at = follow(1, 1.0, 1.1)
+        for step in range(1, 120):
+            before, at = at, engine.tick(1 / 60).get(1, at)
+            at = follow(1, 1.0 + step / 60, 1.1 + step / 60)
+            assert before is not None and at is not None
+            assert abs(at[2] - before[2]) < 0.3
+        assert at is not None
+
     def test_a_position_that_jumps_takes_a_landed_marker_along_at_once(self) -> None:
         engine = _engine(_path("hairpin", [(0, 0, 0), (6, 0, 0), (6, 2, 0), (0, 2, 0)], active=True), slide_time=1.0)
         engine.press(1, (1.0, 0.0, 0.0))

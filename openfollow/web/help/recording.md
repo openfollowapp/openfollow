@@ -6,7 +6,7 @@ Records the camera's video exactly as it arrives, without decoding or re-encodin
 
 ## What a recording holds
 
-- **Video files** (`.mkv`) – one per uninterrupted stretch. When the video stops arriving the recording pauses and goes on in a new file once the video returns; a change of video format starts a new file too.
+- **Video files** (`.mkv`) – one per uninterrupted stretch. When the video stops arriving the recording pauses and goes on in a new file once the video returns; a change of the video format or of the streams the sender carries starts a new file too, which begins at the next full picture of the video.
 - **Marker tracks** (`.jsonl`) – one beside each video file, one line per video frame: the controlled markers as moved and as sent, with the prediction profile each runs on, and the markers received from other stations, with where their operator steers them while their station sends the PSN viewer stream, and the prediction profile they run on when exactly one station controls them and says which.
 - **Settings** – this station's settings at the start, with passwords and the PIN removed.
 - **Diagnostics** (`diagnostics.txt`) – the diagnostics bundle from the start. A recording is listed once its bundle is written, at most two minutes after its start.

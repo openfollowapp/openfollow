@@ -48,6 +48,8 @@ class RecordBranch:
         self._dropped = 0
         self._resync = False
         self._caps_changed = False
+        # The parsebin pad whose video this file takes.
+        self._video_pad: Any = None
         self._link_error = ""
         self._writer, self._src = self._build_writer()
         self._bin = self._build_tap()
@@ -79,7 +81,7 @@ class RecordBranch:
 
     @property
     def caps_changed(self) -> bool:
-        """The stream changed its format: this file is complete, the next one starts at the new format."""
+        """The stream changed its format or its program: this file is complete, the next one takes what comes now."""
         return self._caps_changed
 
     @property
@@ -150,6 +152,7 @@ class RecordBranch:
             branch.add(element)
         queue.link(parse)
         parse.connect("pad-added", self._on_parsed_pad, sink)
+        parse.connect("pad-removed", self._on_parsed_pad_gone)
         branch.add_pad(gst.GhostPad.new("sink", queue.get_static_pad("sink")))
         return branch
 
@@ -159,9 +162,21 @@ class RecordBranch:
         caps_str = caps.to_string() if caps is not None else ""
         if not caps_str.startswith("video/") and not caps_str.startswith("image/"):
             return
-        if sink.get_static_pad("sink").is_linked() or pad.link(self._input(caps_str, sink)) != gst.PadLinkReturn.OK:
+        if self._video_pad is not None:
+            logger.info(
+                "Recording: the stream offers more video (%s), this file keeps to its own", caps_str.split(",")[0]
+            )
+            return
+        if pad.link(self._input(caps_str, sink)) != gst.PadLinkReturn.OK:
             self._link_error = f"{caps_str.split(',')[0]} cannot be recorded"
             logger.warning("Recording: %s", self._link_error)
+            return
+        self._video_pad = pad
+
+    def _on_parsed_pad_gone(self, _parse: Any, pad: Any) -> None:
+        # An MPEG-TS sender changed its program: parsebin offers the video on a new pad.
+        if pad is self._video_pad:
+            self._caps_changed = True
 
     def _input(self, caps_str: str, sink: Any) -> Any:
         """Where a stream of *caps_str* goes in: through a parser of our own where Matroska needs another form."""

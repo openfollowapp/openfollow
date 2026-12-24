@@ -327,7 +327,7 @@ class RecordingService:
                 return
             self._note_first_frame()
             if branch.caps_changed and self._tap is not None:
-                logger.info("Recording %s: the stream changed its format, a new file starts", self._meta.name)
+                logger.info("Recording %s: the stream changed, a new file starts", self._meta.name)
                 tap = self._tap
                 self._close_file()
                 self._open_file(*tap)

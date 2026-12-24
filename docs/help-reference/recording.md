@@ -6,7 +6,7 @@ Records the camera's video exactly as it arrives, without decoding or re-encodin
 
 ## What a recording holds
 
-- **Video files** (`.mkv`) – one per uninterrupted stretch. When the video stops arriving the recording pauses and goes on in a new file once the video returns; a change of video format starts a new file too.
+- **Video files** (`.mkv`) – one per uninterrupted stretch. When the video stops arriving the recording pauses and goes on in a new file once the video returns; a change of the video format or of the streams the sender carries starts a new file too, which begins at the next full picture of the video.
 - **Marker tracks** (`.jsonl`) – one beside each video file, one line per video frame: the controlled markers as moved and as sent, and the markers received from other stations.
 - **Settings** – this station's settings at the start, with passwords and the PIN removed.
 - **Diagnostics** – the diagnostics bundle collected as the recording started, the text file at the top of what **Download diagnostics bundle** gives. A recording is listed once its bundle is written, at most two minutes after its start.

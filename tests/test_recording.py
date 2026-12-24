@@ -98,6 +98,20 @@ class _Live:
         self.pipeline.set_state(Gst.State.NULL)
 
 
+def _transport_stream(path: Path, encoder: str, pid: int) -> bytes:
+    """Three seconds of H.264 in MPEG-TS, the video on *pid*."""
+    pipeline = Gst.parse_launch(
+        "videotestsrc num-buffers=90 ! video/x-raw,width=320,height=240,framerate=30/1 ! "
+        f"{_settings(encoder)} ! h264parse config-interval=-1 ! mux.sink_{pid} mpegtsmux name=mux ! filesink name=out"
+    )
+    pipeline.get_by_name("out").set_property("location", str(path))
+    pipeline.set_state(Gst.State.PLAYING)
+    message = pipeline.get_bus().timed_pop_filtered(20 * Gst.SECOND, Gst.MessageType.EOS | Gst.MessageType.ERROR)
+    pipeline.set_state(Gst.State.NULL)
+    assert message is not None and message.type == Gst.MessageType.EOS
+    return path.read_bytes()
+
+
 class _SlowDisk:
     """Gst for a branch whose file sink stops taking data once, until ``release``, as a slow disk does."""
 
@@ -730,8 +744,31 @@ class TestFramesAsTheyArrive:
             video = pad("video/x-h264", "video")
             parse.emit("pad-added", video)
             assert video.is_linked() and branch.link_error == ""
-            parse.emit("pad-added", pad("video/x-h265", "second"))
-            assert branch.link_error == "video/x-h265 cannot be recorded"
+            second = pad("video/x-h265", "second")
+            parse.emit("pad-added", second)
+            assert not second.is_linked() and branch.link_error == ""
+            branch.detach()
+        finally:
+            pipeline.set_state(Gst.State.NULL)
+
+    def test_a_file_is_complete_once_the_stream_takes_its_video_away(self, tmp_path: Path) -> None:
+        branch, _feed, pipeline = self._branch(tmp_path)
+        parse = pipeline.get_by_name("record_parse")
+
+        def pad(name: str) -> Any:
+            template = Gst.PadTemplate.new(
+                name, Gst.PadDirection.SRC, Gst.PadPresence.SOMETIMES, Gst.Caps.from_string("video/x-h264")
+            )
+            return Gst.Pad.new_from_template(template, name)
+
+        try:
+            first, second = pad("first"), pad("second")
+            parse.emit("pad-added", first)
+            parse.emit("pad-added", second)
+            parse.emit("pad-removed", second)
+            assert not branch.caps_changed
+            parse.emit("pad-removed", first)
+            assert branch.caps_changed
             branch.detach()
         finally:
             pipeline.set_state(Gst.State.NULL)
@@ -1233,6 +1270,35 @@ class TestRecordingService:
         assert all(_read_back(service.root / name / f.video) >= 5 for f in files)
         assert files[0].started_s is not None and files[1].started_s is not None
         assert files[1].started_s > files[0].started_s
+
+    def test_a_sender_that_changes_its_program_continues_the_recording_in_a_new_file(self, tmp_path: Path) -> None:
+        """The video moves to another PID, as after an encoder's audio or codec change; the connection stays up."""
+        encoder = _h264_encoder()
+        if Gst.ElementFactory.find("mpegtsmux") is None or Gst.ElementFactory.find("tsdemux") is None:
+            pytest.skip("no MPEG-TS elements on this host")
+        chunks = [_transport_stream(tmp_path / f"{pid}.ts", encoder, pid) for pid in (65, 70)]
+        live = Gst.parse_launch(
+            "appsrc name=in is-live=true do-timestamp=true format=time "
+            "caps=video/mpegts,systemstream=true,packetsize=188 ! tee name=record_tee ! queue ! fakesink sync=false"
+        )
+        source = live.get_by_name("in")
+        assert live.set_state(Gst.State.PLAYING) != Gst.StateChangeReturn.FAILURE
+        service = RecordingService(Gst, root=tmp_path / "rec", free_bytes=_Disk())
+        try:
+            name = _start(service, (live, live.get_by_name("record_tee")))
+            for data in chunks:
+                for start in range(0, len(data), 1316):
+                    source.emit("push-buffer", Gst.Buffer.new_wrapped(data[start : start + 1316]))
+                    service.poll()
+                    time.sleep(0.002)
+            _Live.wait_for(lambda: (service.poll(), service.status().files)[1] == 2 and service.status().frames > 0)
+            service.stop()
+        finally:
+            live.set_state(Gst.State.NULL)
+        _finished(service, name)
+        files = _meta(service, name).files
+        assert [f.video for f in files] == [f"{name}-01.mkv", f"{name}-02.mkv"]
+        assert all(_read_back(service.root / name / f.video) > 0 for f in files)
 
     def test_the_recording_stops_before_the_disk_runs_out(self, live_jpeg: _Live, tmp_path: Path) -> None:
         disk, clock = _Disk(), _Clock()

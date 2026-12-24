@@ -66,5 +66,5 @@ A position, orientation or field of view written without its calibration, by a r
 
 ## Saving & sharing
 
-- **Apply to all stations** – copy this camera, its calibration included, to every OpenFollow station on the network, for stations that share one physical camera. In Simple the corners follow each station's own grid, as they always do, so on a station with another grid they arrive unpinned.
+- **Apply to all stations** – copy this camera, its calibration included, to every OpenFollow station on the network, for stations that share one physical camera. In Simple the corners follow each station's own grid, as they always do, so on a station with another grid they arrive unpinned: use **Apply to all stations** on the Grid page first, then here.
 - **Save as template… / Load template…** – store Camera and Grid together as a portable file and recall a full venue setup later. The Load chooser also lets you **Export** a template as a single `.oftemplate` file and **Import** one from another machine.

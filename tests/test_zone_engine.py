@@ -95,7 +95,7 @@ class _RecordingOsc:
         self.sends_transport: list[tuple[str, str, int, str, str]] = []
         self.egress_seen: list[object] = []
 
-    def send(
+    def post(
         self,
         address: str,
         args: tuple = (),
@@ -588,7 +588,7 @@ class TestMutationTargetedEdgeCases:
 
     def test_osc_port_is_forwarded_on_transition_emits(self) -> None:
         # Kills multiple _emit_transitions mutants that drop the
-        # ``zone.osc_port`` argument from the ``self._osc.send(...)``
+        # ``zone.osc_port`` argument from the ``self._osc.post(...)``
         # call (mutmut rewrites keyword-like argument lists by
         # removing trailing positional args).  Those mutants still
         # send SOMETHING so they go unkilled by "sends is not empty"
@@ -635,7 +635,7 @@ class TestMutationTargetedEdgeCases:
 
     def test_destination_protocol_and_framing_forwarded(self) -> None:
         # A TCP/length-prefix destination flows its transport through to
-        # ``OscService.send`` so zones get TCP framing, not just UDP.
+        # ``OscService.post`` so zones get TCP framing, not just UDP.
         zone = _zone(destination_id="d2")
         dests = _DestsCfg(
             destinations=[_DestCfg(id="d2", host="10.0.0.1", port=9000, protocol="tcp", framing="length_prefix")],

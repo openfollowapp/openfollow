@@ -296,7 +296,7 @@ class _RecordingOsc:
     def __init__(self) -> None:
         self.addresses: list[str] = []
 
-    def send(
+    def post(
         self,
         address: str,
         args: tuple = (),

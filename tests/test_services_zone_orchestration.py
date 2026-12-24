@@ -150,7 +150,7 @@ class _FakeOscService:
         self.evicted: list[str] = []
         self.delivers = True
 
-    def send(
+    def post(
         self,
         address: str,
         args=(),  # noqa: ANN001
@@ -163,6 +163,9 @@ class _FakeOscService:
     ) -> bool:
         self.calls.append((address, list(args), host, port))
         return self.delivers
+
+    # The engine posts, the zone editor's test button sends.
+    send = post
 
     def retain_egress(self, live: object) -> None:
         self.retained.append(live)

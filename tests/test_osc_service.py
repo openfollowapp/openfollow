@@ -756,7 +756,7 @@ class _FakeTcpSender:
 
     instances: list[_FakeTcpSender] = []
 
-    def __init__(self, host: str, port: int, framing: str, *, egress: object = None) -> None:
+    def __init__(self, host: str, port: int, framing: str, *, egress: object = None, resolve: object = None) -> None:
         self.egress = egress
         self.host = host
         self.port = port
@@ -1060,6 +1060,156 @@ def test_guarded_dispatcher_still_matches_patterns() -> None:
     datagram = OscMessageBuilder(address="/marker/2").build().dgram
     svc._dispatcher.call_handlers_for_packet(datagram, ("127.0.0.1", 1))
     assert seen == [("/marker/2", ())]
+
+
+# ---------------------------------------------------------------------------
+# post(): the sender thread behind the frame loop
+# ---------------------------------------------------------------------------
+
+
+class _Sends:
+    """A service whose ``send`` records its messages, and waits for ``gate`` first."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.gate = threading.Event()
+        self.entered = threading.Event()
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+        self.service = OscService()
+        monkeypatch.setattr(self.service, "send", self._send)
+
+    def _send(self, address: str, args: Any = (), **target: Any) -> bool:
+        self.entered.set()
+        self.gate.wait(5.0)
+        self.sent.append((address, {"args": args, **target}))
+        return True
+
+    def post(self, address: str, **target: Any) -> None:
+        self.service.post(address, host="192.0.2.10", port=9000, **target)
+
+
+def test_a_posted_message_never_waits_for_the_one_being_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    sends = _Sends(monkeypatch)
+    sends.post("/first", args=(1,), protocol="tcp", framing="length_prefix")
+    assert sends.entered.wait(5.0)
+    sends.post("/second")
+    assert sends.sent == []
+    sends.gate.set()
+    sends.service.shutdown()
+    assert [address for address, _ in sends.sent] == ["/first", "/second"]
+    assert sends.sent[0][1] == {
+        "args": (1,),
+        "host": "192.0.2.10",
+        "port": 9000,
+        "protocol": "tcp",
+        "framing": "length_prefix",
+        "egress": None,
+    }
+
+
+def test_a_post_after_a_shutdown_is_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    sends = _Sends(monkeypatch)
+    sends.gate.set()
+    for address in ("/one", "/two"):
+        sends.post(address)
+        sends.service.shutdown()
+    assert [address for address, _ in sends.sent] == ["/one", "/two"]
+
+
+def test_a_post_beyond_the_limit_is_dropped(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    monkeypatch.setattr(service_module, "_POST_LIMIT", 1)
+    monkeypatch.setattr(service_module, "_POST_JOIN_S", 0.05)
+    sends = _Sends(monkeypatch)
+    sends.post("/sending")
+    assert sends.entered.wait(5.0)
+    sends.post("/waiting")
+    with caplog.at_level(logging.WARNING):
+        sends.post("/dropped")
+        sends.service.shutdown()
+    assert "OSC message /dropped dropped: 1 are waiting to be sent" in caplog.messages
+    assert "OSC messages still waiting to be sent as OpenFollow stops" in caplog.messages
+    sends.gate.set()
+
+
+def test_a_sender_thread_that_cannot_start_drops_the_message(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    sends = _Sends(monkeypatch)
+    sends.gate.set()
+
+    def refuse(_thread: threading.Thread) -> None:
+        raise RuntimeError("can't start new thread")
+
+    with monkeypatch.context() as m, caplog.at_level(logging.WARNING):
+        m.setattr(threading.Thread, "start", refuse)
+        sends.post("/lost")
+    assert "OSC message /lost dropped: the sender thread could not start" in caplog.messages
+    sends.post("/kept")
+    sends.service.shutdown()
+    assert [address for address, _ in sends.sent] == ["/kept"]
+
+
+def test_a_tcp_target_whose_name_does_not_answer_fails_within_the_lookup_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _Silent:
+        def lookup(self, host: str, wait_s: float) -> Any:
+            from openfollow.net_utils import HostLookup
+
+            assert wait_s == service_module._RESOLVE_TIMEOUT_S
+            return HostLookup("pending")
+
+    monkeypatch.setattr(service_module, "_tcp_resolver", _Silent())
+    svc = OscService()
+    assert svc.send("/x", host="cue.example", port=9000, protocol="tcp") is False
+    assert "has not answered" in svc.stats_for("cue.example", 9000, "tcp").last_error
+
+
+def test_a_tcp_name_that_starts_to_resolve_is_found_at_the_next_attempt(monkeypatch: pytest.MonkeyPatch) -> None:
+    from openfollow.osc import transport
+
+    real = socket.getaddrinfo
+    known: set[str] = set()
+
+    def _getaddrinfo(host: str, *args: Any, **kwargs: Any) -> Any:
+        if host != "late.example":
+            return real(host, *args, **kwargs)
+        if host not in known:
+            raise socket.gaierror(socket.EAI_NONAME, "unknown")
+        return [(0, 0, 0, "", ("127.0.0.1", 0))]
+
+    now = [100.0]
+    monkeypatch.setattr(transport, "_now", lambda: now[0])
+    monkeypatch.setattr(socket, "getaddrinfo", _getaddrinfo)
+    svc = OscService()
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        port = listener.getsockname()[1]
+        try:
+            assert svc.send("/x", host="late.example", port=port, protocol="tcp") is False
+            known.add("late.example")
+            now[0] += 5.0
+            assert svc.send("/x", host="late.example", port=port, protocol="tcp") is True
+        finally:
+            svc.shutdown()
+
+
+def test_a_tcp_target_may_be_an_ipv6_address(monkeypatch: pytest.MonkeyPatch) -> None:
+    from openfollow.osc import transport
+
+    ours, theirs = socket.socketpair()
+    dialled: list[tuple[str, int]] = []
+
+    def _create_connection(address: tuple[str, int], timeout: float) -> socket.socket:
+        dialled.append(address)
+        return ours
+
+    monkeypatch.setattr(transport.socket, "create_connection", _create_connection)
+    svc = OscService()
+    try:
+        assert svc.send("/x", host="2001:db8::7", port=9000, protocol="tcp") is True
+    finally:
+        svc.shutdown()
+        theirs.close()
+    assert dialled == [("2001:db8::7", 9000)]
 
 
 # ---------------------------------------------------------------------------

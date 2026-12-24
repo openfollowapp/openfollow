@@ -385,7 +385,7 @@ class _StubOsc:
     def __init__(self) -> None:
         self.sent: list[tuple[str, str | None, int | None]] = []
 
-    def send(
+    def post(
         self,
         address: str,
         args: object = (),
@@ -396,7 +396,7 @@ class _StubOsc:
         egress: object = None,
     ) -> None:
         # ``args``/``protocol``/``framing`` are accepted to keep the stub
-        # aligned with OscService.send. The invariants tests don't assert on
+        # aligned with OscService.post. The invariants tests don't assert on
         # args today – they only care that the right address fires for a
         # marker-inside-zone scenario.
         self.sent.append((address, host, port))

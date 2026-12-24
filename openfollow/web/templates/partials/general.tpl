@@ -156,8 +156,7 @@
         </div>
     </details>
 
-    %# Save sits at the box bottom (the display-units and autostart toggles
-    %# above live-apply on change, so only the station name, PIN, FQDN and features need it).
+    %# Save sits at the box bottom, for everything above but the autostart toggle, which applies on change.
     %# ``form=`` keeps it submitting the network form from outside it.
     <div class="actions">
         <button type="submit" form="general-network-section" class="save-btn">Save</button>

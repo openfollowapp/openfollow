@@ -94,6 +94,9 @@ _SEQ_CLIENTS_PER_CARD = 4
 _SEQ_DYNAMIC_CLIENTS_FIRST = 128
 
 _SYSFS = Path("/sys")
+_SEQ_CLIENTS = Path("/proc/asound/seq/clients")
+_SEQ_CLIENT_LINE = re.compile(r"^Client\s+(\d+) :")
+_SEQ_PORT_LINE = re.compile(r"^\s+Port\s+(\d+) :")
 
 
 def _normalize_port_name(name: str) -> str:
@@ -140,6 +143,26 @@ def _usb_serials(raw_names: Sequence[str]) -> dict[str, str]:
         if serial:
             serials[name] = serial
     return serials
+
+
+def _heard_ports() -> set[str] | None:
+    """The sequencer ports (``client:port``) something listens to, or ``None`` where that cannot be read."""
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        lines = _SEQ_CLIENTS.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    heard: set[str] = set()
+    client = port = ""
+    for line in lines:
+        if match := _SEQ_CLIENT_LINE.match(line):
+            client = match.group(1)
+        elif match := _SEQ_PORT_LINE.match(line):
+            port = match.group(1)
+        elif line.strip().startswith("Connecting To:"):
+            heard.add(f"{client}:{port}")
+    return heard
 
 
 @dataclass(frozen=True)
@@ -280,6 +303,8 @@ class MidiSubsystem:
         self._patches: list[MidiPatch] = []
         self._last_input_names: frozenset[str] | None = None
         self._last_hotplug_check: float = 0.0
+        # Patches whose device is there but did not open, by port name: tried again on every poll.
+        self._unopened: dict[int, str] = {}
         self._status_flags: dict[str, StatusFlagValue] = status_flags if status_flags is not None else {}
         # Initialise the badge slot clear regardless of backend state. The
         # "MIDI backend unavailable" message is surfaced from ``apply_config``
@@ -381,6 +406,7 @@ class MidiSubsystem:
                 self._detach_port(patch_id, staged)
 
             if not self._patches:
+                self._unopened = {}
                 # No MIDI configured at all → nothing to open and neither MIDI
                 # badge applies. Clear both and skip discovery so an install
                 # that doesn't use MIDI carries no warning. Any open ports from
@@ -401,6 +427,7 @@ class MidiSubsystem:
                 else:
                     missing: list[tuple[int, str]] = []
                     matched = match_patches(list(new_keys.values()), discovered)
+                    self._unopened = {pid: name for pid, name in self._unopened.items() if pid in matched}
                     for patch_id, patch in new_keys.items():
                         target = matched.get(patch_id)
                         if target is None:
@@ -434,16 +461,17 @@ class MidiSubsystem:
 
     def poll_hotplug(self) -> None:
         """Re-apply the current patch set when the connected MIDI port set
-        changes, so an unplug / replug updates the ``midi_patch_missing``
-        badge (and opens / closes listener ports) without an explicit config
-        save. USB MIDI has no event-based hotplug the way the gamepad layer
+        changes, an open port lost its device or one did not open, so an
+        unplug / replug updates the ``midi_patch_missing`` badge
+        (and opens / closes listener ports) without an explicit config save.
+        USB MIDI has no event-based hotplug the way the gamepad layer
         does (pygame ``JOYDEVICEADDED`` / ``REMOVED``), so a periodic caller
         polls instead.
 
         Cheap by design: throttled to one port enumeration every
         :data:`_HOTPLUG_POLL_INTERVAL_S` seconds, and the heavier
         open / close + flag recompute in :meth:`apply_config` only runs on the
-        ticks where the port set actually changed. No-op when the backend is
+        ticks where one of these is the case. No-op when the backend is
         unavailable – the ``midi_unavailable`` flag already explains why, and
         :meth:`discover` recovers the subsystem on its own.
         """
@@ -459,8 +487,15 @@ class MidiSubsystem:
             # A backend hiccup here isn't actionable from a hotplug poll; the
             # next discover / apply_config surfaces it via ``midi_unavailable``.
             return
-        if current == self._last_input_names:
+        lost = self._lost_patches()
+        if current == self._last_input_names and not lost and not self._unopened:
             return
+        staged: list[_OpenPort] = []
+        with self._lock:
+            for patch_id in lost:
+                self._detach_port(patch_id, staged)
+        for wrapper in staged:
+            self._shutdown_port(wrapper)
         # Record the seen set here, not only inside ``apply_config``: that
         # method's no-patches early-exit returns before it caches
         # ``_last_input_names``, so without this a no-patch install would
@@ -469,6 +504,22 @@ class MidiSubsystem:
         # The connected port set changed – re-apply the stored patches so
         # ports open / close and the missing-patch flag tracks live hardware.
         self.apply_config(self._patches)
+
+    def _lost_patches(self) -> list[int]:
+        """Patches whose open port no longer hears its device.
+
+        A device that drops out and returns between two polls comes back under the
+        same name and number, but the connection to it is gone.
+        """
+        with self._lock:
+            open_ports = {patch_id: wrapper.port_name for patch_id, wrapper in self._open_ports.items()}
+        if not open_ports:
+            return []
+        heard = _heard_ports()
+        if heard is None:
+            return []
+        addresses = {patch_id: _ALSA_ADDR_SUFFIX.search(name) for patch_id, name in open_ports.items()}
+        return [patch_id for patch_id, address in addresses.items() if address and address.group().strip() not in heard]
 
     def _open_port(self, patch_id: int, port_name: str) -> bool:
         """Open one mido InputPort and route messages through dispatch.
@@ -485,12 +536,11 @@ class MidiSubsystem:
         try:
             port = _mido.open_input(port_name)
         except Exception:
-            logger.exception(
-                "Failed to open MIDI port %s for patch %d",
-                port_name,
-                patch_id,
-            )
+            if self._unopened.get(patch_id) != port_name:
+                logger.exception("Failed to open MIDI port %s for patch %d", port_name, patch_id)
+            self._unopened[patch_id] = port_name
             return False
+        self._unopened.pop(patch_id, None)
         port.callback = lambda msg, p=patch_id: self._on_message(p, msg)
         self._open_ports[patch_id] = _OpenPort(port=port, port_name=port_name)
         return True

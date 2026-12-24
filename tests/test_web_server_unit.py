@@ -2189,6 +2189,25 @@ def test_a_rebind_to_the_same_address_waits_for_the_one_under_way(tmp_path, monk
     srv.stop()
 
 
+def test_a_rebind_waits_until_the_new_listener_answers(tmp_path, monkeypatch) -> None:
+    import types
+
+    from openfollow.web import server as server_module
+
+    srv = _make_quiet_server(tmp_path, monkeypatch, host="10.0.0.5")
+    srv._started = True
+    monkeypatch.setattr(srv, "_relisten", lambda: None)
+    waited: list[float] = []
+
+    def _opens(seconds: float) -> None:
+        waited.append(seconds)
+        srv._http_server = object()  # type: ignore[assignment]
+
+    monkeypatch.setattr(server_module, "time", types.SimpleNamespace(monotonic=time.monotonic, sleep=_opens))
+    srv.rebind("10.0.0.9", wait_s=5.0)
+    assert len(waited) == 1 and srv._http_server is not None
+
+
 def test_a_stop_ends_the_beacons_a_move_under_way_started(tmp_path, monkeypatch) -> None:
     srv = _make_quiet_server(tmp_path, monkeypatch, host="10.0.0.5")
     _listening_on(monkeypatch, srv)

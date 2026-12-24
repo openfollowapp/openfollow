@@ -2089,8 +2089,7 @@ class AppRuntimeServices:
             return
         if not self._app._config.web_bind_iface and server.bind_host == WEB_BIND_ALL:
             # The pin was cleared, and the web UI already answers everywhere.
-            if self._web_bind_status:
-                self._note_web_bind("", WEB_BIND_ALL, "none")
+            self._note_web_bind("", WEB_BIND_ALL, "none")
             return
         address = get_iface_ipv4(iface)
         self._web_bind_down_polls = 0 if address else self._web_bind_down_polls + 1

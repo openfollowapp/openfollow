@@ -95,6 +95,18 @@ class TestFaultWatch:
         assert _kinds(watch, clock(0.0)) == []
         assert _kinds(watch, clock(2.0)) == [ad.FRAME_STALL]
 
+    def test_a_start_that_holds_the_frame_clock_is_no_fault_until_it_lasts(self) -> None:
+        def clock(age: float) -> dict[str, Any]:
+            return {"playback": {"seconds_since_last_frame": age, "stale_after_s": 1.0}}
+
+        started = FaultWatch()
+        assert _kinds(started, clock(2.1)) == []
+        assert _kinds(started, clock(0.0)) == []
+        assert _kinds(started, clock(2.1)) == [ad.FRAME_STALL]
+        hung = FaultWatch()
+        assert _kinds(hung, clock(14.9)) == []
+        assert _kinds(hung, clock(15.0)) == [ad.FRAME_STALL]
+
     def test_every_output_that_begins_to_fail_counts(self) -> None:
         def senders(**states: str) -> dict[str, Any]:
             return {"network": {"senders": [{"label": k, "state": v} for k, v in states.items()]}}

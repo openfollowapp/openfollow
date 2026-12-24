@@ -51,7 +51,7 @@ A report often comes days after the show, when the settings have changed and the
 |---|---|
 | `crash`, `power-loss`, `unclean` | the start after a run that did not end in order, also a crash `main` restarts from |
 | `video-lost`, `no-signal` | a feed that was connected dropped; the retries ran out |
-| `frame-stall` | the frame clock is older than `playback.stale_after_s` |
+| `frame-stall` | the frame clock is older than `playback.stale_after_s`; until it first ran after the start, 15 s, since building the services holds it on a cold boot |
 | `output-failing`, `interface-lost` | a sender starts to fail; an interface outage outlasts its grace period |
 | `error` | an ERROR line, once per message and run |
 | `stop`, `restart`, `update` | an orderly end |

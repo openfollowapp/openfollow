@@ -43,6 +43,8 @@ _POLL_S = 1.0
 # What follows a fault within this time is in the same bundle.
 SETTLE_S = 3.0
 _MAX_KNOWN_ERRORS = 500
+# Building the services holds the main loop for seconds after a cold boot: no fault until this long.
+START_STALL_S = 15.0
 
 # How long a stop waits: first for the running services to be read, then, once they are stopped, for the
 # rest. Both count from the stop request and stay inside the unit's ``TimeoutStopSec``.
@@ -61,6 +63,7 @@ class FaultWatch:
         self._video_connected = False
         self._video_gave_up = False
         self._stalled = False
+        self._frames_ran = False
         self._failing: set[str] = set()
         self._planes_down: set[str] = set()
 
@@ -92,7 +95,13 @@ class FaultWatch:
     def _frame_clock(self, stats: Mapping[str, Any]) -> list[tuple[str, str]]:
         playback = stats.get("playback") or {}
         age, limit = playback.get("seconds_since_last_frame"), playback.get("stale_after_s")
-        was, self._stalled = self._stalled, age is not None and limit is not None and age >= limit
+        if age is None or limit is None:
+            self._stalled = False
+            return []
+        self._frames_ran = self._frames_ran or age < limit
+        if not self._frames_ran:
+            limit = max(limit, START_STALL_S)
+        was, self._stalled = self._stalled, age >= limit
         if was or not self._stalled:
             return []
         return [(FRAME_STALL, f"the frame clock had stood still for {age:.1f} s")]

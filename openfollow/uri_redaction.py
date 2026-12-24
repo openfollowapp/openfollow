@@ -101,6 +101,26 @@ def _strip_scheme_userinfo_across_slash(text: str) -> str:
     return _SCHEME_RUN_TO_AT_RE.sub(_replace, text)
 
 
+# A password holding a raw ``#``, ``?`` or space ends every run above, and with
+# it a URI's authority: ``rtsp://user:pa#ss@host``. What stands before it tells:
+# a word after the colon is a password, digits are a port.
+_CUT_PASSWORD_RE = re.compile(
+    r"(?i)\b([a-z][a-z0-9+.\-]*://)[^\s:/?#@\[]*:([^\s/?#]*)([?#])((?:(?!://)[^\s\"'<>])*)@",
+)
+# Across spaces only as far as a password goes, and only up to something like a host.
+_SPACED_PASSWORD_RE = re.compile(
+    r"(?i)\b([a-z][a-z0-9+.\-]*://)[^\s:/?#@\[]*:(?!\d+[\s?#])[^\s/@]+ (?:(?!://)[^@\r\n\"'<>]){0,64}?@(?=[\w\[])",
+)
+
+
+def _strip_cut_password(match: re.Match[str]) -> str:
+    scheme, before, cut, after = match.groups()
+    # ``srt://host:9000?passphrase=p@ss``: a query, whose own rule masks it.
+    if cut == "?" and re.match(r"[\w-]+=", after) and (before.isdigit() or "@" in before):
+        return match.group(0)
+    return scheme
+
+
 # A secret query value in free text, running to the next separator.
 _SECRET_QUERY_IN_TEXT_RE = re.compile(
     r"(?i)([?&](?:" + "|".join(sorted(_REDACTED_QUERY_KEYS)) + r")=)[^&\s\"'<>]*",
@@ -236,12 +256,13 @@ def redact_uris_in_text(text: str) -> str:
     in its debug string, and an auth failure is both the condition that puts it
     there and the condition that makes an operator send us a bundle.
     """
-    # Cross-slash first. The rule below stops at the first ``/``, so on a
+    # The greedier rules first. The plain one stops at the first ``/``, so on a
     # password holding both ``@`` and ``/`` it truncates there and leaves
     # nothing with a colon for the cross-slash rule to recognise - publishing
-    # most of the password. Run the greedier rule while the whole run is still
-    # intact; whatever it declines (userinfo with no colon at all) still falls
-    # to the simpler one after.
+    # most of the password. Whatever they decline (userinfo with no colon at
+    # all) still falls to the simpler one after.
+    text = _CUT_PASSWORD_RE.sub(_strip_cut_password, text)
+    text = _SPACED_PASSWORD_RE.sub(r"\1", text)
     text = _strip_scheme_userinfo_across_slash(text)
     text = _USERINFO_IN_TEXT_RE.sub(r"\1", text)
     # After the scheme rules, a ``scheme://`` URI has no userinfo left, so this

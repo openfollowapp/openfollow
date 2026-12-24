@@ -276,6 +276,29 @@ class TestRedactUrisInText:
         out = redact_uris_in_text("gave up on rtsp://u:p@cam.local:554/s.")
         assert out == "gave up on rtsp://cam.local:554/s."
 
+    @pytest.mark.parametrize(
+        "password",
+        ["pa#ss", "pa?ss", "pa ss", "12#34", "12?34", "p@s#s", "a#b/c", "s?x=1", "my pass word", "#ss", "a?b#c d"],
+    )
+    def test_a_password_that_cuts_the_uri_short_is_fully_stripped(self, password: str) -> None:
+        """Raw ``#``, ``?`` and spaces end a URI's authority: what stands behind them is still the password."""
+        out = redact_uris_in_text(f'failed "rtsp://operator:{password}@cam.local:554/s", retrying')
+        assert out == 'failed "rtsp://cam.local:554/s", retrying'
+
+    @pytest.mark.parametrize(
+        ("line", "expected"),
+        [
+            ("srt://cam:9000?passphrase=a@b&latency=1", "srt://cam:9000?passphrase=***&latency=1"),
+            ("srt://op:pw@cam:9000?passphrase=a@b", "srt://cam:9000?passphrase=***"),
+            ("rtsp://cam:554 failed, write to ops@example.com", None),
+            ("rtsp://cam: no answer, write to ops@example.com", None),
+            ("rtsp://cam.local lost, write to ops@example.com", None),
+            ("rtsp://[2001:db8::5]:554 lost, ops@example.com", None),
+        ],
+    )
+    def test_a_query_or_a_sentence_behind_a_uri_is_not_a_password(self, line: str, expected: str | None) -> None:
+        assert redact_uris_in_text(line) == (expected or line)
+
     def test_an_at_sign_in_the_path_is_not_userinfo(self) -> None:
         line = "playing rtsp://cam.local:554/path@2x"
         assert redact_uris_in_text(line) == line

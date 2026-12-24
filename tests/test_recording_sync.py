@@ -78,8 +78,12 @@ class TestFileSyncer:
         monkeypatch.setattr(sync, "SYNC_S", 60.0)
         syncer = FileSyncer(lambda: (Path("recording.json"),))
         _wait(lambda: len(synced) == 1)
-        syncer.request()
+        written: list[int] = []
+        syncer.request(lambda: written.append(len(synced)))
         _wait(lambda: len(synced) == 2)
+        # Written first, so that what it wrote is flushed.
+        assert written == [1]
+        assert not syncer.closing
         syncer.stop()
         _wait(lambda: not syncer.running)
 

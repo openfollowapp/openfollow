@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import queue
@@ -151,11 +152,13 @@ class TrackWriter:
     def __init__(self, path: Path, started_at: datetime | None) -> None:
         self._path = path
         self._started_at = started_at
-        self._queue: queue.Queue[tuple[float, float, MarkerSnapshot]] = queue.Queue(maxsize=_QUEUE_ROWS)
+        # None wakes the thread to close.
+        self._queue: queue.Queue[tuple[float, float, MarkerSnapshot] | None] = queue.Queue(maxsize=_QUEUE_ROWS)
         self._dropped = 0
         self._written = 0
         self._error = ""
         self._closing = threading.Event()
+        self._discard = False
         # Set once the file is closed, before it is synced.
         self._file_closed = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True, name="RecordingTrack")
@@ -191,25 +194,43 @@ class TrackWriter:
         except queue.Full:
             self._dropped += 1
 
-    def close(self, timeout_s: float = 0.5) -> None:
-        """Write what is queued, then close the file; a disk that lags finishes it after this returns."""
+    def close(self, wait_s: float = 0.0, *, discard: bool = False) -> None:
+        """Let the thread write what is queued and close the file, or remove it with *discard*.
+
+        Returns at once, or within *wait_s*: ``closing`` is true until it has.
+        """
+        self._discard = discard
         self._closing.set()
-        self._file_closed.wait(timeout_s)
-        if self._dropped:
-            logger.warning("Recording track %s dropped %d rows", self._path.stem, self._dropped)
+        with contextlib.suppress(queue.Full):
+            self._queue.put_nowait(None)
+        if discard and not self._thread.is_alive():
+            sync.discard(self._path)
+        self._file_closed.wait(wait_s)
 
     def wait(self, timeout_s: float) -> None:
         """Wait up to *timeout_s* for a closed track to be finished."""
         self._thread.join(timeout_s)
 
     def _run(self) -> None:
+        self._write_rows()
+        if self._dropped:
+            logger.warning("Recording track %s dropped %d rows", self._path.stem, self._dropped)
+        if self._discard:
+            sync.discard(self._path)
+        elif not self._error:
+            sync.sync_path(self._path)
+            sync.sync_path(self._path.parent)
+
+    def _write_rows(self) -> None:
         try:
             with self._path.open("w", encoding="utf-8") as fh:
                 while True:
                     try:
                         item = self._queue.get(timeout=_POLL_S)
                     except queue.Empty:
-                        if self._closing.is_set():
+                        item = None
+                    if item is None:
+                        if self._closing.is_set() and self._queue.empty():
                             break
                         continue
                     pts_s, t_s, snapshot = item
@@ -222,8 +243,5 @@ class TrackWriter:
             self._error = str(exc)
             logger.warning("Recording track %s stopped: %s", self._path.name, exc)
             self._dropped += self._queue.qsize()
-            return
         finally:
             self._file_closed.set()
-        sync.sync_path(self._path)
-        sync.sync_path(self._path.parent)

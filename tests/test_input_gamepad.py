@@ -3315,9 +3315,8 @@ class TestEventBusEmission:
 
     def test_cleanup_clears_bus_state(self, stubbed_pygame) -> None:
         """When a controller errors mid-poll and gets cleaned up, its
-        bus-emission state is also dropped – a re-attached controller
-        with the same index doesn't see ghost ``release`` events for
-        buttons the previous controller had pressed."""
+        bus-emission state is also dropped, each press ended by its
+        release: a re-attached controller with the same index starts fresh."""
         bus = InputEventBus()
         seen: list[ButtonEvent] = []
         bus.subscribe_button(seen.append)
@@ -3415,6 +3414,64 @@ class TestApplyConfigClearsBusPrev:
         # cannot fabricate a phantom edge on the next update.
         assert handler._button_prev == {}
         assert handler._button_bus_prev == {}
+
+
+class TestPressesEndWithARelease:
+    """A press the trigger bus saw is released when its pad goes or the buttons are remapped."""
+
+    @staticmethod
+    def _holding_a() -> tuple[GamepadHandler, FakeJoystick, list[tuple[str, str]]]:
+        bus = InputEventBus()
+        seen: list[tuple[str, str]] = []
+        bus.subscribe_button(lambda event: seen.append((event.button, event.edge)))
+        handler = GamepadHandler(FakeApp(), event_bus=bus)
+        joy = FakeJoystick(num_buttons=16, num_axes=6)
+        handler.joysticks[0] = joy
+        handler.capabilities[0] = ControllerCapabilities(backend="joystick")
+        joy._buttons[CONTROLLER_BUTTON_A] = True
+        handler._emit_button_events()
+        assert seen == [("A", "press")]
+        return handler, joy, seen
+
+    def test_a_pad_that_goes_with_a_button_held(self, stubbed_pygame) -> None:
+        handler, _, seen = self._holding_a()
+        handler._close_device(0)
+        handler._emit_button_events()
+        assert seen == [("A", "press"), ("A", "release")]
+
+    def test_a_button_let_go_while_the_input_was_paused(self, stubbed_pygame) -> None:
+        handler, joy, seen = self._holding_a()
+        joy._buttons[CONTROLLER_BUTTON_A] = False
+        handler.resync_edges()
+        handler._emit_button_events()
+        assert seen == [("A", "press"), ("A", "release")]
+
+    def test_a_button_let_go_during_a_pause_without_a_trigger_bus(self, stubbed_pygame) -> None:
+        handler, joy, seen = self._holding_a()
+        handler._event_bus = None
+        joy._buttons[CONTROLLER_BUTTON_A] = False
+        handler.resync_edges()
+        assert seen == [("A", "press")]
+
+    def test_a_press_the_bus_never_saw_ends_silently(self, stubbed_pygame) -> None:
+        handler, joy, seen = self._holding_a()
+        joy._buttons[CONTROLLER_BUTTON_B] = True
+        handler.resync_edges()
+        joy._buttons[CONTROLLER_BUTTON_B] = False
+        handler.resync_edges()
+        handler._emit_button_events()
+        assert seen == [("A", "press")]
+
+    def test_a_config_change_with_a_button_held(self, stubbed_pygame) -> None:
+        handler, joy, seen = self._holding_a()
+        handler.apply_config()
+        handler._emit_button_events()
+        joy._buttons[CONTROLLER_BUTTON_A] = False
+        handler._emit_button_events()
+        assert seen == [("A", "press"), ("A", "release")]
+        joy._buttons[CONTROLLER_BUTTON_A] = True
+        handler._emit_button_events()
+        assert seen[2:] == [("A", "press")]
 
 
 class TestDetectControllersRebuildsBusPrev:

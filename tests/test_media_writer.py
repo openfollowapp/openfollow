@@ -26,6 +26,7 @@ pytestmark = pytest.mark.unit
 # One table for every place the name rule is enforced.
 NAME_CASES = [
     ("ofdiag-Stage_Left-20260928T101500Z.txt", True),
+    ("ofdiag-Stage_Left-20260928T101500Z.zip", True),
     ("Stage Left.ofsettings", False),
     ("Stage_Left.ofsettings", True),
     ("show.oftemplate", True),
@@ -41,6 +42,7 @@ NAME_CASES = [
     ("-leading-dash.txt", False),
 ]
 NAME_IDS = [
+    "diagnostics-text",
     "diagnostics",
     "space",
     "settings",

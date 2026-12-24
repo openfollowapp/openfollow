@@ -51,7 +51,7 @@ RUN_DIR = Path("/run/openfollow-media")
 DEVICE_RE = r"^/dev/sd[a-z]+[0-9]*$"
 # Top level only, no hidden files, only the kinds of file OpenFollow writes.
 NAME_RE = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$"
-EXTENSIONS = (".txt", ".ofsettings", ".oftemplate")
+EXTENSIONS = (".zip", ".txt", ".ofsettings", ".oftemplate")
 MAX_BYTES = 32 * 1024 * 1024
 # The filesystem as lsblk names it, and the kernel driver that writes it.
 MOUNT_TYPES = {"vfat": "vfat", "exfat": "exfat", "ntfs": "ntfs3", "ext4": "ext4"}

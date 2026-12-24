@@ -1,6 +1,6 @@
 # Diagnostics and drives
 
-Covers `uri_redaction.py`, `power_health.py`, `web/diagnostics.py`, `runtime/removable_media.py`, `runtime/diagnostics_export.py`, `privilege/media_writer.py`. The rules that apply everywhere are in [CLAUDE.md](../../CLAUDE.md).
+Covers `uri_redaction.py`, `power_health.py`, `web/diagnostics.py`, `runtime/removable_media.py`, `runtime/diagnostics_export.py`, `diagnostics_archive.py`, `runtime/auto_diagnostics.py`, `privilege/media_writer.py`. The rules that apply everywhere are in [CLAUDE.md](../../CLAUDE.md).
 
 ## Credential redaction (`uri_redaction.py`)
 Stream URLs carry credentials inline (RTSP userinfo, the SRT `?passphrase=`), so [`openfollow/uri_redaction.py`](../../openfollow/uri_redaction.py) is the one home for stripping them. It sits outside both the video and web packages because both reach for it, and it depends on nothing but the stdlib.
@@ -12,15 +12,54 @@ Three surfaces consume it, and **a new one that displays, logs, or exports a str
 
 - **The status marker** ([`video/connection_status.py`](../../openfollow/video/connection_status.py)) redacts in `set_disconnected` / `set_reconnecting`, the two writers that take free text. They are handed GStreamer's raw error/debug string, which for an `rtspsrc` auth failure carries the full `location`; `error_message` is rendered on the projected HUD, served from `/api/stats`, and shown **verbatim** in the Video panel's failure banner, so redacting at the writer is what makes rendering it safe. A reader that redacted at the render site instead would publish the camera password on the next surface someone added.
 - **The diagnostics config dump** – `redact_config_secrets` collapses `_SECRET_CONFIG_KEYS` (`web_pin`, `rtsp_user`, `rtsp_password`, `srt_passphrase`) to `"***"` / `"(empty)"`, whether a login is *set* being the whole useful content, and runs `_URI_CONFIG_KEYS` (`rtsp_url`, `srt_host`) through `redact_uri`. A value in an unparsed shape **fails closed** to `"***"`. Add a new credential or URL-valued field to the matching set.
-- **`redact_log_line`** is the single redactor for log content: the bundle's log tail, its failure extract, and worker-thread tracebacks. **Do not add a log path that bypasses it.**
+- **`redact_log_line`** is the single redactor for log content: the bundle's log tail, its failure extract, worker-thread tracebacks, and every line of the archive's log. **Do not add a log path that bypasses it.**
 
 ## Removable drives (`runtime/removable_media.py`)
 The diagnostics bundle (and later settings / templates) can be saved to the top level of a USB drive or card reader, from Status & Diagnostics → Bundle & tools and from Settings → **Export Diagnostics File for Support** on the Operator Screen.
 
 - **Listing** (`list_media`): `lsblk` on Linux, `diskutil` on macOS (an APFS stick's partition is only its container's store, so its volumes are read from the container); every removable partition with a label an operator recognises, writable or not, the reason when not. **Never the station's own disks**: a disk carrying `/`, `/boot/firmware` or `/mnt/nvme` is left out whatever its bus – the boot SD reports `hotplug: true`, so hotplug alone is not "removable". `list_media` (the pickers) logs a failed listing and lists nothing; `scan_media` raises `MediaError` instead, and the diagnostics USB table reads that one (`media_scan_provider`), so a failed listing reads as not checked, never as no device.
-- **Writing** (`write_file`) enumerates afresh and accepts only an id from that list, never a path. A drive something else mounted (desktop automount, macOS `/Volumes`) is written directly, without overwriting, synced and left mounted – only what the station mounted does it unmount. One nothing mounted goes through the `media.write` grant: `/usr/share/openfollow/write-to-media write <device>`, a stdlib-only copy of `privilege/media_writer.py` run by `python3 -I` (**keep it stdlib-only**), name + bytes on stdin (`<name>\n<bytes>`), never prompting (`broker.run(..., stdin=bytes, allow_prompt=False)` – bytes are refused on a prompting run, since the password shares the pipe). The helper re-checks the device (USB, not a system disk, unmounted, FAT32 / exFAT / NTFS via `ntfs3` / ext4), the name rule it shares with the app (safe charset + `.txt` / `.ofsettings` / `.oftemplate`), a 32 MB cap, mounts `nosuid,nodev,noexec` under `/run/openfollow-media`, never overwrites (`-1`, `-2`), and unmounts on every path. One exit code + one sentence per failure; `WriteResult` carries the result and the next step separately.
-- **The export** (`runtime/diagnostics_export.py`) holds **one slot across HUD and web**: both start it on its worker (`start`, busy → `False`) – the ~20 s collection must never run on the GTK main loop or a web request. The HUD reads `status()` each frame; the web dialog (`openfollowSaveToDrive` in `base.tpl`, over `GET /api/diagnostics/drives` and `GET`/`POST /api/diagnostics/export`) polls it, asking for its own export by number (`?generation=N`, answered from `last_done(WEB)`) because a newer export may already hold the slot. Both word it with `status_lines`, so the two screens say the same thing. `build_diagnostics_bundle(server, cfg)` in `web/routes.py` is the one builder the download, the drive save and the HUD share.
+- **Writing** (`write_file`) enumerates afresh and accepts only an id from that list, never a path. A drive something else mounted (desktop automount, macOS `/Volumes`) is written directly, without overwriting, synced and left mounted – only what the station mounted does it unmount. One nothing mounted goes through the `media.write` grant: `/usr/share/openfollow/write-to-media write <device>`, a stdlib-only copy of `privilege/media_writer.py` run by `python3 -I` (**keep it stdlib-only**), name + bytes on stdin (`<name>\n<bytes>`), never prompting (`broker.run(..., stdin=bytes, allow_prompt=False)` – bytes are refused on a prompting run, since the password shares the pipe). The helper re-checks the device (USB, not a system disk, unmounted, FAT32 / exFAT / NTFS via `ntfs3` / ext4), the name rule it shares with the app (safe charset + `.zip` / `.txt` / `.ofsettings` / `.oftemplate`), a 32 MB cap, mounts `nosuid,nodev,noexec` under `/run/openfollow-media`, never overwrites (`-1`, `-2`), and unmounts on every path. One exit code + one sentence per failure; `WriteResult` carries the result and the next step separately.
+- **The export** (`runtime/diagnostics_export.py`) holds **one slot across HUD and web**: both start it on its worker (`start`, busy → `False`) – the ~20 s collection must never run on the GTK main loop or a web request. The HUD reads `status()` each frame; the web dialog (`openfollowSaveToDrive` in `base.tpl`, over `GET /api/diagnostics/drives` and `GET`/`POST /api/diagnostics/export`) polls it, asking for its own export by number (`?generation=N`, answered from `last_done(WEB)`) because a newer export may already hold the slot. Both word it with `status_lines`, so the two screens say the same thing. `build_diagnostics_bundle(server, cfg)` in `web/routes.py` is the one builder the download, the drive save and the HUD share. It returns a ZIP: the bundle as text, then what the station kept (next section). `collecting` lets one collection run at a time: an export that starts while the station takes a bundle by itself shows *Collecting* at once and collects after it.
 - **HUD** (`runtime/app_modes_media.py`): the picker lists drives through `MediaWatch` (a worker re-listing ~1 Hz while open), the highlight follows the drive id, rows that can't be written are skipped. A HUD export the operator left before it finished posts to the status corner (`_status_flags["diagnostics_export"]`): success green, cleared after 15 s; failure red until the export is reopened (where its reason shows) or a later export succeeds. Web exports never post there.
+
+## What the station keeps (`diagnostics_archive.py`)
+
+A report often comes days after the show, when the settings have changed and the log has rolled out. `DiagnosticsArchive`, opened by `main` around the app and its crash restarts, keeps three folders under `/mnt/nvme/openfollow/diagnostics` when the NVMe is mounted, else `diagnostics/` beside `config.toml`:
+
+| Folder | Content |
+|---|---|
+| `logs/` | the app's log from INFO up, 2 MB per file, gzipped once closed |
+| `settings/` | a redacted copy of the config, whenever its content changed |
+| `bundles/` | the bundles the station took by itself and every one an operator downloaded or saved, the kind in the name |
+
+- **Names:** `<number>-<UTC>[-<kind>].<ext>`. The number only grows and is the only order: a station without a clock battery can start in the past, so neither the stamp nor an mtime says which file is older.
+- **Size limit:** one for all three, oldest first: 200 MB on the NVMe, 50 MB elsewhere, less when the disk has under 100 MB left for everything else. The open log and the newest settings copy are never dropped.
+- **It costs the show nothing.** The log handler only queues; one thread writes once a second and syncs every 10 s, within 3 s of an error. A full or read-only disk is said once and tried again every 30 s, while the queue keeps the newest 2000 lines.
+- **Redaction comes before the write:** `redact_log_line` for each line, `redact_config_dict` on the parsed config. The config is parsed, never matched line by line: a hand-edited file can write a password in ways no pattern expects. A file that doesn't parse leaves no copy.
+- **The settings are read from the file,** compared once a second, so a hand edit or a restore leaves a copy like a save does.
+- **How the last run ended:** `running` holds the boot id while a run lasts and is removed when it ends in order (a stop, a restart, Ctrl-C). Found at a start, it means a crash or kill in the same boot, a power loss or reset in another, and `unclean` where the system names no boot (macOS).
+- **Device-local:** never in the settings export, a push or the pre-update backup.
+- **The ZIP** (`build_zip`): the bundle as text, then `bundles/`, `settings/` and `logs/`, unpacked, newest first until 30 MB (the USB helper writes 32 MB), then `contents.txt`, which explains the folders and says how many older files were left out and where they are. A recording keeps the bundle as text, without the archive.
+- **Section E5d** of the bundle says where the archive is, how full, how the last run ended, and lists the newest 50 saved bundles.
+- A packaged station takes over bundles found loose in `/var/log/openfollow` and `~/.openfollow/diagnostics`.
+
+## Automatic bundles (`runtime/auto_diagnostics.py`)
+
+`AutoDiagnostics` looks at the runtime stats and the interface states once a second, on a thread of its own so a hung main loop is seen too. It takes a complete bundle for:
+
+| Kind | When |
+|---|---|
+| `crash`, `power-loss`, `unclean` | the start after a run that did not end in order, also a crash `main` restarts from |
+| `video-lost`, `no-signal` | a feed that was connected dropped; the retries ran out |
+| `frame-stall` | the frame clock is older than `playback.stale_after_s`; until it first ran after the start, 15 s, since building the services holds it on a cold boot |
+| `output-failing`, `interface-lost` | a sender starts to fail; an interface outage outlasts its grace period |
+| `error` | an ERROR line, once per message and run |
+| `stop`, `restart`, `update` | an orderly end |
+
+- **Faults that belong together share a bundle:** it is taken 3 s after the first one, named by it, and its second line names them all.
+- **One per kind in 10 min,** counted across restarts by the saved bundles, so a crash loop does not push the logs out.
+- **A stop** (`StopBundle`): `AppRuntimeServices.shutdown` starts the bundle first and waits up to 6 s until the running services have been read (`_LIVE_SECTIONS` in `web/diagnostics.py`), stops them while the rest is collected, and ends by waiting for it, at most 28 s after the stop request. **Keep `TimeoutStopSec` (40 s, every unit template) and the shutdown page's `SHUTDOWN_SETTLE_MS` above that.** A crash's own teardown takes none: the next run does.
+- **The app ends before Cage** (`ExecStop`, `packaging/debian/session.sh stopping`, every unit template): systemd would signal both at once, and GTK ends the process, or hangs in it, as soon as its display goes, so no orderly stop would run. The script signals the app, waits for it, and kills it after 34 s (15 s when Cage has died). A stop before the app runs kills Cage, which would otherwise wait for it. The app also keeps its SIGTERM handler for the whole teardown.
 
 ## Runtime state (A3)
 
@@ -28,7 +67,7 @@ Section A3 reads the live `/api/stats` snapshot. Under the video block, `camera 
 
 ## Video-source reachability probe (A5)
 
-Section A5 of the bundle ([`web/diagnostics.py`](../../openfollow/web/diagnostics.py)) makes a single bounded TCP connect to the host the *operator's own* video input is configured to dial, plus a bounded DNS lookup for it. It answers the most common support question there is, whether the station can reach its camera at all, which no amount of local state can. It is one of the four outbound exceptions to the offline runtime contract: operator-click-gated (a bundle download, a save of the bundle to a drive from the web UI or the Operator Screen, or **Start Recording**, which keeps a bundle in the recording's folder), sends no stream data and reads nothing back, is capped at ~2.5 s total, is never scheduled and never runs at startup or on the render path. When the resolved address is public rather than LAN, the section says so in the output.
+Section A5 of the bundle ([`web/diagnostics.py`](../../openfollow/web/diagnostics.py)) makes a single bounded TCP connect to the host the *operator's own* video input is configured to dial, plus a bounded DNS lookup for it. It answers the most common support question there is, whether the station can reach its camera at all, which no amount of local state can. It is one of the four outbound exceptions to the offline runtime contract: at most one per bundle, sends no stream data and reads nothing back, and is capped at ~2.5 s total. A bundle is one an operator asked for (a download, a save to a drive from the web UI or the Operator Screen, or **Start Recording**, which keeps a bundle in the recording's folder) or one the station takes by itself ([below](#automatic-bundles-runtimeauto_diagnosticspy)), throttled to one per kind in 10 min. It never runs on a timer or on the render path. When the resolved address is public rather than LAN, the section says so in the output.
 
 ## Clock (A7)
 

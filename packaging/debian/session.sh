@@ -25,6 +25,37 @@ if [ "${1:-}" = stopped ]; then
   esac
   exit 0
 fi
+# The unit's ExecStop: the app ends first, while its display is still there. GTK
+# ends or hangs the app at once when Cage goes before it.
+if [ "${1:-}" = stopping ]; then
+  proc=/proc cgroups=/sys/fs/cgroup app=''
+  for pid in $(sort -n "$cgroups$(cut -d: -f3- $proc/self/cgroup)/cgroup.procs"); do
+    case $(cat "$proc/$pid/comm" 2>/dev/null) in python*) ;; *) continue ;; esac
+    if grep -q openfollow.main "$proc/$pid/cmdline" 2>/dev/null; then
+      app=$pid
+      break
+    fi
+  done
+  if [ -z "$app" ]; then
+    # Cage takes SIGTERM before it forks the app, then waits for the app without
+    # signalling it, so a stop that lands in between would hang.
+    if [ -n "${MAINPID:-}" ]; then kill -KILL "$MAINPID"; fi
+    exit 0
+  fi
+  # In fifths of a second, inside TimeoutStopSec: a stop takes up to 28 s plus the
+  # last writes. Without a main process Cage has died and the app may hang.
+  if [ -n "${MAINPID:-}" ]; then left=170; else left=75; fi
+  kill "$app"
+  while kill -0 "$app" 2>/dev/null; do
+    if [ "$left" -eq 0 ]; then
+      kill -KILL "$app"
+      break
+    fi
+    left=$((left - 1))
+    sleep 0.2
+  done
+  exit 0
+fi
 until [ -d "$XDG_RUNTIME_DIR" ]; do sleep 0.5; done
 # Keyboard layout: the station's setting, else /etc/default/keyboard, else us.
 # Read line by line, never evaluated; nothing is exported without the helper.
@@ -91,9 +122,5 @@ echo "$((attempts + 1))" >"$XDG_RUNTIME_DIR/openfollow-kiosk-attempts"
 # Cage session non-empty, so with the old `exec python` Cage stayed alive after
 # the app died (zombie app, black screen) and systemd never respawned. Killing
 # kanshi empties the session so Cage exits cleanly.
-#
-# Cage takes SIGTERM before it forks the app, then waits for the app without
-# signalling it, so a stop that lands before the app has started hangs until
-# TimeoutStopSec kills the session.
 exec /usr/bin/cage -- /bin/sh -c \
   'rm -f "$XDG_RUNTIME_DIR/openfollow-kiosk-attempts"; kanshi -c "$OPENFOLLOW_KANSHI_CONFIG" & /opt/openfollow/venv/bin/python -m openfollow.main; rc=$?; kill "$!" 2>/dev/null; exit $rc'

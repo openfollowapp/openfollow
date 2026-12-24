@@ -361,6 +361,7 @@ def _dummy_app(cfg: AppConfig | None = None) -> SimpleNamespace:
         _selected_id=None,
         _web_commands=SimpleNamespace(),
         _log_ring=None,
+        _diagnostics_archive=None,
         _touch_remote=TouchRemote(),
         _surface_lock=SurfaceLock(),
     )
@@ -1360,6 +1361,39 @@ class TestInitWebServer:
         services._app._config = replace(services._app._config, psn_source_iface="eth3")
         assert srv.kwargs["station_iface_provider"]() == "eth3"
 
+    def test_the_archive_reaches_the_web_server_and_the_automatic_bundles(
+        self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from openfollow import web
+        from openfollow.runtime import auto_diagnostics
+        from openfollow.web import routes
+
+        started: dict[str, Any] = {}
+
+        class _Auto:
+            def __init__(self, archive: Any, build: Any, stats: Any, planes: Any, collecting: Any) -> None:
+                started.update(archive=archive, build=build, stats=stats, planes=planes, collecting=collecting)
+
+            def start(self, *, crash_restarts: int) -> None:
+                started["crash_restarts"] = crash_restarts
+
+        monkeypatch.setattr(web, "ConfigWebServer", _FakeWebServer)
+        monkeypatch.setattr(auto_diagnostics, "AutoDiagnostics", _Auto)
+        monkeypatch.setattr(routes, "build_diagnostics_text", lambda server, **kw: (server, kw))
+        archive = services._app._diagnostics_archive = SimpleNamespace()
+        services._app._crash_restarts = 2
+        services._preview_provider = SimpleNamespace(get_snapshot=lambda: None)
+        services._snapshot_provider = SimpleNamespace(get_snapshot=lambda: None)
+
+        services.init_web_server()
+        server = services._app._web_server
+        assert server.kwargs["diagnostics_archive"] is started["archive"] is archive
+        assert started["crash_restarts"] == 2
+        # One collection at a time, a manual export included.
+        assert services.diagnostics_export is not None
+        assert started["collecting"] is services.diagnostics_export.collecting
+        assert started["build"]("why", None) == (server, {"reason": "why", "on_live_read": None})
+
     def test_wires_catalog_renames_to_the_running_outputs(
         self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -1927,9 +1961,7 @@ class TestRecordingWiring:
         from openfollow.web import routes
 
         built: list[Any] = []
-        monkeypatch.setattr(
-            routes, "build_diagnostics_bundle", lambda server: (built.append(server), ("d.txt", "A1. Station\n"))[1]
-        )
+        monkeypatch.setattr(routes, "build_diagnostics_text", lambda server: (built.append(server), "A1. Station\n")[1])
         services._on_main_thread = lambda work: work()  # type: ignore[assignment]
         recording = _FakeRecording()
         services._recording = recording  # type: ignore[assignment]
@@ -2178,6 +2210,47 @@ class TestShutdown:
         assert app._psn_receiver.stopped is True
         assert transmitter.stopped is True
         assert services._osc_transmitter_manager is None
+
+    @pytest.mark.parametrize(
+        ("stop_kind", "updating", "taken"),
+        [
+            ("stop", False, ("stop", "OpenFollow was stopped")),
+            ("restart", False, ("restart", "OpenFollow was restarted")),
+            ("stop", True, ("update", "OpenFollow was stopped by an update")),
+            ("restart", True, ("update", "OpenFollow was stopped by an update")),
+        ],
+    )
+    def test_the_stop_bundle_reads_the_services_before_they_go_and_ends_after_them(
+        self, services: AppRuntimeServices, stop_kind: str, updating: bool, taken: tuple[str, str]
+    ) -> None:
+        order: list[object] = []
+        bundle = SimpleNamespace(
+            wait_live_read=lambda: order.append("read"),
+            finish=lambda: order.append("saved"),
+        )
+        services.auto_diagnostics = SimpleNamespace(  # type: ignore[assignment]
+            begin_stop=lambda *args: order.append(args) or bundle
+        )
+        services._app._web_commands = SimpleNamespace(is_update_busy=lambda: updating)
+        services._app._server = SimpleNamespace(stop=lambda: order.append("psn stopped"))
+        services.stop_kind = stop_kind
+        services.shutdown()
+        assert order == [taken, "read", "psn stopped", "saved"]
+
+    def test_a_crash_takes_no_bundle_of_its_own_teardown(self, services: AppRuntimeServices) -> None:
+        stopped: list[bool] = []
+        services.auto_diagnostics = SimpleNamespace(stop=lambda: stopped.append(True))  # type: ignore[assignment]
+        services.stop_kind = ""
+        services.shutdown()
+        assert stopped == [True]
+
+    @pytest.mark.parametrize("begin_stop", [lambda *_a: None, lambda *_a: 1 / 0], ids=["too-recent", "failed"])
+    def test_a_stop_without_a_bundle_still_stops_everything(self, services: AppRuntimeServices, begin_stop) -> None:
+        services.auto_diagnostics = SimpleNamespace(begin_stop=begin_stop)  # type: ignore[assignment]
+        services._app._web_commands = SimpleNamespace(is_update_busy=lambda: False)
+        services._app._server = _FakePsnServer()
+        services.shutdown()
+        assert services._app._server.stop_called is True
 
     def test_none_subsystems_are_skipped_cleanly(self, services: AppRuntimeServices) -> None:
         # All subsystems start as None – shutdown must not raise.

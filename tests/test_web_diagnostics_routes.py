@@ -14,6 +14,7 @@ the private-IP allowlist on the peer probe).
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -21,6 +22,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
@@ -28,7 +30,7 @@ from pathlib import Path
 import pytest
 
 import openfollow.web.discovery as discovery_module
-from openfollow.configuration import load_config, save_config
+from openfollow.configuration import AppConfig, load_config, save_config
 from openfollow.logging_setup import setup_logging
 from openfollow.web.discovery import PeerInfo
 from openfollow.web.server import ConfigWebServer
@@ -119,6 +121,12 @@ def live_server(tmp_path, monkeypatch) -> Iterator[tuple[ConfigWebServer, str, s
                 root.addHandler(h)
 
 
+def _zipped_bundle(data: bytes) -> str:
+    """The bundle's text, the first file of the ZIP."""
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        return archive.read(archive.namelist()[0]).decode()
+
+
 def _get(
     base: str,
     path: str,
@@ -132,7 +140,9 @@ def _get(
     if follow_redirects:
         try:
             with urllib.request.urlopen(f"{base}{path}", timeout=5) as r:
-                return r.status, r.read().decode(), dict(r.headers)
+                data = r.read()
+                body = _zipped_bundle(data) if data.startswith(b"PK") else data.decode()
+                return r.status, body, dict(r.headers)
         except urllib.error.HTTPError as e:
             return e.code, e.read().decode(), {}
 
@@ -379,10 +389,9 @@ def test_section_storage_says_when_usb_storage_devices_could_not_be_listed(stora
 # ---------------------------------------------------------------------------
 
 
-def test_api_diagnostics_bundle_download_and_disk_copy_share_one_name(live_server, monkeypatch, tmp_path) -> None:
+def test_api_diagnostics_bundle_download_and_the_text_in_it_share_one_name(live_server, monkeypatch) -> None:
     """Read from one clock reading: a clock that moves a second per call would otherwise name the two apart."""
     import openfollow.web.routes as routes_module
-    from openfollow.web import diagnostics
 
     class _TickingClock(datetime):
         calls = 0
@@ -393,11 +402,32 @@ def test_api_diagnostics_bundle_download_and_disk_copy_share_one_name(live_serve
             return datetime(2026, 9, 28, 10, 15, cls.calls, tzinfo=tz)
 
     monkeypatch.setattr(routes_module, "datetime", _TickingClock)
-    monkeypatch.setattr(diagnostics, "default_disk_root", lambda: tmp_path / "bundles")
     _, base, _ = live_server
-    _, _, headers = _get(base, "/api/diagnostics/bundle")
-    (on_disk,) = (tmp_path / "bundles").iterdir()
-    assert f'filename="{on_disk.name}"' in headers.get("Content-Disposition", "")
+    with urllib.request.urlopen(f"{base}/api/diagnostics/bundle", timeout=5) as r:
+        data, disposition = r.read(), r.headers["Content-Disposition"]
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        name = archive.namelist()[0]
+    assert f'filename="{Path(name).with_suffix(".zip")}"' in disposition
+
+
+def test_api_diagnostics_bundle_carries_what_the_station_kept(live_server, tmp_path) -> None:
+    from openfollow.diagnostics_archive import DiagnosticsArchive
+
+    server, base, cfg_path = live_server
+    save_config(AppConfig(), str(cfg_path))
+    kept = server.diagnostics_archive = DiagnosticsArchive(cfg_path, tmp_path / "archive")
+    kept.tick()
+    kept.save_bundle("the show", "video-lost")
+    for _ in range(2):
+        with urllib.request.urlopen(f"{base}/api/diagnostics/bundle", timeout=5) as r:
+            data = r.read()
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        names = archive.namelist()
+        assert "Folder: " + str(tmp_path / "archive") in archive.read(names[0]).decode()
+    # The first download is kept and handed over with the second; the second is not in itself.
+    assert [n.split("Z-")[1] for n in names if n.startswith("bundles/")] == ["manual.txt", "video-lost.txt"]
+    assert [f.kind for f in kept.files()][:2] == ["manual", "manual"]
+    assert any(n.startswith("settings/") for n in names)
 
 
 def test_api_diagnostics_bundle_usb_table_names_the_3d_mouse_and_the_stick(live_server, monkeypatch, tmp_path) -> None:
@@ -405,7 +435,6 @@ def test_api_diagnostics_bundle_usb_table_names_the_3d_mouse_and_the_stick(live_
     from openfollow.web import diagnostics
 
     server, base, _ = live_server
-    monkeypatch.setattr(diagnostics, "default_disk_root", lambda: tmp_path / "bundles")
     monkeypatch.setattr(diagnostics.platform, "system", lambda: "Linux")
     monkeypatch.setattr(
         diagnostics,
@@ -429,10 +458,8 @@ def test_api_diagnostics_bundle_usb_table_names_the_3d_mouse_and_the_stick(live_
 def test_api_diagnostics_bundle_carries_the_network_bind_map(live_server, monkeypatch, tmp_path) -> None:
     """Both halves reach the downloaded bundle: the panel's rows from this
     station's config, and the planes from the running observer."""
-    from openfollow.web import diagnostics
 
     server, base, _ = live_server
-    monkeypatch.setattr(diagnostics, "default_disk_root", lambda: tmp_path / "bundles")
     server.network_planes_provider = lambda: [
         {
             "label": "Video input",
@@ -458,7 +485,6 @@ def test_api_diagnostics_bundle_usb_table_says_when_the_listing_failed(live_serv
         raise MediaError("USB storage devices could not be listed.")
 
     server, base, _ = live_server
-    monkeypatch.setattr(diagnostics, "default_disk_root", lambda: tmp_path / "bundles")
     monkeypatch.setattr(diagnostics.platform, "system", lambda: "Linux")
     monkeypatch.setattr(
         diagnostics,
@@ -473,33 +499,23 @@ def test_api_diagnostics_bundle_usb_table_says_when_the_listing_failed(live_serv
     assert "USB storage devices could not be listed." in usb
 
 
-def test_api_diagnostics_bundle_returns_text_attachment(
+def test_api_diagnostics_bundle_returns_a_zip_attachment(
     live_server,
     monkeypatch,
     tmp_path,
 ) -> None:
-    """The bundle response carries plain text + a Content-Disposition
-    attachment header so curl / wget grab the file under the right
-    name."""
+    """The bundle response is a ZIP with a Content-Disposition attachment
+    header, so curl / wget grab the file under the right name."""
     _, base, _ = live_server
-    # Redirect the on-disk writer to a tmp dir so the test doesn't
-    # touch ``/var/log`` or the operator's home dir.
     from openfollow.web import diagnostics
 
-    monkeypatch.setattr(
-        diagnostics,
-        "default_disk_root",
-        lambda: tmp_path / "bundles",
-    )
     status, body, headers = _get(base, "/api/diagnostics/bundle")
     assert status == 200
-    assert headers.get("Content-Type", "").startswith("text/plain")
+    assert headers.get("Content-Type", "").startswith("application/zip")
     disposition = headers.get("Content-Disposition", "")
     assert "attachment" in disposition
-    match = re.search(r'filename="(ofdiag-TestSystem-\d{8}T\d{6}Z\.txt)"', disposition)
+    match = re.search(r'filename="(ofdiag-TestSystem-\d{8}T\d{6}Z\.zip)"', disposition)
     assert match is not None, disposition
-    # The station's own copy carries the download's name.
-    assert [p.name for p in (tmp_path / "bundles").iterdir()] == [match.group(1)]
     # Version and platform live in the header, not the name.
     import openfollow
 
@@ -508,9 +524,6 @@ def test_api_diagnostics_bundle_returns_text_attachment(
     # Body has every section header from the bundle.
     for header in ("=== A. Service / port ===", "=== E1. Runtime / versions ==="):
         assert header in body
-    # On-disk copy was written.
-    written = list((tmp_path / "bundles").iterdir())
-    assert len(written) == 1
 
 
 def test_api_diagnostics_bundle_redacts_the_log_tail(live_server, monkeypatch, tmp_path) -> None:
@@ -519,9 +532,6 @@ def test_api_diagnostics_bundle_redacts_the_log_tail(live_server, monkeypatch, t
     _, base, _ = live_server
     import logging
 
-    from openfollow.web import diagnostics
-
-    monkeypatch.setattr(diagnostics, "default_disk_root", lambda: tmp_path / "bundles")
     log = logging.getLogger("openfollow.test.redact")
     log.info("outgoing X-Auth-Signature: deadbeefcafebabe handled")
     log.error("GStreamer error: Unauthorized rtsp://operator:hunter2@192.0.2.10:554/video/stream1")
@@ -547,11 +557,6 @@ def test_api_diagnostics_bundle_sizes_configured_storage_path(
     _, base, cfg_path = live_server
     from openfollow.web import diagnostics
 
-    monkeypatch.setattr(
-        diagnostics,
-        "default_disk_root",
-        lambda: tmp_path / "bundles",
-    )
     # Stub du so the bundle's storage breakdown doesn't size the host's
     # caches – this test only checks that the configured path is threaded in.
     monkeypatch.setattr(diagnostics, "_du_kib", lambda *a, **kw: 4096)
@@ -575,7 +580,6 @@ def test_api_diagnostics_bundle_sizes_autodetected_nvme_storage(
     from openfollow.video import detection as detection_mod
     from openfollow.web import diagnostics
 
-    monkeypatch.setattr(diagnostics, "default_disk_root", lambda: tmp_path / "bundles")
     monkeypatch.setattr(diagnostics, "_du_kib", lambda *a, **kw: 4096)
     nvme_root = tmp_path / "nvme"
     storage = nvme_root / "openfollow" / "yolo"
@@ -598,11 +602,6 @@ def test_api_diagnostics_bundle_skips_relative_storage_path(
     _, base, cfg_path = live_server
     from openfollow.web import diagnostics
 
-    monkeypatch.setattr(
-        diagnostics,
-        "default_disk_root",
-        lambda: tmp_path / "bundles",
-    )
     monkeypatch.setattr(diagnostics, "_du_kib", lambda *a, **kw: 4096)
     cfg = load_config(cfg_path)
     cfg.detection.storage_path = "models/yolo"  # relative, not absolute
@@ -618,13 +617,7 @@ def test_api_diagnostics_bundle_sanitises_filename_in_disposition(
     tmp_path,
 ) -> None:
     server, base, _ = live_server
-    from openfollow.web import diagnostics
 
-    monkeypatch.setattr(
-        diagnostics,
-        "default_disk_root",
-        lambda: tmp_path / "bundles",
-    )
     server._system_name = 'evil"\nname/with spaces'
     _, _, headers = _get(base, "/api/diagnostics/bundle")
     disposition = headers.get("Content-Disposition", "")
@@ -647,32 +640,18 @@ def test_api_diagnostics_bundle_marks_empty_web_pin(
     integration test without authenticating to clear the auth
     gate, which would defeat the test setup.)"""
     _, base, _ = live_server
-    from openfollow.web import diagnostics
 
-    monkeypatch.setattr(
-        diagnostics,
-        "default_disk_root",
-        lambda: tmp_path / "bundles",
-    )
     _, body, _ = _get(base, "/api/diagnostics/bundle")
     assert 'web_pin = "(empty)"' in body
 
 
-def test_api_diagnostics_bundle_writer_failure_does_not_break_download(
-    live_server,
-    monkeypatch,
-    tmp_path,
-) -> None:
-    """Operator on a read-only fs still gets the bundle through the
-    browser even though the on-disk copy fails."""
-    _, base, _ = live_server
-    from openfollow.web import diagnostics
+def test_api_diagnostics_bundle_download_survives_an_archive_that_cannot_be_written(live_server, tmp_path) -> None:
+    """Operator on a read-only fs still gets the bundle through the browser."""
+    from openfollow.diagnostics_archive import DiagnosticsArchive
 
-    monkeypatch.setattr(
-        diagnostics,
-        "write_bundle_to_disk",
-        lambda *a, **kw: None,
-    )
+    server, base, cfg_path = live_server
+    (tmp_path / "a-file").write_text("")
+    server.diagnostics_archive = DiagnosticsArchive(cfg_path, tmp_path / "a-file" / "archive")
     status, body, _ = _get(base, "/api/diagnostics/bundle")
     assert status == 200
     assert "openfollow diagnostics bundle" in body
@@ -689,15 +668,10 @@ def test_api_diagnostics_bundle_downloads_when_the_budget_is_exhausted(
     _, base, _ = live_server
     from openfollow.web import diagnostics
 
-    monkeypatch.setattr(
-        diagnostics,
-        "default_disk_root",
-        lambda: tmp_path / "bundles",
-    )
     monkeypatch.setattr(diagnostics, "_BUNDLE_BUDGET_S", 0.0)
     status, body, headers = _get(base, "/api/diagnostics/bundle")
     assert status == 200
-    assert headers.get("Content-Type", "").startswith("text/plain")
+    assert headers.get("Content-Type", "").startswith("application/zip")
     assert "attachment" in headers.get("Content-Disposition", "")
     assert "=== A. Service / port ===" in body
     assert "bundle time budget (0s) exhausted" in body
@@ -720,12 +694,6 @@ def test_diagnostics_routes_spawn_no_subprocess(
     budget."""
     _, base, _ = live_server
     from openfollow.web import diagnostics
-
-    monkeypatch.setattr(
-        diagnostics,
-        "default_disk_root",
-        lambda: tmp_path / "bundles",
-    )
 
     class _Boom:
         @staticmethod
@@ -914,7 +882,7 @@ def _wire_drives(server, monkeypatch=None, *, write=None, build=None):  # noqa: 
         monkeypatch.setattr(de, "threading", SimpleNamespace(Thread=_InlineThread, Lock=threading.Lock))
     server.media_list_provider = _drives
     server.diagnostics_export = de.DiagnosticsExport(
-        build or (lambda: ("ofdiag-TestSystem-20260928T101500Z.txt", "bundle")), _write
+        build or (lambda: ("ofdiag-TestSystem-20260928T101500Z.zip", b"bundle")), _write
     )
     return written
 
@@ -977,12 +945,12 @@ def test_a_save_starts_on_the_worker_and_its_status_reads_like_the_operator_scre
         "origin": "web",
         "generation": 1,
         "ok": True,
-        "headline": "Saved ofdiag-TestSystem-20260928T101500Z.txt to SanDisk Ultra.",
+        "headline": "Saved ofdiag-TestSystem-20260928T101500Z.zip to SanDisk Ultra.",
         "next_step": "It can be removed now.",
     }
     assert (status, json.loads(body)) == (202, done)
     assert json.loads(_get(base, "/api/diagnostics/export")[1]) == done
-    assert written == [("sda1", "ofdiag-TestSystem-20260928T101500Z.txt", b"bundle")]
+    assert written == [("sda1", "ofdiag-TestSystem-20260928T101500Z.zip", b"bundle")]
 
 
 def test_a_save_asked_for_by_number_is_found_though_another_export_started(live_server, monkeypatch) -> None:  # noqa: ANN001
@@ -1007,7 +975,7 @@ def test_a_running_save_says_what_it_is_doing(live_server) -> None:
 
     def build() -> tuple[str, str]:
         release.wait(5)
-        return "b.txt", "bundle"
+        return "b.zip", b"bundle"
 
     server, base, _ = live_server
     _wire_drives(server, build=build)
@@ -1030,7 +998,7 @@ def test_a_running_save_says_what_it_is_doing(live_server) -> None:
     ("error", "next_step"),
     [
         (("The USB storage device is full.", ""), "Pick a USB storage device to try again."),
-        (("b.txt was written, but it could not be unmounted.", "Wait before removing it."), "Wait before removing it."),
+        (("b.zip was written, but it could not be unmounted.", "Wait before removing it."), "Wait before removing it."),
     ],
     ids=["retry", "its-own-next-step"],
 )

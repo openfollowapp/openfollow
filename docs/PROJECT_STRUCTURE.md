@@ -23,6 +23,8 @@ openfollow/              # Single unified package
 ├── button_names.py      # Gamepad button names and symbols per pad family (stdlib-only; HUD and web read it)
 ├── send_health.py       # Whether each sender's datagrams are leaving; refused-send status rows
 ├── runtime/clock_sync.py # The station clock's source: NTP, a browser or another station
+├── diagnostics_archive.py # Logs, settings copies and bundles kept across restarts, and the ZIP that hands them over
+├── runtime/auto_diagnostics.py # Bundles the station takes by itself on a fault and at a stop
 ├── retry_backoff.py     # 2 s doubling to 60 s retry for failed network opens and rebinds
 ├── window.py            # GTK native sink window wrapper
 ├── recording/           # Video recording: the branch on the record tee, the session, its folders and marker track

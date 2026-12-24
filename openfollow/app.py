@@ -218,6 +218,7 @@ from openfollow.services import AppRuntimeServices, WebCommandQueue
 from openfollow.surface_lock import SurfaceLock
 
 if TYPE_CHECKING:
+    from openfollow.diagnostics_archive import DiagnosticsArchive
     from openfollow.input import InputManager
     from openfollow.input.button_detection import ButtonDetectionWizard
     from openfollow.logging_setup import RingBufferLogHandler
@@ -262,9 +263,11 @@ class OpenFollowApp:
         *,
         log_ring: RingBufferLogHandler | None = None,
         crash_restarts: int = 0,
+        diagnostics_archive: DiagnosticsArchive | None = None,
     ) -> None:
         self._config_path: str = os.path.abspath(config_path)
         self._log_ring = log_ring
+        self._diagnostics_archive = diagnostics_archive
         # Crash-respawns already counted by the supervisor's circuit breaker
         # when it built this generation. Surfaced in the diagnostics bundle:
         # a station that has silently respawned several times reads exactly

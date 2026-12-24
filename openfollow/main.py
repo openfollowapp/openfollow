@@ -7,11 +7,16 @@
 from __future__ import annotations
 
 import logging
+import signal
 import sys
 import time
+from pathlib import Path
+from typing import NoReturn
 
 from openfollow import OpenFollowApp
-from openfollow.logging_setup import setup_logging
+from openfollow.diagnostics_archive import DiagnosticsArchive
+from openfollow.logging_setup import RingBufferLogHandler, setup_logging
+from openfollow.privilege.readiness import PACKAGED_PREFIX
 
 logger = logging.getLogger(__name__)
 
@@ -20,12 +25,41 @@ _MAX_RESTARTS = 5
 _RESTART_WINDOW = 300  # seconds
 
 
+def _exit_in_order(_signum: int, _frame: object) -> NoReturn:
+    # Once: a second signal must not cut the teardown short. No SIG_IGN, which child processes would inherit.
+    signal.signal(signal.SIGTERM, lambda *_a: None)
+    sys.exit(0)
+
+
+def _loose_bundle_folders() -> tuple[Path, ...]:
+    """Where a packaged station keeps bundles outside the archive; another install may share its home folder."""
+    if sys.prefix != PACKAGED_PREFIX:
+        return ()
+    return (Path("/var/log/openfollow"), Path.home() / ".openfollow" / "diagnostics")
+
+
 def main() -> None:
     config_path = sys.argv[1] if len(sys.argv) > 1 else "config.toml"
 
-    # Configure logging with in-memory ring fallback for diagnostics.
-    log_ring = setup_logging(level=logging.INFO)
+    archive = DiagnosticsArchive(config_path)
+    # The in-memory ring is the bundle's log where there is no journal.
+    log_ring = setup_logging(level=logging.INFO, extra_handlers=[archive.handler])
+    archive.start(adopt=_loose_bundle_folders())
+    # Until the GTK loop takes SIGTERM over, a stop during startup ends in order too.
+    signal.signal(signal.SIGTERM, _exit_in_order)
+    in_order = False
+    try:
+        _supervise(config_path, log_ring, archive)
+        in_order = True
+    except SystemExit as exc:
+        in_order = not exc.code
+        raise
+    finally:
+        archive.close(clean=in_order)
 
+
+def _supervise(config_path: str, log_ring: RingBufferLogHandler, archive: DiagnosticsArchive) -> None:
+    """Run the app, and again after a crash, until it ends in order or crashes too often."""
     restart_times: list[float] = []
 
     while True:
@@ -51,6 +85,7 @@ def main() -> None:
                 config_path=config_path,
                 log_ring=log_ring,
                 crash_restarts=len(restart_times),
+                diagnostics_archive=archive,
             )
             app.run()
             break  # Clean exit
@@ -61,6 +96,8 @@ def main() -> None:
             raise
         except Exception:
             restart_times.append(time.monotonic())
+            if app is not None:
+                app._runtime_services.stop_kind = ""
             logger.exception(
                 "Application crashed. Restarting in 2s... (%d/%d recent restarts)",
                 len(restart_times),

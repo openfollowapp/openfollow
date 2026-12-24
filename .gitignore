@@ -79,3 +79,6 @@ markers.toml.*
 # mutmut's generated copy of the tree, rebuilt by every run
 mutants/
 .mutmut-cache
+
+# Logs, settings copies and bundles a dev station keeps beside ``config.toml`` (diagnostics_archive.py)
+/diagnostics/

@@ -36,9 +36,16 @@ def test_restart_app_shuts_down_canvas_and_calls_execv(monkeypatch) -> None:
         def close(self) -> None:
             close_calls.append(True)
 
+    archive_closed: list[bool] = []
+
+    class _Archive:
+        def close(self, *, clean: bool) -> None:
+            archive_closed.append(clean)
+
     class _App:
         _runtime_services = _RuntimeServices()
         _canvas = _Canvas()
+        _diagnostics_archive = _Archive()
 
     captured_execv: list[tuple[str, list[str]]] = []
 
@@ -56,6 +63,8 @@ def test_restart_app_shuts_down_canvas_and_calls_execv(monkeypatch) -> None:
     with pytest.raises(SystemExit, match="execv stub"):
         app_commands.restart_app(_App())  # type: ignore[arg-type]
 
+    assert archive_closed == [True]
+    assert _App._runtime_services.stop_kind == "restart"
     # Cleanup ran before execv.
     assert shutdown_calls == [True]
     assert close_calls == [True]
@@ -65,7 +74,8 @@ def test_restart_app_shuts_down_canvas_and_calls_execv(monkeypatch) -> None:
     ]
 
 
-def test_restart_app_exits_for_systemd_instead_of_execv(monkeypatch) -> None:
+@pytest.mark.parametrize("archived", [True, False], ids=["archive", "no-archive"])
+def test_restart_app_exits_for_systemd_instead_of_execv(monkeypatch, archived: bool) -> None:
     """Under systemd (INVOCATION_ID set, Restart=always) restart_app must
     exit cleanly so the unit is respawned fresh (session.sh -> cage -> app),
     NOT os.execv in place – an in-process re-exec reconnects to the existing
@@ -82,9 +92,16 @@ def test_restart_app_exits_for_systemd_instead_of_execv(monkeypatch) -> None:
         def close(self) -> None:
             close_calls.append(True)
 
+    archive_closed: list[bool] = []
+
+    class _Archive:
+        def close(self, *, clean: bool) -> None:
+            archive_closed.append(clean)
+
     class _App:
         _runtime_services = _RuntimeServices()
         _canvas = _Canvas()
+        _diagnostics_archive = _Archive() if archived else None
 
     def _fail_execv(path: str, argv: list[str]) -> None:
         pytest.fail("must not os.execv under systemd – should exit for a unit respawn")
@@ -100,6 +117,8 @@ def test_restart_app_exits_for_systemd_instead_of_execv(monkeypatch) -> None:
     # Cleanup still ran before exiting.
     assert shutdown_calls == [True]
     assert close_calls == [True]
+    # Or the next start reads the restart as a crash.
+    assert archive_closed == [True] * archived
 
 
 # ---------------------------------------------------------------------------

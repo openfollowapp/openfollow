@@ -6,7 +6,7 @@
 
 ``collect_bundle`` runs every section collector and packs the result into a
 ``DiagnosticsBundle``; ``format_bundle`` renders it as the operator-facing text
-and ``write_bundle_to_disk`` persists it with bounded retention. Live runtime
+and ``openfollow.diagnostics_archive`` keeps it. Live runtime
 state is pulled through the optional ``DiagnosticsProviders`` callables so the
 module is testable without a running ``ConfigWebServer``; ``web_pin`` and
 ``X-Auth-Signature`` values are redacted from config and log output.
@@ -228,6 +228,8 @@ class DiagnosticsProviders:
     camera_names: Callable[[], list[str]] | None = None
     # What the USB storage device picker lists; matched to USB devices by disk.
     removable_media: Callable[[], list[Media]] | None = None
+    # What the station's own archive of logs, settings and bundles holds, as rows.
+    saved_diagnostics: Callable[[], list[str]] | None = None
     # The network bind map: the Interface Assignment panel's rows, and every
     # network plane as the observer last left it.
     interface_assignment_rows: Callable[[], list[dict[str, Any]]] | None = None
@@ -1119,16 +1121,17 @@ def redact_config_value(key: str, rendered: str) -> str:
 
 
 def redact_config_dict(value: Any, key: str = "") -> Any:
-    """A config mapping (``asdict(AppConfig)``) with the same credentials removed as the dump."""
-    if isinstance(value, dict):
-        return {k: redact_config_dict(v, str(k)) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [redact_config_dict(v) for v in value]
+    """A config mapping (``asdict(AppConfig)`` or a parsed file) with the same credentials removed as the dump."""
+    # The key first: a hand-edited file can hold a credential in any shape.
     if key in _SECRET_CONFIG_KEYS:
         return "(empty)" if value in ("", None) else "***"
     if key in _URI_CONFIG_KEYS:
         return redact_uri(value) if isinstance(value, str) else "***"
-    return value
+    if isinstance(value, dict):
+        return {k: redact_config_dict(v, str(k)) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [redact_config_dict(v) for v in value]
+    return redact_uris_in_text(value) if isinstance(value, str) else value
 
 
 def redact_config_secrets(toml_text: str) -> str:
@@ -2307,6 +2310,14 @@ def collect_settings_backups(state_dir: Path | None = None, *, web_dir: Path | N
     return rows
 
 
+def collect_saved_diagnostics(p: DiagnosticsProviders) -> list[str]:
+    """What the station's own archive of logs, settings and bundles holds."""
+    if p.saved_diagnostics is None:
+        return ["  [not applicable: no diagnostics archive]"]
+    rows, err = _safely_value(p.saved_diagnostics, "saved_diagnostics", [])
+    return [f"  {err}"] if err is not None else list(rows or [])
+
+
 def _update_backup_rows(state_dir: Path, backup_dir: Path) -> list[str]:
     # ``is_dir`` raises inside a folder that can't be searched, and one section must not sink the bundle.
     try:
@@ -3320,6 +3331,8 @@ class DiagnosticsBundle:
     host_label: str = ""
     service_status: str = ""
     redactions_applied: str = ""
+    # Why the station took it by itself; empty for one an operator asked for.
+    reason: str = ""
     a_service: list[str] = field(default_factory=list)
     a2_osc_multicast: list[str] = field(default_factory=list)
     a3_runtime_state: list[str] = field(default_factory=list)
@@ -3338,6 +3351,7 @@ class DiagnosticsBundle:
     e5_memdisk: list[str] = field(default_factory=list)
     e5b_storage: list[str] = field(default_factory=list)
     e5c_backups: list[str] = field(default_factory=list)
+    e5d_saved: list[str] = field(default_factory=list)
     e6_health: list[str] = field(default_factory=list)
     e7_net: list[str] = field(default_factory=list)
     e8_usb: list[str] = field(default_factory=list)
@@ -3370,6 +3384,7 @@ _BUNDLE_SECTIONS: tuple[tuple[str, str], ...] = (
     ("E5. Memory + disk", "e5_memdisk"),
     ("E5b. Storage breakdown", "e5b_storage"),
     ("E5c. Settings backups", "e5c_backups"),
+    ("E5d. Saved diagnostics", "e5d_saved"),
     ("E6. System health", "e6_health"),
     ("E7. Network interfaces", "e7_net"),
     ("E8. USB devices", "e8_usb"),
@@ -3378,6 +3393,24 @@ _BUNDLE_SECTIONS: tuple[tuple[str, str], ...] = (
     ("E11. Displays", "e11_displays"),
     ("F. Recent I/O activity", "f_io"),
     ("G. Device permissions", "g_permissions"),
+)
+
+# The sections that read the running services, for a bundle taken while they are being stopped.
+_LIVE_SECTIONS = frozenset(
+    {
+        "a_service",
+        "a2_osc_multicast",
+        "a3_runtime_state",
+        "a4_uplink",
+        "a6_bind_map",
+        "a7_clock",
+        "b_discovery",
+        "c_config",
+        "e8_usb",
+        "e9_gamepad",
+        "e10_mouse3d",
+        "f_io",
+    }
 )
 
 
@@ -3421,6 +3454,8 @@ def collect_bundle(
     extra_storage_paths: list[Path] | None = None,
     config_path: Path | None = None,
     budget_s: float | None = None,
+    reason: str = "",
+    on_live_read: Callable[[], None] | None = None,
 ) -> DiagnosticsBundle:
     """Run every collector and pack the result into a
     :class:`DiagnosticsBundle`. ``providers`` may be ``None`` for
@@ -3435,6 +3470,10 @@ def collect_bundle(
 
     ``config_path`` is the station's config file; E5c lists the web UI's
     settings backups kept beside it.
+
+    ``reason`` is why the station took the bundle by itself. With
+    ``on_live_read``, the sections that read the running services come first
+    and it is called after them, so the caller can stop the services.
 
     ``budget_s`` is the whole-assembly wall-clock budget; sections not reached
     before it expires are listed as skipped rather than run. ``None`` reads
@@ -3505,6 +3544,7 @@ def collect_bundle(
         "e5c_backups": lambda: collect_settings_backups(
             web_dir=settings_backup.web_backup_dir(config_path) if config_path else None,
         ),
+        "e5d_saved": lambda: collect_saved_diagnostics(p),
         "e6_health": collect_system_health,
         "e7_net": lambda: collect_network_interfaces(
             address_sources=p.address_sources,
@@ -3528,10 +3568,17 @@ def collect_bundle(
         host_label=f"{full_hostname()} ({platform.platform()})",
         service_status=("running" if p.web_port_configured is not None else "NOT RUNNING (sample)"),
         redactions_applied="web_pin=***, X-Auth-Signature stripped",
+        reason=reason,
     )
     # Walked in display order, so an exhausted budget drops the trailing
     # sections – a truncated bundle still reads correctly from the top.
-    for header, attr in _BUNDLE_SECTIONS:
+    order = _BUNDLE_SECTIONS
+    if on_live_read is not None:
+        order = tuple(sorted(order, key=lambda section: section[1] not in _LIVE_SECTIONS))
+    for header, attr in order:
+        if on_live_read is not None and attr not in _LIVE_SECTIONS:
+            on_live_read()
+            on_live_read = None
         if time.monotonic() >= deadline:
             setattr(bundle, attr, [f"  [skipped: {header} – bundle time budget ({budget:.0f}s) exhausted]"])
             continue
@@ -3558,6 +3605,8 @@ def format_bundle(bundle: DiagnosticsBundle) -> str:
         f"service status: {bundle.service_status}",
         f"redactions: {bundle.redactions_applied}",
     ]
+    if bundle.reason:
+        out.insert(1, f"taken by the station: {bundle.reason}")
     for header, attr in _BUNDLE_SECTIONS:
         out.append("")
         out.append(f"=== {header} ===")
@@ -3566,7 +3615,7 @@ def format_bundle(bundle: DiagnosticsBundle) -> str:
 
 
 # ---------------------------------------------------------------------------
-# On-disk writer with bounded retention
+# File name
 # ---------------------------------------------------------------------------
 
 
@@ -3575,10 +3624,6 @@ def format_bundle(bundle: DiagnosticsBundle) -> str:
 # with spaces / slashes lands cleanly.
 _NAME_SAFE_RE = re.compile(r"[^A-Za-z0-9._-]")
 _TIMESTAMP_FORMAT = "%Y%m%dT%H%M%SZ"
-# The timestamp is the last field, so a station name with dashes still parses.
-_BUNDLE_NAME_RE = re.compile(r"ofdiag-[A-Za-z0-9._-]+-(\d{8}T\d{6}Z)\.txt")
-# Copies the station keeps; every recording start adds one.
-BUNDLE_RETENTION = 50
 
 
 def _sanitise_name(name: str) -> str:
@@ -3586,76 +3631,10 @@ def _sanitise_name(name: str) -> str:
     return cleaned or "openfollow"
 
 
-def bundle_filename(system_name: str, ts: datetime) -> str:
-    """``ofdiag-<station>-<UTC timestamp>.txt``.
+def bundle_filename(system_name: str, ts: datetime, extension: str = "txt") -> str:
+    """``ofdiag-<station>-<UTC timestamp>.<extension>``.
 
     ``system_name`` is spelled in ASCII and sanitised to ``[A-Za-z0-9._-]`` so it can break neither
     the ``Content-Disposition`` quoting nor the on-disk name.
     """
-    return f"ofdiag-{_sanitise_name(system_name)}-{ts.strftime(_TIMESTAMP_FORMAT)}.txt"
-
-
-def default_disk_root() -> Path:
-    """Return the preferred on-disk bundle directory.
-
-    Tries ``/var/log/openfollow`` first (systemd / production
-    install), falls back to ``~/.openfollow/diagnostics`` (dev /
-    macOS / per-user install). The fallback is silent – most
-    operators won't have ``/var/log/openfollow`` writable, and the
-    bundle is a nice-to-have second copy, not a hard requirement.
-    """
-    primary = Path("/var/log/openfollow")
-    if primary.exists() and os.access(primary, os.W_OK):
-        return primary
-    return Path.home() / ".openfollow" / "diagnostics"
-
-
-def write_bundle_to_disk(
-    text: str,
-    *,
-    system_name: str = "openfollow",
-    root: Path | None = None,
-    retention: int = BUNDLE_RETENTION,
-    ts: datetime | None = None,
-) -> Path | None:
-    """Write the bundle to disk and prune older copies to retention limit.
-
-    Returns the written path on success, None on failure (write errors are
-    logged but never raised). Pass the download's ``ts`` so both carry one name.
-    """
-    root = root or default_disk_root()
-    try:
-        root.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        logger.warning("diagnostics: cannot create %s (%s)", root, exc)
-        return None
-    fname = bundle_filename(system_name, ts or datetime.now(UTC))
-    path = root / fname
-    try:
-        path.write_text(text, encoding="utf-8")
-    except OSError as exc:
-        logger.warning("diagnostics: cannot write %s (%s)", path, exc)
-        return None
-    _prune_old_bundles(root, retention)
-    return path
-
-
-def _prune_old_bundles(root: Path, retention: int) -> None:
-    """Keep the ``retention`` newest bundles in ``root``, whichever station name wrote them.
-
-    Ordered by the timestamp in the name, since the name itself sorts by
-    station first; a renamed station's bundles are pruned like any other.
-    Files of any other shape are never touched.
-    """
-    try:
-        dated = sorted((m.group(1), p) for p in root.iterdir() if (m := _BUNDLE_NAME_RE.fullmatch(p.name)))
-    except OSError:
-        return
-    excess = len(dated) - max(retention, 0)
-    for _ts, p in dated[: max(0, excess)]:
-        try:
-            p.unlink()
-        except OSError:
-            # Best-effort – a stale read-only bundle shouldn't
-            # turn the next bundle's write into a failure.
-            pass
+    return f"ofdiag-{_sanitise_name(system_name)}-{ts.strftime(_TIMESTAMP_FORMAT)}.{extension}"

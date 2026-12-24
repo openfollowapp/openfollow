@@ -9,7 +9,7 @@ Records the camera's video exactly as it arrives, without decoding or re-encodin
 - **Video files** (`.mkv`) – one per uninterrupted stretch. When the video stops arriving the recording pauses and goes on in a new file once the video returns; a change of video format starts a new file too.
 - **Marker tracks** (`.jsonl`) – one beside each video file, one line per video frame: the controlled markers as moved and as sent, and the markers received from other stations.
 - **Settings** – this station's settings at the start, with passwords and the PIN removed.
-- **Diagnostics** – the diagnostics bundle collected as the recording started, the same file **Download diagnostics bundle** gives. A recording is listed once its bundle is written, at most two minutes after its start.
+- **Diagnostics** – the diagnostics bundle collected as the recording started, the text file at the top of what **Download diagnostics bundle** gives. A recording is listed once its bundle is written, at most two minutes after its start.
 
 A recording is named after the station and the time on the browser's clock when **Start Recording** was pressed, for example `Stage-Left-20261217-193005`; one started over OSC or HTTP takes the station's own clock, unless the HTTP request sends a `started_at` time. Its folder holds `recording.json` (when and how it started and ended, and where each file starts in the recording), `config.json`, `diagnostics.txt`, and one `<name>-01.mkv` / `<name>-01.jsonl` pair per file, counting up.
 

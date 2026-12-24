@@ -4380,7 +4380,7 @@
  // A whole station restart also waits for the computer to boot.
  const STATION_RESTART_WAIT_MS = 180000;
  // How long after the station stops answering its shutdown counts as finished.
- const SHUTDOWN_SETTLE_MS = 10000;
+ const SHUTDOWN_SETTLE_MS = 35000;
  // Polls in a row without an answer before the station counts as off: one slow answer is not.
  const SHUTDOWN_DOWN_POLLS = 3;
  function openfollowProgress(title, status, note) {

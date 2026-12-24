@@ -19,7 +19,10 @@ from __future__ import annotations
 import inspect
 import os
 import re
+import signal
 import subprocess
+import threading
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -334,6 +337,115 @@ def test_a_try_systemd_ended_is_not_counted(tmp_path: Path, job: str, kept: bool
 def test_the_unit_reports_every_stop_to_the_session() -> None:
     unit = _launcher_text("packaging/debian/openfollow.service").splitlines()
     assert "ExecStopPost=-/usr/share/openfollow/session.sh stopped" in unit
+
+
+class _Unit:
+    """A running unit as ``session.sh stopping`` finds it, with real processes under faked ``/proc`` names."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.proc, self.cgroups = tmp_path / "proc", tmp_path / "cgroup"
+        (self.proc / "self").mkdir(parents=True)
+        (self.proc / "self/cgroup").write_text("0::/system.slice/openfollow.service\n")
+        self.group = self.cgroups / "system.slice/openfollow.service"
+        self.group.mkdir(parents=True)
+        (self.group / "cgroup.procs").touch()
+        self.script = tmp_path / "session.sh"
+        text = (_repo_root() / _SESSION).read_text()
+        for literal in ("proc=/proc cgroups=/sys/fs/cgroup", "left=170", "left=75"):
+            assert literal in text, f"session.sh no longer names {literal}"
+        self.script.write_text(
+            text.replace("proc=/proc cgroups=/sys/fs/cgroup", f"proc='{self.proc}' cgroups='{self.cgroups}'")
+            .replace("left=170", "left=4")
+            .replace("left=75", "left=2")
+        )
+        self.running: list[subprocess.Popen[bytes]] = []
+
+    def add(self, comm: str, cmdline: str, *, ignores_term: bool = False) -> subprocess.Popen[bytes]:
+        trap = "trap '' TERM; " if ignores_term else ""
+        child = subprocess.Popen(["sh", "-c", f"{trap}echo up; exec sleep 30"], stdout=subprocess.PIPE)
+        assert child.stdout is not None
+        assert child.stdout.readline() == b"up\n"
+        self.running.append(child)
+        entry = self.proc / str(child.pid)
+        entry.mkdir()
+        (entry / "comm").write_text(f"{comm}\n")
+        (entry / "cmdline").write_text(cmdline.replace(" ", "\0"))
+        with (self.group / "cgroup.procs").open("a") as procs:
+            procs.write(f"{child.pid}\n")
+        return child
+
+    def stop(self, main: subprocess.Popen[bytes] | None) -> None:
+        """Run it; a thread reaps, as the session's shell does, so an ended process is gone."""
+        reapers = [threading.Thread(target=child.wait, daemon=True) for child in self.running]
+        for reaper in reapers:
+            reaper.start()
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+        if main is not None:
+            env["MAINPID"] = str(main.pid)
+        subprocess.run(["sh", str(self.script), "stopping"], env=env, check=True, timeout=20)
+
+
+@pytest.fixture
+def unit(tmp_path: Path) -> Iterator[_Unit]:
+    unit = _Unit(tmp_path)
+    yield unit
+    for child in unit.running:
+        child.kill()
+        child.wait()
+        assert child.stdout is not None
+        child.stdout.close()
+
+
+_APP = "/opt/openfollow/venv/bin/python -m openfollow.main"
+
+
+def test_a_stop_ends_the_app_and_leaves_its_display_to_systemd(unit: _Unit) -> None:
+    cage = unit.add("cage", f"/usr/bin/cage -- /bin/sh -c {_APP}")
+    shell = unit.add("sh", f"/bin/sh -c {_APP}")
+    other = unit.add("python3", "/usr/bin/python3 helper.py")
+    app = unit.add("python", _APP)
+    unit.stop(cage)
+    assert app.wait(5) == -signal.SIGTERM
+    assert [child.poll() for child in (cage, shell, other)] == [None, None, None]
+
+
+@pytest.mark.parametrize("display", [True, False], ids=["display", "cage-has-died"])
+def test_an_app_that_hangs_in_its_stop_is_killed(unit: _Unit, display: bool) -> None:
+    cage = unit.add("cage", "/usr/bin/cage")
+    app = unit.add("python", _APP, ignores_term=True)
+    unit.stop(cage if display else None)
+    assert app.wait(5) == -signal.SIGKILL
+    assert cage.poll() is None
+
+
+def test_a_stop_before_the_app_runs_ends_cage(unit: _Unit) -> None:
+    cage = unit.add("cage", f"/usr/bin/cage -- /bin/sh -c {_APP}")
+    unit.stop(cage)
+    assert cage.wait(5) == -signal.SIGKILL
+
+
+def test_a_stop_after_everything_ended_does_nothing(unit: _Unit) -> None:
+    kanshi = unit.add("kanshi", "kanshi")
+    unit.stop(None)
+    assert kanshi.poll() is None
+
+
+@pytest.mark.parametrize(
+    ("rel", "command"),
+    [
+        ("packaging/debian/openfollow.service", "/usr/share/openfollow/session.sh"),
+        (
+            "scripts/ansible/templates/openfollow.service.j2",
+            "/bin/sh {{ openfollow_repo_dir }}/packaging/debian/session.sh",
+        ),
+        ("config/openfollow.service", "/bin/sh /home/pi/openfollow/packaging/debian/session.sh"),
+        ("openfollow/privilege/systemd_unit.py", "/bin/sh /opt/openfollow/packaging/debian/session.sh"),
+    ],
+)
+def test_every_unit_stops_the_app_before_its_display(rel: str, command: str) -> None:
+    unit = _launcher_text(rel).splitlines()
+    assert f"ExecStop=-{command} stopping" in unit
+    assert "TimeoutStopSec=40" in unit
 
 
 def test_only_a_fallback_leaves_the_mode_to_the_card(tmp_path: Path) -> None:

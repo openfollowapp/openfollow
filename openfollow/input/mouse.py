@@ -162,6 +162,13 @@ class MouseHandler:
         self._last_rclick = None
         self._locked_buttons.clear()
 
+    def yield_marker(self, marker_id: int) -> None:
+        """Let go of ``marker_id`` when another device moves or resets it, so the grab never holds it back."""
+        if self._active and self._target_id() == marker_id:
+            self._active = False
+            self._reset_tracking()
+            logger.info("Mouse let go of marker %s: another input moves it", marker_id)
+
     def note_locked_button(self, button: int, down: bool) -> None:
         """A button edge while the surface is locked: tracked for the unlock, never acted on."""
         if down:

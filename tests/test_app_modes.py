@@ -3345,6 +3345,7 @@ class TestPathKeys:
         for name, value in controller.items():
             setattr(cfg.controller, name, value)
         presses: list[int | None] = []
+        yielded: list[int] = []
         marker = SimpleNamespace(pos=(0.0, 1.0, 0.0), set_pos=lambda *p: setattr(marker, "pos", p))
         engine = PathEngine()
         engine.reload(cfg.paths, enabled=True)
@@ -3356,8 +3357,11 @@ class TestPathKeys:
             _paths=engine,
             _selected_id=10,
             _server=SimpleNamespace(get_marker=lambda _id: marker),
-            _input_manager=SimpleNamespace(pathfinder=presses.append),
+            _input_manager=SimpleNamespace(
+                pathfinder=presses.append, mouse_handler=SimpleNamespace(yield_marker=yielded.append)
+            ),
             _get_default_marker_position=lambda: (5.0, 6.0, 7.0),
+            _yielded=yielded,
             _settings_menu_active=False,
             _button_detection=None,
             _source_type_selection_active=False,
@@ -3386,6 +3390,7 @@ class TestPathKeys:
         app._paths.press(10, (0.0, 1.0, 0.0))
         handle_key_press(app, app._config.controller.key_reset)
         assert not app._paths.is_locked(10)
+        assert app._yielded == [10]
         assert marker.pos == (5.0, 6.0, 7.0)
 
     def test_the_reset_key_leaves_a_marker_the_touch_remote_holds(self, tmp_path) -> None:  # noqa: ANN001

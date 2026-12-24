@@ -278,6 +278,8 @@ class InputManager:
 
     def _move(self, marker_id: int, marker: Marker, vx: float, vy: float, vz: float, dt: float) -> None:
         """Move by a velocity: along its path for a locked marker, freely otherwise."""
+        if vx or vy:
+            self.mouse_handler.yield_marker(marker_id)
         paths = self._paths()
         on_path = paths.move(marker_id, vx, vy, dt, vz) if paths is not None else None
         if on_path is not None:
@@ -287,7 +289,8 @@ class InputManager:
         marker.set_pos(x + vx * dt, y + vy * dt, z + vz * dt)
 
     def _reset(self, marker_id: int, marker: Marker) -> None:
-        """Send a marker to its default position, releasing it from any path."""
+        """Send a marker to its default position, releasing it from any path and from the mouse."""
+        self.mouse_handler.yield_marker(marker_id)
         paths = self._paths()
         if paths is not None:
             paths.release(marker_id)

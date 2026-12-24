@@ -89,6 +89,14 @@ class TestToggle:
         assert status == 200
         assert load_config(server.config_path).ui.unit_system == "imperial"
 
+    @pytest.mark.parametrize("value", ["imperial", "metric"])
+    def test_a_new_unit_reloads_the_page(self, live_server, value: str) -> None:
+        """Every other form on it still shows lengths in the previous unit, and a save reads them in the new one."""
+        _, base = live_server
+        data = urllib.parse.urlencode({"unit_system": value}).encode()
+        with urllib.request.urlopen(f"{base}/settings/unit-system", data=data, timeout=5) as r:
+            assert r.headers["HX-Refresh"] == "true"
+
     def test_toggle_back_to_metric(self, live_server) -> None:
         server, base = live_server
         _set_unit_system(base, "imperial")

@@ -116,6 +116,35 @@ def test_the_field_being_typed_in_keeps_the_focus() -> None:
     assert out == {"focused": True}
 
 
+def test_the_caret_stays_where_it_was_in_a_message_being_typed() -> None:
+    out = _run(
+        "var editor = field('a', 'name'), text = {}, set = null; editor.isContentEditable = true;"
+        " var sel = {anchorNode: text, anchorOffset: 2, focusNode: text, focusOffset: 5,"
+        "            setBaseAndExtent: function (a, i, b, j) { set = [a === text, i, b === text, j]; }};"
+        " window.getSelection = function () { return sel; };"
+        " editor.focus(); edit('a', 'typed'); var remove = El.prototype.remove;"
+        " El.prototype.remove = function () { sel.anchorNode = page; sel.anchorOffset = 0; remove.call(this); };"
+        " swap('osc-bindings-section', bindings([['a', 'A', ''], ['b', 'B', '']], []), form('b')); out.set = set;"
+    )
+    assert out == {"set": [True, 2, True, 5]}
+
+
+def test_a_row_saved_while_another_answer_is_due_shows_as_saved() -> None:
+    """The first answer replaces the list the second request was to swap."""
+    out = _run(
+        "function ask(elt) {"
+        "     var r = {target: document.getElementById('osc-bindings-section'), xhr: {readyState: 1}};"
+        "     elt.dispatchEvent(makeEvent('htmx:beforeRequest', {detail: r})); return r; }"
+        " edit('a', 'first'); edit('b', 'second'); var formB = form('b'), a = ask(form('a')), b = ask(formB);"
+        " a.xhr.readyState = 4;"
+        " swap('osc-bindings-section', bindings([['a', 'first', ''], ['b', 'B', '']], []), form('a'));"
+        " out.held = names(); out.target = b.target === document.getElementById('osc-bindings-section');"
+        " swap('osc-bindings-section', bindings([['a', 'first', ''], ['b', 'stored', '']], []), formB);"
+        " out.last = names();"
+    )
+    assert out == {"held": ["first", "second"], "target": True, "last": ["first", "stored"]}
+
+
 def test_an_unsaved_row_takes_the_destinations_its_list_came_with() -> None:
     out = _run(
         "edit('a', 'typed'); field('a', 'destination_id').value = 'eos';"

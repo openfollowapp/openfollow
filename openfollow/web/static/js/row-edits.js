@@ -9,6 +9,8 @@
  * Destination list at once: each destination row carries its label
  * (``data-option``) and its short form for a collapsed row (``data-target``).
  *
+ * A change sent while another's answer is due swaps the list that answer drew.
+ *
  *   heldRows(section, saved)   take the unsaved rows out; -> putBack(newSection)
  */
 (function () {
@@ -17,6 +19,7 @@
     var ROW = '.osc-binding-row, .osc-destination-row';
     var FORM = '.osc-binding-form, .osc-destination-form';
     var held = null;
+    var asked = [];  // htmx's requests for a list, each swapping the element its ``target`` names
 
     function list(root, sel) { return Array.prototype.slice.call(root.querySelectorAll(sel)); }
 
@@ -58,6 +61,9 @@
 
     function heldRows(section, saved) {
         var focused = document.activeElement;
+        // The message editor is no input: out of the page it forgets the caret.
+        var sel = focused && focused.isContentEditable ? window.getSelection() : null;
+        var caret = sel && sel.anchorNode ? [sel.anchorNode, sel.anchorOffset, sel.focusNode, sel.focusOffset] : null;
         var rows = list(section, ROW).filter(function (row) {
             return row.querySelector(FORM).dataset.edited === '1' && !row.contains(saved || null);
         });
@@ -73,7 +79,10 @@
                         .map(function (o) { return { value: o.value, label: o.textContent }; }));
                 }
                 row.replaceWith(kept);
-                if (kept.contains(focused)) focused.focus();
+                if (kept.contains(focused)) {
+                    focused.focus();
+                    if (caret) sel.setBaseAndExtent.apply(sel, caret);
+                }
             });
         };
     }
@@ -81,6 +90,11 @@
     document.addEventListener('input', edited);
     document.addEventListener('change', edited);
 
+    document.addEventListener('htmx:beforeRequest', function (evt) {
+        asked = asked.filter(function (r) { return r.xhr.readyState !== 4; });
+        var target = evt.detail.target;
+        if (target && target.matches && target.matches(LISTS)) asked.push(evt.detail);
+    });
     document.addEventListener('htmx:beforeSwap', function (evt) {
         var section = evt.detail.target;
         if (!evt.detail.shouldSwap || !section || !section.matches || !section.matches(LISTS)) return;
@@ -92,6 +106,7 @@
     document.addEventListener('htmx:afterSwap', function (evt) {
         var section = evt.target;
         if (!section || !section.matches || !section.matches(LISTS)) return;
+        asked.forEach(function (r) { if (r.target.id === section.id) r.target = section; });
         if (section.id === 'osc-destinations-section') showDestinations(section);
         if (held && held.id === section.id) {
             held.putBack(section);

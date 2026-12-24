@@ -19,7 +19,7 @@ from typing import Any
 from openfollow.recording import store
 from openfollow.recording.branch import RecordBranch
 from openfollow.recording.diagnostics import DiagnosticsCollection, DiagnosticsWriter
-from openfollow.recording.sync import FileSyncer, discard
+from openfollow.recording.sync import FileSyncer
 from openfollow.recording.track import EMPTY_SNAPSHOT, MarkerSnapshot, TrackWriter
 
 logger = logging.getLogger(__name__)
@@ -401,8 +401,8 @@ class RecordingService:
             branch = RecordBranch(self._gst, video, on_frame)
             branch.attach(pipeline, tee)
         except Exception as exc:  # noqa: BLE001 - the video keeps playing whatever the recording does
-            track.close()
-            discard(track_path)
+            track.close(discard=True)
+            self._finishing = (*self._finishing, track)
             logger.warning("Recording could not attach to the video: %s", exc)
             self.stop(store.END_WRITE_ERROR, str(exc))
             return
@@ -430,13 +430,13 @@ class RecordingService:
         self._branch = self._track = None
         if branch is None or track is None:
             return
+        # Their threads finish both files: the markers and the picture go on whatever the disk does.
         branch.detach()
         self._note_first_frame(branch)
-        track.close()
+        # Nothing reached the file: the feed went down before a keyframe.
+        track.close(discard=branch.frames == 0)
         self._finishing = tuple(f for f in (*self._finishing, branch, track) if f.closing)
         if branch.frames == 0 and self._meta is not None:
-            # Nothing reached the file: the feed went down before a keyframe.
-            discard(branch.path.with_suffix(".jsonl"))
             self._meta = self._meta.without_file(branch.path.name)
             self._write_meta()
             self._file_index -= 1

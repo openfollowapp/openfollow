@@ -193,7 +193,7 @@ class TestRecordBranch:
         branch.attach(live_jpeg.pipeline, live_jpeg.tee)
         _Live.wait_for(lambda: branch.frames >= 15)
 
-        assert branch.detach() is True
+        assert branch.detach(wait_s=5.0) is True
         written = branch.frames
         before = live_jpeg.live_buffers
         _Live.wait_for(lambda: live_jpeg.live_buffers > before + 5)
@@ -234,7 +234,7 @@ class TestRecordBranch:
             branch = RecordBranch(Gst, tmp_path / "k.mkv", lambda _pts: None)
             branch.attach(live.pipeline, live.tee)
             _Live.wait_for(lambda: branch.frames >= 20)
-            assert branch.detach() is True
+            assert branch.detach(wait_s=5.0) is True
         finally:
             live.close()
         first = _first_frame_is_key(tmp_path / "k.mkv")
@@ -258,7 +258,7 @@ class TestRecordBranch:
             branch = RecordBranch(Gst, tmp_path / "bs.mkv", lambda _pts: None)
             branch.attach(live.pipeline, live.tee)
             _Live.wait_for(lambda: branch.frames >= 20)
-            assert branch.detach() is True
+            assert branch.detach(wait_s=5.0) is True
         finally:
             live.close()
         assert _read_back(tmp_path / "bs.mkv") >= 20
@@ -276,7 +276,7 @@ class TestRecordBranch:
             branch = RecordBranch(Gst, tmp_path / "ts.mkv", lambda _pts: None)
             branch.attach(live.pipeline, live.tee)
             _Live.wait_for(lambda: branch.frames >= 20)
-            assert branch.detach() is True
+            assert branch.detach(wait_s=5.0) is True
         finally:
             live.close()
         assert _read_back(tmp_path / "ts.mkv") >= 20
@@ -351,7 +351,7 @@ class TestRecordBranch:
         _Live.wait_for(lambda: branch.frames >= 10)
         try:
             started = time.monotonic()
-            assert branch.detach() is True
+            assert branch.detach(wait_s=5.0) is True
             # Well short of the sync held below.
             assert time.monotonic() - started < 5.0
             # Held until it is on the disk.
@@ -373,7 +373,7 @@ class TestRecordBranch:
         monkeypatch.setattr(branch, "_close", fail)
         try:
             started = time.monotonic()
-            assert branch.detach(timeout_s=5.0) is False
+            assert branch.detach(wait_s=5.0) is False
             assert time.monotonic() - started < 3.0
             _Live.wait_for(lambda: not branch.closing)
         finally:
@@ -430,7 +430,7 @@ class TestRecordBranch:
             _Live.wait_for(lambda: branch.frames >= 20)
             assert not branch.closing
             started = time.monotonic()
-            assert branch.detach(timeout_s=0.3) is False
+            assert branch.detach(wait_s=0.3) is False
             assert time.monotonic() - started < 1.5
             # The end of the file is still on its way.
             assert branch.closing
@@ -453,7 +453,7 @@ class TestWhatTheDiskCannotTake:
             # The reader never reads: the writer falls behind and stays there.
             _Live.wait_for(lambda: branch.dropped >= 10)
             assert len(stamps) == branch.frames
-            assert branch.detach(timeout_s=0.2) is False
+            assert branch.detach(wait_s=0.2) is False
 
     def test_after_a_gap_the_file_goes_on_at_a_keyframe(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         encoder = _h264_encoder()
@@ -472,7 +472,7 @@ class TestWhatTheDiskCannotTake:
             fifo.drain()
             resumed = branch.frames
             _Live.wait_for(lambda: branch.frames >= resumed + 30)
-            assert branch.detach() is True
+            assert branch.detach(wait_s=5.0) is True
         finally:
             live.close()
             fifo.close_reader()
@@ -506,7 +506,7 @@ class TestWhatTheDiskCannotTake:
             )
             time.sleep(0.3)
             assert branch.frames == written
-            assert branch.detach() is True
+            assert branch.detach(wait_s=5.0) is True
         finally:
             live.close()
         assert _read_back(tmp_path / "a.mkv") == written
@@ -668,7 +668,7 @@ class TestFramesAsTheyArrive:
             feed.frame(key=True, dts=False)
             for _ in range(4):
                 feed.frame(key=False, dts=False)
-            assert branch.detach() is True
+            assert branch.detach(wait_s=5.0) is True
         finally:
             pipeline.set_state(Gst.State.NULL)
         frames = _frames_in(tmp_path / "f.mkv")
@@ -691,7 +691,7 @@ class TestFramesAsTheyArrive:
             feed.frame(key=True)
             feed.frame(key=False)
             assert (branch.frames, branch.dropped) == (4, 2)
-            assert branch.detach() is True
+            assert branch.detach(wait_s=5.0) is True
         finally:
             pipeline.set_state(Gst.State.NULL)
         assert [key for _t, key in _frames_in(tmp_path / "f.mkv")] == [True, False, True, False]
@@ -708,7 +708,7 @@ class TestFramesAsTheyArrive:
             feed.caps(_Feed._JPEG)
             feed.frame()
             assert branch.frames == 2
-            assert branch.detach() is True
+            assert branch.detach(wait_s=5.0) is True
         finally:
             pipeline.set_state(Gst.State.NULL)
         assert _read_back(tmp_path / "f.mkv") == 2
@@ -1057,6 +1057,7 @@ class TestRecordingService:
         meta = _meta(service, name)
         assert meta.end_reason == store.END_WRITE_ERROR
         assert [f.video for f in meta.files] == [f"{name}-01.mkv"]
+        assert service.wait_finished()
         assert not (service.root / name / f"{name}-02.jsonl").exists()
 
     def test_a_recording_keeps_its_files_on_the_disk_and_lets_go_when_it_ends(
@@ -1090,7 +1091,10 @@ class TestRecordingService:
         try:
             held = branch.frames
             _Live.wait_for(lambda: branch.frames >= held + 8)
+            started = time.monotonic()
             service.stop(store.END_APP_STOP)
+            # The markers and the picture wait for no disk.
+            assert time.monotonic() - started < 1.0
             started = time.monotonic()
             assert service.wait_finished(0.3) is False
             assert time.monotonic() - started < 1.0

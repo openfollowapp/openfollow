@@ -1041,7 +1041,9 @@ class KeyboardHandler:
     def _emit_key_release(self, key: str) -> None:
         """End a press on the bus, with the modifiers it began with: the operator may let go of those first."""
         if self._event_bus is not None and key in self._press_modifiers:
-            self._emit_key_event(key, self._press_modifiers.pop(key), "release")
+            # A modifier key's own release has let go of itself.
+            modifiers = self._press_modifiers.pop(key) - {self._MODIFIER_KEY_TO_NAME.get(key, "")}
+            self._emit_key_event(key, modifiers, "release")
 
     def _emit_key_event(
         self,
@@ -1107,18 +1109,23 @@ class KeyboardHandler:
         the fallback poller's pressed set and the handler's edge state together
         so the next poll sees no stale ``was_pressed``, and sends the trigger
         bus the release of every key it saw pressed. The hardware pollers (macOS, evdev) read the keyboard directly
-        and have no ``clear``; only their edge state is reset.
+        and have no ``clear``: a key they still see down stays pressed.
 
         On the fallback this recovers on a context switch, not mid-gameplay: a
         dropped key-up during continuous control still needs the operator to
         tap the key.
         """
         clear_fn = getattr(self._poller, "clear", None)
+        down: frozenset[str] = frozenset()
         if callable(clear_fn):
             clear_fn()
-        for key in [k for k, held in self._prev_key_state.items() if held]:
-            self._emit_key_release(key)
-        self._prev_key_state.clear()
+        else:
+            down = frozenset(self._poller.get_pressed_keys(POLLED_KEYS))
+        pressed = [k for k, held in self._prev_key_state.items() if held]
+        self._prev_key_state = {k: True for k in pressed if k in down}
+        for key in pressed:
+            if key not in down:
+                self._emit_key_release(key)
 
     def update(self, dt: float) -> tuple[float, float, float] | None:
         """Process keyboard input and return marker movement velocity.

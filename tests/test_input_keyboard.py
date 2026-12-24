@@ -275,6 +275,28 @@ def test_clear_ends_the_presses_the_bus_saw(monkeypatch) -> None:
     assert [(e.key, e.edge) for e in seen] == [("q", "press"), ("q", "release")]
 
 
+def test_a_key_still_held_over_a_clear_stays_pressed(monkeypatch) -> None:
+    """A hardware poller sees it down all along: the cue it holds does not blink as a menu closes."""
+    poller, handler, seen = _bus_keyboard(monkeypatch)
+    for keys in ({"q"}, set()):
+        poller.pressed = keys
+        handler.poll_discrete_keys()
+        handler.clear()
+        handler.poll_discrete_keys()
+    assert [(e.key, e.edge) for e in seen] == [("q", "press"), ("q", "release")]
+
+
+def test_the_release_of_a_modifier_key_carries_only_the_others(monkeypatch) -> None:
+    poller, handler, seen = _bus_keyboard(monkeypatch)
+    for keys in ({"Control"}, {"Control", "Shift"}, {"Control"}):
+        poller.pressed = keys
+        handler.poll_discrete_keys()
+    assert [(e.edge, e.modifiers) for e in seen if e.key == "Shift"] == [
+        ("press", frozenset({"ctrl", "shift"})),
+        ("release", frozenset({"ctrl"})),
+    ]
+
+
 def test_event_bus_carries_modifier_state(monkeypatch) -> None:
     """``KeyEvent.modifiers`` reflects the held modifier keys at
     the moment the edge is detected. Operators binding ``Shift+F1``

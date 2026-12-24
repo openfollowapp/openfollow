@@ -1943,10 +1943,12 @@ class GamepadHandler:
                     prev_map[button_id] = self._get_button(idx, button_id)
                 bus_prev = self._button_bus_prev.setdefault(idx, {})
                 unannounced = self._bus_unannounced.setdefault(idx, set())
-                for button_id in BUTTON_NAME_TO_ID.values():
+                for name, button_id in BUTTON_NAME_TO_ID.items():
                     held = self._get_button(idx, button_id)
                     if held and not bus_prev.get(button_id, False):
                         unannounced.add(button_id)
+                    elif not held and bus_prev.get(button_id, False):
+                        self._emit_bus_release(idx, name, button_id)
                     bus_prev[button_id] = held
             except pygame.error as e:
                 logger.warning("Error reading buttons from gamepad instance %s: %s", idx, e)
@@ -1978,16 +1980,21 @@ class GamepadHandler:
             self._release_bus_presses(controller_idx)
 
     def _release_bus_presses(self, controller_idx: int) -> None:
-        from openfollow.input.events import ButtonEvent
-
-        bus = self._event_bus
         prev = self._button_bus_prev[controller_idx]
-        unannounced = self._bus_unannounced.pop(controller_idx, set())
         for name, button_id in BUTTON_NAME_TO_ID.items():
             if prev.get(button_id, False):
                 prev[button_id] = False
-                if bus is not None and button_id not in unannounced:
-                    bus.emit_button(ButtonEvent(button=name, controller_index=controller_idx, edge="release"))
+                self._emit_bus_release(controller_idx, name, button_id)
+
+    def _emit_bus_release(self, controller_idx: int, name: str, button_id: int) -> None:
+        """End a press on the bus; one the bus was never told of ends silently."""
+        from openfollow.input.events import ButtonEvent
+
+        unannounced = self._bus_unannounced.get(controller_idx, set())
+        if button_id in unannounced:
+            unannounced.discard(button_id)
+        elif self._event_bus is not None:
+            self._event_bus.emit_button(ButtonEvent(button=name, controller_index=controller_idx, edge="release"))
 
     def resume_after_lock(self) -> None:
         """Back from the Surface Lock: held buttons fire nothing, and a held stick moves nothing until centred."""

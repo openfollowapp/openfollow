@@ -3439,6 +3439,29 @@ class TestPressesEndWithARelease:
         handler._emit_button_events()
         assert seen == [("A", "press"), ("A", "release")]
 
+    def test_a_button_let_go_while_the_input_was_paused(self, stubbed_pygame) -> None:
+        handler, joy, seen = self._holding_a()
+        joy._buttons[CONTROLLER_BUTTON_A] = False
+        handler.resync_edges()
+        handler._emit_button_events()
+        assert seen == [("A", "press"), ("A", "release")]
+
+    def test_a_button_let_go_during_a_pause_without_a_trigger_bus(self, stubbed_pygame) -> None:
+        handler, joy, seen = self._holding_a()
+        handler._event_bus = None
+        joy._buttons[CONTROLLER_BUTTON_A] = False
+        handler.resync_edges()
+        assert seen == [("A", "press")]
+
+    def test_a_press_the_bus_never_saw_ends_silently(self, stubbed_pygame) -> None:
+        handler, joy, seen = self._holding_a()
+        joy._buttons[CONTROLLER_BUTTON_B] = True
+        handler.resync_edges()
+        joy._buttons[CONTROLLER_BUTTON_B] = False
+        handler.resync_edges()
+        handler._emit_button_events()
+        assert seen == [("A", "press")]
+
     def test_a_config_change_with_a_button_held(self, stubbed_pygame) -> None:
         handler, joy, seen = self._holding_a()
         handler.apply_config()

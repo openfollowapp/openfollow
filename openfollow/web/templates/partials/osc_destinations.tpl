@@ -3,6 +3,7 @@
 % # repoints every consumer live. Every CRUD route returns this full partial
 % # so row order stays consistent; ``focus_id`` re-opens the changed row.
 % destinations = config.osc_destinations.destinations
+% from openfollow.web.labels import destination_option, destination_target
 <div id="osc-destinations-section" class="section {{'saved' if defined('saved') and saved else ''}}" data-fold-key="osc_destinations" data-help="osc_destinations">
  <div class="section-head">
  <h2>OSC Destinations</h2>
@@ -17,6 +18,7 @@
  % is_focus = (defined('focus_id') and focus_id == dest.id)
  % addr_label = '{}:{}'.format(dest.host, dest.port)
  <details class="osc-destination-row" data-row-id="{{dest.id}}"
+ data-option="{{destination_option(dest)}}" data-target="{{destination_target(dest)}}"
  data-reorder-url="/section/osc_destinations/reorder" data-reorder-target="osc-destinations-section" {{'open' if is_focus else ''}}>
  <summary class="osc-destination-summary">
  % # Drag handle: pointer-only reorder affordance, same as OSC Transmitters.
@@ -123,7 +125,7 @@
  % end
  </div>
 
- <div class="section-actions">
+ <div class="actions">
  <button type="button" class="save-btn"
  hx-post="/section/osc_destinations/add"
  hx-target="#osc-destinations-section" hx-swap="outerHTML">+ New destination</button>

@@ -33,13 +33,7 @@
 % # collapsed summary + read-only endpoint display resolve without a per-row scan.
 % _destinations = config.osc_destinations.destinations
 % _dest_by_id = {d.id: d for d in _destinations}
-% def _dest_label(did):
-%     d = _dest_by_id.get(did)
-%     if d is None:
-%         return '(no destination)'
-%     end
-%     return '{}://{}:{} ({})'.format(d.protocol, d.host, d.port, d.framing if d.protocol == 'tcp' else d.protocol)
-% end
+% from openfollow.web.labels import destination_option, destination_target
 <div id="osc-bindings-section" class="section {{'saved' if defined('saved') and saved else ''}}" data-fold-key="osc_bindings" data-help="osc_bindings">
  <div class="section-head">
  <h2>OSC Transmitters</h2>
@@ -102,7 +96,7 @@
  % if _marker_header:
  <span class="osc-binding-marker-badge">{{_marker_header}}</span>
  % end
- <span class="osc-binding-target">{{_dest_label(row.destination_id)}}</span>
+ <span class="osc-binding-target" data-destination-id="{{row.destination_id}}">{{destination_target(_dest_by_id[row.destination_id]) if row.destination_id in _dest_by_id else '(no destination)'}}</span>
  </summary>
 
  <form class="osc-binding-form"
@@ -211,7 +205,7 @@
  <option value="{{row.destination_id}}" selected disabled>(missing destination)</option>
  % end
  % for d in _destinations:
- <option value="{{d.id}}" {{'selected' if d.id == row.destination_id else ''}}>{{d.name or '(unnamed)'}} – {{d.protocol}}://{{d.host}}:{{d.port}}</option>
+ <option value="{{d.id}}" {{'selected' if d.id == row.destination_id else ''}}>{{destination_option(d)}}</option>
  % end
  </select>
  <span id="destination-id-{{row.id}}-error" class="field-error"></span>

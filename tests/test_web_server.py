@@ -41,6 +41,7 @@ from openfollow.configuration import (
     AppConfig,
     CalibrationMarkConfig,
     CameraConfig,
+    OscTransmitterConfig,
     load_config,
     save_config,
 )
@@ -50,6 +51,7 @@ from openfollow.runtime.overlay_links import DISCORD, INSTAGRAM, SUPPORT
 from openfollow.web import diagnostics, peer_auth
 from openfollow.web import whats_new as whats_new_module
 from openfollow.web.embedded_browser import APPLICATION_NAME
+from openfollow.web.labels import destination_option, destination_target
 from openfollow.web.routes import apply_section_data
 from openfollow.web.server import ConfigWebServer
 from tests._ports import live_on_free_port, start_on_free_port
@@ -6838,6 +6840,21 @@ def test_api_zones_includes_live_destinations(live_server) -> None:
     status, body2 = _get_json(base, "/api/zones")
     assert status == 200
     assert new_id in [d["id"] for d in body2["destinations"]]
+
+
+def test_the_osc_lists_carry_what_their_script_needs(live_server) -> None:
+    """row-edits.js shows a changed destination in every transmitter, and a failed save needs its actions row."""
+    server, base = live_server
+    cfg = load_config(server.config_path)
+    dest = cfg.osc_destinations.destinations[0]
+    cfg.osc_transmitters.transmitters = [OscTransmitterConfig(name="Row", destination_id=dest.id)]
+    save_config(cfg, server.config_path)
+    _, body = _get(base, "/section/osc_destinations")
+    assert f'data-option="{destination_option(dest)}" data-target="{destination_target(dest)}"' in body
+    assert '<div class="actions">\n <button type="button" class="save-btn"' in body
+    _, body = _get(base, "/section/osc_bindings")
+    assert f'data-destination-id="{dest.id}">{destination_target(dest)}</span>' in body
+    assert "/assets/js/row-edits.js" in _get(base, "/")[1]
 
 
 def test_osc_destinations_section_get_renders(live_server) -> None:

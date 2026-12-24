@@ -168,6 +168,7 @@ El.prototype.after = function (n) {
     parent.childNodes.splice(parent.childNodes.indexOf(this) + 1, 0, n);
     n.parentNode = parent;
 };
+El.prototype.replaceWith = function (n) { this.after(n); this.remove(); };
 El.prototype.contains = function (n) {
     for (; n; n = n.parentNode) if (n === this) return true;
     return false;

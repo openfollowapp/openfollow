@@ -2277,9 +2277,7 @@ def _normalize_unit_fields(section: str, form_data: dict[str, Any], cfg: AppConf
         return
     lengths = _SECTION_LENGTH_FIELDS.get(section, frozenset())
     fields = lengths | _SECTION_SPEED_FIELDS.get(section, frozenset())
-    if not fields:
-        return
-    saved = getattr(cfg, "marker" if section == "movement" else section)
+    saved = getattr(cfg, "marker" if section == "movement" else section, None)
     for field_name in fields:
         if field_name not in form_data:
             continue

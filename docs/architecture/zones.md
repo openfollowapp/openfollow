@@ -32,6 +32,8 @@ Per zone, tracks the set of occupants and an integer count. Transitions, in orde
 - **partial exit** (count ≥ 2 → lower, still ≥ 1): `osc_address_partial_exit`
 - **final exit** (count → 0): `osc_address_final_exit`
 
+The frame loop hands each message to `OscService.post`, which sends in order on its own thread: a TCP destination that does not answer, or a name that does not resolve, never holds up a frame. With 256 messages waiting a new one is dropped and logged.
+
 Exit tests use the **shrunken** polygon (inward by `hysteresis`); entry tests use the original polygon.
 
 ## Coordinates

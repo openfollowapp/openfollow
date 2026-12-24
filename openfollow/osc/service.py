@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import errno
 import logging
+import queue
 import socket
 import threading
 import time
@@ -23,7 +24,12 @@ from typing import Any
 from openfollow.configuration import VALID_OSC_FRAMINGS as _VALID_OSC_FRAMINGS_TUPLE
 from openfollow.configuration import is_ipv4_literal
 from openfollow.net_egress import Egress, pin_socket_egress
-from openfollow.net_utils import IPV4_RESOLVER, join_multicast_group_on_iface
+from openfollow.net_utils import (
+    IPV4_RESOLVER,
+    MAX_LOOKUPS_IN_FLIGHT,
+    BoundedResolver,
+    join_multicast_group_on_iface,
+)
 from openfollow.osc.transport import TcpBackoffError, TcpOscSender
 from openfollow.receive_gate import ReceiveGate
 from openfollow.send_health import SendHealth
@@ -58,6 +64,10 @@ _UDP_FRAMING_PIN = "length_prefix"
 # send. The address a pin needs can lag the interface by an observer debounce,
 # so that failure is expected to clear on its own.
 _CREATE_RETRY_S = 1.0
+
+# Messages waiting for the sender thread before a new one is dropped, and how long a stop waits for them.
+_POST_LIMIT = 256
+_POST_JOIN_S = 1.0
 
 # One cached client per target and the interface it is pinned to.
 _CacheKey = tuple[str, int, str, str, Egress | None]
@@ -105,13 +115,16 @@ _RESOLVE_TIMEOUT_S = 1.0
 # A lookup older than the wait answers the next send at once, so a host that
 # never resolves never stalls every 60 Hz send.
 _resolver = IPV4_RESOLVER
+# TCP connects over either family. No failure is remembered: ``TcpOscSender``
+# spaces its own attempts, and a host that comes up is found at the next one.
+_tcp_resolver = BoundedResolver(ttl_s=10.0, max_in_flight=MAX_LOOKUPS_IN_FLIGHT, thread_name="osc-tcp-dns")
 
 
-def _resolve_host(host: str) -> str:
-    """Resolve ``host`` to an IPv4 literal within ``_RESOLVE_TIMEOUT_S``, or raise ``OSError``."""
-    found = _resolver.lookup(host, _RESOLVE_TIMEOUT_S)
+def _resolve_addresses(host: str, resolver: BoundedResolver) -> tuple[str, ...]:
+    """``host``'s addresses within ``_RESOLVE_TIMEOUT_S``, or raise ``OSError``."""
+    found = resolver.lookup(host, _RESOLVE_TIMEOUT_S)
     if found.addresses:
-        return found.addresses[0]
+        return found.addresses
     if found.outcome == "literal":
         raise OSError(f"OSC output is IPv4 only, and {host!r} is not an IPv4 address")
     if found.outcome == "pending":
@@ -119,6 +132,14 @@ def _resolve_host(host: str) -> str:
     if found.outcome == "skipped":
         raise OSError(f"DNS lookup for {host!r} could not start: {found.error}")
     raise OSError(f"DNS lookup for {host!r} failed: {found.error}")
+
+
+def _resolve_host(host: str) -> str:
+    return _resolve_addresses(host, _resolver)[0]
+
+
+def _resolve_tcp(host: str) -> tuple[str, ...]:
+    return _resolve_addresses(host, _tcp_resolver)
 
 
 def _make_client(
@@ -137,10 +158,10 @@ def _make_client(
 
     A hostname target is resolved to an IPv4 literal first via
     ``_resolve_host`` so the per-frame send loop never blocks on an unbounded
-    DNS lookup.
+    DNS lookup; TCP looks it up, bounded the same way, for every connection.
     """
     if protocol == "tcp":
-        return TcpOscSender(host, port, framing, egress=egress)
+        return TcpOscSender(host, port, framing, egress=egress, resolve=_resolve_tcp)
     # pragma: no branch – protocol is validated against ``_VALID_PROTOCOLS``
     # before reaching here, so the only remaining value is ``"udp"``.
     dest = _udp_dest_class(host)
@@ -364,9 +385,68 @@ class OscService:
 
         self._missing_dep_warned = False
 
+        # The sender thread behind ``post`` and its queue, one pair per generation; None while it does not run.
+        self._post_lock = threading.Lock()
+        self._posted: queue.Queue[Callable[[], object] | None] | None = None
+        self._poster: threading.Thread | None = None
+
     # ------------------------------------------------------------------
     # Outbound
     # ------------------------------------------------------------------
+
+    def post(
+        self,
+        address: str,
+        args: Sequence[Any] = (),
+        *,
+        host: str,
+        port: int,
+        protocol: str = "udp",
+        framing: str = "slip",
+        egress: Egress | None = None,
+    ) -> None:
+        """:meth:`send` on a thread of its own, in the order posted.
+
+        For the frame loop, which must not wait for a name lookup or a TCP
+        connect. With ``_POST_LIMIT`` messages waiting, a new one is dropped.
+        """
+
+        def job() -> bool:
+            return self.send(address, args, host=host, port=port, protocol=protocol, framing=framing, egress=egress)
+
+        with self._post_lock:
+            if self._posted is None:
+                jobs: queue.Queue[Callable[[], object] | None] = queue.Queue(_POST_LIMIT)
+                poster = threading.Thread(target=self._run_posted, args=(jobs,), daemon=True, name="OscPost")
+                try:
+                    poster.start()
+                except RuntimeError:
+                    logger.warning("OSC message %s dropped: the sender thread could not start", address)
+                    return
+                self._posted, self._poster = jobs, poster
+            try:
+                self._posted.put_nowait(job)
+            except queue.Full:
+                logger.warning("OSC message %s dropped: %d are waiting to be sent", address, _POST_LIMIT)
+
+    @staticmethod
+    def _run_posted(jobs: queue.Queue[Callable[[], object] | None]) -> None:
+        while (job := jobs.get()) is not None:
+            job()
+
+    def _stop_posting(self) -> None:
+        """Send what waits, for up to ``_POST_JOIN_S``, and end the sender thread."""
+        with self._post_lock:
+            jobs, poster = self._posted, self._poster
+            self._posted = self._poster = None
+        if jobs is None or poster is None:
+            return
+        try:
+            jobs.put(None, timeout=_POST_JOIN_S)
+        except queue.Full:
+            logger.warning("OSC messages still waiting to be sent as OpenFollow stops")
+            return
+        poster.join(_POST_JOIN_S)
 
     def send(
         self,
@@ -868,8 +948,9 @@ class OscService:
     # ------------------------------------------------------------------
 
     def shutdown(self) -> None:
-        """Stop the listener and drain all outbound clients."""
+        """Stop the listener, send what was posted and drain all outbound clients."""
         self.stop_listener()
+        self._stop_posting()
         self.shutdown_clients()
 
     def __enter__(self) -> OscService:

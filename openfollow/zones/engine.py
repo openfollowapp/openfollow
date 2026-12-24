@@ -304,7 +304,7 @@ class ZoneEngine:
           POST that bypassed validation can still smuggle a malformed
           value to disk. Skip the send (rather than crashing the eval
           tick or sending garbage) and log once per occurrence; the
-          ``OscService.send`` site otherwise has no guard for this.
+          ``OscService.post`` site otherwise has no guard for this.
         """
         if not raw:
             return ""
@@ -318,7 +318,7 @@ class ZoneEngine:
             return ""
         if not address:
             return ""
-        self._osc.send(
+        self._osc.post(
             address,
             args=coerce_osc_args(str_args),
             host=host,

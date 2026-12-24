@@ -39,6 +39,7 @@ import select
 import socket
 import threading
 import time
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from openfollow.configuration import VALID_OSC_FRAMINGS as _FRAMINGS
@@ -108,6 +109,10 @@ def _length_prefix_encode(payload: bytes) -> bytes:
     return len(payload).to_bytes(4, "big") + payload
 
 
+def _system_lookup(host: str) -> list[str]:
+    return [str(info[4][0]) for info in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)]
+
+
 class TcpBackoffError(OSError):
     """A send dropped inside the post-failure backoff window, without touching the OS."""
 
@@ -140,6 +145,7 @@ class TcpOscSender:
         framing: str = "length_prefix",
         *,
         egress: Egress | None = None,
+        resolve: Callable[[str], Sequence[str]] = _system_lookup,
     ) -> None:
         # Constructor default is ``"length_prefix"``; the runtime path
         # always passes ``framing`` explicitly, so the config-layer
@@ -154,6 +160,8 @@ class TcpOscSender:
         self._framing = framing
         # Every connection, reconnects included, leaves on this interface.
         self._egress = egress
+        # The host's addresses, looked up for every connection; ``OscService`` passes a bounded lookup.
+        self._resolve = resolve
         self._sock: socket.socket | None = None
         self._reader_thread: threading.Thread | None = None
         self._reader_stop: threading.Event = threading.Event()
@@ -222,23 +230,31 @@ class TcpOscSender:
                 thread.join(timeout=_SHUTDOWN_JOIN_S)
 
     def _connect(self) -> socket.socket:
-        if self._egress is None:
-            return socket.create_connection((self._host, self._port), timeout=_CONNECT_TIMEOUT_S)
-        # Every address, as create_connection tries them, each on a fresh socket.
         errors: list[OSError] = []
-        for *_, target in socket.getaddrinfo(self._host, self._port, socket.AF_INET, socket.SOCK_STREAM):
-            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        addresses = self._resolve(self._host)
+        if self._egress is not None:
+            # An interface pin is IPv4.
+            addresses = [address for address in addresses if ":" not in address]
+        for address in addresses:
             try:
-                # Before connect(): that is where the route is chosen.
-                pin_socket_egress(sock, self._egress)
-                sock.settimeout(_CONNECT_TIMEOUT_S)
-                sock.connect(target)
+                return self._connect_to(address)
             except OSError as exc:
-                sock.close()
                 errors.append(exc)
-                continue
-            return sock
-        raise errors[0]
+        raise errors[0] if errors else OSError(f"{self._host!r} has no address")
+
+    def _connect_to(self, address: str) -> socket.socket:
+        if self._egress is None:
+            return socket.create_connection((address, self._port), timeout=_CONNECT_TIMEOUT_S)
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            # Before connect(): that is where the route is chosen.
+            pin_socket_egress(sock, self._egress)
+            sock.settimeout(_CONNECT_TIMEOUT_S)
+            sock.connect((address, self._port))
+        except OSError:
+            sock.close()
+            raise
+        return sock
 
     def _open(self) -> None:
         try:

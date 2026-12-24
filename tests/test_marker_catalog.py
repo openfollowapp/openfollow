@@ -279,7 +279,28 @@ class TestTomlRoundtrip:
         with caplog.at_level("ERROR"):
             cat = load_catalog(str(path))
         assert len(cat) == 0
-        assert any("Failed to parse" in r.message for r in caplog.records)
+        assert "Failed to read marker catalog" in caplog.text
+
+    @pytest.mark.parametrize("text", ["not toml [[[", '[marker]\nid = 1\nname = "Hamlet"\n'], ids=["syntax", "table"])
+    def test_an_unreadable_catalog_is_kept_beside_the_new_one(self, tmp_path, caplog, text: str) -> None:
+        path = tmp_path / "markers.toml"
+        for _ in range(2):
+            path.write_text(text, encoding="utf-8")
+            save_catalog(load_catalog(str(path)), str(path))
+        assert (tmp_path / "markers.toml.unreadable").read_text(encoding="utf-8") == text
+        assert (tmp_path / "markers.toml.unreadable-2").read_text(encoding="utf-8") == text
+        assert "names and colors start over" in caplog.text
+
+    def test_an_unreadable_catalog_that_cannot_be_moved_still_loads_empty(self, tmp_path, monkeypatch, caplog) -> None:
+        path = tmp_path / "markers.toml"
+        path.write_text("not toml [[[", encoding="utf-8")
+
+        def _refused(*_args: object) -> None:
+            raise PermissionError("read-only")
+
+        monkeypatch.setattr("openfollow.marker_catalog.catalog.os.rename", _refused)
+        assert len(load_catalog(str(path))) == 0
+        assert "Could not keep the unreadable marker catalog" in caplog.text
 
     def test_load_marker_key_not_array_warns(self, tmp_path, caplog) -> None:
         """``[marker]`` (table) instead of ``[[marker]]`` (array of tables)

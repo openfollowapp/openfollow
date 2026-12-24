@@ -14,11 +14,13 @@ logical clock: each local edit stamps ``max(version ever seen) + 1``, so a
 fresh edit always out-ranks anything the station has seen even when peer wall
 clocks disagree (the Pis are RTC-less and the show LAN has no NTP, so their
 clocks drift). Deletes are tombstones so a late-arriving peer can't
-reincarnate them.
+reincarnate them. The placeholders a station makes up for markers it has no
+entry for keep version 0, so any real entry wins over them.
 """
 
 from __future__ import annotations
 
+import itertools
 import logging
 import math
 import os
@@ -196,6 +198,12 @@ class MarkerCatalog:
             self._entries[marker_id] = entry
         return entry
 
+    def seed(self, marker_id: int, name: str, color: str) -> None:
+        """Fill in an unknown id with a placeholder that ranks below every entry a station edited or deleted."""
+        entry = MarkerEntry(id=marker_id, name=name, color=color, updated_at=0.0)
+        with self._lock:
+            self._entries.setdefault(marker_id, entry)
+
     def restore_entry(
         self,
         marker_id: int,
@@ -282,8 +290,20 @@ class MarkerCatalog:
             return sum(1 for e in self._entries.values() if not e.tombstone)
 
 
+def _set_aside(path: str) -> None:
+    """Move an unreadable catalog out of the way of the next save, over no earlier one."""
+    copies = (f"{path}.unreadable" + (f"-{n}" if n > 1 else "") for n in itertools.count(1))
+    target = next(copy for copy in copies if not os.path.exists(copy))
+    try:
+        os.rename(path, target)
+    except OSError:
+        logger.exception("Could not keep the unreadable marker catalog as %s", target)
+        return
+    logger.error("The unreadable marker catalog is kept as %s; names and colors start over.", target)
+
+
 def load_catalog(path: str) -> MarkerCatalog:
-    """Load catalog from markers.toml; returns empty on file-not-found."""
+    """Load catalog from markers.toml; empty when there is none, or for an unreadable one, which is set aside."""
     catalog = MarkerCatalog()
     try:
         with open(path, "rb") as f:
@@ -291,12 +311,14 @@ def load_catalog(path: str) -> MarkerCatalog:
     except FileNotFoundError:
         return catalog
     except Exception:
-        logger.exception("Failed to parse marker catalog %s – using empty.", path)
+        logger.exception("Failed to read marker catalog %s", path)
+        _set_aside(path)
         return catalog
 
     raw_entries = data.get("marker", [])
     if not isinstance(raw_entries, list):
         logger.warning("markers.toml: 'marker' must be array-of-tables, got %r", type(raw_entries))
+        _set_aside(path)
         return catalog
 
     for raw in raw_entries:

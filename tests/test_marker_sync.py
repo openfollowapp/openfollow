@@ -18,6 +18,7 @@ import os
 import socket as _socket
 import threading
 import time
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -67,6 +68,35 @@ class TestConstants:
 
     def test_delta_debounce_is_three_hundred_ms(self) -> None:
         assert DELTA_DEBOUNCE == 0.3
+
+
+class TestTwoStationsWithOneIdentity:
+    """A copied SD card or config.toml gives two stations the same ``station_id``."""
+
+    @staticmethod
+    def _beacon_of(sync: MarkerCatalogSync, name: str) -> bytes:
+        sent: list[bytes] = []
+        sync._send_packet(
+            SimpleNamespace(sendto=lambda data, _addr: sent.append(data)),
+            kind="heartbeat",
+            entries=[MarkerEntry(id=1, name=name, color="#ff0000", updated_at=1.0, version=3)],
+        )
+        return sent[0]
+
+    def test_they_exchange_names_and_say_so_once(self, caplog) -> None:
+        here, twin = _make_sync(), _make_sync()
+        for _ in range(2):
+            here._handle_packet(self._beacon_of(twin, "Hamlet"), "192.0.2.9")
+        assert here._catalog.get(1).name == "Hamlet"
+        assert len(here.get_peer_selections()) == 1
+        assert here.get_peer_selections()[0].station_id != here._station_id
+        assert caplog.text.count("192.0.2.9 has the same identity") == 1
+
+    def test_a_station_ignores_its_own_beacon(self) -> None:
+        here = _make_sync()
+        here._handle_packet(self._beacon_of(here, "Hamlet"), "192.0.2.9")
+        assert here._catalog.get(1) is None
+        assert here.get_peer_selections() == []
 
 
 class TestBeaconWireFormat:
@@ -2287,15 +2317,18 @@ class TestControlValuesOnTheWire:
         (peer,) = sync.get_peer_selections()
         assert peer.control_values == {4: _FAST}
 
-    @pytest.mark.parametrize(("lo", "hi"), [(3.0, 3.0), (3.0, 0.1)], ids=["equal", "reversed"])
-    def test_a_minimum_not_below_the_maximum_drops_that_marker(self, lo: float, hi: float) -> None:
+    def test_a_minimum_above_the_maximum_drops_that_marker(self) -> None:
         peer = _peer_from(
             {
                 "controlled_ids": [3, 4],
-                "control_values": {"3": {**_GOOD_WIRE, "min": lo, "max": hi}, "4": _GOOD_WIRE},
+                "control_values": {"3": {**_GOOD_WIRE, "min": 3.0, "max": 0.1}, "4": _GOOD_WIRE},
             }
         )
         assert peer.control_values == {4: _FAST}
+
+    def test_a_station_with_one_fixed_speed_is_kept(self) -> None:
+        peer = _peer_from({"controlled_ids": [3], "control_values": {"3": {**_GOOD_WIRE, "min": 2.0, "max": 2.0}}})
+        assert (peer.control_values[3].min_speed, peer.control_values[3].max_speed) == (2.0, 2.0)
 
     @pytest.mark.parametrize("profile", ["Fast", "ultra", "", 3, None, True, ["fast"]])
     def test_an_unknown_profile_drops_that_marker(self, profile: object) -> None:

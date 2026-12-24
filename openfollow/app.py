@@ -1049,11 +1049,10 @@ class OpenFollowApp:
             # Use get_any to skip tombstoned entries
             if catalog.get_any(marker_id) is not None:
                 continue
-            catalog.upsert(
+            catalog.seed(
                 marker_id,
                 f"Marker {marker_id}",
                 _PALETTE_AUTO_PICK_ORDER[marker_id % len(_PALETTE_AUTO_PICK_ORDER)],
-                origin=self._config.station_id,
             )
             seeded = True
         if seeded:

@@ -23,7 +23,7 @@ import pytest
 
 from openfollow.app import OpenFollowApp
 from openfollow.configuration import AppConfig
-from openfollow.marker_catalog.catalog import MarkerCatalog
+from openfollow.marker_catalog.catalog import MarkerCatalog, MarkerEntry
 
 pytestmark = pytest.mark.unit
 
@@ -139,6 +139,21 @@ class TestLoadOrSeedMarkerCatalog:
         assert catalog.get(3) is not None
         # Seeded catalog is persisted so a restart preserves the names.
         assert (tmp_path / "markers.toml").exists()
+
+    @pytest.mark.parametrize("version", [0, 1])
+    def test_a_name_set_on_another_station_wins_over_a_seed(self, tmp_path, version: int) -> None:
+        """A new station would otherwise rename every station's markers to ``Marker N``."""
+        cfg = AppConfig(
+            controlled_marker_ids=[1, 2, 3], markers_catalog_path=str(tmp_path / "markers.toml"), station_id="zz"
+        )
+        fake = types.SimpleNamespace(_config=cfg, _config_path=str(tmp_path / "config.toml"))
+        _bind(fake, "_marker_catalog_path")
+        catalog = OpenFollowApp._load_or_seed_marker_catalog(fake)  # type: ignore[arg-type]
+        named = MarkerEntry(id=3, name="Hamlet", color="#ff0000", updated_at=100.0, version=version, origin="aa")
+        other = MarkerCatalog()
+        other.merge_entry(named)
+        assert other.merge_entry(catalog.get(3)) is False
+        assert catalog.merge_entry(named) is True
 
     def test_skips_invalid_ids_in_selection(self, tmp_path) -> None:
         """Defense-in-depth: a selection list with ``0`` or negative

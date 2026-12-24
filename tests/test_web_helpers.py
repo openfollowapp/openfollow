@@ -4913,6 +4913,27 @@ def test_an_import_keeps_the_files_calibration_and_masks_under_a_new_orientation
     assert _flat(imported.detection.masks[0].vertices) == pytest.approx(_flat(_MASK))
 
 
+def _before_orientations(cfg: AppConfig) -> dict:
+    return {k: v for k, v in _config_dict_redacted(cfg).items() if not k.endswith("_orientation")}
+
+
+def test_an_import_from_before_orientations_brings_the_unturned_picture_its_calibration_was_made_on() -> None:
+    from openfollow.web.routes import _apply_import_data
+
+    imported = _apply_import_data(_oriented_station("rotate_180"), _before_orientations(_oriented_station("normal")))
+    assert imported.rtsp_orientation == "normal"
+    assert _calibration(imported.camera) == _CALIBRATED
+    assert _flat(imported.detection.masks[0].vertices) == pytest.approx(_flat(_MASK))
+
+
+@pytest.mark.parametrize(("pushed", "without"), [(True, ()), (False, ("video_source_type",))], ids=["push", "part"])
+def test_a_push_or_a_part_of_an_export_leaves_the_orientation_alone(pushed: bool, without: tuple[str, ...]) -> None:
+    from openfollow.web.routes import _apply_import_data
+
+    data = {k: v for k, v in _before_orientations(_oriented_station("normal")).items() if k not in without}
+    assert _apply_import_data(_oriented_station("rotate_180"), data, pushed=pushed).rtsp_orientation == "rotate_180"
+
+
 @pytest.mark.parametrize("up", [3, "Z", "sideways", True])
 def test_apply_section_data_psn_reads_an_unknown_up_axis_as_z_up(up: object) -> None:
     cfg = AppConfig(psn_axes_up="y_upstage")

@@ -437,6 +437,7 @@ class TestSaveCameraGrid:
         cfg = load_config(cfg_path)
         cfg.camera.pos_x = 1.5
         cfg.grid.width = 12.0
+        cfg.video_source_type, cfg.rtsp_orientation = "rtsp", "mirror_vertical"
         save_config(cfg, cfg_path)
         status, body = _post_json(
             base,
@@ -454,6 +455,7 @@ class TestSaveCameraGrid:
         assert entry is not None and entry.template is not None
         assert entry.template.payload["camera"]["pos_x"] == 1.5
         assert entry.template.payload["grid"]["width"] == 12.0
+        assert entry.template.payload["picture_orientation"] == "mirror_vertical"
 
     def test_the_calibration_travels_with_the_camera(self, live_server) -> None:
         _, base, cfg_path = live_server
@@ -836,6 +838,36 @@ class TestApplyCameraGrid:
         assert (cfg.camera.pos_x, cfg.grid.width) == (2.5, 20.0)
         written = Path(cfg_path).read_text(encoding="utf-8")
         assert "sensor_width_mm" not in written and "focal_length_mm" not in written
+
+    @pytest.mark.parametrize(
+        ("saved_on", "station", "kept", "lens"),
+        [
+            (None, "normal", True, (0.04, -0.02)),
+            (None, "rotate_180", False, (-0.04, 0.02)),
+            ("rotate_180", "rotate_180", True, (0.04, -0.02)),
+            ("mirror_horizontal", "normal", False, (-0.04, -0.02)),
+            (7, "normal", True, (0.04, -0.02)),
+            ("sideways", "normal", True, (0.04, -0.02)),
+        ],
+    )
+    def test_a_calibration_from_another_orientation_is_dropped(
+        self, live_server, saved_on: object, station: str, kept: bool, lens: tuple[float, float]
+    ) -> None:
+        _, base, cfg_path = live_server
+        cfg = load_config(cfg_path)
+        cfg.video_source_type, cfg.rtsp_orientation = "rtsp", station
+        save_config(cfg, cfg_path)
+        mark = {"id": 1, "kind": "known", "x": 5.0, "y": 0.0, "z": 0.0, "pin": [0.75, 0.5]}
+        camera = {"pos_x": 2.5, "roll": 3.0, "lens_cx": 0.04, "lens_cy": -0.02, "calibration_marks": [mark]}
+        payload: dict[str, object] = {"camera": {**camera, "calibration_mode": "advanced"}, "grid": {}}
+        if saved_on is not None:
+            payload["picture_orientation"] = saved_on
+        write_user_template(_templates_root(cfg_path), "camera_grid", "Rig", payload)
+        assert _post_empty(base, "/api/templates/camera_grid.rig.oftemplate/apply?confirm=1")[0] == 200
+        applied = load_config(cfg_path).camera
+        assert bool(applied.calibration_marks) is kept
+        assert (applied.pos_x, applied.roll) == (2.5, 3.0)
+        assert (applied.lens_cx, applied.lens_cy) == pytest.approx(lens)
 
     def test_partial_camera_only_template_rejected_at_write_time(
         self,

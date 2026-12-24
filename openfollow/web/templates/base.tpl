@@ -790,8 +790,6 @@
  }
  .row { display: flex; flex-wrap: wrap; gap: 0.72rem; margin-bottom: 0.72rem; }
  .row:last-child { margin-bottom: 0; }
- /* Station Settings stacks two forms: the second's first row keeps the row gap the first's last one drops. */
- #general-display-section { margin-top: 0.72rem; }
  /* The per-source fragment wrapper isn't the section's visual end – more rows
  (Stall Timeout, …) follow in the same group – so keep its last row's normal
  inter-row gap that .row:last-child would otherwise zero. */
@@ -4190,7 +4188,7 @@
  Array.from(form.querySelectorAll('input[type="checkbox"]')).map(cb => cb.name)
  );
  const data = {};
- // Texts as typed: the server reads them in the station's units, a number would mean metres.
+ // Texts as typed: the server reads them in the units the form was drawn in, a number would mean metres.
  for (const [key, value] of formData.entries()) {
  if (checkboxNames.has(key)) data[key] = true;
  else data[key] = value;

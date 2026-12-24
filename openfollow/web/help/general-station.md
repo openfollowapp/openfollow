@@ -18,7 +18,7 @@ This station's name, web access and display units, plus the settings you set onc
 **Autostart** – whether OpenFollow starts when the station powers on. Switching it off leaves the running station untouched, but this web UI is gone after the next reboot, and switching it back on takes SSH or a keyboard on the station.
 :::
 
-**Save** – saves the station name, PIN, custom domain name and features. No restart is needed.
+**Save** – saves the station name, PIN, unit system, custom domain name and features. No restart is needed.
 
 ### Surface Lock
 

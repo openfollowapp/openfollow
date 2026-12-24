@@ -203,7 +203,7 @@ from openfollow.templates.writer import (
     delete_user_template,
     write_user_template,
 )
-from openfollow.units import UnitSystem, parse_length, parse_speed
+from openfollow.units import UnitSystem, format_length, format_speed, parse_length, parse_speed
 from openfollow.web import diagnostics, lens_calibrations, peer_auth, storage_devices
 from openfollow.web._md import PLATFORMS, render_help_doc, render_help_markdown, station_platform
 from openfollow.web.bindings import CONTROLLER_SECTIONS, check_binding, osc_row_overlap, osc_trigger_overlap
@@ -2256,22 +2256,36 @@ def _coerce_unit_input(
 _MOUSE_BOOL_FIELDS = ("mouse_enabled", "mouse_double_click_reset", "mouse_wheel_z_enabled")
 
 
-def _normalize_unit_fields(
-    section: str,
-    form_data: dict[str, Any],
-    unit_system: UnitSystem,
-) -> None:
-    """In imperial mode, rewrite length/speed string fields of *form_data*
-    in place to their metric numeric-string form. Unparseable values are
-    left as-is; the section-POST path then silently preserves the field's
-    current value (``_as_float`` / dataclass coercion falls back on a bad
-    parse). The inline parse error is surfaced separately by the blur
+def _drawn_units(form_data: Mapping[str, Any], cfg: AppConfig) -> UnitSystem:
+    """The units a form was drawn in, which its hidden ``_units`` names; another tab may have changed the station's."""
+    try:
+        return UnitSystem(form_data.get("_units", ""))
+    except ValueError:
+        return UnitSystem(cfg.ui.unit_system)
+
+
+def _normalize_unit_fields(section: str, form_data: dict[str, Any], cfg: AppConfig) -> None:
+    """For a form drawn in imperial units, rewrite length/speed string fields of
+    *form_data* in place to their metric numeric-string form. A field still
+    showing what *cfg* holds keeps that value: the text on the page is rounded.
+    Unparseable values are left as-is; the section-POST path then silently
+    preserves the field's current value (``_as_float`` / dataclass coercion
+    falls back on a bad parse). The inline parse error is surfaced separately by the blur
     validator, not by the save."""
+    unit_system = _drawn_units(form_data, cfg)
+    form_data.pop("_units", None)
     if unit_system is UnitSystem.METRIC:
         return
-    fields = _SECTION_LENGTH_FIELDS.get(section, frozenset()) | _SECTION_SPEED_FIELDS.get(section, frozenset())
+    lengths = _SECTION_LENGTH_FIELDS.get(section, frozenset())
+    fields = lengths | _SECTION_SPEED_FIELDS.get(section, frozenset())
+    saved = getattr(cfg, "marker" if section == "movement" else section, None)
     for field_name in fields:
         if field_name not in form_data:
+            continue
+        current = getattr(saved, field_name)
+        shown = (format_length if field_name in lengths else format_speed)(current, unit_system)
+        if form_data[field_name] == shown:
+            form_data[field_name] = repr(current)
             continue
         value, error = _coerce_unit_input(
             section,
@@ -2295,7 +2309,8 @@ def _as_int(value: Any, default: int) -> int:
 def _as_positive_int(value: Any, default: int) -> int:
     """Like ``_as_int`` but clamps to ``>= 1``. For fields that divide by the value."""
     result = _as_int(value, default)
-    return result if result >= 1 else 1
+    # The validator's default is an object that marks a value as no whole number.
+    return max(result, 1) if isinstance(result, int) else result
 
 
 def _as_button_index(value: Any, default: int) -> int:
@@ -6654,11 +6669,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             # In imperial mode, length/speed fields arrive as imperial
             # strings ("5 ft 6 in"). Rewrite to canonical metric before the
             # metric-only section parsers run, so storage stays metric.
-            _normalize_unit_fields(
-                section,
-                form_data,
-                UnitSystem(cfg.ui.unit_system),
-            )
+            _normalize_unit_fields(section, form_data, cfg)
             apply_section_data(cfg, section, form_data)
             save_config(cfg, server.config_path)
         return cfg
@@ -8076,11 +8087,16 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             # marker says the list was on the page and an absent key means off.
             if "features_submitted" in form_data:
                 apply_section_data(cfg, "features", {key: key in form_data for key in OFFERED_FEATURES})
+            units_were = cfg.ui.unit_system
+            if "unit_system" in form_data:
+                cfg.ui.unit_system = _as_str(form_data["unit_system"], units_were)
+                cfg.ui.__post_init__()
             save_config(cfg, server.config_path)
             _stay_logged_in(cfg.web_pin, pin_was)
 
-        if feature_gated(cfg.touch_remote, cfg, "touch_remote").enabled != launcher_was:
-            # The launcher is part of every page: reload so it appears or goes.
+        launcher_is = feature_gated(cfg.touch_remote, cfg, "touch_remote").enabled
+        if launcher_is != launcher_was or cfg.ui.unit_system != units_were:
+            # The launcher and the units are part of every page: reload so they change everywhere.
             response.set_header("HX-Refresh", "true")
         return _render_general(cfg, saved=True)
 
@@ -8098,15 +8114,12 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
 
     @app.post("/settings/unit-system")
     def update_unit_system() -> Any:
-        """Flip the installation-wide display unit system.
+        """Flip the installation-wide display unit system, for the Setup Wizard.
 
-        Persists ``[ui] unit_system`` and reloads the page: every other form on
-        it shows lengths in the previous unit, which a save would read in the
-        new one. The model stays metric. An unrecognised value is coerced to
+        Persists ``[ui] unit_system``. The model stays metric. An unrecognised value is coerced to
         ``"metric"`` by ``UiConfig.__post_init__``."""
         choice = _as_str(request.forms.get("unit_system", ""), "").strip().lower()
         cfg = _persist_ui_change(lambda c: setattr(c.ui, "unit_system", choice))
-        response.set_header("HX-Refresh", "true")
         return _render_general(cfg, saved=True)
 
     def _render_startup(startup: dict[str, Any]) -> Any:
@@ -10477,7 +10490,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         # bounds check so valid imperial input isn't flagged "Must be a
         # number" and ``lo``/``hi`` are compared in metres.
         if _unit_field_kind(section, field_name) is not None:
-            unit_system = UnitSystem(_request_scoped_config().ui.unit_system)
+            unit_system = _drawn_units(request.query, _request_scoped_config())
             raw, unit_err = _coerce_unit_input(
                 section,
                 field_name,
@@ -11263,8 +11276,8 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
                 # The Camera tab only shows the camera: send the saved one, calibration included, as one copy.
                 data = asdict(cfg.camera)
             else:
-                # Typed in this station's units, stored in metres like a form save.
-                _normalize_unit_fields(section, data, UnitSystem(cfg.ui.unit_system))
+                # Typed in the page's units, stored in metres like a form save.
+                _normalize_unit_fields(section, data, cfg)
             if not apply_section_data(cfg, section, data):
                 response.status = 404
                 return json.dumps({"error": "Unknown section"})

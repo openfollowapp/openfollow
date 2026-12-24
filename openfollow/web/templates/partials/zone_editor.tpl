@@ -1077,7 +1077,8 @@
         );
         if (!errSpan) return;
         var url = '/api/validate/zone/' + encodeURIComponent(field)
-            + '?' + encodeURIComponent(field) + '=' + encodeURIComponent(inp.value);
+            + '?_units=' + (IS_IMPERIAL ? 'imperial' : 'metric')
+            + '&' + encodeURIComponent(field) + '=' + encodeURIComponent(inp.value);
         fetch(url, {cache: 'no-store'})
             .then(function(r) { return r.ok ? r.text() : ''; })
             .then(function(body) {

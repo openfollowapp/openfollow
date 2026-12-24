@@ -23,13 +23,8 @@
 % update_error = update_status.get('error', '') if defined('update_status') and update_status else ''
 
 %# ------------------------------------------------------------------
-%# Station Settings – the device's identity + access in one box (web
-%# UI cleanup). Two forms share the box: the Display-units form
-%# live-applies on ``change`` via /settings/unit-system (no Save), and
-%# the Station-name + Web-Access-PIN form saves together on submit via
-%# /section/general (its parser already accepts ``psn_system_name`` +
-%# ``web_pin``). Each inner form swaps only itself (``hx-select`` by
-%# id) so the shared heading and the sibling form stay put.
+%# Station Settings – the device's identity, access and display units in one
+%# box, saved together by its Save via /section/general.
 %# ------------------------------------------------------------------
 % _unit_system = config.ui.unit_system
 <div class="section" data-fold-key="general-station" data-help="general-station" data-fold-default="expanded">
@@ -38,8 +33,8 @@
         <span class="section-note">Identity, display units, web access, and startup</span>
     </div>
 
-    %# Station name + Web Access PIN – one form, saved together via
-    %# /section/general with the FQDN joined from Advanced Settings. A save's
+    %# Station name, Web Access PIN and display units – one form, saved together
+    %# via /section/general with the FQDN joined from Advanced Settings. A save's
     %# green or red ring goes around the Station Settings box, which holds every
     %# field the Save writes.
     <form id="general-network-section" class="{{'saved' if defined('saved') and saved else ''}}"
@@ -68,14 +63,6 @@
                     <span id="general-web-pin-error" class="field-error"></span>
                 </div>
             </div>
-        </div>
-
-    </form>
-
-    <form id="general-display-section"
-          hx-post="/settings/unit-system" hx-target="#general-display-section" hx-swap="outerHTML"
-          hx-select="#general-display-section" hx-trigger="change">
-        <div class="group">
             <div class="row">
                 <div class="field wide">
                     % include('partials/unit_system_select.tpl', select_id='general-unit-system', unit_system=_unit_system)
@@ -169,8 +156,7 @@
         </div>
     </details>
 
-    %# Save sits at the box bottom (the display-units and autostart toggles
-    %# above live-apply on change, so only the station name, PIN, FQDN and features need it).
+    %# Save sits at the box bottom, for everything above but the autostart toggle, which applies on change.
     %# ``form=`` keeps it submitting the network form from outside it.
     <div class="actions">
         <button type="submit" form="general-network-section" class="save-btn">Save</button>

@@ -2121,8 +2121,8 @@ def test_a_zone_height_is_checked_when_it_loses_focus() -> None:
         """
     )
     assert out["asked"] == [
-        "/api/validate/zone/z_offset?z_offset=99",
-        "/api/validate/zone/height_transition_s?height_transition_s=-1",
+        "/api/validate/zone/z_offset?_units=metric&z_offset=99",
+        "/api/validate/zone/height_transition_s?_units=metric&height_transition_s=-1",
     ]
 
 

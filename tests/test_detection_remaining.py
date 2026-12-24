@@ -528,6 +528,21 @@ class TestSetAppsinkAndStart:
         assert det._sample_timeouts == 0
         assert det._started_at_monotonic is not None
 
+    def test_start_without_a_pipeline_starts_the_worker_and_stop_ends_its_wait(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _install_gi_repository_gst(monkeypatch)
+        det = _detector_without_backend()
+        det._backend = MagicMock()
+        det._config.interval_ms = 60_000
+
+        det.start()
+        worker = det._thread
+        assert worker is not None and worker.is_alive()
+        det.stop()
+
+        assert not worker.is_alive()
+
     def test_stop_joins_thread_and_clears_reference(self) -> None:
         det = _detector_without_backend()
         joined = {"count": 0}
@@ -841,6 +856,20 @@ def _install_gi_repository_gst(monkeypatch: pytest.MonkeyPatch) -> Any:
     return fake_repo.Gst
 
 
+def _stop_after_one_wait(det: PersonDetector) -> list[float]:
+    """The waits the worker asks for; the first ends it."""
+    waits: list[float] = []
+
+    class _Recording(threading.Event):
+        def wait(self, timeout: float | None = None) -> bool:
+            waits.append(timeout or 0.0)
+            det._running = False
+            return False
+
+    det._stopping = _Recording()
+    return waits
+
+
 class TestRunInnerLoop:
     def _make_detector_for_run(
         self,
@@ -887,6 +916,58 @@ class TestRunInnerLoop:
         det._run_inner()
         assert det._sample_timeouts == 2
         assert backend.predict_calls == 0
+
+    @pytest.mark.parametrize(
+        ("pull_takes_s", "waits_s"),
+        [(0.0, 0.067), (0.05, 0.017), (0.067, 0.0), (0.2, 0.0)],
+        ids=["stopped pipeline", "early end", "full interval", "late"],
+    )
+    def test_a_pull_without_a_picture_takes_the_whole_interval(
+        self, monkeypatch: pytest.MonkeyPatch, pull_takes_s: float, waits_s: float
+    ) -> None:
+        _install_gi_repository_gst(monkeypatch)
+        now = {"t": 100.0}
+        monkeypatch.setattr(detection_module.time, "monotonic", lambda: now["t"])
+
+        class _Empty:
+            def try_pull_sample(self, _timeout: int) -> None:
+                now["t"] += pull_takes_s
+
+        det = self._make_detector_for_run(
+            backend=_FakeBackendWithScriptedBoxes([]),
+            appsink=_Empty(),  # type: ignore[arg-type]
+            monkeypatch=monkeypatch,
+        )
+        det._config.interval_ms = 67
+        waits = _stop_after_one_wait(det)
+
+        det._run_inner()
+
+        assert waits == [pytest.approx(waits_s)]
+
+    def test_a_worker_started_before_the_first_pipeline_reads_its_appsink_once_built(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _install_gi_repository_gst(monkeypatch)
+        backend = _FakeBackendWithScriptedBoxes([[DetectionBox(0.1, 0.1, 0.4, 0.4, confidence=0.8)]])
+        det = self._make_detector_for_run(backend=backend, appsink=None, monkeypatch=monkeypatch)  # type: ignore[arg-type]
+
+        class _Built:
+            def try_pull_sample(self, _timeout: int) -> str:
+                det._running = False
+                return "s1"
+
+        class _PipelineComesUp(threading.Event):
+            def wait(self, timeout: float | None = None) -> bool:
+                det.set_appsink(_Built())
+                return False
+
+        det._stopping = _PipelineComesUp()
+
+        det._run_inner()
+
+        assert det._inference_count == 1
+        assert det._sample_timeouts == 0
 
     def test_sample_to_numpy_failure_increments_failure_counter(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _install_gi_repository_gst(monkeypatch)

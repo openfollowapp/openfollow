@@ -478,6 +478,8 @@ class PersonDetector:
         # Runtime performance metrics (read from web thread, written from detector thread)
         self._perf_lock = threading.Lock()
         self._started_at_monotonic: float | None = None
+        # Set by ``stop``, which is terminal: ends the worker's wait for a picture.
+        self._stopping = threading.Event()
         self._last_inference_monotonic: float | None = None
         self._inference_count = 0
         self._inference_total_ms = 0.0
@@ -842,9 +844,10 @@ class PersonDetector:
         self._appsink = appsink
 
     def start(self) -> None:
+        """Start the worker; without an appsink yet it waits for one."""
         with self._backend_lock:
             backend_ready = self._backend is not None
-        if not backend_ready or self._appsink is None:
+        if not backend_ready:
             return
         # Idempotent: a second start() without an intervening stop() would
         # orphan the prior daemon thread (it keeps running, races on the
@@ -891,6 +894,7 @@ class PersonDetector:
         never waits for an inference in flight.
         """
         self._running = False
+        self._stopping.set()
         if wait:
             self._finish_stop()
         else:
@@ -1155,22 +1159,17 @@ class PersonDetector:
             if backend is None:  # pragma: no cover
                 return
 
-            # Re-read ``_appsink`` each iteration: live pipeline rebuilds
-            # (``GstNativeSinkReceiver.swap_input`` →
-            # ``ReceiverPipelineAssembler._add_detection_branch``) call
-            # ``set_appsink`` with the new sink, and we must observe
-            # that update or we'd keep pulling from a disposed
-            # element. The ``is None`` arm is defensive: a transient
-            # gap between pipelines briefly skips a tick rather than
-            # raising ``AttributeError``.
+            # Re-read each iteration: every pipeline build hands over a new
+            # appsink (``set_appsink``), and the first may come after the start.
             appsink = self._appsink
-            if appsink is None:  # pragma: no cover – narrow gap during a swap
-                continue
-
-            sample = appsink.try_pull_sample(interval_ns)
+            looked_at = time.monotonic()
+            sample = appsink.try_pull_sample(interval_ns) if appsink is not None else None
             if sample is None:
-                with self._perf_lock:
-                    self._sample_timeouts += 1
+                if appsink is not None:
+                    with self._perf_lock:
+                        self._sample_timeouts += 1
+                # An appsink of a stopped pipeline answers at once, not after the interval.
+                self._stopping.wait(max(0.0, interval_ns / 1e9 - (time.monotonic() - looked_at)))
                 continue
 
             frame = self._sample_to_numpy(sample, Gst)

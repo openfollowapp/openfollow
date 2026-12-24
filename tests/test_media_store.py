@@ -10,6 +10,7 @@ checks are all exercised without a live pipeline.
 
 from __future__ import annotations
 
+import errno
 import os
 import struct
 import threading
@@ -244,6 +245,22 @@ def test_save_uploaded_video_stores_verbatim(storage: Path, tmp_path: Path, monk
     assert (storage / f"{item.media_id}.webm").read_bytes() == _WEBM + b"vp8-payload"
     assert not staged.exists()  # moved into the store
     assert (storage / f"{item.media_id}.thumb.jpg").exists()
+
+
+def test_an_upload_the_disk_cuts_short_leaves_no_clip(
+    storage: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The staged clip comes from another disk, so the move copies it: a full one ends that half way."""
+    monkeypatch.setattr(ms, "_probe_video", lambda src: _valid_probe())
+
+    def half(_src: str, dst: str) -> None:
+        Path(dst).write_bytes(_WEBM)
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(ms.shutil, "move", half)
+    with pytest.raises(OSError, match="No space left"):
+        ms.save_uploaded_video(_staged(tmp_path, "clip.webm", _WEBM + b"vp8-payload"))
+    assert list(storage.iterdir()) == []
 
 
 def test_save_uploaded_video_rejects_non_webm_container(storage: Path, tmp_path: Path) -> None:

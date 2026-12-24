@@ -4,11 +4,11 @@
 """Trigger zones: polygonal world-coordinate regions that emit OSC on entry/exit."""
 
 from openfollow.zones.engine import ZoneEngine, ZoneOccupancy
-from openfollow.zones.geometry import point_in_polygon, shrink_polygon
+from openfollow.zones.geometry import near_outline, point_in_polygon
 
 __all__ = [
     "ZoneEngine",
     "ZoneOccupancy",
+    "near_outline",
     "point_in_polygon",
-    "shrink_polygon",
 ]

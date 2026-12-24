@@ -506,6 +506,21 @@ class TestApplyConfig:
         assert flags["midi_patch_missing"] is None
 
 
+_SEQ_CLIENTS_HEARD = """Client info
+  cur  clients : 3
+
+Client   0 : "System" [Kernel Legacy]
+  Port   0 : "Timer" (Rwe-) [In/Out]
+  Port   1 : "Announce" (R-e-) [In]
+Client  20 : "MIDI Mix" [Kernel Legacy]
+  Port   0 : "MIDI Mix" (RWeX) [In/Out]
+    Connecting To: 128:0
+Client 128 : "RtMidiIn Client" [User Legacy]
+  Port   0 : "RtMidi input" (-We-) [Out]
+    Connected From: 20:0
+"""
+
+
 class TestPollHotplug:
     """``poll_hotplug`` re-applies the stored patch set when the connected
     MIDI port set changes, so the badge / listener ports track an unplug or
@@ -626,6 +641,107 @@ class TestPollHotplug:
         clock["t"] = 1006.0
         sub.poll_hotplug()
         assert reapplied == []
+
+    @staticmethod
+    def _sequencer(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+        """A station whose controller is ALSA port 20:0; the returned file lists who listens to it."""
+        clients = tmp_path / "clients"
+        monkeypatch.setattr(midi_mod, "_SEQ_CLIENTS", clients)
+        monkeypatch.setattr(midi_mod.sys, "platform", "linux")
+        monkeypatch.setattr(midi_mod, "_SYSFS", tmp_path)
+        clients.write_text(_SEQ_CLIENTS_HEARD)
+        return clients
+
+    def test_a_controller_back_within_two_polls_is_opened_anew(
+        self,
+        fake_mido: _FakeMido,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        clock = self._fixed_clock(monkeypatch)
+        clients = self._sequencer(monkeypatch, tmp_path)
+        fake_mido.input_names = ["MIDI Mix 20:0"]
+        flags: dict[str, str | None] = {}
+        sub = MidiSubsystem(status_flags=flags)
+        sub.apply_config([self._patch()])
+        clock["t"] += 3.0
+        sub.poll_hotplug()
+        assert len(fake_mido.opened) == 1
+        clients.write_text(_SEQ_CLIENTS_HEARD.replace("    Connecting To: 128:0\n", ""))
+        clock["t"] += 3.0
+        sub.poll_hotplug()
+        assert [port.closed for port in fake_mido.opened] == [True, False]
+        seen: list[MidiEvent] = []
+        sub.subscribe(seen.append)
+        fake_mido.opened[1].callback(_FakeMessage(type="note_on", note=60, velocity=100))
+        assert len(seen) == 1
+        assert flags["midi_patch_missing"] is None
+
+    @pytest.mark.parametrize("unknown", ["no file", "another platform", "no address"])
+    def test_a_port_whose_listeners_are_unknown_stays_open(
+        self,
+        fake_mido: _FakeMido,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        unknown: str,
+    ) -> None:
+        clock = self._fixed_clock(monkeypatch)
+        clients = self._sequencer(monkeypatch, tmp_path)
+        clients.write_text("")
+        if unknown == "no file":
+            clients.unlink()
+        if unknown == "another platform":
+            monkeypatch.setattr(midi_mod.sys, "platform", "darwin")
+        fake_mido.input_names = ["MIDI Mix" if unknown == "no address" else "MIDI Mix 20:0"]
+        sub = MidiSubsystem()
+        sub.apply_config([self._patch()])
+        clock["t"] += 3.0
+        sub.poll_hotplug()
+        assert [port.closed for port in fake_mido.opened] == [False]
+
+    def test_a_port_that_does_not_open_is_tried_again_and_logged_once(
+        self,
+        fake_mido: _FakeMido,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        clock = self._fixed_clock(monkeypatch)
+        fake_mido.input_names = ["MIDI Mix"]
+        fake_mido.open_raises_for = {"MIDI Mix"}
+        flags: dict[str, str | None] = {}
+        sub = MidiSubsystem(status_flags=flags)
+        sub.apply_config([self._patch()])
+        for _ in range(3):
+            clock["t"] += 3.0
+            sub.poll_hotplug()
+        assert "Workspace 1" in (flags["midi_patch_missing"] or "")
+        assert sum("Failed to open MIDI port" in r.message for r in caplog.records) == 1
+        fake_mido.open_raises_for = set()
+        clock["t"] += 3.0
+        sub.poll_hotplug()
+        assert flags["midi_patch_missing"] is None and len(fake_mido.opened) == 1
+        clock["t"] += 3.0
+        sub.poll_hotplug()
+        assert len(fake_mido.opened) == 1
+
+    def test_a_patch_removed_after_a_failed_open_is_not_tried_again(
+        self,
+        fake_mido: _FakeMido,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        clock = self._fixed_clock(monkeypatch)
+        fake_mido.input_names = ["MIDI Mix"]
+        fake_mido.open_raises_for = {"MIDI Mix"}
+        sub = MidiSubsystem()
+        sub.apply_config([self._patch()])
+        sub.apply_config([])
+        for _ in range(2):
+            clock["t"] += 3.0
+            sub.poll_hotplug()
+        calls = fake_mido.get_input_names_calls
+        clock["t"] += 3.0
+        sub.poll_hotplug()
+        assert fake_mido.get_input_names_calls == calls + 1
 
     def test_backend_error_during_poll_is_swallowed(
         self,

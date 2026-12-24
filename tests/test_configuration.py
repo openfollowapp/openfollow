@@ -3751,6 +3751,34 @@ def test_save_profile_changes_writes_only_a_changed_profile(temp_config_path) ->
     assert load_config(str(temp_config_path)).marker_prediction_profiles == {1: "fast"}
 
 
+def test_save_park_changes_reads_an_unchanged_file_once(temp_config_path, monkeypatch) -> None:
+    import openfollow.configuration as configuration
+
+    save_config(AppConfig(controlled_marker_ids=[1, 2], parked_marker_ids=[1]), str(temp_config_path))
+    reads = []
+    real_read = configuration.read_config_whole
+    monkeypatch.setattr(configuration, "read_config_whole", lambda path: reads.append(path) or real_read(path))
+    running = AppConfig(controlled_marker_ids=[1, 2])
+    for _ in range(5):
+        assert configuration.save_park_changes(running, str(temp_config_path), {1: True}) is False
+    assert len(reads) == 1
+    assert configuration.save_park_changes(running, str(temp_config_path), {2: True}) is True
+    save_config(AppConfig(controlled_marker_ids=[1, 2]), str(temp_config_path))
+    assert configuration.save_park_changes(running, str(temp_config_path), {1: True}) is True
+    assert load_config(str(temp_config_path)).parked_marker_ids == [1]
+
+
+def test_a_marker_back_under_control_has_its_speed_saved_again() -> None:
+    """The save that made it a viewer marker dropped the speed from the file; a restart would lose it."""
+    app = _DummyApp(AppConfig(controlled_marker_ids=[1, 2], marker_move_speeds={2: 1.5}))
+    app._marker_speeds_dirty = False
+    apply_runtime_config_changes(app, AppConfig(controlled_marker_ids=[1]))
+    assert app._marker_speeds_dirty is False
+    apply_runtime_config_changes(app, AppConfig(controlled_marker_ids=[1, 2]))
+    assert app._marker_speeds_dirty is True
+    assert app._config.marker_move_speeds == {2: 1.5}
+
+
 def test_save_profile_changes_reads_an_unchanged_file_once(temp_config_path, monkeypatch) -> None:
     import openfollow.configuration as configuration
 
@@ -9644,6 +9672,43 @@ class TestUiConfig:
         loaded = load_config(str(temp_config_path))
         assert loaded.ui.developer_mode is True
         assert loaded.ui.shown_features == ["zones", "midi", "psn_input", "otp", "output_prediction", "recording"]
+
+
+class TestZoneAndMaskIds:
+    """The web editors name a zone or a mask by an id its list gives it."""
+
+    @staticmethod
+    def _ids(kind: str, entries: list) -> list[str]:
+        if kind == "zones":
+            return [zone.id for zone in TriggerZonesConfig(zones=entries).zones]
+        return [mask.id for mask in DetectionConfig(masks=entries).masks]
+
+    @pytest.mark.parametrize("kind", ["zones", "masks"])
+    @pytest.mark.parametrize(
+        ("given", "ids"),
+        [
+            ([None, None], ["1", "2"]),
+            (["a", None], ["a", "2"]),
+            ([" a ", "a", "a"], ["a", "2", "3"]),
+            (["2", None, None], ["2", "5", "3"]),
+            ([7, True, ""], ["1", "2", "3"]),
+        ],
+    )
+    def test_every_entry_has_one_of_its_own_and_the_same_every_time(self, kind: str, given: list, ids: list) -> None:
+        for _ in range(2):
+            entries = [{"name": "x"} if value is None else {"id": value} for value in given]
+            assert self._ids(kind, entries) == ids
+
+    def test_they_survive_a_save(self, temp_config_path) -> None:
+        from openfollow.configuration import DetectionMaskConfig, TriggerZoneConfig
+
+        cfg = AppConfig()
+        cfg.trigger_zones.zones = [TriggerZoneConfig(id="front"), TriggerZoneConfig()]
+        cfg.detection.masks = [DetectionMaskConfig(id="stage")]
+        save_config(cfg, str(temp_config_path))
+        loaded = load_config(str(temp_config_path))
+        assert [zone.id for zone in loaded.trigger_zones.zones] == ["front", "2"]
+        assert loaded.detection.masks[0].id == "stage"
 
 
 class TestTriggerZonesConfigDropsNonObjectZones:

@@ -39,7 +39,7 @@ def current_hostname() -> str:
     return full_hostname().split(".", 1)[0]
 
 
-# A rename (main loop) and an FQDN change (its worker) both rewrite /etc/hosts from
+# A rename and an FQDN change, each on its own worker, both rewrite /etc/hosts from
 # the running hostname; one at a time, or the slower one maps a name already gone.
 _HOSTS_LOCK = threading.Lock()
 
@@ -70,6 +70,10 @@ def _sync_station_hostname(broker: PrivilegeBroker, station_name: str, fqdn: str
     prompts for a password just to set a cosmetic hostname, and never raises.
     Returns ``True`` only when it actually changed the hostname.
 
+    Around a rename the loopback line carries the old and the new name: every
+    ``sudo`` looks up the running hostname, and one it cannot find costs it the
+    DNS timeout, twenty seconds on a LAN without a DNS server.
+
     When the hostname already matches, or after a successful rename, it also
     repairs /etc/hosts' 127.0.1.1 line (best-effort) – fresh images frequently
     ship a stale loopback mapping that makes every ``sudo`` log "unable to
@@ -80,7 +84,8 @@ def _sync_station_hostname(broker: PrivilegeBroker, station_name: str, fqdn: str
     desired = station_name_to_hostname(station_name)
     if not desired:
         return False
-    if desired == current_hostname():
+    running = current_hostname()
+    if desired == running:
         # Hostname already correct – still repair a stale /etc/hosts loopback
         # line so sudo resolves the name offline (no rename, returns False).
         sync_etc_hosts(broker, desired, fqdn)
@@ -92,21 +97,21 @@ def _sync_station_hostname(broker: PrivilegeBroker, station_name: str, fqdn: str
         # No silent grant – leave the hostname alone rather than popping a
         # password prompt during startup for a non-essential change.
         return False
+    sync_etc_hosts(broker, f"{desired} {running}".rstrip(), fqdn)
     try:
         broker.run(
             DEVICE_SET_HOSTNAME,
             ["/usr/bin/hostnamectl", "set-hostname", desired],
             reason="Set device hostname",
-            timeout=10,
             # The state check above can be stale; a prompt here would wait unseen.
             allow_prompt=False,
         )
     except PrivilegeError:
         logger.warning("Could not set system hostname to %r", desired)
+        if running:
+            sync_etc_hosts(broker, running, fqdn)
         return False
     logger.info("Set system hostname to %s (from station name %r)", desired, station_name)
-    # hostnamectl doesn't touch /etc/hosts; keep the 127.0.1.1 loopback line in
-    # sync so sudo can resolve the new name (best-effort, never fatal).
     sync_etc_hosts(broker, desired, fqdn)
     sync_avahi_host_name(desired)
     return True
@@ -221,7 +226,6 @@ def sync_etc_hosts(broker: PrivilegeBroker, hostname: str, fqdn: str = "") -> bo
             ["/usr/bin/tee", str(_ETC_HOSTS)],
             stdin=updated,
             reason="Sync /etc/hosts loopback hostname",
-            timeout=10,
             allow_prompt=False,
         )
     except PrivilegeError:

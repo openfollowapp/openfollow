@@ -294,16 +294,22 @@ class TestDisabledGuards:
 
 
 class TestHysteresis:
-    def test_shrunken_polygon_prevents_boundary_flicker(self) -> None:
-        engine, osc = _engine([_zone()], hysteresis=0.5)
-        # Enter near the edge; still clearly inside the original polygon.
-        engine.update([_marker(0, 0.25, 2.0)], [])
+    @pytest.mark.parametrize("hysteresis", [0.05, 0.5])
+    @pytest.mark.parametrize("x", [0.03, 0.25])
+    def test_a_marker_at_rest_just_inside_the_edge_enters_once(self, hysteresis: float, x: float) -> None:
+        engine, osc = _engine([_zone()], hysteresis=hysteresis)
+        for _ in range(5):
+            engine.update([_marker(0, x, 2.0)], [])
         assert osc.sends == [("/first", "127.0.0.1", 53000)]
-        osc.sends.clear()
-        # Still inside original, but now outside the shrunken polygon – with
-        # hysteresis the entity is considered to have exited.
-        engine.update([_marker(0, 0.25, 2.0)], [])
-        assert osc.sends == [("/final", "127.0.0.1", 53000)]
+
+    def test_a_marker_leaves_only_past_the_hysteresis_and_enters_at_the_edge(self) -> None:
+        engine, osc = _engine([_zone()], hysteresis=0.5)
+        sent = []
+        for x in (-0.1, 0.1, -0.1, -0.4, 0.1, -0.6, -0.4, 0.1):
+            engine.update([_marker(0, x, 2.0)], [])
+            sent.append([s[0] for s in osc.sends])
+            osc.sends.clear()
+        assert sent == [[], ["/first"], [], [], [], ["/final"], [], ["/first"]]
 
     def test_no_hysteresis_keeps_entity_inside_on_repeat(self) -> None:
         engine, osc = _engine([_zone()], hysteresis=0.0)
@@ -471,31 +477,6 @@ class TestZoneStates:
 class TestMutationTargetedEdgeCases:
     """Edge cases that kill specific mutants in mutation testing."""
 
-    def test_triangular_zone_uses_hysteresis_once_occupied(self) -> None:
-        # Kills ``_evaluate_zone`` mutants that relax the hysteresis
-        # vertex-count guard from ``>= 3`` to ``> 3`` or ``>= 4``: with a
-        # 3-vertex shrunken polygon those mutants would fall through to
-        # the un-shrunk polygon and register a point just inside the
-        # original boundary as still-occupying, even after hysteresis
-        # should have kicked it out.
-        triangle = [[0.0, 0.0], [6.0, 0.0], [3.0, 6.0]]
-        engine, osc = _engine(
-            [_zone(vertices=[list(v) for v in triangle])],
-            hysteresis=1.0,
-        )
-        # First evaluation: marker at the centroid enters the zone.
-        engine.update([_marker(0, 3.0, 2.0)], [])
-        assert osc.sends == [("/first", "127.0.0.1", 53000)]
-        # Second evaluation: marker moves to a point that is inside the
-        # original triangle but outside the shrunken one.  The point
-        # (0.1, 0.1) sits inside the original boundary (it's on the
-        # y ≥ 0 edge side) but the shrink pushes the bottom edge
-        # upward by hysteresis=1.0, leaving (0.1, 0.1) outside.
-        engine.update([_marker(0, 0.1, 0.1)], [])
-        # Mutant behavior would keep the marker "inside" and emit
-        # nothing further; correct behavior fires /final.
-        assert ("/final", "127.0.0.1", 53000) in osc.sends
-
     def test_reload_preserves_last_event_time_across_identical_zones(self) -> None:
         # Kills the reload_config mutant that replaces
         # ``occ.last_event_time = prev.last_event_time`` with ``= None``:
@@ -540,8 +521,8 @@ class TestMutationTargetedEdgeCases:
         assert len(engine.get_zone_states()) == 1
 
     def test_degenerate_three_vertex_shape_is_still_a_zone(self) -> None:
-        # Kills the _compute_shrunken and update() mutants that flip the
-        # minimum-vertex guard from ``< 3`` to ``<= 3``: those mutants
+        # Kills the update() mutant that flips the
+        # minimum-vertex guard from ``< 3`` to ``<= 3``: that mutant
         # would treat a valid triangular zone as degenerate and drop its
         # occupancy unconditionally.  A triangle with a marker at its
         # centroid must register as occupied.

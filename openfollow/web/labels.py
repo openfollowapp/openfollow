@@ -6,7 +6,10 @@
 
 from __future__ import annotations
 
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
+
+if TYPE_CHECKING:
+    from openfollow.configuration import OscDestinationConfig
 
 
 class FeatureLabel(NamedTuple):
@@ -191,3 +194,14 @@ def clock_chip(clock: dict[str, Any]) -> tuple[str, str, str]:
     if clock.get("not_set_because"):
         return "warn", word, f"Off by {_duration(abs(clock.get('difference_s') or 0.0))}. {clock['not_set_because']}"
     return ("ok" if source else ""), word, ""
+
+
+def destination_option(dest: OscDestinationConfig) -> str:
+    """An OSC destination as a choice in a list."""
+    return f"{dest.name or '(unnamed)'} – {dest.protocol}://{dest.host}:{dest.port}"
+
+
+def destination_target(dest: OscDestinationConfig) -> str:
+    """An OSC destination in a collapsed row: where it sends to, and how."""
+    transport = dest.framing if dest.protocol == "tcp" else dest.protocol
+    return f"{dest.protocol}://{dest.host}:{dest.port} ({transport})"

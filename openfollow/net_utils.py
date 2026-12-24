@@ -886,6 +886,20 @@ IPV4_RESOLVER = BoundedResolver(
 )
 
 
+def destination_addresses(host: str, resolver: BoundedResolver, wait_s: float, *, output: str) -> tuple[str, ...]:
+    """The addresses *output* sends to for *host*, within *wait_s*; raises ``OSError`` saying why there is none."""
+    found = resolver.lookup(host, wait_s)
+    if found.addresses:
+        return found.addresses
+    if found.outcome == "literal":
+        raise OSError(f"{output} output is IPv4 only, and {host!r} is not an IPv4 address")
+    if found.outcome == "pending":
+        raise OSError(f"DNS lookup for {host!r} has not answered within {wait_s:g}s")
+    if found.outcome == "skipped":
+        raise OSError(f"DNS lookup for {host!r} could not start: {found.error}")
+    raise OSError(f"DNS lookup for {host!r} failed: {found.error}")
+
+
 def is_private_peer_ip(ip: str) -> bool:
     """Return True iff ``ip`` is an address another station can plausibly have, so one to dial or believe.
 

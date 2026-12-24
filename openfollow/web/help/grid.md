@@ -42,5 +42,5 @@ A cross at the Reference Point.
 ## Saving & sharing
 
 - **Save** – Grid applies live but reverts on reload until saved.
-- **Apply to all stations** – broadcasts Camera and Grid to every station on the network.
+- **Apply to all stations** – copy this grid to every station on the network. To send the camera too, apply the grid first, then the camera on its page.
 - **Save as template… / Load template…** – store Camera and Grid together as a file. The chooser also offers **Export** and **Import** of a `.oftemplate` file.

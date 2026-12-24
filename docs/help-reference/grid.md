@@ -62,8 +62,9 @@ mark.
 
 - **Save** – make the current values durable (Grid applies live but reverts on
   reload until saved).
-- **Apply to all stations** – broadcast Camera and Grid to every OpenFollow
-  station on the network.
+- **Apply to all stations** – copy this grid to every OpenFollow station on the
+  network. To send the camera too, apply the grid first, then the camera on its
+  own page: a Simple calibration's corners follow the grid they arrive on.
 - **Save as template… / Load template…** – store Camera and Grid together as a
   portable file. The Load chooser also lets you **Export** a template as a single
   `.oftemplate` file and **Import** one from another machine.

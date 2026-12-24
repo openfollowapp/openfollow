@@ -21,6 +21,9 @@ Behaviour:
 - Drop-on-down, no buffering: a packet arriving during backoff is
   dropped (same skip-on-loss as UDP; bounds memory on an unreachable
   receiver).
+- A connection the receiver has ended is replaced before the write, with
+  no backoff, so a receiver that restarts or ends idle connections loses
+  no message.
 - Bounded write deadline: ``select`` waits up to 100 ms for writability;
   if the kernel send buffer is full the packet is dropped rather than
   stalling the 60 Hz scheduler thread.
@@ -66,6 +69,8 @@ _BACKOFF_SCHEDULE_MS: tuple[int, ...] = (250, 500, 1000, 2000, 5000)
 _CONNECT_TIMEOUT_S = 0.250
 _WRITE_DEADLINE_S = 0.100
 _READER_POLL_S = 0.5
+# A receiver that ends its connections at once would otherwise get a new one per message.
+_RECONNECT_MIN_AGE_S = 0.250
 _SHUTDOWN_JOIN_S = 1.0
 
 
@@ -111,6 +116,16 @@ def _length_prefix_encode(payload: bytes) -> bytes:
 
 def _system_lookup(host: str) -> list[str]:
     return [str(info[4][0]) for info in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)]
+
+
+def _peer_closed(sock: socket.socket) -> bool:
+    """Whether the receiver ended this non-blocking connection. A write would still succeed once."""
+    try:
+        return sock.recv(1, socket.MSG_PEEK) == b""
+    except BlockingIOError:
+        return False
+    except OSError:
+        return True
 
 
 class TcpBackoffError(OSError):
@@ -163,6 +178,7 @@ class TcpOscSender:
         # The host's addresses, looked up for every connection; ``OscService`` passes a bounded lookup.
         self._resolve = resolve
         self._sock: socket.socket | None = None
+        self._opened_at: float = 0.0
         self._reader_thread: threading.Thread | None = None
         self._reader_stop: threading.Event = threading.Event()
         self._lock = threading.Lock()
@@ -189,6 +205,8 @@ class TcpOscSender:
         or interleaving bytes mid-frame (breaking framing).
         """
         with self._send_lock:
+            if self._sock is not None and _now() - self._opened_at >= _RECONNECT_MIN_AGE_S and _peer_closed(self._sock):
+                self._drop_socket()
             if self._sock is None:
                 now = _now()
                 if now < self._next_attempt_at:
@@ -263,6 +281,7 @@ class TcpOscSender:
             self._mark_failed()
             raise
         sock.setblocking(False)
+        self._opened_at = _now()
         # Fresh stop event for the new reader; ``close()`` may have set
         # the previous one.
         self._reader_stop = threading.Event()
@@ -350,8 +369,8 @@ class TcpOscSender:
             # RX is drained and discarded; this only stops the kernel
             # receive buffer from back-pressuring the writer.
 
-    def _mark_failed(self) -> None:
-        """Drop the current socket and schedule the next attempt.
+    def _drop_socket(self) -> None:
+        """Close the current socket; the next send connects anew.
 
         Does not join the reader thread (that would block the 60 Hz
         sender for up to a poll cycle). Setting ``_reader_stop`` and
@@ -371,6 +390,10 @@ class TcpOscSender:
                 sock.close()
             except OSError:
                 pass
+
+    def _mark_failed(self) -> None:
+        """Drop the current socket and schedule the next attempt."""
+        self._drop_socket()
         ms = _BACKOFF_SCHEDULE_MS[min(self._backoff_idx, len(_BACKOFF_SCHEDULE_MS) - 1)]
         self._next_attempt_at = _now() + ms / 1000.0
         if self._backoff_idx < len(_BACKOFF_SCHEDULE_MS) - 1:

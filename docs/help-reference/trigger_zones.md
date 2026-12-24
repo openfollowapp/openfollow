@@ -10,8 +10,8 @@ These settings govern the zone engine as a whole and apply to every zone.
 - **Overlay** – draw the zones on the Operator Screen as filled outlines. Has no effect on OSC output.
 - **Occupied zones** – on the Operator Screen, a zone is drawn stronger (fill, outline) while a marker or detection is inside it. On by default. Switched off, every zone looks the same whatever is inside, which keeps the picture calm where performers stand in zones all show long. Occupancy is only known while **Trigger zones** is on.
 - **Eval Rate (FPS)** – how many times per second the engine checks each marker against every zone. Lower values reduce CPU load; higher values give more responsive detection. Options: 1, 5, 10, 15, 30, 60 FPS. Default `10`.
-- **Debounce (ms)** – suppresses rapid in/out flicker at a boundary; an event fires only after the marker has stayed on the new side for at least this long. Range 0–60 000 ms; default `200`.
-- **Hysteresis** – a buffer band just inside each zone boundary; a marker must move this distance past the edge before an exit fires, preventing repeated events when a performer stands on a border. Range 0–10 m; default `0.05 m`. On a station set to imperial units, enter a value in feet and inches – it is stored internally in metres.
+- **Debounce (ms)** – suppresses rapid in/out flicker at a boundary; after an event, the zone sends its next one no sooner than this. Range 0–60 000 ms; default `200`.
+- **Hysteresis** – a buffer band just outside each zone boundary; a marker enters at the edge and leaves only once it is this distance past it, preventing repeated events when a performer stands on a border. Range 0–10 m; default `0.05 m`. Where two zones share an edge, the entry of the next one is sent before the exit of the last. On a station set to imperial units, enter a value in feet and inches – it is stored internally in metres.
 
 > If zones flicker with rapid in/out events, increase **Hysteresis** first; use **Debounce** as the secondary safety net.
 

@@ -386,8 +386,8 @@ class TestThisStationToggle:
         assert '<button type="button" class="park-toggle" data-park data-marker-id="' in body
         assert '" aria-pressed="false" aria-label="Park" disabled>P</button>' in body
         assert "parkToggle(null)" not in body
-        assert "body: JSON.stringify({controlled_ids: controlled, viewer_ids: viewer, park: park || {}})" in body
-        assert "postSelection(root, tr, null, {[id]: on});" in body
+        assert "body: JSON.stringify({changes: changes, park: park || {}})" in body
+        assert "postSelection(root, tr, {}, {[id]: on});" in body
 
     def test_the_p_toggle_is_grey_off_and_the_info_line_on(self) -> None:
         body = _render_marker()
@@ -395,38 +395,25 @@ class TestThisStationToggle:
         assert "background: var(--info-line)" in on
         assert "color: var(--text)" in on
 
-    def test_the_save_reads_every_row_and_control_implies_view(self) -> None:
-        body = _render_marker()
-        assert "root.querySelectorAll('tr[data-marker-id] input[data-this-station]:checked')" in body
-        assert "if (state === 'control') controlled.push(id);" in body
-        assert "if (state !== 'hide') viewer.push(id);" in body
-
     def test_the_add_row_saves_its_choice_with_the_new_marker(self) -> None:
         """Hide is saved too: re-adding a deleted id must clear a selection the
         delete's best-effort prune could not write."""
         body = _render_marker()
-        assert "if (root && chosen) postSelection(root, null, {id: id, state: chosen.value});" in body
+        assert "if (root && chosen) postSelection(root, null, {[id]: chosen.value});" in body
         assert "chosen.value !== 'hide'" not in body
 
-    def test_saves_run_one_at_a_time_and_read_the_toggles_when_sent(self) -> None:
-        """Each save posts the whole selection, and the server runs requests in
-        parallel: two in flight could commit out of order and put back the older one."""
+    def test_saves_run_one_at_a_time(self) -> None:
+        """The server runs requests in parallel: two for one marker in flight could commit out of order."""
         body = _render_marker()
-        start = body.index("function postSelection(root, row, extra, park) {")
+        start = body.index("function postSelection(root, row, changes, park) {")
         post = body[start : body.index("\n    }\n", start)]
         assert "selectionQueue = selectionQueue" in post
-        assert ".then(function() { return saveSelection(root, row, extra, park); })" in post
-        # The snapshot is taken inside the queued save, not when the click happened.
-        assert "querySelectorAll" not in post
-        save = body[body.index("function saveSelection(root, row, extra, park) {") :]
-        assert save.index("root.querySelectorAll('tr[data-marker-id] input[data-this-station]:checked')") < save.index(
-            "fetch('/api/markers/selection'"
-        )
+        assert ".then(function() { return saveSelection(root, row, changes, park); })" in post
 
     def test_the_poll_never_moves_a_toggle_mid_save(self) -> None:
         body = _render_marker()
         assert "const settled = selectionPending === 0 && Date.now() >= selectionSettleUntil;" in body
-        assert "if (!tr.dataset.synced || (settled && !toggle.contains(document.activeElement))) {" in body
+        assert "if (!tr.dataset.synced || settled) {" in body
 
     def test_a_save_flashes_its_row_background(self) -> None:
         body = _render_marker()

@@ -228,7 +228,7 @@ def _level_camera(
         return None
     plane = np.array([q.position for q in quad if q.position], dtype=np.float64)
     screen = np.array([q.pin for q in quad if q.pin], dtype=np.float64)
-    seeded = decompose_homography(compute_homography(plane, screen), canvas_w, canvas_h, quad[0].z)
+    seeded = decompose_homography(compute_homography(plane, screen), canvas_w, canvas_h, quad[0].z, plane.mean(axis=0))
     return None if seeded is None else (camera_params(seeded), quad)
 
 
@@ -251,18 +251,30 @@ def _above_marks(
     return float(world[:, 0].mean()), float(world[:, 1].mean()), height
 
 
+def _centre(marks: Sequence[Mark]) -> tuple[float, float, float]:
+    """The middle of the pinned known marks, which the camera sees; of every known one, or 0/0/0, without."""
+    known = [m for m in marks if m.position is not None]
+    placed = [(*m.position, m.z) for m in [m for m in known if m.pin is not None] or known if m.position]
+    if not placed:
+        return 0.0, 0.0, 0.0
+    x, y, z = np.array(placed, dtype=np.float64).mean(axis=0)
+    return float(x), float(y), float(z)
+
+
 def _seeds(
     hint: Sequence[float] | None,
     saved_fov: float,
     level: npt.NDArray[np.float64] | None,
     height: float | None = None,
     above: tuple[float, float, float] | None = None,
+    marks: Sequence[float] = (0.0, 0.0, 0.0),
 ) -> list[npt.NDArray[np.float64]]:
-    """Every seed at ``height`` when one is entered; ``above`` is :func:`_above_marks`."""
+    """Every seed at ``height`` when one is entered; ``above`` is :func:`_above_marks`, ``marks`` the known
+    marks' centre."""
     seeds = []
     if hint is not None:
         at = (hint[0], hint[1], hint[2] if height is None else height)
-        pitch, yaw = look_at(at, (0.0, 0.0, 0.0))
+        pitch, yaw = look_at(at, marks)
         turns = STEEP_TURNS if pitch < STEEP_SEED_PITCH else (0.0,)
         for fov in (saved_fov, *SEED_FOVS):
             for turn in turns if fov == saved_fov else (0.0,):
@@ -511,9 +523,9 @@ def solve_marks(
     is the camera's exact height in m, or None: every seed starts at it, and the fit holds it.
     ``point_accuracy_mm`` is how closely the known marks were measured, for :attr:`MarkSolve.disagree`.
 
-    Every seed (the hint at the saved FOV, 40° and 90°, looking at 0/0/0, at the saved FOV also turned a
-    quarter at a time when that look is steep; the homography of four pinned known marks at one height; without
-    the hint and with no such homography or a steep one, above the known marks looking down at
+    Every seed (the hint at the saved FOV, 40° and 90°, looking at the known marks' centre, at the saved FOV
+    also turned a quarter at a time when that look is steep; the homography of four pinned known marks at one height;
+    without the hint and with no such homography or a steep one, above the known marks looking down at
     :data:`NADIR_PITCH`, a quarter turn apart) is fitted briefly twice: with each triangulated mark on the side
     its pin picks as the seed sees it, and with all of them on the other side. An upright camera (at or above the
     lowest mark, not looking up) beats one that is not, then the one that placed more marks, then the lower cost.
@@ -530,7 +542,7 @@ def solve_marks(
     known = {m.id: np.array([m.position[0], m.position[1], m.z]) for m in ordered if m.position is not None}
     level = _level_camera(ordered, canvas_w, canvas_h)
     above = _above_marks(ordered, canvas_w, saved_fov, height)
-    seeds = _seeds(hint, saved_fov, None if level is None else level[0], height, above)
+    seeds = _seeds(hint, saved_fov, None if level is None else level[0], height, above, _centre(ordered))
 
     def place_marks(
         placed: dict[int, npt.NDArray[np.float64]], params: npt.NDArray[np.float64], flip: bool

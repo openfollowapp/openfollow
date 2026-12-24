@@ -23,7 +23,7 @@ from openfollow.privilege.capabilities import (
 logger = logging.getLogger(__name__)
 
 
-_PROBE_TIMEOUT_S: Final[float] = 15.0
+_PROBE_TIMEOUT_S: Final[float] = 30.0
 _DEFAULT_RUN_TIMEOUT_S: Final[float] = 30.0
 _CACHE_TTL_S: Final[float] = 60.0
 

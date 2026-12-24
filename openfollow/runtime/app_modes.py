@@ -919,6 +919,9 @@ def handle_key_press(app: OpenFollowApp, key: str) -> None:
         if marker is not None:  # pragma: no branch
             paths_runtime.release(app, app._selected_id)
             marker.set_pos(*app._get_default_marker_position())
+            manager = getattr(app, "_input_manager", None)
+            if manager is not None:
+                manager.mouse_handler.yield_marker(app._selected_id)
     elif cc.key_toggle_help and key == cc.key_toggle_help:
         app._show_hud_help = not app._show_hud_help
     elif cc.key_toggle_zones and key == cc.key_toggle_zones:

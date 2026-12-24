@@ -585,8 +585,10 @@ class TestSolveAtNonZeroYaw:
             ((8.0, -8.0, 5.0), -25.0, -38.0, -6.0, 55.0),
         ],
     )
+    @pytest.mark.parametrize("away", [(0.0, 0.0), (0.0, 40.0), (-35.0, 25.0), (60.0, -60.0)])
     def test_solve_recovers_the_projected_pose(
         self,
+        away: tuple[float, float],
         pos: tuple[float, float, float],
         pitch: float,
         yaw: float,
@@ -594,12 +596,14 @@ class TestSolveAtNonZeroYaw:
         fov: float,
     ) -> None:
         canvas_w, canvas_h = 1920.0, 1080.0
+        # The stage anywhere from the origin, which may then be behind the camera.
+        pos = (pos[0] + away[0], pos[1] + away[1], pos[2])
         params = np.array([*pos, pitch, yaw, roll, fov], dtype=np.float64)
-        world = np.array(self._GRID, dtype=np.float64)
+        world = np.array(self._GRID, dtype=np.float64) + np.array([*away, 0.0])
         screen = project_points(params, world, canvas_w, canvas_h)
         assert np.all(np.isfinite(screen)), "fixture camera cannot see its own grid"
 
-        solved = solve_camera_dlt(self._GRID, [tuple(pt) for pt in screen], canvas_w, canvas_h)
+        solved = solve_camera_dlt([tuple(p) for p in world], [tuple(pt) for pt in screen], canvas_w, canvas_h)
 
         assert solved is not None
         assert (solved.pos_x, solved.pos_y, solved.pos_z) == pytest.approx(pos, abs=0.01)

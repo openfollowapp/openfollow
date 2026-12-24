@@ -971,14 +971,8 @@ class OpenFollowApp:
 
     def _sync_system_hostname(self) -> None:
         """Self-name the device after its station identity so it advertises a
-        memorable ``<slug>.local`` over mDNS (avahi). Passwordless-gated and
-        best-effort – a no-op on dev hosts or anywhere the broker lacks a
-        silent ``device.set_hostname`` grant. See
-        :func:`openfollow.privilege.device_repair.sync_station_hostname`."""
-        from openfollow.privilege.device_repair import sync_station_hostname
-
-        broker = self._runtime_services.privilege_broker
-        sync_station_hostname(broker, self._config.psn_system_name, self._config.station_fqdn)
+        memorable ``<slug>.local`` over mDNS (avahi), off-thread."""
+        self._runtime_services.sync_system_hostname(self._config.psn_system_name)
 
     def _reconcile_station_fqdn(self) -> None:
         """Bring the DHCP side in line with the configured FQDN, off-thread, reconnecting nothing."""
@@ -1049,11 +1043,10 @@ class OpenFollowApp:
             # Use get_any to skip tombstoned entries
             if catalog.get_any(marker_id) is not None:
                 continue
-            catalog.upsert(
+            catalog.seed(
                 marker_id,
                 f"Marker {marker_id}",
                 _PALETTE_AUTO_PICK_ORDER[marker_id % len(_PALETTE_AUTO_PICK_ORDER)],
-                origin=self._config.station_id,
             )
             seeded = True
         if seeded:

@@ -97,6 +97,7 @@ from openfollow.configuration import (
     TriggerZoneConfig,
     _coerce_axes,
     _coerce_marker_tokens,
+    _new_uuid_hex,
     apply_renamed_marker_keys,
     calibration_mark_drops,
     coerce_marker_prediction_profiles,
@@ -1436,7 +1437,7 @@ def build_web_bind_notice(cfg: AppConfig, resolved: tuple[str, str], display_por
         return (
             f"{shown} has no address, so a restart serves the web UI on every "
             f"interface instead. It answers only on {shown} once that interface "
-            "has an address at startup."
+            "has an address."
         )
     port = "" if display_port == 80 else f":{display_port}"
     return (
@@ -1953,7 +1954,7 @@ def _apply_section(cfg: AppConfig, section: str, data: Mapping[str, Any]) -> boo
 
     if section == "psn":
         if "psn_system_name" in data:
-            cfg.psn_system_name = _as_str(data["psn_system_name"], cfg.psn_system_name)
+            cfg.psn_system_name = _named_station(_as_str(data["psn_system_name"], cfg.psn_system_name), cfg)
         if "psn_mcast_ip" in data:
             cfg.psn_mcast_ip = _as_str(data["psn_mcast_ip"], cfg.psn_mcast_ip)
         # Strip mirrors ``AppConfig.__post_init__`` so a saved ``" eth0 "``
@@ -1974,7 +1975,7 @@ def _apply_section(cfg: AppConfig, section: str, data: Mapping[str, Any]) -> boo
 
     if section == "general":
         if "psn_system_name" in data:
-            cfg.psn_system_name = _as_str(data["psn_system_name"], cfg.psn_system_name)
+            cfg.psn_system_name = _named_station(_as_str(data["psn_system_name"], cfg.psn_system_name), cfg)
         if "psn_mcast_ip" in data:
             cfg.psn_mcast_ip = _as_str(data["psn_mcast_ip"], cfg.psn_mcast_ip)
         if "psn_source_iface" in data:
@@ -2749,6 +2750,26 @@ def _apply_zone_fields(zone: TriggerZoneConfig, data: Mapping[str, Any], *, part
     if "triggered_by" in data:
         zone.triggered_by = _parse_triggered_by(data["triggered_by"], zone.triggered_by)
     zone.__post_init__()
+
+
+def _entry_position(entries: Sequence[DetectionMaskConfig | TriggerZoneConfig], index: int) -> int | None:
+    """Where the zone or mask a request means is in ``entries``; None when it is gone.
+
+    A request naming its ``id`` means that one: a page drawn before another browser deleted one
+    shows it at another position.
+    """
+    entry_id = request.query.get("id", "")
+    if entry_id:
+        found = _find_by_id(entries, entry_id)
+        return found[0] if found else None
+    return index if 0 <= index < len(entries) else None
+
+
+def _entry_gone(kind: str) -> str:
+    response.status = 404
+    if request.query.get("id"):
+        return json.dumps({"error": f"This {kind} was deleted somewhere else."})
+    return json.dumps({"error": f"{kind.capitalize()} index out of range"})
 
 
 def _apply_mask_fields(mask: DetectionMaskConfig, data: Mapping[str, Any]) -> None:
@@ -3652,6 +3673,24 @@ def restored_from_backup(restored: AppConfig, current: AppConfig) -> AppConfig:
     return restored
 
 
+def _named_station(name: str, cfg: AppConfig) -> str:
+    """*name*, or the station's original one for a cleared field, as the next start would have it."""
+    return derive_station_name(cfg.station_id) if name.strip() in ("", "OpenFollow") else name
+
+
+def _renamed(before: str, after: str) -> dict[str, str]:
+    """What a restart under another station name changes: the name, and the web address that goes with it."""
+    from openfollow.marker_catalog.station_name import station_name_to_hostname
+    from openfollow.privilege.device_repair import current_hostname
+
+    if before == after:
+        return {}
+    host = station_name_to_hostname(after)
+    # The address follows the name only where the host already carries it.
+    moves = bool(host) and station_name_to_hostname(before) == current_hostname() != host
+    return {"station_name": after, **({"address": _station_url(f"{host}.local")} if moves else {})}
+
+
 def reset_config_to_defaults(current_cfg: AppConfig) -> AppConfig:
     """Return a fresh ``AppConfig()`` carrying this device's identity over.
 
@@ -3857,10 +3896,11 @@ def _apply_import_data(current_cfg: AppConfig, data: dict[str, Any], *, pushed: 
             for item in raw_zones:
                 if not isinstance(item, dict):
                     continue
-                zone = TriggerZoneConfig()
+                zone = TriggerZoneConfig(id=item.get("id", ""))
                 _apply_zone_fields(zone, item)
                 new_zones.append(zone)
             cfg.trigger_zones.zones = new_zones
+            cfg.trigger_zones.__post_init__()
 
     if "paths" in data and isinstance(data["paths"], dict):
         apply_section_data(cfg, "paths", strip_device_local_fields("paths", data["paths"]))
@@ -4957,6 +4997,8 @@ def _broadcast_to_peers(
 # ---------------------------------------------------------------------------
 
 
+# How long a poll sent before the web access PIN changed may still arrive with the old login.
+_PIN_CHANGE_GRACE_S = 5.0
 _AUTH_COOKIE = "_openfollow_auth"
 
 
@@ -5298,7 +5340,11 @@ def _register_marker_catalog_routes(
 
     @app.post("/api/markers/selection")
     def api_post_marker_selection() -> Any:
-        """Persist this station's per-marker control/view selection."""
+        """Persist this station's per-marker control/view selection.
+
+        ``changes`` (``{"<id>": "control" | "view" | "hide"}``) and ``park`` name only the markers
+        they change; without ``changes``, ``controlled_ids`` and ``viewer_ids`` are the whole selection.
+        """
         response.content_type = "application/json"
         data = _load_json_body()
         if not isinstance(data, dict):
@@ -5338,14 +5384,14 @@ def _register_marker_catalog_routes(
                 out.append(v)
             return out
 
-        def _park_changes() -> dict[int, bool] | None:
-            # Only the rows whose P was clicked: a park set elsewhere (OSC) since the page read it must survive.
-            raw = data.get("park", {})
+        def _row_changes[T](name: str, allowed: tuple[T, ...]) -> dict[int, T] | None:
+            # Only the rows clicked: what was set elsewhere (OSC, another browser) since the page read it must survive.
+            raw = data.get(name, {})
             if not isinstance(raw, dict):
                 return None
-            changes: dict[int, bool] = {}
+            changes: dict[int, T] = {}
             for key, value in raw.items():
-                if not isinstance(key, str) or not key.isdecimal() or not isinstance(value, bool):
+                if not key.isdecimal() or not isinstance(value, type(allowed[0])) or value not in allowed:
                     return None
                 mid = int(key)
                 if mid < 1 or catalog.get(mid) is None:
@@ -5355,8 +5401,9 @@ def _register_marker_catalog_routes(
 
         controlled = _coerce("controlled_ids")
         viewer = _coerce("viewer_ids")
-        park = _park_changes()
-        if controlled is None or viewer is None or park is None:
+        park = _row_changes("park", (True, False))
+        changes = _row_changes("changes", ("control", "view", "hide"))
+        if controlled is None or viewer is None or park is None or changes is None:
             response.status = 400
             return json.dumps({"error": "invalid id list"})
 
@@ -5368,6 +5415,11 @@ def _register_marker_catalog_routes(
 
         with _config_write_lock:
             cfg = _config_for_save(server)
+            if "changes" in data:
+                controlled = [mid for mid in cfg.controlled_marker_ids if mid not in changes]
+                viewer = [mid for mid in cfg.viewer_marker_ids if mid not in changes]
+                controlled += [mid for mid, state in changes.items() if state == "control"]
+                viewer += [mid for mid, state in changes.items() if state != "hide"]
             cfg.controlled_marker_ids = _keep_order(cfg.controlled_marker_ids, controlled)
             cfg.viewer_marker_ids = viewed_with_controlled(
                 cfg.controlled_marker_ids, _keep_order(cfg.viewer_marker_ids, viewer)
@@ -5734,6 +5786,10 @@ _REMOTE_API = "/api/remote"
 _REMOTE_MAX_NOTCHES = 1000
 
 
+# How long an answer to Stop waits for the files of the recording to close.
+_RECORDING_LISTED_S = 2.0
+
+
 def _recording_context(server: ConfigWebServer, cfg: AppConfig) -> dict[str, Any]:
     """What the Recording section's templates read."""
     recorder = recorder_view(server.recording, cfg)
@@ -5780,6 +5836,9 @@ def _register_recording_routes(app: Bottle, server: ConfigWebServer) -> None:
             control.stop_recording(by=SOURCE_WEB)
         except RecordingRefused as exc:
             return _save_failed(409, str(exc))
+        # So that the answer lists the recording that just ended.
+        assert control.recording is not None
+        control.recording.wait_closed(_RECORDING_LISTED_S)
         return _body(cfg)
 
     def _json_control() -> RecordingControl | None:
@@ -6353,6 +6412,14 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             page = template("refused", **page_context)
         return HTTPResponse(body=page, status=403)
 
+    pin_before, pin_before_until = "", 0.0
+
+    def _crossed_the_pin_change() -> bool:
+        """A poll that left the page before the answer with the new login reached it."""
+        if request.method != "GET" or time.monotonic() >= pin_before_until:
+            return False
+        return not pin_before or request.get_cookie(_AUTH_COOKIE, secret=pin_before) == "ok"
+
     @app.hook("before_request")
     def _check_auth() -> Any:
         cfg = _request_scoped_config()
@@ -6462,9 +6529,28 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         if path.startswith("/api/"):
             abort(401, "Authentication required")
         elif request.headers.get("HX-Request"):
+            if _crossed_the_pin_change():
+                raise HTTPResponse(status=204)
             raise HTTPResponse(body="", headers={"HX-Redirect": "/login"})
         else:
             _redirect("/login")
+
+    def _log_in(resp: Any, pin: str) -> None:
+        # ``SameSite=Strict`` blocks the browser from attaching this
+        # cookie to any cross-site request, including top-level
+        # navigations. That alone defeats most CSRF vectors against
+        # the state-changing endpoints without needing a separate
+        # token layer. OpenFollow is LAN-only so the reduced
+        # cross-site ergonomics (e.g., following a link into the
+        # admin UI from a different origin) don't matter.
+        resp.set_cookie(_AUTH_COOKIE, "ok", secret=pin, httponly=True, path="/", samesite="strict")
+
+    def _stay_logged_in(pin: str, pin_was: str) -> None:
+        """The cookie is signed with the PIN: the browser that changed it gets the one for the new PIN."""
+        nonlocal pin_before, pin_before_until
+        if pin and pin != pin_was:
+            pin_before, pin_before_until = pin_was, time.monotonic() + _PIN_CHANGE_GRACE_S
+            _log_in(response, pin)
 
     @app.get("/login")
     def login_page() -> Any:
@@ -6496,21 +6582,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         if hmac.compare_digest(entered, pin):
             login_throttle.record_success(remote)
             resp = HTTPResponse(status=303, headers={"Location": "/"})
-            # ``SameSite=Strict`` blocks the browser from attaching this
-            # cookie to any cross-site request, including top-level
-            # navigations. That alone defeats most CSRF vectors against
-            # the state-changing endpoints without needing a separate
-            # token layer. OpenFollow is LAN-only so the reduced
-            # cross-site ergonomics (e.g., following a link into the
-            # admin UI from a different origin) don't matter.
-            resp.set_cookie(
-                _AUTH_COOKIE,
-                "ok",
-                secret=pin,
-                httponly=True,
-                path="/",
-                samesite="strict",
-            )
+            _log_in(resp, pin)
             raise resp
 
         login_throttle.record_failure(remote)
@@ -8009,6 +8081,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         with _config_write_lock:
             cfg = _load_config_for_edit()
             launcher_was = feature_gated(cfg.touch_remote, cfg, "touch_remote").enabled
+            pin_was = cfg.web_pin
             apply_section_data(cfg, "general", form_data)
             # The Features boxes save with this form; unticked boxes send nothing, so the
             # marker says the list was on the page and an absent key means off.
@@ -8019,6 +8092,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
                 cfg.ui.unit_system = _as_str(form_data["unit_system"], units_were)
                 cfg.ui.__post_init__()
             save_config(cfg, server.config_path)
+            _stay_logged_in(cfg.web_pin, pin_was)
 
         launcher_is = feature_gated(cfg.touch_remote, cfg, "touch_remote").enabled
         if launcher_is != launcher_was or cfg.ui.unit_system != units_were:
@@ -10953,18 +11027,21 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         _config_for_save(server)  # before the archive: a refused reset leaves none
         backup = _backup_before(server.config_path, "defaults")
 
+        renamed: dict[str, str] = {}
+
         def write_defaults() -> None:
             with _config_write_lock:
                 current = _config_for_save(server)
-                save_config(reset_config_to_defaults(current), server.config_path)
+                fresh = reset_config_to_defaults(current)
+                save_config(fresh, server.config_path)
+                renamed.update(_renamed(current.psn_system_name, fresh.psn_system_name))
 
         # Checked again with the write: an update queued during the backup leaves the settings as they are.
         if not server.restart_after(write_defaults):
             return _save_failed(409, _UPDATE_RUNNING, after_update)
         response.content_type = "application/json"
-        return json.dumps(
-            {"success": True, "needs_restart": True, "restarting": True, "instance": server.instance_id, **backup}
-        )
+        restart = {"needs_restart": True, "restarting": True, "instance": server.instance_id}
+        return json.dumps({"success": True, **restart, **backup, **renamed})
 
     @app.get("/api/config/backups")
     def api_config_backups() -> Any:
@@ -11130,6 +11207,9 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         data = _load_json_body()
         if data is None:
             return json.dumps({"error": "Invalid JSON"})
+        if not isinstance(data, dict):
+            response.status = 400
+            return json.dumps({"error": "Expected a JSON object"})
 
         pushed_by = _pushed_by()
         scrubbed = strip_device_local_fields(section, data)
@@ -11183,11 +11263,15 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         data = _load_json_body()
         if data is None:
             return json.dumps({"error": "Invalid JSON"})
+        if not isinstance(data, dict):
+            response.status = 400
+            return json.dumps({"error": "Expected a JSON object"})
 
         with _config_write_lock:
             # Local apply is an operator saving their own form, so overlay the
             # live per-marker speeds like the other section-save flows.
             cfg = _load_config_for_edit()
+            pin_was = cfg.web_pin
             if section == "camera":
                 # The Camera tab only shows the camera: send the saved one, calibration included, as one copy.
                 data = asdict(cfg.camera)
@@ -11204,6 +11288,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
 
         peers = server.get_peers()
         pin = cfg.web_pin
+        _stay_logged_in(pin, pin_was)
         peer_data = _without_station_name(strip_device_local_fields(section, data))
         results = _broadcast_to_peers(
             peers,
@@ -11263,6 +11348,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             zones_out.append(
                 {
                     "index": idx,
+                    "id": z.id,
                     "name": z.name,
                     "color": z.color,
                     "trigger_source": z.trigger_source,
@@ -11324,11 +11410,11 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             return json.dumps({"error": "Expected a JSON object"})
         with _config_write_lock:
             cfg = _config_for_save(server)
-            zone = TriggerZoneConfig()
+            zone = TriggerZoneConfig(id=_new_uuid_hex())
             _apply_zone_fields(zone, data)
             cfg.trigger_zones.zones.append(zone)
             save_config(cfg, server.config_path)
-        return json.dumps({"success": True, "index": len(cfg.trigger_zones.zones) - 1})
+        return json.dumps({"success": True, "index": len(cfg.trigger_zones.zones) - 1, "id": zone.id})
 
     @app.put("/api/zones/<index:int>")
     def api_update_zone(index: int) -> Any:
@@ -11343,10 +11429,10 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         with _config_write_lock:
             cfg = _config_for_save(server)
             zones = cfg.trigger_zones.zones
-            if index < 0 or index >= len(zones):
-                response.status = 404
-                return json.dumps({"error": "Zone index out of range"})
-            _apply_zone_fields(zones[index], data, partial=True)
+            at = _entry_position(zones, index)
+            if at is None:
+                return _entry_gone("zone")
+            _apply_zone_fields(zones[at], data, partial=True)
             save_config(cfg, server.config_path)
         return json.dumps({"success": True})
 
@@ -11358,15 +11444,16 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         with _config_write_lock:
             cfg = _config_for_save(server)
             zones = cfg.trigger_zones.zones
-            if index < 0 or index >= len(zones):
-                response.status = 404
-                return json.dumps({"error": "Zone index out of range"})
-            src = zones[index]
+            at = _entry_position(zones, index)
+            if at is None:
+                return _entry_gone("zone")
+            src = zones[at]
             clone = copy.deepcopy(src)
+            clone.id = _new_uuid_hex()
             clone.name = (src.name + " (copy)") if src.name else "(copy)"
             zones.append(clone)
             save_config(cfg, server.config_path)
-        return json.dumps({"success": True, "index": len(zones) - 1})
+        return json.dumps({"success": True, "index": len(zones) - 1, "id": clone.id})
 
     # Test send. ``which`` picks one of the four zone OSC fields and
     # forwards it through the shared ``OscService.send`` path the engine
@@ -11390,6 +11477,11 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
                     "error": "which must be one of: first, additional, partial, final",
                 }
             )
+        if request.query.get("id"):
+            at = _entry_position(_request_scoped_config().trigger_zones.zones, index)
+            if at is None:
+                return _entry_gone("zone")
+            index = at
         result = server.trigger_zone_test_send(index, which)
         if not result:
             response.status = 503
@@ -11417,10 +11509,10 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         with _config_write_lock:
             cfg = _config_for_save(server)
             zones = cfg.trigger_zones.zones
-            if index < 0 or index >= len(zones):
-                response.status = 404
-                return json.dumps({"error": "Zone index out of range"})
-            del zones[index]
+            at = _entry_position(zones, index)
+            if at is None:
+                return _entry_gone("zone")
+            del zones[at]
             save_config(cfg, server.config_path)
         return json.dumps({"success": True})
 
@@ -11436,7 +11528,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         response.content_type = "application/json"
         cfg = _request_scoped_config()
         masks_out = [
-            {"index": idx, "name": m.name, "vertices": m.vertices, "enabled": m.enabled}
+            {"index": idx, "id": m.id, "name": m.name, "vertices": m.vertices, "enabled": m.enabled}
             for idx, m in enumerate(cfg.detection.masks)
         ]
         return json.dumps({"masks": masks_out, "masks_enabled": cfg.detection.masks_enabled})
@@ -11469,11 +11561,11 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             return json.dumps({"error": "Expected a JSON object"})
         with _config_write_lock:
             cfg = _config_for_save(server)
-            mask = DetectionMaskConfig()
+            mask = DetectionMaskConfig(id=_new_uuid_hex())
             _apply_mask_fields(mask, data)
             cfg.detection.masks.append(mask)
             save_config(cfg, server.config_path)
-        return json.dumps({"success": True, "index": len(cfg.detection.masks) - 1})
+        return json.dumps({"success": True, "index": len(cfg.detection.masks) - 1, "id": mask.id})
 
     @app.put("/api/detection/masks/<index:int>")
     def api_update_detection_mask(index: int) -> Any:
@@ -11488,10 +11580,10 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         with _config_write_lock:
             cfg = _config_for_save(server)
             masks = cfg.detection.masks
-            if index < 0 or index >= len(masks):
-                response.status = 404
-                return json.dumps({"error": "Mask index out of range"})
-            _apply_mask_fields(masks[index], data)
+            at = _entry_position(masks, index)
+            if at is None:
+                return _entry_gone("mask")
+            _apply_mask_fields(masks[at], data)
             save_config(cfg, server.config_path)
         return json.dumps({"success": True})
 
@@ -11502,10 +11594,10 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         with _config_write_lock:
             cfg = _config_for_save(server)
             masks = cfg.detection.masks
-            if index < 0 or index >= len(masks):
-                response.status = 404
-                return json.dumps({"error": "Mask index out of range"})
-            del masks[index]
+            at = _entry_position(masks, index)
+            if at is None:
+                return _entry_gone("mask")
+            del masks[at]
             save_config(cfg, server.config_path)
         return json.dumps({"success": True})
 

@@ -30,6 +30,7 @@ import errno
 import json
 import logging
 import math
+import secrets
 import socket
 import threading
 import time
@@ -61,6 +62,8 @@ MAX_PEER_SELECTIONS = 256
 _STATION_ID_MAX_LEN = 128
 _STATION_NAME_MAX_LEN = 128
 _PEER_CAP_LOG_INTERVAL = 30.0
+_INSTANCE_LEN = 16
+_SAME_ID_LOG_INTERVAL = 3600.0
 
 # Back-off prevents CPU spin on persistent send failures.
 _SEND_ERROR_BACKOFF = HEARTBEAT_INTERVAL
@@ -193,12 +196,14 @@ def _build_beacon(
     controlled_ids: list[int],
     viewer_ids: list[int],
     entries: list[MarkerEntry],
+    instance: str = "",
     control_values: dict[int, ControlValues] | None = None,
 ) -> bytes:
     payload: dict[str, object] = {
         "type": "openfollow-markers",
         "kind": kind,
         "station_id": station_id,
+        "instance": instance,
         "station_name": station_name,
         "controlled_ids": list(controlled_ids),
         "viewer_ids": list(viewer_ids),
@@ -251,6 +256,7 @@ def _fit_envelope(
     station_name: object,
     controlled_ids: list[int],
     viewer_ids: list[int],
+    instance: str = "",
     control_values: dict[int, ControlValues] | None = None,
 ) -> tuple[str, list[int], list[int], dict[int, ControlValues], bool]:
     """Shrink the beacon envelope until it leaves ``_MIN_ENTRY_BUDGET`` for entries.
@@ -283,6 +289,7 @@ def _fit_envelope(
                 controlled_ids=controlled,
                 viewer_ids=viewer,
                 entries=[],
+                instance=instance,
                 control_values=values,
             )
         )
@@ -348,7 +355,7 @@ def _control_values_from_wire(raw: object) -> ControlValues | None:
     lo = _wire_speed(raw.get("min"))
     hi = _wire_speed(raw.get("max"))
     profile = raw.get("profile")
-    if speed is None or lo is None or hi is None or lo >= hi:
+    if speed is None or lo is None or hi is None or lo > hi:
         return None
     if not isinstance(profile, str) or profile not in CONTROL_PROFILES:
         return None
@@ -394,6 +401,8 @@ class MarkerCatalogSync:
     ) -> None:
         self._catalog = catalog
         self._station_id = station_id
+        # Tells this run's own beacons from those of a station with the same id, as a copied SD card gives.
+        self._instance = secrets.token_hex(_INSTANCE_LEN // 2)
         self._station_name_provider = station_name_provider
         self._selection_provider = selection_provider
         self._on_change = on_change
@@ -426,6 +435,7 @@ class MarkerCatalogSync:
         # during a startup flood. Mirrors web.discovery.
         self._peer_cap_log_ts = float("-inf")
         self._bad_packet_log_ts = float("-inf")
+        self._same_id_log_ts = float("-inf")
         # Send-thread only. Highest id sent by the last heartbeat; the next one
         # resumes above it when the catalog needs more than one burst.
         self._heartbeat_cursor_id = 0
@@ -556,6 +566,16 @@ class MarkerCatalogSync:
                 MAX_PEER_SELECTIONS,
             )
             self._peer_cap_log_ts = now
+
+    def _note_same_id(self, sender_ip: str) -> None:
+        """Log another station with this one's identity, throttled."""
+        now = time.monotonic()
+        if now - self._same_id_log_ts >= _SAME_ID_LOG_INTERVAL:
+            logger.warning(
+                "The station at %s has the same identity as this one, as a copied SD card or config.toml gives it.",
+                sender_ip,
+            )
+            self._same_id_log_ts = now
 
     def _note_bad_packet(self) -> None:
         """Log a datagram that could not be handled, throttled like the peer table's."""
@@ -757,6 +777,7 @@ class MarkerCatalogSync:
             station_name=station_name,
             controlled_ids=list(controlled),
             viewer_ids=list(viewer),
+            instance=self._instance,
             control_values=control_values,
         )
         if trimmed:
@@ -770,6 +791,7 @@ class MarkerCatalogSync:
                 controlled_ids=controlled_ids,
                 viewer_ids=viewer_ids,
                 entries=chunk,
+                instance=self._instance,
                 control_values=values,
             )
 
@@ -958,7 +980,11 @@ class MarkerCatalogSync:
         if not sender_id:
             return  # became empty after dropping control characters
         if sender_id == self._station_id:
-            return  # ignore our own beacons
+            instance = _sanitize_text(decoded.get("instance"), _INSTANCE_LEN)
+            if instance in ("", self._instance):
+                return  # ignore our own beacons
+            self._note_same_id(sender_ip)
+            sender_id = f"{sender_id}#{instance}"
 
         # Record peer selection for UI display (subject to MAX_PEER_SELECTIONS cap), regardless of catalog merge.
         station_name = _sanitize_text(decoded.get("station_name", ""), _STATION_NAME_MAX_LEN)

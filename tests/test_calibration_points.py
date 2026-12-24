@@ -6,6 +6,7 @@ against a known camera so every pose assert is absolute."""
 
 from __future__ import annotations
 
+import dataclasses
 import math
 
 import numpy as np
@@ -174,8 +175,10 @@ class TestSimple:
         _assert_true_camera(solved.camera)
         assert solved.error == ""
 
-    # The last has the upstage corners behind it: its seeds project nothing and fit nothing.
-    @pytest.mark.parametrize("hint", [(0.0, 13.0, 12.0), (5.0, 9.0, 9.0), (0.0, -13.0, 12.0), (0.0, 3.0, 1.0)])
+    # The last has the downstage corners behind it: its seeds project nothing and fit nothing.
+    @pytest.mark.parametrize(
+        "hint", [(0.0, 13.0, 12.0), (5.0, 9.0, 9.0), (0.0, -13.0, 12.0), (0.0, 3.0, 1.0), (0.0, 1.0, 1.0)]
+    )
     def test_a_camera_position_good_or_far_off_still_gives_the_camera(self, hint) -> None:
         _assert_true_camera(solve_marks(_simple(), W, H, hint=hint).camera)
 
@@ -505,6 +508,39 @@ def _straight_down_corners() -> list[Mark]:
     ]
 
 
+class TestOriginBehindTheCamera:
+    """0/0/0 is where the console measures from: it may lie behind the camera, out of its picture."""
+
+    # Moves the whole stage downstage of the camera away from the origin, which ends up behind it.
+    _AWAY = np.array([4.0, -40.0, 0.0])
+
+    def _moved(self, marks: list[Mark]) -> list[Mark]:
+        dx, dy, _ = self._AWAY
+        return [
+            m if m.position is None else dataclasses.replace(m, position=(m.position[0] + dx, m.position[1] + dy))
+            for m in marks
+        ]
+
+    @pytest.mark.parametrize(
+        ("marks", "hint"),
+        [(_simple, None), (_simple, (0.0, 13.0, 12.0)), (_advanced, (0.0, 13.0, 12.0))],
+        ids=["rectangle", "rectangle and position", "measured points and position"],
+    )
+    def test_the_camera_is_found_as_with_the_origin_in_view(self, marks, hint) -> None:
+        away = None if hint is None else tuple(np.array(hint) + self._AWAY)
+        camera = solve_marks(self._moved(marks()), W, H, hint=away).camera
+        assert camera is not None
+        off = _pose(camera) - TRUE - np.array([*self._AWAY, 0.0, 0.0, 0.0, 0.0])
+        off[3:6] = (off[3:6] + 180.0) % 360.0 - 180.0
+        np.testing.assert_allclose(off, np.zeros(7), atol=1e-3)
+
+    def test_marks_without_a_pin_aim_the_seeds_while_none_has_one(self) -> None:
+        unpinned = [_known(1, DSL, pinned=False), _known(2, USR, pinned=False)]
+        assert cp._centre(unpinned) == (0.0, 3.0, 0.0)
+        assert cp._centre([*unpinned, _known(3, DSR)]) == DSR
+        assert cp._centre([]) == (0.0, 0.0, 0.0)
+
+
 class TestCameraHeight:
     @pytest.mark.parametrize("hint", [None, (0.0, 2.0, 10.0)], ids=["no position", "position 2 m off"])
     def test_straight_down_half_a_pixel_moves_the_camera_metres_without_the_height(self, hint) -> None:
@@ -539,8 +575,9 @@ class TestCameraHeight:
         # The full fit starts where the best brief fit ended.
         assert {float(x0[2]) for x0 in starts[:-1]} == {11.0}
         if hint is not None:
-            # From the position at that height, looking at 0/0/0.
-            assert starts[0][3] == pytest.approx(look_at((hint[0], hint[1], 11.0), (0.0, 0.0, 0.0))[0])
+            # From the position at that height, looking at the marks.
+            centre = np.mean([[*m.position, m.z] for m in marks], axis=0)
+            assert starts[0][3] == pytest.approx(look_at((hint[0], hint[1], 11.0), centre)[0])
 
     @pytest.mark.parametrize(("pitch", "steep"), [(-88.0, True), (-83.0, True), (-82.0, False), (-48.0, False)])
     def test_the_solve_says_whether_the_camera_looks_almost_straight_down(self, pitch: float, steep: bool) -> None:

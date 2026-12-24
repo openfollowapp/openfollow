@@ -168,6 +168,7 @@ El.prototype.after = function (n) {
     parent.childNodes.splice(parent.childNodes.indexOf(this) + 1, 0, n);
     n.parentNode = parent;
 };
+El.prototype.replaceWith = function (n) { this.after(n); this.remove(); };
 El.prototype.contains = function (n) {
     for (; n; n = n.parentNode) if (n === this) return true;
     return false;
@@ -410,6 +411,7 @@ function respond(status, body, headers) {
         status: status,
         redirected: false,
         headers: { get: function (k) { return (headers || {})[k] === undefined ? null : headers[k]; } },
+        clone: function () { return this; },
         json: function () { return Promise.resolve().then(function () { return JSON.parse(text); }); },
         text: function () { return Promise.resolve(text); },
         blob: function () { return Promise.resolve(new Blob([text])); },

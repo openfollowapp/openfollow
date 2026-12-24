@@ -28,6 +28,7 @@ from openfollow.net_utils import (
     IPV4_RESOLVER,
     MAX_LOOKUPS_IN_FLIGHT,
     BoundedResolver,
+    destination_addresses,
     join_multicast_group_on_iface,
 )
 from openfollow.osc.transport import TcpBackoffError, TcpOscSender
@@ -122,16 +123,7 @@ _tcp_resolver = BoundedResolver(ttl_s=10.0, max_in_flight=MAX_LOOKUPS_IN_FLIGHT,
 
 def _resolve_addresses(host: str, resolver: BoundedResolver) -> tuple[str, ...]:
     """``host``'s addresses within ``_RESOLVE_TIMEOUT_S``, or raise ``OSError``."""
-    found = resolver.lookup(host, _RESOLVE_TIMEOUT_S)
-    if found.addresses:
-        return found.addresses
-    if found.outcome == "literal":
-        raise OSError(f"OSC output is IPv4 only, and {host!r} is not an IPv4 address")
-    if found.outcome == "pending":
-        raise OSError(f"DNS lookup for {host!r} has not answered within {_RESOLVE_TIMEOUT_S:g}s")
-    if found.outcome == "skipped":
-        raise OSError(f"DNS lookup for {host!r} could not start: {found.error}")
-    raise OSError(f"DNS lookup for {host!r} failed: {found.error}")
+    return destination_addresses(host, resolver, _RESOLVE_TIMEOUT_S, output="OSC")
 
 
 def _resolve_host(host: str) -> str:

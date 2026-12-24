@@ -10,13 +10,15 @@ import socket
 import struct
 import threading
 import time
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from openfollow.net_egress import Egress
-from openfollow.net_utils import InterfaceUnavailable
+from openfollow.net_utils import HostLookup, InterfaceUnavailable
 from openfollow.psn.marker import MARKER_STALE_AFTER_S, Marker
+from openfollow.rttrpm import server as rttrpm_server
 from openfollow.rttrpm.server import (
     _CENTROID_SIZE,
     _FLOAT_SIG,
@@ -560,6 +562,60 @@ class TestRttrpmServerLifecycle:
 # ---------------------------------------------------------------------------
 # Interface-change recovery
 # ---------------------------------------------------------------------------
+
+
+class TestRttrpmHostName:
+    """The host may be a name: a packet never waits for a DNS server it does not need."""
+
+    @staticmethod
+    def _server(monkeypatch, *answers: HostLookup) -> tuple[RttrpmServer, MagicMock, list[tuple[str, float]]]:
+        asked: list[tuple[str, float]] = []
+
+        def _lookup(host: str, wait_s: float) -> HostLookup:
+            asked.append((host, wait_s))
+            return answers[min(len(asked), len(answers)) - 1]
+
+        monkeypatch.setattr(rttrpm_server, "IPV4_RESOLVER", SimpleNamespace(lookup=_lookup))
+        srv = RttrpmServer(host="media.example.com", port=24220)
+        sock = MagicMock()
+        srv._socket = sock
+        return srv, sock, asked
+
+    def test_only_the_first_packet_waits_for_the_name(self, monkeypatch) -> None:
+        srv, sock, asked = self._server(monkeypatch, HostLookup("resolved", ("192.0.2.7",)))
+        for _ in range(3):
+            srv._send(b"x")
+        assert [call.args[1] for call in sock.sendto.call_args_list] == [("192.0.2.7", 24220)] * 3
+        assert [wait > 0 for _, wait in asked] == [True, False, False]
+
+    @pytest.mark.parametrize("outcome", ["pending", "failed", "skipped"])
+    def test_a_name_no_longer_answered_keeps_its_address(self, monkeypatch, outcome: str) -> None:
+        srv, sock, _ = self._server(monkeypatch, HostLookup("resolved", ("192.0.2.7",)), HostLookup(outcome))
+        srv._send(b"x")
+        srv._send(b"x")
+        assert [call.args[1][0] for call in sock.sendto.call_args_list] == ["192.0.2.7", "192.0.2.7"]
+        assert srv.send_health.status().state == "ok"
+
+    def test_a_name_that_moved_is_followed(self, monkeypatch) -> None:
+        srv, sock, _ = self._server(
+            monkeypatch, HostLookup("resolved", ("192.0.2.7",)), HostLookup("resolved", ("192.0.2.8",))
+        )
+        srv._send(b"x")
+        srv._send(b"x")
+        assert [call.args[1][0] for call in sock.sendto.call_args_list] == ["192.0.2.7", "192.0.2.8"]
+
+    def test_a_new_host_does_not_get_the_old_address(self, monkeypatch) -> None:
+        srv, sock, _ = self._server(monkeypatch, HostLookup("resolved", ("192.0.2.7",)), HostLookup("failed"))
+        srv._send(b"x")
+        srv._host = "other.example.com"
+        srv._send(b"x")
+        assert sock.sendto.call_count == 1
+
+    def test_a_name_that_never_resolved_is_a_failed_send(self, monkeypatch, caplog) -> None:
+        srv, sock, _ = self._server(monkeypatch, HostLookup("failed", error="Name or service not known"))
+        srv._send(b"x")
+        sock.sendto.assert_not_called()
+        assert "DNS lookup for 'media.example.com' failed: Name or service not known" in caplog.text
 
 
 class TestRttrpmSocketRecovery:

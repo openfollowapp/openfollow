@@ -568,6 +568,38 @@ class TestSelectionEndpoint:
         assert status == 200
         assert load_config(cfg_path).controlled_marker_ids == [7, 3]
 
+    def test_a_change_leaves_every_other_marker_as_it_is(self, live_server) -> None:
+        """A page that has not seen the latest selection must not send its own back."""
+        _, base, cfg_path, catalog, _ = live_server
+        for mid in (3, 5, 7):
+            catalog.upsert(mid, f"M{mid}", "#ff0000")
+
+        def after(changes: dict[str, str]) -> tuple[list[int], list[int]]:
+            body = {"changes": changes}
+            assert _request(base, "/api/markers/selection", method="POST", body=body)[0] == 200
+            cfg = load_config(cfg_path)
+            return cfg.controlled_marker_ids, cfg.viewer_marker_ids
+
+        cfg = load_config(cfg_path)
+        cfg.controlled_marker_ids, cfg.viewer_marker_ids = [7, 5], [5, 7]
+        save_config(cfg, cfg_path)
+        assert after({"3": "view"}) == ([7, 5], [5, 7, 3])
+        assert after({"7": "control"}) == ([7, 5], [5, 7, 3])
+        assert after({"3": "control", "7": "view"}) == ([5, 3], [5, 7, 3])
+        assert after({"5": "hide"}) == ([3], [7, 3])
+        assert after({}) == ([3], [7, 3])
+
+    @pytest.mark.parametrize(
+        "changes", [["1"], "1", {"1": "drive"}, {"1": True}, {"1": None}, {"99": "view"}, {"0": "view"}, {"x": "view"}]
+    )
+    def test_a_change_it_cannot_read_saves_nothing(self, live_server, changes: object) -> None:
+        _, base, cfg_path, catalog, _ = live_server
+        catalog.upsert(1, "A", "#ff0000")
+        before = load_config(cfg_path).controlled_marker_ids
+        status, _ = _request(base, "/api/markers/selection", method="POST", body={"changes": changes})
+        assert status == 400
+        assert load_config(cfg_path).controlled_marker_ids == before
+
     def test_a_controlled_marker_is_saved_as_viewed(self, live_server) -> None:
         _, base, cfg_path, catalog, _ = live_server
         catalog.upsert(2, "B", "#00ff00")

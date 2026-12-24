@@ -14,7 +14,14 @@ from __future__ import annotations
 
 import pytest
 
-from openfollow.web.labels import pretty_label, video_error_token, video_signal_label
+from openfollow.configuration import OscDestinationConfig
+from openfollow.web.labels import (
+    destination_option,
+    destination_target,
+    pretty_label,
+    video_error_token,
+    video_signal_label,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -120,3 +127,20 @@ class TestVideoErrorToken:
         assert video_error_token("", "v4l2src is Linux-only", "Check.") != video_error_token(
             "", "libcamera is Pi-only", "Check."
         )
+
+
+@pytest.mark.parametrize(
+    ("fields", "option", "target"),
+    [
+        ({"name": "Desk"}, "Desk – udp://192.0.2.5:9000", "udp://192.0.2.5:9000 (udp)"),
+        ({"name": ""}, "(unnamed) – udp://192.0.2.5:9000", "udp://192.0.2.5:9000 (udp)"),
+        (
+            {"name": "Desk", "protocol": "tcp", "framing": "slip"},
+            "Desk – tcp://192.0.2.5:9000",
+            "tcp://192.0.2.5:9000 (slip)",
+        ),
+    ],
+)
+def test_an_osc_destination_reads_the_same_in_both_lists(fields: dict[str, str], option: str, target: str) -> None:
+    dest = OscDestinationConfig(host="192.0.2.5", port=9000, **fields)
+    assert (destination_option(dest), destination_target(dest)) == (option, target)

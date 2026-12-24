@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import functools
 import math
+from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
@@ -768,6 +769,7 @@ def decompose_homography(
     canvas_w: float,
     canvas_h: float,
     z_offset: float,
+    seen: Sequence[float] | npt.NDArray[np.float64] = (0.0, 0.0),
 ) -> CameraConfig | None:
     """Extract camera parameters from a plane-to-screen homography.
 
@@ -776,7 +778,8 @@ def decompose_homography(
 
     Uses the known intrinsic structure (square pixels, principal point
     at canvas center) to solve for focal length, then decomposes the
-    rotation and translation.
+    rotation and translation. ``seen`` is a point of the plane the camera
+    sees: of the two cameras a homography fits, the one in front of it.
 
     Returns CameraConfig or None if decomposition yields an invalid camera.
     """
@@ -856,14 +859,10 @@ def decompose_homography(
     if lam < 1e-12:  # pragma: no cover
         return None
 
-    # Choose sign so plane origin is in front of camera.
-    # b3[2] = v3[2]/lam must be > 0 (view_z of origin = -b3[2] < 0).
-    # pragma: no branch – for a well-formed perspective from the
-    # calibration overlay, v3[2]/lam is always positive (origin in
-    # front of camera). The sign-flip arm is a safety net for
-    # malformed homographies upstream code already filters out.
-    if v3[2] / lam < 0:  # pragma: no branch
-        lam = -lam  # pragma: no cover
+    # Choose the sign that puts ``seen`` in front of the camera: its depth
+    # must be > 0. The stage origin may well be behind it.
+    if seen[0] * v1[2] + seen[1] * v2[2] + v3[2] < 0:
+        lam = -lam
 
     b1 = v1 / lam
     b2 = v2 / lam
@@ -980,7 +979,7 @@ def solve_camera_dlt(
     plane_pts = world[:, :2]  # (psn_x, psn_y)
 
     H = compute_homography(plane_pts, screen)
-    result = decompose_homography(H, canvas_w, canvas_h, z_offset)
+    result = decompose_homography(H, canvas_w, canvas_h, z_offset, plane_pts.mean(axis=0))
     if result is None:
         return None
 

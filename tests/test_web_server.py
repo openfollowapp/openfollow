@@ -41,15 +41,17 @@ from openfollow.configuration import (
     AppConfig,
     CalibrationMarkConfig,
     CameraConfig,
+    OscTransmitterConfig,
     load_config,
     save_config,
 )
-from openfollow.marker_catalog import MarkerCatalog
+from openfollow.marker_catalog import MarkerCatalog, derive_station_name
 from openfollow.palette import AUTO_PICK_ORDER
 from openfollow.runtime.overlay_links import DISCORD, INSTAGRAM, SUPPORT
 from openfollow.web import diagnostics, peer_auth
 from openfollow.web import whats_new as whats_new_module
 from openfollow.web.embedded_browser import APPLICATION_NAME
+from openfollow.web.labels import destination_option, destination_target
 from openfollow.web.routes import apply_section_data
 from openfollow.web.server import ConfigWebServer
 from tests._ports import live_on_free_port, start_on_free_port
@@ -2209,6 +2211,16 @@ def test_api_get_unknown_section_returns_404(live_server) -> None:
 # ---------------------------------------------------------------------------
 # Config persistence – POST then re-read the saved file
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("path", ["/api/config/camera", "/api/config/camera/broadcast"])
+@pytest.mark.parametrize("payload", [[1, 2], [], "abc", 5, True])
+def test_a_section_body_that_is_no_object_is_refused(live_server, path: str, payload: object) -> None:
+    server, base = live_server
+    before = load_config(server.config_path)
+    status, data = _post_raw_json(base, path, payload)
+    assert (status, data) == (400, {"error": "Expected a JSON object"})
+    assert load_config(server.config_path) == before
 
 
 def test_api_post_camera_persists_values(live_server) -> None:
@@ -5008,9 +5020,37 @@ def test_api_config_reset_restores_defaults_and_keeps_device_fields(live_server)
     assert saved.grid.width == pytest.approx(defaults.grid.width)
     assert saved.controlled_marker_ids == []
     assert saved.psn_system_name != "Front of House"
+    assert body["station_name"] == saved.psn_system_name
     assert saved.web_port == 8123
     assert saved.psn_source_iface == "eth0"
     assert saved.detection.storage_path == "/mnt/nvme/openfollow/yolo"
+
+
+@pytest.mark.parametrize("hostname", ["front-of-house", "a-name-of-its-own"])
+def test_api_config_reset_names_the_address_the_station_moves_to(live_server, monkeypatch, hostname: str) -> None:
+    server, base = live_server
+    monkeypatch.setattr("openfollow.privilege.device_repair.current_hostname", lambda: hostname)
+    cfg = load_config(server.config_path)
+    cfg.station_id = "0" * 32
+    cfg.psn_system_name = "Front of House"
+    save_config(cfg, server.config_path)
+
+    _, body = _post_json(base, "/api/config/reset", {})
+    slug = load_config(server.config_path).psn_system_name.lower().replace(" ", "-")
+    # A host that never took the station's name keeps its address.
+    port = base.rsplit(":", 1)[1]
+    assert body.get("address") == (f"http://{slug}.local:{port}/" if hostname == "front-of-house" else None)
+
+
+def test_api_config_reset_of_a_station_with_its_first_name_names_nothing(live_server) -> None:
+    server, base = live_server
+    cfg = load_config(server.config_path)
+    cfg.station_id = "0" * 32
+    cfg.psn_system_name = derive_station_name(cfg.station_id)
+    save_config(cfg, server.config_path)
+    _, body = _post_json(base, "/api/config/reset", {})
+    assert body["success"] is True
+    assert "station_name" not in body and "address" not in body
 
 
 @pytest.mark.parametrize("state", ["queued", "running", "restarting"])
@@ -5538,6 +5578,65 @@ def test_a_restarted_openfollow_lets_the_logged_in_browser_ask_whether_it_is_bac
         lambda port: ConfigWebServer(config_path=server.config_path, host="127.0.0.1", port=port)
     ) as (_restarted, restarted_base):
         assert _info_with_cookie(restarted_base, cookie)["instance"] not in ("", before)
+
+
+def _changing_the_pin(base: str, path: str, pin: str, cookie: str = "") -> str:
+    """Save ``pin`` through ``path``; the auth cookie the answer sets, or an empty string."""
+    as_json = path.startswith("/api/")
+    body = json.dumps({"web_pin": pin}) if as_json else urllib.parse.urlencode({"web_pin": pin})
+    headers = {"Content-Type": "application/json" if as_json else "application/x-www-form-urlencoded"}
+    if cookie:
+        headers["Cookie"] = cookie
+    req = urllib.request.Request(f"{base}{path}", data=body.encode(), headers=headers, method="POST")
+    with urllib.request.urlopen(req, timeout=5) as answer:
+        set_cookies = answer.headers.get_all("Set-Cookie") or []
+    return next((c.split(";", 1)[0] for c in set_cookies if c.startswith("_openfollow_auth=")), "")
+
+
+@pytest.mark.parametrize("path", ["/section/general", "/api/config/general/broadcast"])
+def test_the_browser_that_changes_the_pin_stays_logged_in(live_server, path: str) -> None:
+    """The cookie is signed with the PIN, so the old one no longer counts: the next save would be lost."""
+    server, base = live_server
+
+    def status(cookie: str) -> int:
+        req = urllib.request.Request(f"{base}/api/config/grid", headers={"Cookie": cookie})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as answer:
+                return answer.status
+        except urllib.error.HTTPError as e:
+            return e.code
+
+    first = _changing_the_pin(base, path, "1234")
+    assert load_config(server.config_path).web_pin == "1234"
+    assert status(first) == 200
+    second = _changing_the_pin(base, path, "5678", first)
+    assert (status(second), status(first)) == (200, 401)
+    # A save that leaves the PIN alone, or removes it, sets no cookie.
+    assert _changing_the_pin(base, path, "5678", second) == ""
+    assert _changing_the_pin(base, path, "", second) == ""
+    assert load_config(server.config_path).web_pin == ""
+
+
+@pytest.mark.parametrize("grace_s", [60.0, 0.0], ids=["just changed", "a while ago"])
+def test_a_poll_that_crosses_a_pin_change_leaves_the_page_where_it_is(live_server, monkeypatch, grace_s) -> None:
+    """It carries the old login, or none when the PIN is new, and must not send the page that changed it to /login."""
+    monkeypatch.setattr("openfollow.web.routes._PIN_CHANGE_GRACE_S", grace_s)
+    _server, base = live_server
+
+    def polled(cookie: str, method: str = "GET") -> tuple[int, str]:
+        req = urllib.request.Request(f"{base}/section/grid", headers={"HX-Request": "true", "Cookie": cookie})
+        req.method = method
+        with urllib.request.urlopen(req, timeout=5) as answer:
+            return answer.status, answer.headers.get("HX-Redirect", "")
+
+    to_login, crossed = (200, "/login"), (204, "")
+    first = _changing_the_pin(base, "/section/general", "1234")
+    assert polled("") == (crossed if grace_s else to_login)
+    assert polled("", "POST") == to_login
+    second = _changing_the_pin(base, "/section/general", "5678", first)
+    assert polled(first) == (crossed if grace_s else to_login)
+    assert polled("") == to_login
+    assert polled(second)[0] == 200
 
 
 def test_auth_invalid_signature_fails_closed(pin_protected_server) -> None:
@@ -6840,6 +6939,21 @@ def test_api_zones_includes_live_destinations(live_server) -> None:
     assert new_id in [d["id"] for d in body2["destinations"]]
 
 
+def test_the_osc_lists_carry_what_their_script_needs(live_server) -> None:
+    """row-edits.js shows a changed destination in every transmitter, and a failed save needs its actions row."""
+    server, base = live_server
+    cfg = load_config(server.config_path)
+    dest = cfg.osc_destinations.destinations[0]
+    cfg.osc_transmitters.transmitters = [OscTransmitterConfig(name="Row", destination_id=dest.id)]
+    save_config(cfg, server.config_path)
+    _, body = _get(base, "/section/osc_destinations")
+    assert f'data-option="{destination_option(dest)}" data-target="{destination_target(dest)}"' in body
+    assert '<div class="actions">\n <button type="button" class="save-btn"' in body
+    _, body = _get(base, "/section/osc_bindings")
+    assert f'data-destination-id="{dest.id}">{destination_target(dest)}</span>' in body
+    assert "/assets/js/row-edits.js" in _get(base, "/")[1]
+
+
 def test_osc_destinations_section_get_renders(live_server) -> None:
     """``GET /section/osc_destinations`` renders the destinations partial."""
     _, base = live_server
@@ -7228,6 +7342,49 @@ def test_api_update_zone_returns_404_for_out_of_range_index(live_server) -> None
     status, body = _put_json(base, "/api/zones/9999", {"name": "Phantom"})
     assert status == 404
     assert "out of range" in str(body.get("error", "")).lower()
+
+
+@pytest.mark.parametrize("kind", ["zones", "detection/masks"])
+def test_an_entry_named_by_its_id_is_found_wherever_it_is(live_server, kind: str) -> None:
+    """The page's position is one too high: another browser deleted the entry before it."""
+    server, base = live_server
+    ids = [_post_json(base, f"/api/{kind}", {"name": name})[1]["id"] for name in ("A", "B", "C")]
+
+    def names() -> list[str]:
+        cfg = load_config(server.config_path)
+        return [entry.name for entry in (cfg.trigger_zones.zones if kind == "zones" else cfg.detection.masks)]
+
+    listed = _get_json(base, f"/api/{kind}")[1][kind.rsplit("/", 1)[-1]]
+    assert [entry["id"] for entry in listed] == ids
+    assert _delete(base, f"/api/{kind}/0")[0] == 200
+    assert _put_json(base, f"/api/{kind}/1?id={ids[1]}", {"name": "Stage"})[0] == 200
+    assert names() == ["Stage", "C"]
+    assert _delete(base, f"/api/{kind}/1?id={ids[1]}")[0] == 200
+    assert names() == ["C"]
+    for status, body in (
+        _put_json(base, f"/api/{kind}/0?id={ids[1]}", {"name": "Lost"}),
+        _delete(base, f"/api/{kind}/0?id={ids[1]}"),
+    ):
+        assert status == 404
+        assert body["error"].endswith("was deleted somewhere else.")
+    assert names() == ["C"]
+
+
+def test_a_zone_named_by_its_id_is_duplicated_and_tested(live_server, monkeypatch) -> None:
+    server, base = live_server
+    ids = [_post_json(base, "/api/zones", {"name": name})[1]["id"] for name in ("A", "B")]
+    sent: list[tuple[int, str]] = []
+    monkeypatch.setattr(server, "trigger_zone_test_send", lambda *a: sent.append(a) or {"success": True})
+    _delete(base, "/api/zones/0")
+    assert _post_json(base, f"/api/zones/1/test_send?which=first&id={ids[1]}", {})[0] == 200
+    assert sent == [(0, "first")]
+    status, copied = _post_json(base, f"/api/zones/1/duplicate?id={ids[1]}", {})
+    zones = load_config(server.config_path).trigger_zones.zones
+    assert status == 200 and copied["id"] not in ids
+    assert [(zone.id, zone.name) for zone in zones] == [(ids[1], "B"), (copied["id"], "B (copy)")]
+    for path in ("duplicate?", "test_send?which=first&"):
+        assert _post_json(base, f"/api/zones/0/{path}id={ids[0]}", {})[0] == 404
+    assert len(sent) == 1
 
 
 def test_api_update_zone_returns_404_for_negative_index(live_server) -> None:

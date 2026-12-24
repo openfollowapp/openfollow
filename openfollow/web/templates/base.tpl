@@ -30,6 +30,7 @@
  <script src="/assets/js/save-feedback.js?v={{_asset_v}}"></script>
  <script src="/assets/js/feature-save.js?v={{_asset_v}}"></script>
  <script src="/assets/js/binding-steal.js?v={{_asset_v}}"></script>
+ <script src="/assets/js/row-edits.js?v={{_asset_v}}"></script>
  <script src="/assets/js/polygon-plan.js?v={{_asset_v}}"></script>
  <script src="/assets/js/picture-view.js?v={{_asset_v}}"></script>
  <script src="/assets/js/camera-model.js?v={{_asset_v}}"></script>
@@ -911,6 +912,7 @@
  line-height: 1.2;
  transition: var(--btn-transition);
  }
+ button[hidden] { display: none; }
  button:hover, a.btn-link:hover { filter: brightness(1.1); }
  button:disabled, .btn-disabled {
  opacity: 0.5;
@@ -1419,6 +1421,8 @@
  .data-table { width: 100%; border-collapse: collapse; font-size: var(--btn-font-sm); }
  .data-table th, .data-table td { text-align: left; vertical-align: middle; padding: 0.4rem 0.6rem; border-bottom: 1px solid var(--border-soft); }
  .data-table thead th { color: var(--muted); font-weight: 600; }
+ /* Around a table wider than a phone: it scrolls, not the page. ``relative`` holds the hidden radios of its toggles too. */
+ .table-scroll { position: relative; overflow-x: auto; }
  .data-table input, .data-table select { font-size: inherit; }
  .data-table td.row-actions { white-space: nowrap; text-align: right; }
  .data-table td.row-actions > * + * { margin-left: 0.4rem; }
@@ -4238,14 +4242,17 @@
  // ``e.target`` is what was swapped in; after an outerHTML swap ``detail.target`` is the detached original.
  const savedForm = [e.target, e.detail.target].find(
  (el) => el && el.isConnected && el.classList && el.classList.contains('saved'));
- if (!savedForm) return;
+ if (savedForm) showSaved(savedForm);
+ });
+ // The green feedback of a save, for the form or box ``saved``.
+ function showSaved(saved) {
  showToast('Saved');
  // A form inside a shared box rings the box, the same box a failed save rings.
- const ring = savedForm.closest('.save-flash, .section') || savedForm;
+ const ring = saved.closest('.save-flash, .section') || saved;
  ring.classList.add('saved');
  // Outlives the 0.55 s flash-green animation, or the ring jumps to its end.
- setTimeout(() => { savedForm.classList.remove('saved'); ring.classList.remove('saved'); }, 600);
- });
+ setTimeout(() => { saved.classList.remove('saved'); ring.classList.remove('saved'); }, 600);
+ }
  document.body.addEventListener('htmx:afterSwap', (e) => {
  // Validation swap: the target is a sibling ``<span class="field-error">``
  // whose inner content is either empty (valid), an error span (invalid),
@@ -5401,11 +5408,13 @@
  // event that downstream listeners (placeholder pills,
  // trigger select re-init, …) already key off of, so
  // they re-render against the new section.
+ const putBack = window.OpenFollow.heldRows(target);
  target.outerHTML = html;
  const newTarget = document.getElementById('osc-bindings-section');
  if (newTarget && window.htmx) {
  if (window.htmx.process) window.htmx.process(newTarget);
  if (window.htmx.trigger) window.htmx.trigger(newTarget, 'htmx:afterSwap');
+ putBack(newTarget);
  }
  }
  } catch (err) {

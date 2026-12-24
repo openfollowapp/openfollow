@@ -270,13 +270,14 @@ class RecordBranch:
             raise RuntimeError("could not link the recording branch to the record tee")
         self._pipeline, self._tee, self._tee_pad = pipeline, tee, tee_pad
 
-    def detach(self, timeout_s: float = 1.0) -> bool:
-        """Take the branch off the pipeline and close the file; ``True`` once it was closed cleanly.
+    def detach(self, timeout_s: float = 1.0, wait_s: float = 0.0) -> bool:
+        """Take the branch off the pipeline, within *timeout_s*, and let a thread close the file.
 
-        Returns within about twice *timeout_s*. A thread waits up to ``_FINISH_S``
-        for the end of the file to reach a slow disk, then stops the writer and
-        syncs the file; ``closing`` is true until it has. A file that never got
-        a frame is removed, since it holds nothing to play.
+        The thread waits up to ``_FINISH_S`` for the end of the file to reach a
+        slow disk, then stops the writer and syncs the file; ``closing`` is true
+        until it has. The main loop never waits for it. ``True`` when the file
+        was closed cleanly within *wait_s*. A file that never got a frame is
+        removed, since it holds nothing to play.
         """
         gst = self._gst
         if self._pipeline is None:
@@ -304,10 +305,7 @@ class RecordBranch:
             target=self._finish, args=(closed,), daemon=True, name="RecordingClose"
         )
         closer.start()
-        if not self._file_closed.wait(timeout_s + 0.5):
-            logger.warning("Recording %s: the end of the file is still on its way to the disk", self._path.name)
-            return False
-        return bool(closed and closed[0])
+        return self._file_closed.wait(wait_s) and bool(closed and closed[0])
 
     def _finish(self, closed: list[bool]) -> None:
         try:

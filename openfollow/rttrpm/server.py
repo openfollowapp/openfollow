@@ -60,6 +60,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from openfollow.axes import IDENTITY, AxisMap
 from openfollow.net_egress import Egress, is_multicast_host, pin_socket_egress
+from openfollow.net_utils import IPV4_RESOLVER, destination_addresses
 from openfollow.packet_chunking import MAX_DATAGRAM_BYTES, chunk_to_datagrams
 from openfollow.psn.marker import is_marker_stale
 from openfollow.send_health import FailureCause, SendHealth
@@ -82,6 +83,8 @@ _TRANSIENT_SEND_ERRNOS: frozenset[int] = frozenset(
     }
 )
 _SOCKET_REBUILD_MIN_INTERVAL_SECONDS = 1.0
+# How long the send thread waits for a host name never resolved yet.
+_RESOLVE_WAIT_S = 1.0
 
 # ---------------------------------------------------------------------------
 # RTTrP protocol constants
@@ -252,6 +255,8 @@ class RttrpmServer:
         axes: AxisMap = IDENTITY,
     ) -> None:
         self._host = host
+        # The host with the address it last resolved to. Send-thread only.
+        self._resolved: tuple[str, str] | None = None
         self._axes = axes
         self._port = port
         self._fps = fps
@@ -522,7 +527,7 @@ class RttrpmServer:
             self._record_skipped(stop_event)
             return
         try:
-            sock.sendto(data, (self._host, self._port))
+            sock.sendto(data, (self._destination(), self._port))
         except OSError as exc:
             if self._resolve_stop(stop_event).is_set():
                 return
@@ -531,6 +536,17 @@ class RttrpmServer:
                 self._maybe_rebuild_socket_after_error(stop_event)
             return
         self._send_health.record_success()
+
+    def _destination(self) -> str:
+        """The address to send to. A name being looked up again, or no longer answered, keeps its last one."""
+        host = self._host
+        known = self._resolved
+        if known is None or known[0] != host:
+            known = (host, destination_addresses(host, IPV4_RESOLVER, _RESOLVE_WAIT_S, output="RTTrPM")[0])
+        elif addresses := IPV4_RESOLVER.lookup(host, 0.0).addresses:
+            known = (host, addresses[0])
+        self._resolved = known
+        return known[1]
 
     def _maybe_rebuild_socket_after_error(self, stop_event: threading.Event | None = None) -> None:
         stop = self._resolve_stop(stop_event)

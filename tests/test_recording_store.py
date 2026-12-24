@@ -395,7 +395,7 @@ class TestTrackWriter:
         writer = TrackWriter(tmp_path / "t.jsonl", None)
         for i in range(50):
             writer.add(i / 30, i / 30, _SNAPSHOT)
-        writer.close()
+        writer.close(wait_s=0.5)
         lines = (tmp_path / "t.jsonl").read_text().splitlines()
         assert [json.loads(line)["pts"] for line in lines] == [round(i / 30, 4) for i in range(50)]
         assert (writer.written, writer.dropped, writer.error) == (50, 0, "")
@@ -409,7 +409,7 @@ class TestTrackWriter:
         writer = TrackWriter(tmp_path / "t.jsonl", None)
         for i in range(50):
             writer.add(i / 30, i / 30, _SNAPSHOT)
-        writer.close()
+        writer.close(wait_s=0.5)
         writer.wait(5.0)
         assert not writer.closing
         path = tmp_path / "t.jsonl"
@@ -425,9 +425,10 @@ class TestTrackWriter:
             return {}
 
         monkeypatch.setattr(track, "track_row", slow_row)
+        monkeypatch.setattr(sync, "sync_path", lambda _path: None)
         writer = TrackWriter(tmp_path / "t.jsonl", None)
         writer.add(0.0, 0.0, _SNAPSHOT)
-        writer.close(timeout_s=0.05)
+        writer.close(wait_s=0.05)
         assert writer.closing
         started = time.monotonic()
         writer.wait(0.2)
@@ -446,7 +447,7 @@ class TestTrackWriter:
         writer = TrackWriter(tmp_path / "t.jsonl", None)
         writer.add(0.0, 0.0, _SNAPSHOT)
         started = time.monotonic()
-        writer.close(timeout_s=5.0)
+        writer.close(wait_s=5.0)
         # Well short of the sync held below.
         assert time.monotonic() - started < 3.0
         assert writer.written == 1
@@ -466,7 +467,7 @@ class TestTrackWriter:
         writer = TrackWriter(tmp_path / "t.jsonl", None)
         writer.add(0.0, 0.0, _SNAPSHOT)
         started = time.monotonic()
-        writer.close(timeout_s=5.0)
+        writer.close(wait_s=5.0)
         assert time.monotonic() - started < 3.0
         writer.wait(5.0)
         assert not writer.closing
@@ -477,7 +478,7 @@ class TestTrackWriter:
         time.sleep(track._POLL_S * 4)
         writer.add(0.5, 0.5, _SNAPSHOT)
         _wait(lambda: writer.written == 1)
-        writer.close()
+        writer.close(wait_s=0.5)
         assert len((tmp_path / "t.jsonl").read_text().splitlines()) == 1
 
     def test_a_track_that_cannot_be_written_drops_its_rows_without_blocking(self, tmp_path: Path) -> None:
@@ -486,9 +487,25 @@ class TestTrackWriter:
         started = time.monotonic()
         for _ in range(5):
             writer.add(0.0, 0.0, track.EMPTY_SNAPSHOT)
-        writer.close(timeout_s=5.0)
+        writer.close(wait_s=5.0)
         assert time.monotonic() - started < 1.0
         assert (writer.written, writer.dropped) == (0, 5)
+
+    def test_a_discarded_track_is_removed_by_its_own_thread(self, tmp_path: Path) -> None:
+        path = tmp_path / "t.jsonl"
+        writer = TrackWriter(path, None)
+        writer.close(discard=True)
+        writer.wait(5.0)
+        assert not writer.closing
+        assert not path.exists()
+
+    def test_a_track_whose_thread_gave_up_is_still_discarded(self, tmp_path: Path) -> None:
+        writer = TrackWriter(tmp_path / "late" / "t.jsonl", None)
+        writer.wait(5.0)
+        writer.path.parent.mkdir()
+        writer.path.touch()
+        writer.close(discard=True)
+        assert not writer.path.exists()
 
     def test_a_full_queue_drops_the_newest_rows(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(track, "_QUEUE_ROWS", 3)
@@ -501,7 +518,7 @@ class TestTrackWriter:
             for _ in range(2000):
                 writer.add(0.0, 0.0, _SNAPSHOT)
             assert writer.dropped > 0
-            writer.close(timeout_s=5.0)
+            writer.close(wait_s=5.0)
             writer.wait(5.0)
         finally:
             os.close(fd)
@@ -515,7 +532,7 @@ class TestTrackWriter:
             for i in range(600):
                 writer.add(i, i, _SNAPSHOT)
             started = time.monotonic()
-            writer.close(timeout_s=0.2)
+            writer.close(wait_s=0.2)
             assert time.monotonic() - started < 1.0
             # Once the disk takes it, every row arrives and the file is closed.
             os.set_blocking(fd, True)
@@ -542,7 +559,7 @@ class TestTrackWriter:
         assert writer.path == path
         writer.add(0.0, 0.0, _SNAPSHOT)
         assert not writer.closing
-        writer.close(timeout_s=0.05)
+        writer.close(wait_s=0.05)
         assert writer.closing
         disk.set()
         _wait(lambda: not writer.closing)

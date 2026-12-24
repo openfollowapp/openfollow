@@ -274,6 +274,7 @@ def test_station_network_discovery_shows_the_worse_beacon_state(
 @pytest.fixture()
 def storage_host(live_server, monkeypatch, tmp_path):
     """The Storage box over a fake host: a 32 GB eMMC with 1.4 GB free and a stick nothing mounted."""
+    from openfollow.recording import store as recording_store
     from openfollow.runtime.removable_media import Media
     from openfollow.video import media_store
     from openfollow.web import storage_devices
@@ -284,6 +285,7 @@ def storage_host(live_server, monkeypatch, tmp_path):
     monkeypatch.setattr(storage_devices, "system_disk_kind", lambda: "eMMC")
     monkeypatch.setattr(storage_devices, "mount_listed", lambda path: False)
     monkeypatch.setattr(media_store, "resolve_media_storage_path", lambda: Path("/var/lib/openfollow/media"))
+    monkeypatch.setattr(recording_store, "resolve_recordings_path", lambda: Path("/var/lib/openfollow/recordings"))
     cfg = load_config(cfg_path)
     cfg.detection.storage_path = "/var/lib/openfollow/yolo"
     save_config(cfg, cfg_path)
@@ -298,7 +300,8 @@ def test_section_storage_lists_each_device_with_its_figures(storage_host) -> Non
     assert _titles(body) == ["Storage"]
     rows = re.findall(r'<div class="metric-row storage-row">(.*?)</dd>', body, re.S)
     assert [" ".join(re.sub(r"<[^>]+>", " ", r).split()) for r in rows] == [
-        "System disk (eMMC) Stores Media Gallery, detection models 1.4 GB free of 32.0 GB (4 %) Almost full",
+        "System disk (eMMC) Stores recordings, Media Gallery, detection models "
+        "1.4 GB free of 32.0 GB (4 %) Almost full",
         "Kingston 32.0 GB, not mounted",
     ]
     assert '<span class="stat-chip off">Almost full</span>' in body
@@ -321,7 +324,7 @@ def test_section_storage_attributes_the_configured_model_folder(storage_host, li
     _, body, _ = _get(base, "/section/diagnostics/storage")
     rows = re.findall(r'<div class="metric-row storage-row">(.*?)</dd>', body, re.S)
     assert [" ".join(re.sub(r"<[^>]+>", " ", r).split()) for r in rows] == [
-        "System disk (eMMC) Stores Media Gallery 18.0 GB free of 32.0 GB (56 %)",
+        "System disk (eMMC) Stores recordings, Media Gallery 18.0 GB free of 32.0 GB (56 %)",
         "Kingston Stores detection models 1.0 GB free of 64.0 GB (1 %) Almost full",
     ]
 
@@ -337,7 +340,7 @@ def test_section_storage_puts_an_almost_full_disk_in_an_error_box_without_a_role
     box = body[body.index("<section") : body.index("</section>")]
     error = box[box.index('<div class="notice error">') :].split("</dl>", 1)[0]
     assert "The system disk (eMMC) has 1.4 GB free." in error
-    assert "Delete Media Gallery files or detection models you no longer need." in error
+    assert "Delete recordings, Media Gallery files or detection models you no longer need." in error
     # Swapped in on every poll, so a role would be announced on every poll.
     assert "role=" not in box
 
@@ -350,7 +353,7 @@ def test_section_storage_announces_a_changed_alert_once(storage_host) -> None:
     assert 'role="alert"' in announcer and 'hx-swap-oob="true"' in announcer
     assert (
         "<p>The system disk (eMMC) is almost full. "
-        "Delete Media Gallery files or detection models you no longer need.</p>" in announcer
+        "Delete recordings, Media Gallery files or detection models you no longer need.</p>" in announcer
     )
     key = re.search(r'id="diagnostics-storage-key" name="key" value="([0-9a-f]+)"', announcer).group(1)
     # The page now holds that key: the next poll leaves the announcer alone.

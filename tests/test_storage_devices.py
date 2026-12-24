@@ -195,9 +195,21 @@ class TestReadStorage:
                     "Delete Media Gallery files or detection models you no longer need.",
                 ),
             ),
+            (
+                "SD card",
+                [
+                    ("recordings", "/var/lib/openfollow/recordings"),
+                    ("Media Gallery", "/var/lib/openfollow/media"),
+                    ("detection models", "/var/lib/openfollow/yolo"),
+                ],
+                (
+                    "The system disk (SD card) has 1.4 GB free.",
+                    "Delete recordings, Media Gallery files or detection models you no longer need.",
+                ),
+            ),
             ("", [], ("The system disk has 1.4 GB free.", "Delete files you no longer need from it.")),
         ],
-        ids=["stores-data", "stores-nothing"],
+        ids=["stores-data", "stores-everything", "stores-nothing"],
     )
     def test_an_almost_full_system_disk_says_so_with_one_next_step(
         self, kind: str, stores: list[tuple[str, str]], alert: tuple[str, str]
@@ -459,6 +471,7 @@ class TestOpenfollowStores:
     def test_blank_storage_lands_on_a_mounted_nvme(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(os.path, "ismount", lambda path: path == "/mnt/nvme")
         assert sd.openfollow_stores("") == [
+            ("recordings", "/mnt/nvme/openfollow/recordings"),
             ("Media Gallery", "/mnt/nvme/openfollow/media"),
             ("detection models", "/mnt/nvme/openfollow/yolo"),
         ]
@@ -480,13 +493,14 @@ class TestOpenfollowStores:
             release.set()
             _settle("stores:")
 
-    def test_names_where_the_media_gallery_and_the_models_are_kept(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_names_where_everything_openfollow_keeps_is(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        import openfollow.recording.store as recording_store
         import openfollow.video.media_store as media_store
 
+        monkeypatch.setattr(recording_store, "resolve_recordings_path", lambda: tmp_path / "recordings")
         monkeypatch.setattr(media_store, "resolve_media_storage_path", lambda: tmp_path / "media")
         assert sd.openfollow_stores("/data/models") == [
+            ("recordings", str(tmp_path / "recordings")),
             ("Media Gallery", str(tmp_path / "media")),
             ("detection models", "/data/models"),
         ]

@@ -94,7 +94,7 @@ These are the system disk and each USB storage device.
 :::
 A row shows free space, total size and the share free. A USB storage device that is not mounted shows its size only.
 
-- **Stores** – what OpenFollow keeps on that device: the Media Gallery and the detection models.
+- **Stores** – what OpenFollow keeps on that device: recordings, the Media Gallery and the detection models.
 - **Low space** (orange) – under 10 % free. **Almost full** (red, with a red box) – under 2 GB free. Only the system disk and a device OpenFollow stores on carry them.
 
 ### Bundle & tools

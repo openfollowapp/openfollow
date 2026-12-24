@@ -126,7 +126,7 @@ def _free_step(stores: tuple[str, ...]) -> str:
     if not stores:
         return "Delete files you no longer need from it."
     items = [f"{s} files" if s == "Media Gallery" else s for s in stores]
-    return f"Delete {' or '.join(items)} you no longer need."
+    return f"Delete {' or '.join(filter(None, [', '.join(items[:-1]), items[-1]]))} you no longer need."
 
 
 def _usage(path: str) -> tuple[int, int] | None:
@@ -210,12 +210,14 @@ def system_disk_kind(sys_root: Path = Path("/sys"), root_dev: Callable[[], int] 
 
 
 def openfollow_stores(detection_storage_path: str) -> list[tuple[str, str]]:
-    """Where the Media Gallery and the detection models are kept; resolving them stats ``/mnt/nvme``."""
+    """Where recordings, the Media Gallery and the detection models are kept; resolving them stats ``/mnt/nvme``."""
+    from openfollow.recording.store import resolve_recordings_path  # noqa: PLC0415
     from openfollow.video.detection import resolve_detection_storage_path  # noqa: PLC0415
     from openfollow.video.media_store import resolve_media_storage_path  # noqa: PLC0415
 
     def resolve() -> list[tuple[str, str]]:
         return [
+            ("recordings", str(resolve_recordings_path())),
             ("Media Gallery", str(resolve_media_storage_path())),
             ("detection models", resolve_detection_storage_path(detection_storage_path)),
         ]

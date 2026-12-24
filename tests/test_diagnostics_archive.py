@@ -388,13 +388,23 @@ class TestLimit:
         archive.save_bundle("after", "crash")
         assert [f.kind for f in archive.files()] == ["crash", "stop"]
 
-    def test_the_open_log_and_the_settings_in_force_stay(self, station: _Station) -> None:
+    def test_the_open_log_the_settings_in_force_and_the_last_bundle_stay(self, station: _Station) -> None:
         archive = station.archive(1)
         station.config.write_text("web_port = 8080\n")
         _log(archive, "still writing")
         archive.tick()
         archive.save_bundle("too much", "stop")
-        assert {f.folder for f in archive.files()} == {LOGS, SETTINGS}
+        saved = archive.save_bundle("too much", "crash")
+        assert [f.path for f in archive.files() if f.folder == BUNDLES] == [saved]
+        assert {f.folder for f in archive.files()} == {LOGS, SETTINGS, BUNDLES}
+
+    def test_a_crash_bundle_outlives_a_disk_with_little_room_left(self, station: _Station) -> None:
+        """What says why the station fell over is worth more than its own size."""
+        station.free = da.MIN_FREE_BYTES // 2
+        archive = station.archive()
+        saved = archive.save_bundle("why", "crash")
+        archive.tick()
+        assert saved is not None and saved.exists()
 
     def test_it_makes_room_when_the_disk_runs_full(self, station: _Station) -> None:
         archive = self._filled(station, 10**9)
@@ -402,6 +412,7 @@ class TestLimit:
         station.free = da.MIN_FREE_BYTES - used // 2
         archive.save_bundle("one more", "stop")
         assert 0 < sum(f.size for f in archive.files()) <= used // 2 + 100
+        assert "stop" in [f.kind for f in archive.files()]
 
     def test_a_disk_that_cannot_be_measured_keeps_the_limit(self, station: _Station) -> None:
         archive = station.archive()
@@ -414,11 +425,13 @@ class TestLimit:
         for name in ("notes.txt", "00000001-20261399T000000Z-stop.txt.gz"):
             (station.root / BUNDLES / name).write_text("mine")
         archive = station.archive(1)
-        archive.save_bundle("x", "stop")
-        assert sorted(p.name for p in (station.root / BUNDLES).iterdir()) == [
+        for _ in range(2):
+            saved = archive.save_bundle("x", "stop")
+        assert {p.name for p in (station.root / BUNDLES).iterdir()} == {
             "00000001-20261399T000000Z-stop.txt.gz",
             "notes.txt",
-        ]
+            saved.name,
+        }
 
 
 def test_how_long_ago_a_kind_of_bundle_was_saved(station: _Station) -> None:

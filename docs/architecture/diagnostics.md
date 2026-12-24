@@ -33,7 +33,7 @@ A report often comes days after the show, when the settings have changed and the
 | `bundles/` | the bundles the station took by itself and every one an operator downloaded or saved, the kind in the name |
 
 - **Names:** `<number>-<UTC>[-<kind>].<ext>`. The number only grows and is the only order: a station without a clock battery can start in the past, so neither the stamp nor an mtime says which file is older.
-- **Size limit:** one for all three, oldest first: 200 MB on the NVMe, 50 MB elsewhere, less when the disk has under 100 MB left for everything else. The open log and the newest settings copy are never dropped.
+- **Size limit:** one for all three, oldest first: 200 MB on the NVMe, 50 MB elsewhere, less when the disk has under 100 MB left for everything else. The open log, the newest settings copy and the newest bundle are never dropped.
 - **It costs the show nothing.** The log handler only queues; one thread writes once a second and syncs every 10 s, within 3 s of an error. A full or read-only disk is said once and tried again every 30 s, while the queue keeps the newest 2000 lines, those of the refused write included (what the disk took of it is cut off again).
 - **Redaction comes before the write:** `redact_log_line` for each line, `redact_config_dict` on the parsed config. The config is parsed, never matched line by line: a hand-edited file can write a password in ways no pattern expects. A file that doesn't parse leaves no copy.
 - **The settings are read from the file,** compared once a second, so a hand edit or a restore leaves a copy like a save does.

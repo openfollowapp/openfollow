@@ -475,17 +475,17 @@ class DiagnosticsArchive:
         _sync_folder(target.parent)
 
     def _prune(self) -> None:
-        """Drop the oldest files over the limit, never the open log nor the settings in force."""
+        """Drop the oldest files over the limit, never the open log, the settings in force nor the last bundle."""
         files = self.files()
         used = sum(f.size for f in files)
         limit = self.limit_bytes
         with contextlib.suppress(OSError):
             limit = min(limit, used + self._free_bytes(self.root) - MIN_FREE_BYTES)
-        in_force = next((f.path for f in files if f.folder == SETTINGS), None)
+        latest = [next((f.path for f in files if f.folder == folder), None) for folder in (SETTINGS, BUNDLES)]
         for saved in reversed(files):
             if used <= limit:
                 return
-            if saved.path in (self._log_path, in_force):
+            if saved.path in (self._log_path, *latest):
                 continue
             with contextlib.suppress(OSError):
                 saved.path.unlink()

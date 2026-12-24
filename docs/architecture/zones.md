@@ -14,7 +14,7 @@ zones/
     faults.py       – what keeps a zone from doing what it is ticked for, and whether it is used at all
 ```
 
-A zone has two uses, ticked independently: `send_osc` (evaluated by the engine, fires its OSC) and `raise_markers` (adds its `z_offset`, with `zone_heights` on). A zone ticked for neither, or only for a height while `zone_heights` is off, is **not used**: `zone_in_use` is false, the Operator Screen skips it and the editor draws it dashed. A config, import, template or `PUT` written before the two uses carries `enabled` instead; `migrate_zone_keys` maps it onto `send_osc` when that is absent, and an `enabled = false` zone also gets `raise_markers = false`, so no zone starts raising markers on upgrade.
+A zone has two uses, ticked independently: `send_osc` (evaluated by the engine, fires its OSC) and `raise_markers` (adds its `z_offset`, with `zone_heights` on). A zone ticked for neither, or only for a height while `zone_heights` is off, is **not used**: `zone_in_use` is false, the Operator Screen skips it and the editor draws it dashed. A config, import, template or `PUT` written before the two uses carries `enabled` instead; `migrate_zone_keys` maps it onto `send_osc` when that is absent, and an `enabled = false` zone also gets `raise_markers = false`, so no zone starts raising markers on upgrade. Saves, exports and templates write `send_osc` as `enabled` too (`with_former_zone_keys`): 0.5.0 takes a zone without it as on, so a downgraded station would fire the cues of a zone that is off.
 
 ## Config (`TriggerZonesConfig`)
 - `enabled` (bool) – arms the engine (OSC output). Default `False`.

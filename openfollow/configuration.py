@@ -3082,6 +3082,16 @@ def migrate_zone_keys(zone_data: Mapping[str, Any], *, partial: bool = False) ->
     return data
 
 
+def with_former_zone_keys(trigger_zones: dict[str, Any]) -> dict[str, Any]:
+    """*trigger_zones*, about to be stored, with each zone's ``send_osc`` also as ``enabled``.
+
+    0.5 reads only that name and takes a zone without it as on.
+    """
+    for zone in trigger_zones["zones"]:
+        zone["enabled"] = zone["send_osc"]
+    return trigger_zones
+
+
 def parse_prediction_profile(raw: object) -> str | None:
     """A profile from a name in any case, or a whole number ``0``-``3`` (int, float or digit); ``None`` otherwise."""
     if isinstance(raw, str):
@@ -4058,6 +4068,7 @@ def config_to_toml_dict(config: AppConfig) -> dict[str, Any]:
     data["marker_prediction_profiles"] = {
         str(k): v for k, v in config.marker_prediction_profiles.items() if k in controlled
     }
+    with_former_zone_keys(data["trigger_zones"])
     return data
 
 

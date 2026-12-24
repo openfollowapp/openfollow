@@ -513,6 +513,8 @@ class TestSaveZones:
         assert entry.template.payload["enabled"] is True
         assert len(entry.template.payload["zones"]) == 1
         assert entry.template.payload["zones"][0]["name"] == "Stage"
+        # The name 0.5.0 reads Send OSC under.
+        assert entry.template.payload["zones"][0]["enabled"] is True
 
 
 # ---------------------------------------------------------------------------

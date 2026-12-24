@@ -125,6 +125,7 @@ from openfollow.configuration import (
     save_config,
     stage_config,
     viewed_with_controlled,
+    with_former_zone_keys,
 )
 from openfollow.diagnostics_archive import build_zip
 from openfollow.input.midi import bound_identifiers
@@ -3478,6 +3479,7 @@ def _config_dict_redacted(cfg: AppConfig) -> dict[str, Any]:
     round-trip can't clear them.
     """
     d = asdict(cfg)
+    with_former_zone_keys(d["trigger_zones"])
     d.pop("web_pin", None)
     # Device-local, runtime-authoritative per-marker speeds never leave this box.
     d.pop("marker_move_speeds", None)
@@ -10039,7 +10041,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         else:  # zones – the only remaining option per the early gate
             with _config_write_lock:
                 cfg = _config_for_save(server)
-                payload = asdict(cfg.trigger_zones)
+                payload = with_former_zone_keys(asdict(cfg.trigger_zones))
         try:
             written_path = write_user_template(
                 _templates_root(server),

@@ -11215,3 +11215,17 @@ def test_an_axes_change_that_comes_with_switching_otp_on_reverts_with_it() -> No
     apply_runtime_config_changes(app, _with_features(AppConfig(otp_output=OtpOutputConfig(axes_flip_x=True)), "otp"))
 
     assert app._config.otp_output.axis_map.is_identity
+
+
+def test_a_saved_zone_keeps_its_osc_switch_under_the_name_an_older_version_reads(temp_config_path) -> None:  # noqa: ANN001
+    """After a downgrade to 0.5, a zone with Send OSC off must not fire its cues."""
+    from openfollow.configuration import TriggerZoneConfig
+
+    cfg = AppConfig()
+    cfg.trigger_zones.zones = [TriggerZoneConfig(name="Off", send_osc=False, raise_markers=True), TriggerZoneConfig()]
+    save_config(cfg, str(temp_config_path))
+    with open(temp_config_path, "rb") as f:
+        stored = tomllib.load(f)["trigger_zones"]["zones"]
+    assert [zone["enabled"] for zone in stored] == [False, True]
+    off, on = load_config(str(temp_config_path)).trigger_zones.zones
+    assert (off.send_osc, off.raise_markers, on.send_osc) == (False, True, True)

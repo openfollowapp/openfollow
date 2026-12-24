@@ -191,14 +191,39 @@ def test_a_park_set_elsewhere_shows_while_focus_stays_on_p() -> None:
     }
 
 
-def test_the_poll_never_moves_the_this_station_choice_under_focus() -> None:
+def test_the_this_station_choice_follows_the_station_under_focus() -> None:
+    """A click saves at once, so a toggle that keeps the focus holds nothing unsaved."""
     out = _run_async(
         "pollPark([]); radio(3, 'control').focus(); pollPark([], [4]);"
         " out.control = radio(3, 'control').checked; out.hide = radio(3, 'hide').checked;"
         " out.park = parkState(3);"
     )
-    # The P follows the station (marker 3 no longer controlled) while the radios wait for focus to leave.
-    assert out == {"control": True, "hide": False, "park": {"pressed": "false", "disabled": True}}
+    assert out == {"control": False, "hide": True, "park": {"pressed": "false", "disabled": True}}
+
+
+def test_a_choice_is_kept_until_its_save_has_settled_and_sent_for_its_row_only() -> None:
+    out = _run_async(
+        "pollPark([]); radio(3, 'control').checked = false; radio(4, 'view').checked = true;"
+        " radio(4, 'view').dispatchEvent(makeEvent('change'));"
+        " pollPark([], [3]); out.inFlight = radio(4, 'view').checked; await settle();"
+        " pollPark([], [3]); out.settling = radio(4, 'view').checked;"
+        " out.changes = requests.map(function (r) { return r.body.changes; });"
+    )
+    assert out == {"inFlight": True, "settling": True, "changes": [{"4": "view"}]}
+
+
+def test_the_colour_picked_for_a_new_marker_survives_the_poll_until_it_is_added() -> None:
+    out = _run_edit(
+        "function added() { return document.getElementById('new-marker-color'); }"
+        "pollCatalog(LEAD, SECOND); out.suggested = !!added().dataset.value;"
+        " added()._pick('#123456'); pollCatalog(LEAD, SECOND); out.kept = added().dataset.value;"
+        " document.getElementById('add-marker-btn').click(); await settle(); out.puts = puts();"
+        " pollCatalog(LEAD, SECOND); out.next = added().dataset.value;"
+    )
+    assert out["suggested"] is True
+    assert out["kept"] == "#123456"
+    assert out["puts"][0]["color"] == "#123456"
+    assert out["next"] != "#123456"
 
 
 _EDIT_PAGE = """

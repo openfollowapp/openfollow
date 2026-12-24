@@ -5283,7 +5283,11 @@ def _register_marker_catalog_routes(
 
     @app.post("/api/markers/selection")
     def api_post_marker_selection() -> Any:
-        """Persist this station's per-marker control/view selection."""
+        """Persist this station's per-marker control/view selection.
+
+        ``changes`` (``{"<id>": "control" | "view" | "hide"}``) and ``park`` name only the markers
+        they change; without ``changes``, ``controlled_ids`` and ``viewer_ids`` are the whole selection.
+        """
         response.content_type = "application/json"
         data = _load_json_body()
         if not isinstance(data, dict):
@@ -5323,14 +5327,14 @@ def _register_marker_catalog_routes(
                 out.append(v)
             return out
 
-        def _park_changes() -> dict[int, bool] | None:
-            # Only the rows whose P was clicked: a park set elsewhere (OSC) since the page read it must survive.
-            raw = data.get("park", {})
+        def _row_changes[T](name: str, allowed: tuple[T, ...]) -> dict[int, T] | None:
+            # Only the rows clicked: what was set elsewhere (OSC, another browser) since the page read it must survive.
+            raw = data.get(name, {})
             if not isinstance(raw, dict):
                 return None
-            changes: dict[int, bool] = {}
+            changes: dict[int, T] = {}
             for key, value in raw.items():
-                if not isinstance(key, str) or not key.isdecimal() or not isinstance(value, bool):
+                if not key.isdecimal() or not isinstance(value, type(allowed[0])) or value not in allowed:
                     return None
                 mid = int(key)
                 if mid < 1 or catalog.get(mid) is None:
@@ -5340,8 +5344,9 @@ def _register_marker_catalog_routes(
 
         controlled = _coerce("controlled_ids")
         viewer = _coerce("viewer_ids")
-        park = _park_changes()
-        if controlled is None or viewer is None or park is None:
+        park = _row_changes("park", (True, False))
+        changes = _row_changes("changes", ("control", "view", "hide"))
+        if controlled is None or viewer is None or park is None or changes is None:
             response.status = 400
             return json.dumps({"error": "invalid id list"})
 
@@ -5353,6 +5358,11 @@ def _register_marker_catalog_routes(
 
         with _config_write_lock:
             cfg = _config_for_save(server)
+            if "changes" in data:
+                controlled = [mid for mid in cfg.controlled_marker_ids if mid not in changes]
+                viewer = [mid for mid in cfg.viewer_marker_ids if mid not in changes]
+                controlled += [mid for mid, state in changes.items() if state == "control"]
+                viewer += [mid for mid, state in changes.items() if state != "hide"]
             cfg.controlled_marker_ids = _keep_order(cfg.controlled_marker_ids, controlled)
             cfg.viewer_marker_ids = viewed_with_controlled(
                 cfg.controlled_marker_ids, _keep_order(cfg.viewer_marker_ids, viewer)

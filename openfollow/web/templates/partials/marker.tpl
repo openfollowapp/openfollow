@@ -507,12 +507,12 @@
         setTimeout(function() { tr.classList.remove('row-saved', 'row-failed'); }, 850);
     }
 
-    // ---- Selection POST (out-of-band write, same wire as before). ``extra``
-    // adds a marker that has no catalog row yet: the add-row's choice.
-    function postSelection(root, row, extra, park) {
+    // ---- Selection POST: ``changes`` ({"<id>": 'control'|'view'|'hide'}) and ``park`` ({"<id>": true|false})
+    // name only what was clicked; what was set elsewhere is never sent back. One at a time, in the order clicked.
+    function postSelection(root, row, changes, park) {
         selectionPending++;
         selectionQueue = selectionQueue
-            .then(function() { return saveSelection(root, row, extra, park); })
+            .then(function() { return saveSelection(root, row, changes, park); })
             .catch(function() {})
             .then(function() {
                 selectionPending--;
@@ -520,24 +520,12 @@
             });
     }
 
-    // Reads the toggles when it is sent, so a queued save carries the latest selection.
-    // ``park`` is the one row whose P was clicked ({"<id>": true|false}); a park set elsewhere is never sent back.
-    function saveSelection(root, row, extra, park) {
-        const controlled = [];
-        const viewer = [];
-        function add(id, state) {
-            if (state === 'control') controlled.push(id);
-            if (state !== 'hide') viewer.push(id);
-        }
-        root.querySelectorAll('tr[data-marker-id] input[data-this-station]:checked').forEach(function(radio) {
-            add(parseInt(radio.getAttribute('data-marker-id'), 10), radio.value);
-        });
-        if (extra) add(extra.id, extra.state);
+    function saveSelection(root, row, changes, park) {
         const table = root.querySelector('.marker-catalog-table');
         return fetch('/api/markers/selection', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({controlled_ids: controlled, viewer_ids: viewer, park: park || {}})
+            body: JSON.stringify({changes: changes, park: park || {}})
         }).then(writeResult(table)).then(function(ok) {
             flashRow(row, ok);
             const flash = root.querySelector('#selection-saved-flash');
@@ -620,7 +608,7 @@
         tr.querySelectorAll('input[data-this-station]').forEach(function(radio) {
             radio.addEventListener('change', function() {
                 setPark(park, radio.value, park.getAttribute('aria-pressed') === 'true');
-                postSelection(root, tr);
+                postSelection(root, tr, {[id]: radio.value});
             });
         });
         const prediction = tr.querySelector('select[data-prediction]');
@@ -631,7 +619,7 @@
             if (park.disabled) return;
             const on = park.getAttribute('aria-pressed') !== 'true';
             setPark(park, 'control', on);
-            postSelection(root, tr, null, {[id]: on});
+            postSelection(root, tr, {}, {[id]: on});
         });
         tr.querySelector('[data-action="save"]').addEventListener('click', function() {
             const name = tr.querySelector('[data-field="name"]').value;
@@ -676,19 +664,17 @@
         const ctrlHTML = controlledByLabel(entry, thisStation, peers) +
             (conflict ? ' <span class="stat-chip off conflict-flag">Conflict</span>' : '');
         setHTMLIfChanged(tr.querySelector('[data-cell="controlled-by"]'), ctrlHTML);
-        // The poll never moves a toggle the operator is on, nor one a save hasn't settled; a new row syncs at once.
+        // The poll never moves a toggle a save hasn't settled; a new row syncs at once. One with the focus
+        // follows too: a click saves at once, and OSC and other browsers change the choice.
         const cell = tr.querySelector('[data-cell="this-station"]');
         const toggle = cell.querySelector('.seg-toggle');
         const park = cell.querySelector('button[data-park]');
         const settled = selectionPending === 0 && Date.now() >= selectionSettleUntil;
         const state = thisStationState(entry.id, thisStation);
-        if (!tr.dataset.synced || (settled && !toggle.contains(document.activeElement))) {
+        if (!tr.dataset.synced || settled) {
             toggle.querySelectorAll('input[data-this-station]').forEach(function(radio) {
                 if (radio.checked !== (radio.value === state)) radio.checked = radio.value === state;
             });
-        }
-        // P follows the station even with focus on it: OSC parks and unparks too, and a click saves at once.
-        if (!tr.dataset.synced || settled) {
             setPark(park, state, (thisStation.parked_ids || []).indexOf(entry.id) !== -1);
         }
         tr.dataset.synced = 'true';
@@ -724,7 +710,11 @@
         const nameIn = tr.querySelector('#new-marker-name');
         const colorTrigger = tr.querySelector('#new-marker-color');
         const feedback = tr.querySelector('#add-marker-feedback');
-        window.OpenFollow.attachColorPicker(colorTrigger, { mode: 'full' });
+        // A colour picked here is kept until the marker is added; until then the next free one is suggested.
+        window.OpenFollow.attachColorPicker(colorTrigger, {
+            mode: 'full',
+            onChange: function() { tr._colorPicked = true; },
+        });
 
         // state: 'ok' | 'error' | null
         function flash(msg, state) {
@@ -764,10 +754,11 @@
                 // Clear name and id so updateAddRow re-suggests the next-free id.
                 nameIn.value = '';
                 idIn.value = '';
+                tr._colorPicked = false;
                 const root = document.getElementById('marker-catalog-root');
                 const chosen = tr.querySelector('input[data-this-station]:checked');
                 // Hide is saved too: a re-added id may still be selected from before its delete.
-                if (root && chosen) postSelection(root, null, {id: id, state: chosen.value});
+                if (root && chosen) postSelection(root, null, {[id]: chosen.value});
                 tr.querySelector('input[data-this-station][value="hide"]').checked = true;
                 if (root) {
                     fetch('/api/markers/catalog')
@@ -812,7 +803,7 @@
             const placeholder = 'Marker ' + (typedId >= 1 ? typedId : computedNextId);
             if (nameIn.placeholder !== placeholder) nameIn.placeholder = placeholder;
         }
-        setSwatchIfChanged(colorTrigger, pickMarkerColor(entries));
+        if (!addRow._colorPicked) setSwatchIfChanged(colorTrigger, pickMarkerColor(entries));
     }
 
     // ---- Skeleton: built once per root. The wrapping group divs,
@@ -825,7 +816,7 @@
             '<div class="group">' +
                 '<h3 class="group-title">Shared catalog</h3>' +
                 '<p class="cell-soft">Synced across all stations on the LAN.</p>' +
-                '<table class="marker-catalog-table data-table">' +
+                '<div class="table-scroll"><table class="marker-catalog-table data-table">' +
                     '<thead><tr>' +
                         '<th>ID</th><th>Name</th><th>Color</th>' +
                         '<th>Controlled by</th>' +
@@ -834,7 +825,7 @@
                         '<th></th>' +
                     '</tr></thead>' +
                     '<tbody data-role="catalog-body"></tbody>' +
-                '</table>' +
+                '</table></div>' +
             '</div>';
         const catalogBody = root.querySelector('[data-role="catalog-body"]');
         catalogBody.appendChild(createAddRow());
@@ -949,6 +940,7 @@
 }
 .marker-catalog-table input[type="text"] {
     width: 100%;
+    min-width: 8rem;
     box-sizing: border-box;
 }
 /* An edit Save has not committed: the info chip by its Save, an info outline on each changed field. */

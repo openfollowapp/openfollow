@@ -111,6 +111,7 @@
 
     <div class="group" data-feature="output_prediction">
         <h3 class="group-title">Prediction profiles</h3>
+        <div class="table-scroll">
         <table class="data-table profiles-table">
             <thead>
                 <tr><th scope="col">Profile</th><th scope="col">Prediction (ms)</th><th scope="col">Return time (ms)</th><th scope="col">Output smoothing (ms)</th><th scope="col">On reversal</th></tr>
@@ -144,6 +145,7 @@
                 % end
             </tbody>
         </table>
+        </div>
         <div class="profiles-actions">
             <button type="button" class="secondary small"
                     onclick="restorePredictionSuggestions(this.closest('.group'))">Restore suggested values</button>

@@ -6,11 +6,9 @@
 
 Point-in-polygon is the kernel of the trigger engine; these tests assert its
 geometric invariants (degenerate input, bounding box, rigid-motion invariance)
-and the containment that the hysteresis deadband rests on (the shrunken polygon
-is inside the original for a convex zone), then the two direction-agnostic
-occupancy guarantees that fall out of it: an entity solidly inside is always
-detected, and one clearly outside is never a false occupant – regardless of its
-prior state.
+then the occupancy guarantees the hysteresis must keep: an entity inside is
+always detected, one past the hysteresis never, regardless of its prior state,
+and one at rest anywhere never changes sides.
 
 Conventions mirror ``test_zone_geometry.py`` / ``test_zone_engine.py``.
 """
@@ -25,7 +23,7 @@ from hypothesis import assume, given
 from hypothesis import strategies as st
 
 from openfollow.zones.engine import ZoneEngine, _evaluate_zone
-from openfollow.zones.geometry import point_in_polygon, shrink_polygon
+from openfollow.zones.geometry import point_in_polygon
 
 pytestmark = pytest.mark.unit
 
@@ -152,40 +150,6 @@ def test_membership_is_rotation_invariant(
     assert point_in_polygon(rpx, rpy, rverts) == point_in_polygon(px, py, verts)
 
 
-# --- shrink_polygon ----------------------------------------------------------
-
-
-@given(
-    verts=st.lists(st.tuples(_finite(-50, 50), _finite(-50, 50)), max_size=8),
-    amount=_finite(-5.0, 5.0),
-)
-def test_shrink_polygon_is_noop_when_disabled_or_degenerate(
-    verts: list[tuple[float, float]],
-    amount: float,
-) -> None:
-    result = shrink_polygon(verts, amount)
-    if amount <= 0.0 or len(verts) < 3:
-        assert result == [(float(x), float(y)) for x, y in verts]
-    else:
-        assert len(result) == len(verts)
-
-
-@given(poly=_convex_polygon(), px=_finite(-40, 40), py=_finite(-40, 40), amount=_finite(0.2, 1.0))
-def test_shrunken_polygon_is_contained_in_original(
-    poly: tuple[list[tuple[float, float]], float, float],
-    px: float,
-    py: float,
-    amount: float,
-) -> None:
-    """The hysteresis deadband rests on this: a point inside the inset polygon
-    is inside the original (radius ≥ 8, amount ≤ 1 ⇒ the miter inset never
-    collapses or inverts the convex zone)."""
-    verts, _, _ = poly
-    shrunken = shrink_polygon(verts, amount)
-    if point_in_polygon(px, py, shrunken):
-        assert point_in_polygon(px, py, verts)
-
-
 # --- _evaluate_zone (occupancy) ----------------------------------------------
 
 
@@ -193,46 +157,22 @@ def test_shrunken_polygon_is_contained_in_original(
     poly=_convex_polygon(),
     px=_finite(-40, 40),
     py=_finite(-40, 40),
-    amount=_finite(0.2, 1.0),
+    hysteresis=_finite(0.0, 5.0),
     was_occupant=st.booleans(),
 )
-def test_entity_solidly_inside_is_always_detected(
+def test_only_an_occupant_within_the_hysteresis_depends_on_its_past(
     poly: tuple[list[tuple[float, float]], float, float],
     px: float,
     py: float,
-    amount: float,
+    hysteresis: float,
     was_occupant: bool,
 ) -> None:
-    """Inside the shrunken polygon ⇒ counted, whether or not it was an occupant
-    (a non-occupant clears the larger original; an occupant clears the inset)."""
     verts, _, _ = poly
-    shrunken = shrink_polygon(verts, amount)
-    assume(point_in_polygon(px, py, shrunken))
+    distance = _min_edge_distance(px, py, verts)
+    assume(abs(distance - hysteresis) > 1e-6)
     prev = {_EID} if was_occupant else set()
-    assert _EID in _evaluate_zone([(_EID, px, py)], verts, shrunken, prev)
-
-
-@given(
-    poly=_convex_polygon(),
-    px=_finite(-40, 40),
-    py=_finite(-40, 40),
-    amount=_finite(0.2, 1.0),
-    was_occupant=st.booleans(),
-)
-def test_entity_clearly_outside_is_never_detected(
-    poly: tuple[list[tuple[float, float]], float, float],
-    px: float,
-    py: float,
-    amount: float,
-    was_occupant: bool,
-) -> None:
-    """Outside the original polygon ⇒ never counted, in any prior state
-    (outside original ⇒ outside the inset too)."""
-    verts, _, _ = poly
-    shrunken = shrink_polygon(verts, amount)
-    assume(not point_in_polygon(px, py, verts))
-    prev = {_EID} if was_occupant else set()
-    assert _EID not in _evaluate_zone([(_EID, px, py)], verts, shrunken, prev)
+    expected = point_in_polygon(px, py, verts) or (was_occupant and distance < hysteresis)
+    assert (_EID in _evaluate_zone([(_EID, px, py)], verts, hysteresis, prev)) is expected
 
 
 # --- stateful ZoneEngine (transitions across frames) -------------------------
@@ -324,21 +264,25 @@ def _marker(x: float, y: float) -> tuple[tuple[str, int], float, float]:
     return (("marker", 1), x, y)
 
 
-@given(poly=_convex_polygon(), hysteresis=_finite(0.2, 1.0), frames=st.integers(2, 6))
-def test_stationary_inside_marker_fires_first_exactly_once(
+@given(
+    poly=_convex_polygon(),
+    px=_finite(-40, 40),
+    py=_finite(-40, 40),
+    hysteresis=_finite(0.0, 5.0),
+    frames=st.integers(2, 6),
+)
+def test_a_marker_at_rest_fires_at_most_once(
     poly: tuple[list[tuple[float, float]], float, float],
+    px: float,
+    py: float,
     hysteresis: float,
     frames: int,
 ) -> None:
-    """A marker held at the zone centre over many frames enters once and never
-    re-triggers – occupancy is stable, so no repeated ``/first`` or any exit."""
-    verts, cx, cy = poly
-    # Centre is inside the inset too, so the occupant never drops out.
-    assume(point_in_polygon(cx, cy, shrink_polygon(verts, hysteresis)))
+    verts, _, _ = poly
     engine, osc = _engine(verts, hysteresis)
     for _ in range(frames):
-        engine.update([_marker(cx, cy)], [])
-    assert osc.addresses == ["/first"]
+        engine.update([_marker(px, py)], [])
+    assert osc.addresses == (["/first"] if point_in_polygon(px, py, verts) else [])
 
 
 @given(poly=_convex_polygon(), hysteresis=_finite(0.2, 1.0), frames=st.integers(1, 6))
@@ -363,7 +307,6 @@ def test_marker_entering_then_leaving_fires_first_then_final(
     """Enter (centre) then leave (clearly outside) emits exactly ``/first`` then
     ``/final`` – the basic single-occupant transition cycle."""
     verts, cx, cy = poly
-    assume(point_in_polygon(cx, cy, shrink_polygon(verts, hysteresis)))
     engine, osc = _engine(verts, hysteresis)
     engine.update([_marker(cx, cy)], [])
     engine.update([_marker(cx + 1000.0, cy)], [])

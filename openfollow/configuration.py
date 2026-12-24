@@ -1291,7 +1291,7 @@ class TriggerZonesConfig:
     highlight_occupied: bool = True
     eval_fps: int = 10
     debounce_ms: int = 200
-    hysteresis: float = 0.05  # metres – inward polygon offset for exit threshold
+    hysteresis: float = 0.05  # metres past the outline before an exit
     zones: list[TriggerZoneConfig] = field(default_factory=list)
 
     def __post_init__(self) -> None:

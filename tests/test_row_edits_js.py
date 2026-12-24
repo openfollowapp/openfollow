@@ -116,17 +116,48 @@ def test_the_field_being_typed_in_keeps_the_focus() -> None:
     assert out == {"focused": True}
 
 
-def test_the_caret_stays_where_it_was_in_a_message_being_typed() -> None:
+@pytest.mark.parametrize(
+    ("before", "caret"),
+    [
+        ("/ab", ["/abc ", 3]),
+        ("/abc ", ["/abc ", 5]),
+        ("/abc [x", ["editor", 2]),
+        ("/abc [x] 1", [" 1", 2]),
+        ("/abc [x] 1 and more", ["editor", 3]),
+    ],
+    ids=["in text", "before a placeholder", "in a placeholder", "at the end", "text gone"],
+)
+def test_the_caret_stays_where_it_was_in_a_message_being_typed(before: str, caret: list[Any]) -> None:
+    """The editor draws its content anew when it leaves the page, so no node of it can carry the caret."""
     out = _run(
-        "var editor = field('a', 'name'), text = {}, set = null; editor.isContentEditable = true;"
-        " var sel = {anchorNode: text, anchorOffset: 2, focusNode: text, focusOffset: 5,"
-        "            setBaseAndExtent: function (a, i, b, j) { set = [a === text, i, b === text, j]; }};"
-        " window.getSelection = function () { return sel; };"
-        " editor.focus(); edit('a', 'typed'); var remove = El.prototype.remove;"
-        " El.prototype.remove = function () { sel.anchorNode = page; sel.anchorOffset = 0; remove.call(this); };"
-        " swap('osc-bindings-section', bindings([['a', 'A', ''], ['b', 'B', '']], []), form('b')); out.set = set;"
+        "var editor = document.createElement('div'), pill = document.createElement('span');"
+        " function draw() {"
+        "     editor.innerHTML = ''; pill = document.createElement('span'); pill.textContent = '[x]';"
+        "     [document.createTextNode('/abc '), pill, document.createTextNode(' 1')]"
+        "         .forEach(function (n) { editor.appendChild(n); }); }"
+        " draw(); editor.isContentEditable = true; form('a').appendChild(editor); editor.focus(); edit('a', 'typed');"
+        " editor.focus(); editor.addEventListener('blur', draw);"
+        " window.getSelection = function () { return {focusNode: editor, focusOffset: 0, collapse: function (n, i) {"
+        "     out.caret = [n === editor ? 'editor' : n.parentNode === editor ? n.textContent : 'gone', i]; }}; };"
+        " document.createRange = function () { return {selectNodeContents: function () {}, setEnd: function () {},"
+        f"     toString: function () {{ return {json.dumps(before)}; }}}}; }};"
+        " swap('osc-bindings-section', bindings([['a', 'A', ''], ['b', 'B', '']], []), form('b'));"
     )
-    assert out == {"set": [True, 2, True, 5]}
+    assert out == {"caret": caret}
+
+
+def test_a_caret_at_the_start_stays_before_a_placeholder() -> None:
+    out = _run(
+        "var editor = document.createElement('div'), pill = document.createElement('span'); pill.textContent = '[x]';"
+        " editor.appendChild(pill); editor.isContentEditable = true; form('a').appendChild(editor);"
+        " edit('a', 'typed'); editor.focus();"
+        " window.getSelection = function () { return {focusNode: editor, focusOffset: 0,"
+        "     collapse: function (n, i) { out.caret = [n === editor, i]; }}; };"
+        " document.createRange = function () { return {selectNodeContents: function () {}, setEnd: function () {},"
+        "     toString: function () { return ''; }}; };"
+        " swap('osc-bindings-section', bindings([['a', 'A', ''], ['b', 'B', '']], []), form('b'));"
+    )
+    assert out == {"caret": [True, 0]}
 
 
 def test_a_row_saved_while_another_answer_is_due_shows_as_saved() -> None:

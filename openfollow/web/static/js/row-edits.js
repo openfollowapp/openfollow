@@ -59,11 +59,33 @@
         });
     }
 
+    // The message editor's caret, in characters: it draws its content anew as it leaves the page.
+    function caretIn(editor) {
+        var sel = editor && editor.isContentEditable ? window.getSelection() : null;
+        if (!sel || !editor.contains(sel.focusNode)) return null;
+        var before = document.createRange();
+        before.selectNodeContents(editor);
+        before.setEnd(sel.focusNode, sel.focusOffset);
+        return before.toString().length;
+    }
+
+    // Beside a placeholder, never inside: it is no text to edit.
+    function putCaret(editor, at) {
+        var sel = window.getSelection(), nodes = editor.childNodes;
+        for (var i = 0; i < nodes.length; i++) {
+            var length = nodes[i].textContent.length;
+            if (at <= length) {
+                if (nodes[i].nodeType === 3) sel.collapse(nodes[i], at);
+                else sel.collapse(editor, at ? i + 1 : i);
+                return;
+            }
+            at -= length;
+        }
+        sel.collapse(editor, nodes.length);
+    }
+
     function heldRows(section, saved) {
-        var focused = document.activeElement;
-        // The message editor is no input: out of the page it forgets the caret.
-        var sel = focused && focused.isContentEditable ? window.getSelection() : null;
-        var caret = sel && sel.anchorNode ? [sel.anchorNode, sel.anchorOffset, sel.focusNode, sel.focusOffset] : null;
+        var focused = document.activeElement, caret = caretIn(focused);
         var rows = list(section, ROW).filter(function (row) {
             return row.querySelector(FORM).dataset.edited === '1' && !row.contains(saved || null);
         });
@@ -81,7 +103,7 @@
                 row.replaceWith(kept);
                 if (kept.contains(focused)) {
                     focused.focus();
-                    if (caret) sel.setBaseAndExtent.apply(sel, caret);
+                    if (caret !== null) putCaret(focused, caret);
                 }
             });
         };

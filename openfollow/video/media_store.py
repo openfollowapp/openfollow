@@ -39,7 +39,7 @@ import shutil
 import stat
 import threading
 from collections.abc import Callable
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, nullcontext, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -406,10 +406,20 @@ def validate_video_probe(probe: VideoProbe) -> None:
 # -- Save paths ---------------------------------------------------------------
 
 
+def _write_whole(dest: Path, writer: Callable[[Path], object]) -> None:
+    """Have ``writer`` write a file beside ``dest``, then rename it: ``dest`` is all of it or not there."""
+    part = dest.with_name(dest.name + ".part")
+    try:
+        writer(part)
+        os.replace(part, dest)
+    except BaseException:
+        with suppress(OSError):
+            part.unlink()
+        raise
+
+
 def _write_atomic(dest: Path, data: bytes) -> None:
-    tmp = dest.with_name(dest.name + ".part")
-    tmp.write_bytes(data)
-    os.replace(tmp, dest)
+    _write_whole(dest, lambda part: part.write_bytes(data))
 
 
 def _write_thumb(storage: Path, media_id: str, source: Path) -> None:
@@ -641,7 +651,9 @@ def save_uploaded_video(staged: Path) -> MediaItem:
     # above plus the probe limits are the only normalisation before decodebin
     # sees this file; see the module docstring's "Trust boundary for clips".
     storage = _ensure_storage_dir()
-    return _commit_media(storage, _VIDEO_EXT, size, lambda dest: shutil.move(str(staged), str(dest)))
+    return _commit_media(
+        storage, _VIDEO_EXT, size, lambda dest: _write_whole(dest, lambda part: shutil.move(str(staged), str(part)))
+    )
 
 
 def save_upload(staged: Path) -> MediaItem:

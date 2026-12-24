@@ -4113,7 +4113,7 @@ class TestApplyPsnSystemNameChange:
         services._app._web_server = None
         services._app._config.station_fqdn = "of-1.stage.example.com"
 
-        services.apply_psn_system_name_change("My Show")
+        services.apply_psn_system_name_change("My Show").join(timeout=5)
 
         assert forwarded == ["of-1.stage.example.com"]
 
@@ -4130,7 +4130,7 @@ class TestApplyPsnSystemNameChange:
         services._app._otp_server = None
         services._app._web_server = None
 
-        services.apply_psn_system_name_change("  My Show  ")
+        services.apply_psn_system_name_change("  My Show  ").join(timeout=5)
 
         assert hostname_sync_calls == ["My Show"]
 
@@ -4154,7 +4154,7 @@ class TestApplyPsnSystemNameChange:
         services._app._otp_server = otp_server
         services._app._web_server = web_server
 
-        services.apply_psn_system_name_change("New Name")
+        services.apply_psn_system_name_change("New Name").join(timeout=5)
 
         assert psn_server.system_name_updates == ["New Name"]
         assert otp_server.system_name_updates == ["New Name"]
@@ -4170,7 +4170,7 @@ class TestApplyPsnSystemNameChange:
         services._app._otp_server = None
         services._app._web_server = None
 
-        services.apply_psn_system_name_change("New Name")
+        services.apply_psn_system_name_change("New Name").join(timeout=5)
         # No error raised.
 
     def test_canonical_name_is_consistent_across_services(
@@ -4193,7 +4193,7 @@ class TestApplyPsnSystemNameChange:
         services._app._otp_server = otp_server
         services._app._web_server = web_server
 
-        services.apply_psn_system_name_change("  My Show  ")
+        services.apply_psn_system_name_change("  My Show  ").join(timeout=5)
 
         # Strip applied uniformly across every consumer.
         assert title_calls == ["My Show"]
@@ -4222,12 +4222,36 @@ class TestApplyPsnSystemNameChange:
         services._app._otp_server = otp_server
         services._app._web_server = web_server
 
-        services.apply_psn_system_name_change("   ")
+        services.apply_psn_system_name_change("   ").join(timeout=5)
 
         assert title_calls == ["OpenFollow"]
         assert psn_server.system_name_updates == ["OpenFollow"]
         assert otp_server.system_name_updates == ["OpenFollow"]
         assert web_calls == ["OpenFollow"]
+
+    def test_the_hostname_waits_on_no_caller_and_the_latest_name_wins(
+        self,
+        services: AppRuntimeServices,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Without a DNS server every ``sudo`` can take 20 s; the frame loop must not wait for one."""
+        running, release = threading.Event(), threading.Event()
+        named: list[str] = []
+
+        def _slow(broker: object, name: str, fqdn: str = "") -> bool:
+            named.append(name)
+            running.set()
+            return release.wait(5)
+
+        monkeypatch.setattr("openfollow.privilege.device_repair.sync_station_hostname", _slow)
+        workers = [services.sync_system_hostname("First")]
+        assert running.wait(5)
+        workers += [services.sync_system_hostname("Second"), services.sync_system_hostname("Third")]
+        assert named == ["First"]
+        release.set()
+        for worker in workers:
+            worker.join(timeout=5)
+        assert named == ["First", "Third"]
 
 
 class TestApplyDetectionChange:

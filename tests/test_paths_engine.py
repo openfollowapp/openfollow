@@ -107,6 +107,93 @@ class TestPull:
         assert _round(engine.move(1, 0.0, 0.0, 0.0)) == (1.0, 0.0, 0.0)
         assert engine.locked_path(1) == "cross"
 
+    @pytest.mark.parametrize("hz", [30, 60])
+    def test_pushed_past_the_middle_of_a_bend_the_marker_never_jumps(self, hz: int) -> None:
+        # Two legs 2 m apart: past y = 1 the other one is nearer.
+        engine = _engine(_path("hairpin", [(0, 0, 0), (6, 0, 0), (6, 2, 0), (0, 2, 0)], active=True), slide_time=1.0)
+        at = (1.0, 0.4, 0.0)
+        engine.press(1, at)
+        for _ in range(2 * hz):
+            before, at = at, engine.tick(1 / hz).get(1, at)
+            moved = engine.move(1, 0.0, 1.5, 1 / hz)
+            assert moved is not None
+            at = moved
+            assert math.dist(before, at) < 0.1
+        assert at == pytest.approx((1.0, 2.0, 0.0), abs=0.02)
+
+    @pytest.mark.parametrize("radius", [0.0, 0.5])
+    def test_pushed_on_beside_a_corner_it_turns_onto_the_other_leg(self, radius: float) -> None:
+        points = [PathPointConfig(x, y, 0.0, radius) for x, y in ((0, 0), (5, 0), (5, 8))]
+        engine = _engine(PathConfig(name="corner", points=points, active=True), slide_time=1.0)
+        at = (4.3, 0.6, 0.0)
+        engine.press(1, at)
+        for _ in range(180):
+            before, at = at, engine.tick(1 / 60).get(1, at)
+            moved = engine.move(1, 0.0, 1.5, 1 / 60)
+            assert moved is not None
+            at = moved
+            assert math.dist(before, at) < 0.1
+        assert at[0] == pytest.approx(5.0) and at[1] > 4.5
+
+    @pytest.mark.parametrize("landed", [True, False])
+    def test_a_position_that_walks_across_the_middle_of_a_bend_never_jumps(self, landed: bool) -> None:
+        engine = _engine(_path("hairpin", [(0, 0, 0), (6, 0, 1), (6, 2, 1), (0, 2, 2)], active=True), slide_time=1.0)
+        engine.press(1, (1.0, 0.5, 0.0))
+        engine.tick(1.0 if landed else 0.3)
+        at = engine.project(1, 1.0, 0.5)
+        for step in range(180):
+            before, at = at, engine.tick(1 / 60).get(1, at)
+            at = engine.project(1, 1.0, min(0.5 + step / 60, 1.5))
+            assert before is not None and at is not None
+            assert math.dist(before, at) < 0.1
+        assert at == pytest.approx((1.0, 2.0, 2.0 - 1 / 6))
+
+    @pytest.mark.parametrize("beside", [False, True])
+    def test_where_a_path_bridges_itself_the_height_never_jumps(self, beside: bool) -> None:
+        bridge = _path("bridge", [(0, 0, 0), (4, 4, 0), (4, 0, 3), (0, 4, 3)], active=True)
+        engine = _engine(bridge, slide_time=1.0)
+        engine.press(1, (1.0, 1.0, 0.0))
+        engine.tick(1.0)
+        follow = engine.constrain if beside else engine.project
+        at = follow(1, 1.0, 1.1)
+        for step in range(1, 120):
+            before, at = at, engine.tick(1 / 60).get(1, at)
+            at = follow(1, 1.0 + step / 60, 1.1 + step / 60)
+            assert before is not None and at is not None
+            assert abs(at[2] - before[2]) < 0.3
+        assert at is not None
+
+    def test_a_position_that_jumps_takes_a_landed_marker_along_at_once(self) -> None:
+        engine = _engine(_path("hairpin", [(0, 0, 0), (6, 0, 0), (6, 2, 0), (0, 2, 0)], active=True), slide_time=1.0)
+        engine.press(1, (1.0, 0.0, 0.0))
+        engine.tick(1.0)
+        engine.project(1, 1.0, 0.1)
+        assert engine.project(1, 3.0, 1.9) == pytest.approx((3.0, 2.0, 0.0))
+
+    def test_what_is_left_of_a_change_over_eases_out_without_input(self) -> None:
+        engine = _engine(_path("hairpin", [(0, 0, 0), (6, 0, 0), (6, 2, 0), (0, 2, 0)], active=True), slide_time=1.0)
+        engine.press(1, (1.0, 0.0, 0.0))
+        engine.tick(1.0)
+        engine.project(1, 1.0, 0.99)
+        assert engine.project(1, 1.0, 1.01) == pytest.approx((1.0, 0.0, 0.0))
+        ys = [engine.tick(0.25)[1][1] for _ in range(4)]
+        assert ys == sorted(ys) and ys[1] == pytest.approx(1.0) and ys[-1] == pytest.approx(2.0)
+        assert engine.tick(0.25) == {}
+
+    def test_an_output_on_its_way_to_another_stretch_is_taken_over_where_it_is(self) -> None:
+        engine = _engine(_path("hairpin", [(0, 0, 0), (6, 0, 0), (6, 2, 0), (0, 2, 0)], active=True), slide_time=1.0)
+        engine.press(1, (1.0, 0.0, 0.0))
+        engine.tick(1.0)
+        engine.constrain(1, 1.0, 0.99)
+        engine.constrain(1, 1.0, 1.01)
+        engine.tick(0.4)
+        at = engine.constrain(1, 1.0, 1.01)
+        assert at is not None and 0.2 < at[1] < 1.0
+        engine.take_over(1, at)
+        assert engine.move(1, 0.0, 0.0, 1 / 60) == pytest.approx(at)
+        ends = [engine.tick(0.1)[1] for _ in range(10)]
+        assert ends[-1] == pytest.approx((1.0, 0.0, 0.0))
+
     def test_height_and_osc_carry_on_during_the_pull(self) -> None:
         engine = _engine(CROSS, slide_time=1.0)
         engine.press(1, (0.0, 2.0, 0.0))
@@ -324,6 +411,20 @@ class TestConstrain:
         assert _round(engine.constrain(1, 0.0, 3.0)) == (0.0, 3.0, 0.7)
         engine.tick(0.25)
         assert _round(engine.constrain(1, 0.0, 3.0)) == (0.0, 3.0, 0.95)
+
+    @pytest.mark.parametrize("pulled", [True, False])
+    def test_nearer_to_another_stretch_it_is_pulled_there(self, pulled: bool) -> None:
+        # Two legs 2 m apart: past y = 1 the other one is nearer.
+        engine = _engine(_path("hairpin", [(0, 0, 0), (6, 0, 0), (6, 2, 0), (0, 2, 0)], active=True), slide_time=1.0)
+        engine.press(1, (1.0, 0.5, 0.0))
+        engine.tick(0.6 if pulled else 1.0)
+        at = engine.constrain(1, 1.0, 0.9)
+        for step in range(180):
+            engine.tick(1 / 60)
+            before, at = at, engine.constrain(1, 1.0, min(0.9 + step / 60, 1.5))
+            assert before is not None and at is not None
+            assert math.dist(before, at) < 0.1
+        assert at == pytest.approx((1.0, 2.0, 0.0))
 
     def test_during_the_pull_it_is_pulled_in_as_far_as_the_marker(self) -> None:
         engine = _engine(CROSS, slide_time=1.0)

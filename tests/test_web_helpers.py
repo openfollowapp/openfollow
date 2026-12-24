@@ -4774,43 +4774,23 @@ def test_a_new_orientation_clears_the_calibration_and_turns_the_masks_and_lens_c
 
 
 @pytest.mark.parametrize(
-    ("old", "new", "roll"),
+    ("old", "new"),
     [
-        ("normal", "rotate_180", -170.0),
-        ("rotate_180", "normal", -170.0),
-        ("mirror_horizontal", "mirror_vertical", -170.0),
-        ("normal", "mirror_horizontal", 10.0),
-        ("rotate_180", "mirror_vertical", 10.0),
+        ("normal", "rotate_180"),
+        ("rotate_180", "normal"),
+        ("mirror_horizontal", "mirror_vertical"),
+        ("normal", "mirror_horizontal"),
+        ("rotate_180", "mirror_vertical"),
     ],
 )
-def test_a_half_turn_rolls_the_pose_and_a_mirror_leaves_it(old: str, new: str, roll: float) -> None:
-    """A half turn of the picture is the camera rolled half a turn; a mirror is no pose at all."""
+def test_a_new_orientation_leaves_the_pose_to_the_next_calibration(old: str, new: str) -> None:
+    """A camera hung the other way round was moved: no pose can be worked out from the old one."""
     cfg = _oriented_station(old)
     cfg.camera.roll = 10.0
+    pose = {k: getattr(cfg.camera, k) for k in ("pos_x", "pos_y", "pos_z", "pitch", "yaw", "roll", "fov")}
     assert apply_section_data(cfg, "video_source", {"rtsp_orientation": new})
-    assert cfg.camera.roll == pytest.approx(roll)
-    assert (cfg.camera.pitch, cfg.camera.yaw, cfg.camera.fov) == (
-        _oriented_station(old).camera.pitch,
-        _oriented_station(old).camera.yaw,
-        _oriented_station(old).camera.fov,
-    )
-
-
-def test_a_half_turn_of_the_pose_draws_the_turned_picture() -> None:
-    import numpy as np
-
-    from openfollow.scene.solver import project_points
-
-    cfg = AppConfig(video_source_type="rtsp")
-    cfg.camera.pos_x, cfg.camera.pos_y, cfg.camera.pos_z = 1.0, -6.0, 5.0
-    cfg.camera.pitch, cfg.camera.yaw, cfg.camera.roll = -25.0, 12.0, 4.0
-    before = [getattr(cfg.camera, k) for k in ("pos_x", "pos_y", "pos_z", "pitch", "yaw", "roll", "fov")]
-    apply_section_data(cfg, "video_source", {"rtsp_orientation": "rotate_180"})
-    after = [getattr(cfg.camera, k) for k in ("pos_x", "pos_y", "pos_z", "pitch", "yaw", "roll", "fov")]
-    stage = np.array([[0.0, 4.0, 0.0], [3.0, 8.0, 1.0], [-4.0, 10.0, 0.0]])
-    was = project_points(np.array(before), stage, 1920, 1080)
-    now = project_points(np.array(after), stage, 1920, 1080)
-    assert now == pytest.approx(np.array([1920, 1080]) - was, abs=1e-6)
+    assert {k: getattr(cfg.camera, k) for k in pose} == pose
+    assert _calibration(cfg.camera) == _UNCALIBRATED
 
 
 def test_an_import_stores_only_one_of_the_four_for_every_input() -> None:

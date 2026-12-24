@@ -3751,6 +3751,34 @@ def test_save_profile_changes_writes_only_a_changed_profile(temp_config_path) ->
     assert load_config(str(temp_config_path)).marker_prediction_profiles == {1: "fast"}
 
 
+def test_save_park_changes_reads_an_unchanged_file_once(temp_config_path, monkeypatch) -> None:
+    import openfollow.configuration as configuration
+
+    save_config(AppConfig(controlled_marker_ids=[1, 2], parked_marker_ids=[1]), str(temp_config_path))
+    reads = []
+    real_read = configuration.read_config_whole
+    monkeypatch.setattr(configuration, "read_config_whole", lambda path: reads.append(path) or real_read(path))
+    running = AppConfig(controlled_marker_ids=[1, 2])
+    for _ in range(5):
+        assert configuration.save_park_changes(running, str(temp_config_path), {1: True}) is False
+    assert len(reads) == 1
+    assert configuration.save_park_changes(running, str(temp_config_path), {2: True}) is True
+    save_config(AppConfig(controlled_marker_ids=[1, 2]), str(temp_config_path))
+    assert configuration.save_park_changes(running, str(temp_config_path), {1: True}) is True
+    assert load_config(str(temp_config_path)).parked_marker_ids == [1]
+
+
+def test_a_marker_back_under_control_has_its_speed_saved_again() -> None:
+    """The save that made it a viewer marker dropped the speed from the file; a restart would lose it."""
+    app = _DummyApp(AppConfig(controlled_marker_ids=[1, 2], marker_move_speeds={2: 1.5}))
+    app._marker_speeds_dirty = False
+    apply_runtime_config_changes(app, AppConfig(controlled_marker_ids=[1]))
+    assert app._marker_speeds_dirty is False
+    apply_runtime_config_changes(app, AppConfig(controlled_marker_ids=[1, 2]))
+    assert app._marker_speeds_dirty is True
+    assert app._config.marker_move_speeds == {2: 1.5}
+
+
 def test_save_profile_changes_reads_an_unchanged_file_once(temp_config_path, monkeypatch) -> None:
     import openfollow.configuration as configuration
 

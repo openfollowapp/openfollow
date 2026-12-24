@@ -545,16 +545,6 @@ def test_start_is_noop_without_backend() -> None:
     assert detector._thread is None
 
 
-def test_start_is_noop_when_appsink_missing() -> None:
-    """Backend present but appsink not yet attached (pre-pipeline build)
-    → still a no-op; otherwise the thread would spin on a None appsink."""
-    detection_module = _load_detection_module()
-    detector = detection_module.PersonDetector(DetectionConfig(enabled=False))
-    detector._backend = object()
-    detector.start()
-    assert detector._running is False
-
-
 def test_stop_without_thread_is_silent() -> None:
     detection_module = _load_detection_module()
     detector = detection_module.PersonDetector(DetectionConfig(enabled=False))

@@ -42,4 +42,5 @@ beside `config.toml`:
 - [x] ZIP for download, USB save and Operator Screen; `.zip` in the shared name rule
 - [x] Kept out of settings export, push and backup; pinned by tests
 - [x] Help, architecture guides, packaging docs
-- [ ] Station check: crash, power loss, stop, restart, update, feed drop, full disk, USB save
+- [x] Station check on two Pi 5 class stations (SD card with a display, NVMe without): crash, power loss (hard reset), stop, stop during the start, restart, reboot, package update, feed drop, full disk, download
+- [ ] Station check: saving the ZIP to a USB storage device

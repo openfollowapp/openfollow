@@ -30,6 +30,7 @@
  <script src="/assets/js/save-feedback.js?v={{_asset_v}}"></script>
  <script src="/assets/js/feature-save.js?v={{_asset_v}}"></script>
  <script src="/assets/js/binding-steal.js?v={{_asset_v}}"></script>
+ <script src="/assets/js/row-edits.js?v={{_asset_v}}"></script>
  <script src="/assets/js/polygon-plan.js?v={{_asset_v}}"></script>
  <script src="/assets/js/picture-view.js?v={{_asset_v}}"></script>
  <script src="/assets/js/camera-model.js?v={{_asset_v}}"></script>
@@ -5409,11 +5410,13 @@
  // event that downstream listeners (placeholder pills,
  // trigger select re-init, …) already key off of, so
  // they re-render against the new section.
+ const putBack = window.OpenFollow.heldRows(target);
  target.outerHTML = html;
  const newTarget = document.getElementById('osc-bindings-section');
  if (newTarget && window.htmx) {
  if (window.htmx.process) window.htmx.process(newTarget);
  if (window.htmx.trigger) window.htmx.trigger(newTarget, 'htmx:afterSwap');
+ putBack(newTarget);
  }
  }
  } catch (err) {

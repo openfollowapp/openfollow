@@ -175,8 +175,10 @@ class TestSimple:
         _assert_true_camera(solved.camera)
         assert solved.error == ""
 
-    # The last has the upstage corners behind it: its seeds project nothing and fit nothing.
-    @pytest.mark.parametrize("hint", [(0.0, 13.0, 12.0), (5.0, 9.0, 9.0), (0.0, -13.0, 12.0), (0.0, 3.0, 1.0)])
+    # The last has the downstage corners behind it: its seeds project nothing and fit nothing.
+    @pytest.mark.parametrize(
+        "hint", [(0.0, 13.0, 12.0), (5.0, 9.0, 9.0), (0.0, -13.0, 12.0), (0.0, 3.0, 1.0), (0.0, 1.0, 1.0)]
+    )
     def test_a_camera_position_good_or_far_off_still_gives_the_camera(self, hint) -> None:
         _assert_true_camera(solve_marks(_simple(), W, H, hint=hint).camera)
 

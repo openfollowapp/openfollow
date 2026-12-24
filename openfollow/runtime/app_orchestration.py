@@ -20,6 +20,7 @@ from openfollow.configuration import (
 )
 from openfollow.psn.marker import MARKER_STALE_AFTER_S
 from openfollow.restore_hold import HeldForRestartError
+from openfollow.runtime.app_modes import _exclusive_mode_active
 from openfollow.runtime.app_surface_lock import apply_surface_lock_request
 from openfollow.runtime.services_marker_visuals import control_values
 from openfollow.surface_lock import is_surface_locked
@@ -248,6 +249,9 @@ def animate(app: OpenFollowApp) -> None:
     if app._input_manager is not None:
         app._input_manager.update_paths(dt)
         app._input_manager.update_touch_remote(dt)
+        if _exclusive_mode_active(app):
+            # The screen has the input, so ``_process_input`` never reaches the update that applies OSC.
+            app._input_manager.apply_osc()
     app._process_input(dt)
 
     svc = app._runtime_services

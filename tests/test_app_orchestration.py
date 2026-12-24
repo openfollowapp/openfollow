@@ -225,6 +225,26 @@ class TestAnimate:
         orch.animate(app)
         assert handled == ["Enter"]
 
+    @pytest.mark.parametrize(
+        ("screen", "steps"),
+        [
+            ({}, ["input"]),
+            ({"_settings_menu_active": True}, ["osc", "input"]),
+            ({"_url_editor_active": True}, ["osc", "input"]),
+        ],
+        ids=["no screen", "settings menu", "url editor"],
+    )
+    def test_osc_applies_under_an_open_screen(self, screen: dict[str, bool], steps: list[str]) -> None:
+        order: list[str] = []
+        manager = _FakeInputManager()
+        manager.apply_osc = lambda: order.append("osc")  # type: ignore[attr-defined]
+        app = _make_fake_app(input_manager=manager)
+        app._process_input = lambda dt: order.append("input")
+        for name, value in screen.items():
+            setattr(app, name, value)
+        orch.animate(app)
+        assert order == steps
+
     def test_frame_loop_service_call_order_is_stable(self) -> None:
         app = _make_fake_app()
         orch.animate(app)

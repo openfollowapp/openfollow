@@ -6451,6 +6451,21 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         else:
             _redirect("/login")
 
+    def _log_in(resp: Any, pin: str) -> None:
+        # ``SameSite=Strict`` blocks the browser from attaching this
+        # cookie to any cross-site request, including top-level
+        # navigations. That alone defeats most CSRF vectors against
+        # the state-changing endpoints without needing a separate
+        # token layer. OpenFollow is LAN-only so the reduced
+        # cross-site ergonomics (e.g., following a link into the
+        # admin UI from a different origin) don't matter.
+        resp.set_cookie(_AUTH_COOKIE, "ok", secret=pin, httponly=True, path="/", samesite="strict")
+
+    def _stay_logged_in(pin: str, pin_was: str) -> None:
+        """The cookie is signed with the PIN: the browser that changed it gets the one for the new PIN."""
+        if pin and pin != pin_was:
+            _log_in(response, pin)
+
     @app.get("/login")
     def login_page() -> Any:
         cfg = _request_scoped_config()
@@ -6481,21 +6496,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         if hmac.compare_digest(entered, pin):
             login_throttle.record_success(remote)
             resp = HTTPResponse(status=303, headers={"Location": "/"})
-            # ``SameSite=Strict`` blocks the browser from attaching this
-            # cookie to any cross-site request, including top-level
-            # navigations. That alone defeats most CSRF vectors against
-            # the state-changing endpoints without needing a separate
-            # token layer. OpenFollow is LAN-only so the reduced
-            # cross-site ergonomics (e.g., following a link into the
-            # admin UI from a different origin) don't matter.
-            resp.set_cookie(
-                _AUTH_COOKIE,
-                "ok",
-                secret=pin,
-                httponly=True,
-                path="/",
-                samesite="strict",
-            )
+            _log_in(resp, pin)
             raise resp
 
         login_throttle.record_failure(remote)
@@ -7998,12 +7999,14 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         with _config_write_lock:
             cfg = _load_config_for_edit()
             launcher_was = feature_gated(cfg.touch_remote, cfg, "touch_remote").enabled
+            pin_was = cfg.web_pin
             apply_section_data(cfg, "general", form_data)
             # The Features boxes save with this form; unticked boxes send nothing, so the
             # marker says the list was on the page and an absent key means off.
             if "features_submitted" in form_data:
                 apply_section_data(cfg, "features", {key: key in form_data for key in OFFERED_FEATURES})
             save_config(cfg, server.config_path)
+            _stay_logged_in(cfg.web_pin, pin_was)
 
         if feature_gated(cfg.touch_remote, cfg, "touch_remote").enabled != launcher_was:
             # The launcher is part of every page: reload so it appears or goes.
@@ -11175,6 +11178,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             # Local apply is an operator saving their own form, so overlay the
             # live per-marker speeds like the other section-save flows.
             cfg = _load_config_for_edit()
+            pin_was = cfg.web_pin
             if section == "camera":
                 # The Camera tab only shows the camera: send the saved one, calibration included, as one copy.
                 data = asdict(cfg.camera)
@@ -11191,6 +11195,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
 
         peers = server.get_peers()
         pin = cfg.web_pin
+        _stay_logged_in(pin, pin_was)
         peer_data = _without_station_name(strip_device_local_fields(section, data))
         results = _broadcast_to_peers(
             peers,

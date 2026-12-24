@@ -5540,6 +5540,43 @@ def test_a_restarted_openfollow_lets_the_logged_in_browser_ask_whether_it_is_bac
         assert _info_with_cookie(restarted_base, cookie)["instance"] not in ("", before)
 
 
+def _changing_the_pin(base: str, path: str, pin: str, cookie: str = "") -> str:
+    """Save ``pin`` through ``path``; the auth cookie the answer sets, or an empty string."""
+    as_json = path.startswith("/api/")
+    body = json.dumps({"web_pin": pin}) if as_json else urllib.parse.urlencode({"web_pin": pin})
+    headers = {"Content-Type": "application/json" if as_json else "application/x-www-form-urlencoded"}
+    if cookie:
+        headers["Cookie"] = cookie
+    req = urllib.request.Request(f"{base}{path}", data=body.encode(), headers=headers, method="POST")
+    with urllib.request.urlopen(req, timeout=5) as answer:
+        set_cookies = answer.headers.get_all("Set-Cookie") or []
+    return next((c.split(";", 1)[0] for c in set_cookies if c.startswith("_openfollow_auth=")), "")
+
+
+@pytest.mark.parametrize("path", ["/section/general", "/api/config/general/broadcast"])
+def test_the_browser_that_changes_the_pin_stays_logged_in(live_server, path: str) -> None:
+    """The cookie is signed with the PIN, so the old one no longer counts: the next save would be lost."""
+    server, base = live_server
+
+    def status(cookie: str) -> int:
+        req = urllib.request.Request(f"{base}/api/config/grid", headers={"Cookie": cookie})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as answer:
+                return answer.status
+        except urllib.error.HTTPError as e:
+            return e.code
+
+    first = _changing_the_pin(base, path, "1234")
+    assert load_config(server.config_path).web_pin == "1234"
+    assert status(first) == 200
+    second = _changing_the_pin(base, path, "5678", first)
+    assert (status(second), status(first)) == (200, 401)
+    # A save that leaves the PIN alone, or removes it, sets no cookie.
+    assert _changing_the_pin(base, path, "5678", second) == ""
+    assert _changing_the_pin(base, path, "", second) == ""
+    assert load_config(server.config_path).web_pin == ""
+
+
 def test_auth_invalid_signature_fails_closed(pin_protected_server) -> None:
     _, base, _ = pin_protected_server
     body = b'{"pos_x": 2.5}'

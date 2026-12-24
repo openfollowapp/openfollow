@@ -43,7 +43,7 @@ The lock belongs to this station: it stays on through a restart, is left out of 
 
 The table at the end of **Advanced Settings** has one row per feature. A change applies on **Save**. A Save that switches a feature off first lists what stops: **Turn off** saves, **Cancel** saves nothing. A feature that is off is hidden in the web UI and does not run, but its settings are kept. *Experimental* features are off on a new station.
 
-- **Trigger zones** – the Trigger Zones and Zone Editor sections and the Toggle Zones bindings. Off, zones neither fire nor show.
+- **Trigger zones** – the Trigger Zones and Zone Editor sections. Off, zones neither fire nor show.
 - **MIDI** – the MIDI patches and each virtual fader's MIDI source. Off, no MIDI device is opened.
 - **PSN input** – receiving other stations' markers. Off, they are neither shown nor counted by zones.
 - **OTP output** – the OTP Output section. Off, nothing is sent.
@@ -51,5 +51,6 @@ The table at the end of **Advanced Settings** has one row per feature. A change 
 - **Person detection** – the Person Detection tab. Off, detection does not run.
 - **RTTrPM output** – the RTTrPM Output section. Off, nothing is sent.
 - **Touch remote** – the Touch Remote section. Off, every remote lets go of its marker.
-- **Zone heights** – the height fields of each zone in the Zone Editor. Off, zones are drawn on the stage floor and markers keep their own height.
-- **Output prediction** – the prediction profiles. Off, every marker runs Off and outputs send the real position.
+- **Zone heights** – the height fields of each zone in the Zone Editor. Off, zones lie on the stage floor and markers keep their height.
+- **Output prediction** – the prediction profiles. Off, outputs send the real position.
+- **Recording** – the Recording section. Off, nothing is recorded; recordings stay.

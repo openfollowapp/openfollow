@@ -1,8 +1,6 @@
 # Recording
 
-> Experimental. Shown only with the **Recording** feature on (General tab, Features).
-
-Records the camera's video exactly as it arrives, without decoding or re-encoding it and without the Operator Screen's overlay, together with the marker positions. RTSP, RTP and SRT sources can be recorded; NDI, the Media Gallery and local cameras cannot.
+Records the camera's video exactly as it arrives, without decoding or re-encoding it and without the Operator Screen's overlay, together with the marker positions. RTSP, RTP and SRT sources can be recorded; NDI, the Media Gallery and local cameras cannot. Shown while **Recording** is on under Features (General tab).
 
 ## What a recording holds
 

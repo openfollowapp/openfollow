@@ -35,3 +35,4 @@ The table at the end of **Advanced Settings** lists what this station uses: one 
 - **RTTrPM output** – the RTTrPM Output section and its Interface Assignment row. Off, nothing is sent.
 - **Touch remote** – the Touch Remote section and its launcher. Off, every remote lets go of its marker.
 - **Output prediction** – the Prediction column in Markers & Zones, the prediction profiles under Marker Movement and the Prediction Profile keys and buttons. Off, every marker runs Off and every output sends its real position; the chosen profiles and values are kept. On by default on a new station; a station that had it off keeps it off after an update.
+- **Recording** – the Recording section, and starting one over OSC or HTTP. Off, a running recording stops and none can be started; the recordings stay on the station.

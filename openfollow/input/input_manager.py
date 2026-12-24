@@ -619,7 +619,7 @@ class InputManager:
     def resume_after_lock(self) -> None:
         """Back from the Surface Lock: nothing held through it fires or moves a marker."""
         self.gamepad_handler.resume_after_lock()
-        self.mouse3d_manager.take_presses()
+        self.mouse3d_manager.resume_after_lock()
         self.mouse_handler.release()
 
     def apply_osc(self) -> None:

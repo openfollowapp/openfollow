@@ -67,6 +67,7 @@ class _Osc:
     def __init__(self) -> None:
         self.surface: bool | None = None
         self.updates: dict[int, dict[str, float]] = {}
+        self.parks: list[tuple[int | None, bool]] = []
 
     def start(self) -> None:
         pass
@@ -75,7 +76,8 @@ class _Osc:
         pass
 
     def flush_parks(self) -> list[tuple[int | None, bool]]:
-        return []
+        parks, self.parks = self.parks, []
+        return parks
 
     def flush_profiles(self) -> list[tuple[int | None, str]]:
         return []
@@ -109,6 +111,16 @@ def test_osc_positions_still_apply_while_locked(station) -> None:  # noqa: ANN00
     osc.updates = {10: {"x": 1.0, "y": 2.0, "z": 3.0}}
     manager.update_locked(0.016)
     assert app._server.get_marker(10).pos == pytest.approx((1.0, 2.0, 3.0))
+
+
+def test_osc_drives_a_marker_under_an_open_menu_and_a_pad_does_not(station) -> None:  # noqa: ANN001
+    app, manager, osc, _clock = station
+    osc.parks = [(10, True)]
+    osc.updates = {10: {"x": 1.0, "y": 2.0, "z": 3.0}}
+    manager.apply_osc()
+    assert app._server.get_marker(10).pos == pytest.approx((1.0, 2.0, 3.0))
+    assert app._parked_ids == {10}
+    assert manager.gamepad_handler.updates == 0
 
 
 @pytest.mark.parametrize("surface", [True, False])

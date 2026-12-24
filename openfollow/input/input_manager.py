@@ -601,8 +601,7 @@ class InputManager:
                 midi.poll_hotplug()
             except Exception:
                 logger.exception("MIDI hotplug poll failed this tick.")
-        if self.app._controlled_ids:
-            self._apply_osc_positions(self._paths())
+        self._apply_osc_moves()
         lock = self.app._surface_lock
         return lock.watch.step(
             pads=pads,
@@ -621,6 +620,15 @@ class InputManager:
         self.gamepad_handler.resume_after_lock()
         self.mouse3d_manager.take_presses()
         self.mouse_handler.release()
+
+    def apply_osc(self) -> None:
+        """One frame under an on-screen menu: OSC parks, profiles and positions apply, local input does not."""
+        self._apply_osc_commands()
+        self._apply_osc_moves()
+
+    def _apply_osc_moves(self) -> None:
+        if self.app._controlled_ids:
+            self._apply_osc_positions(self._paths())
 
     def _apply_osc_commands(self) -> None:
         if self.osc_handler is not None:

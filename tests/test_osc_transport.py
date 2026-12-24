@@ -13,9 +13,11 @@ from __future__ import annotations
 
 import select
 import socket
+import struct
 import sys
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -44,13 +46,16 @@ def _free_port() -> int:
         return int(s.getsockname()[1])
 
 
+def _until(done: Callable[[], object]) -> None:
+    deadline = time.monotonic() + 5.0
+    while not done():
+        assert time.monotonic() < deadline
+        time.sleep(0.005)
+
+
 class _LocalTcpServer:
     """Background TCP listener that decodes 4-byte length-prefixed
-    OSC frames and records the message bytes per connection.
-
-    Tests use it both to assert wire framing and to simulate peer
-    disconnects (call ``drop_connection`` to close the active socket
-    so the sender's next write fails)."""
+    OSC frames and records the message bytes per connection."""
 
     def __init__(self) -> None:
         self.port = _free_port()
@@ -112,13 +117,16 @@ class _LocalTcpServer:
                 self.frames.append(buf[4 : 4 + length])
                 buf = buf[4 + length :]
 
-    def drop_connection(self) -> None:
-        """Force-close the active accepted connection so the sender's
-        next write fails. Used to test the reconnect path."""
+    def drop_connection(self, *, reset: bool = False) -> None:
+        """End the active connection, as a restarted receiver does; ``reset`` with an RST."""
         with self._lock:
             sock = self._active
             self._active = None
         if sock is not None:
+            if reset:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                sock.close()
+                return
             try:
                 sock.shutdown(socket.SHUT_RDWR)
             except OSError:
@@ -207,54 +215,48 @@ class TestWireFormat:
 
 @pytest.mark.integration
 class TestReconnect:
-    def test_send_after_peer_drop_reconnects(
+    @pytest.mark.parametrize("reset", [False, True])
+    def test_every_message_arrives_though_the_receiver_ends_each_connection(
         self,
         server: _LocalTcpServer,
+        reset: bool,
     ) -> None:
-        """First send opens a socket. Peer drops the connection. The
-        sender eventually reconnects and the next message arrives.
-
-        TCP is intentionally fuzzy here – depending on kernel timing,
-        the post-drop send can succeed once (bytes buffered) before
-        the RST takes effect, then the next send fails and triggers
-        the reconnect. We assert the eventual outcome (a reconnected
-        frame arrives) rather than the exact sequence of failures."""
         sender = TcpOscSender("127.0.0.1", server.port)
         try:
-            sender.send_message("/before", [])
-            deadline = time.monotonic() + 1.0
-            while time.monotonic() < deadline and not server.frames:
-                time.sleep(0.01)
-            assert len(server.frames) == 1
+            for n in range(1, 5):
+                sender.send_message(f"/cue/{n}", [])
+                _until(lambda n=n: len(server.frames) == n)
+                server.drop_connection(reset=reset)
+                _until(lambda: transport_module._peer_closed(sender._sock))
+        finally:
+            sender.close()
+        assert [frame.split(b"\0")[0] for frame in server.frames] == [b"/cue/1", b"/cue/2", b"/cue/3", b"/cue/4"]
 
+    def test_a_receiver_that_answers_keeps_its_connection(self, server: _LocalTcpServer) -> None:
+        sender = TcpOscSender("127.0.0.1", server.port)
+        try:
+            sender.send_message("/one", [])
+            _until(lambda: server._active is not None)
+            first = sender._sock
+            server._active.sendall(b"answer")
+            sender.send_message("/two", [])
+            _until(lambda: len(server.frames) == 2)
+            assert sender._sock is first
+        finally:
+            sender.close()
+
+    def test_a_receiver_gone_for_good_backs_off(self, server: _LocalTcpServer) -> None:
+        sender = TcpOscSender("127.0.0.1", server.port)
+        try:
+            sender.send_message("/one", [])
+            _until(lambda: len(server.frames) == 1)
+            server.stop()
             server.drop_connection()
-            time.sleep(0.05)
-            # Probe until the sender has noticed the disconnect AND
-            # reconnected. Bypass each backoff window between probes.
-            reconnected = False
-            for attempt in range(20):
-                sender._next_attempt_at = 0.0
-                try:
-                    sender.send_message(f"/probe-{attempt}", [])
-                except OSError:
-                    # Disconnect detected – backoff scheduled. Reset
-                    # for the next probe.
-                    continue
-                # No error → either still on the old socket (TCP fuzz)
-                # or the reconnect already happened. Wait briefly to
-                # see if the bytes actually surface on the server.
-                deadline = time.monotonic() + 0.3
-                target = len(server.frames) + 1
-                while time.monotonic() < deadline:
-                    if any(f.startswith(f"/probe-{attempt}".encode()) for f in server.frames):
-                        reconnected = True
-                        break
-                    if len(server.frames) >= target:
-                        break
-                    time.sleep(0.01)
-                if reconnected:
-                    break
-            assert reconnected, "sender failed to reconnect after peer drop"
+            _until(lambda: transport_module._peer_closed(sender._sock))
+            with pytest.raises(OSError):
+                sender.send_message("/two", [])
+            with pytest.raises(transport_module.TcpBackoffError):
+                sender.send_message("/three", [])
         finally:
             sender.close()
 

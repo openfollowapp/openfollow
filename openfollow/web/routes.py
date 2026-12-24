@@ -11140,10 +11140,16 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             if section == "camera":
                 # The Camera tab only shows the camera: send the saved one, calibration included, as one copy.
                 data = asdict(cfg.camera)
+            else:
+                # Typed in this station's units, stored in metres like a form save.
+                _normalize_unit_fields(section, data, UnitSystem(cfg.ui.unit_system))
             if not apply_section_data(cfg, section, data):
                 response.status = 404
                 return json.dumps({"error": "Unknown section"})
             save_config(cfg, server.config_path)
+            if section == "grid":
+                # The peers get what was saved, not what was typed.
+                data = asdict(cfg.grid)
 
         peers = server.get_peers()
         pin = cfg.web_pin

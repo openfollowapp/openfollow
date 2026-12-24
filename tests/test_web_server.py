@@ -7893,6 +7893,41 @@ def test_api_broadcast_section_returns_empty_results_when_no_peers(live_server) 
     assert saved.grid.width == pytest.approx(12.5)
 
 
+@pytest.mark.parametrize(
+    ("units", "typed", "metres"),
+    [
+        ("imperial", "40", 12.192),
+        ("imperial", "5 ft 6 in", 1.6764),
+        ("imperial", 12.5, 12.5),
+        ("metric", "40", 40.0),
+    ],
+    ids=["feet", "feet and inches", "a JSON number", "metres"],
+)
+def test_a_broadcast_grid_reaches_every_station_in_metres(live_server, monkeypatch, units, typed, metres) -> None:
+    from types import SimpleNamespace
+
+    from openfollow.web import routes as routes_mod
+
+    sent: list[dict] = []
+    monkeypatch.setattr(
+        routes_mod,
+        "_send_config_to_peer",
+        lambda ip, port, section, data, pin="", **_kw: sent.append(dict(data)) or True,
+    )
+    server, base = live_server
+    monkeypatch.setattr(server, "get_peers", lambda: [SimpleNamespace(name="peer", ip="10.0.0.99", web_port=80)])
+    cfg = load_config(server.config_path)
+    cfg.ui.unit_system = units
+    save_config(cfg, server.config_path)
+
+    status, _ = _post_json(base, "/api/config/grid/broadcast", {"width": typed})
+
+    assert status == 200
+    saved = load_config(server.config_path).grid
+    assert saved.width == pytest.approx(metres)
+    assert sent == [asdict(saved)]
+
+
 @pytest.mark.parametrize("posted", [{}, {"pos_x": 4.5, "calibration_marks": []}], ids=["empty", "crafted"])
 def test_the_camera_broadcast_sends_the_saved_camera_with_its_calibration(live_server, monkeypatch, posted) -> None:
     from types import SimpleNamespace

@@ -4186,9 +4186,9 @@
  Array.from(form.querySelectorAll('input[type="checkbox"]')).map(cb => cb.name)
  );
  const data = {};
+ // Texts as typed: the server reads them in the station's units, a number would mean metres.
  for (const [key, value] of formData.entries()) {
  if (checkboxNames.has(key)) data[key] = true;
- else if (!Number.isNaN(Number(value)) && value !== '') data[key] = Number(value);
  else data[key] = value;
  }
  checkboxNames.forEach((key) => {

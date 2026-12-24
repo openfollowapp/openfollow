@@ -409,6 +409,8 @@ class Mouse3DHandler:
         # GTK-side edge-detection + speed-ramp accumulator (consumer state).
         self._prev_buttons: dict[int, bool] = {}
         self._speed_accum = 0.0
+        # Deflected through a Surface Lock unlock: no movement until every mapped axis reads zero.
+        self._unprimed = False
         # Worker-side press latch: the read thread samples far faster than the
         # frame rate, so a press+release landing entirely between two frames
         # would be lost by level detection alone. The worker records rising edges
@@ -594,6 +596,13 @@ class Mouse3DHandler:
             self._pending_edges = set()
         return pending | (self._button_edges(snap.buttons) if snap is not None else set())
 
+    def resume_after_lock(self) -> None:
+        """Back from the Surface Lock: held buttons fire nothing, and a held deflection moves nothing until centred."""
+        self.take_presses()
+        with self._lock:
+            # A puck that has not reported yet has not been touched: its first push counts.
+            self._unprimed = self._snapshot is not None
+
     def held_buttons(self) -> frozenset[int]:
         """Buttons held in the latest reading."""
         with self._lock:
@@ -623,6 +632,7 @@ class Mouse3DHandler:
         vx = vy = vz = 0.0
         speed_signal = 0.0
         fader_signal = 0.0
+        deflected = False
         for axis in MOUSE3D_AXES:
             raw = getattr(snap, _AXIS_SOURCE[axis])
             if getattr(cfg, f"invert_{axis}"):
@@ -630,6 +640,7 @@ class Mouse3DHandler:
             deadzone = float(getattr(cfg, f"deadzone_{axis}"))
             shaped = self._shape(raw, deadzone, cfg.curve) * float(getattr(cfg, f"sens_{axis}"))
             target = getattr(cfg, f"map_{axis}")
+            deflected = deflected or (shaped != 0.0 and target != "none")
             if target == "x":
                 vx += shaped
             elif target == "y":
@@ -642,11 +653,17 @@ class Mouse3DHandler:
                 fader_signal += shaped
             # "none" -> ignore
 
+        if self._unprimed:
+            if deflected:
+                vx = vy = vz = speed_signal = fader_signal = 0.0
+            else:
+                self._unprimed = False
+
         speed_steps = self._accumulate_speed(speed_signal, dt)
         # Worker-latched presses (may include a tap already released by now) plus
         # the current-frame level edge for a button still held at sample time.
         edges = self._button_edges(snap.buttons) | pending_edges
-        if vx or vy or vz or speed_signal or fader_signal or edges or any(snap.buttons):
+        if deflected or edges or any(snap.buttons):
             self._last_input_at = self._clock()
         return Mouse3DUpdate(
             velocity=(vx, vy, vz),
@@ -1160,6 +1177,13 @@ class Mouse3DManager:
     def take_presses(self) -> dict[int, set[int]]:
         """Instance id -> buttons each open puck had pressed since the last frame; consumes them."""
         return {handler.instance_id: handler.take_presses() for _info, handler in self._connected_ordered()}
+
+    def resume_after_lock(self) -> None:
+        """Back from the Surface Lock: see :meth:`Mouse3DHandler.resume_after_lock`."""
+        with self._lock:
+            handlers = list(self._handlers.values())
+        for handler in handlers:
+            handler.resume_after_lock()
 
     def held_buttons(self) -> dict[int, frozenset[int]]:
         """Instance id -> buttons each open puck holds now."""

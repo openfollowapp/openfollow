@@ -3382,3 +3382,50 @@ def test_the_manager_reports_presses_and_held_buttons_by_instance_id() -> None:
     assert mgr.held_buttons() == {4: frozenset({1}), 5: frozenset()}
     assert mgr.take_presses() == {4: {1}, 5: set()}
     assert mgr.take_presses() == {4: set(), 5: set()}
+
+
+@pytest.mark.parametrize(
+    ("target", "signal"),
+    [("x", "velocity"), ("speed", "speed_steps"), ("fader", "fader_signal")],
+)
+def test_a_deflection_held_through_an_unlock_does_nothing_until_the_puck_was_at_rest(target: str, signal: str) -> None:
+    h = _handler(_cfg(map_pan_x=target), snapshot=_state(x=1.0))
+    h.resume_after_lock()
+    idle = getattr(Mouse3DUpdate(), signal)
+
+    assert getattr(h.update(1.0), signal) == idle
+    h._snapshot = _state(x=1.0, y=0.5)  # another axis joining in is no rest
+    assert h.update(1.0).velocity == (0.0, 0.0, 0.0)
+    h._snapshot = _state()
+    h.update(1.0)
+    h._snapshot = _state(x=1.0)
+    assert getattr(h.update(1.0), signal) != idle
+
+
+def test_an_axis_mapped_to_nothing_does_not_hold_the_puck_back() -> None:
+    h = _handler(_cfg(map_yaw="none"), snapshot=_state(yaw=0.4))
+    h.resume_after_lock()
+    h.update(0.016)
+    h._snapshot = _state(x=1.0, yaw=0.4)
+    assert h.update(0.016).velocity == (1.0, 0.0, 0.0)
+
+
+def test_the_manager_resumes_every_puck_and_spends_its_presses() -> None:
+    mgr = Mouse3DManager(_cfg(enabled=True, btn_reset=1), backend=_FakeBackend([], {}))
+    puck = _connected_handler(buttons=(0, 1), path="/dev/hidraw2")
+    _seed_manager(mgr, {"/dev/hidraw2": puck})
+    puck._snapshot = _state(x=1.0, buttons=[0, 1])
+
+    mgr.resume_after_lock()
+
+    result = puck.update(0.016)
+    assert result.reset is False
+    assert result.velocity == (0.0, 0.0, 0.0)
+
+
+def test_a_puck_not_touched_since_it_was_opened_moves_on_its_first_push() -> None:
+    h = _handler()  # no report yet
+    h.resume_after_lock()
+    h.update(0.016)
+    h._snapshot = _state(x=1.0)
+    assert h.update(0.016).velocity == (1.0, 0.0, 0.0)

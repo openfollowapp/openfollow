@@ -247,7 +247,7 @@ def test_midi_hotplug_keeps_running_while_locked(station) -> None:  # noqa: ANN0
 def test_resume_after_lock_spends_every_held_input(station) -> None:  # noqa: ANN001
     _app, manager, _osc, _clock = station
     taken: list[int] = []
-    manager.mouse3d_manager = SimpleNamespace(take_presses=lambda: taken.append(1) or {})
+    manager.mouse3d_manager = SimpleNamespace(resume_after_lock=lambda: taken.append(1))
     manager.mouse_handler.note_locked_button(1, True)
     manager.resume_after_lock()
     assert manager.gamepad_handler.resumed == 1

@@ -153,6 +153,29 @@ class TestCorner:
         assert dist == pytest.approx(1.0, abs=1e-3)
         assert c.point(s)[:2] == pytest.approx((2.0, 1.0), abs=1e-3)
 
+    @pytest.mark.parametrize(
+        ("x", "y", "s", "reach", "found"),
+        [
+            (5.0, 0.0, 1.0, 0.0, 1.0),
+            (5.0, 0.0, 1.0, 0.5, 1.5),  # as far along as it may look
+            (5.0, 0.0, 3.0, 2.0, 4.0),
+            (2.0, 1.5, 2.0, 1.0, 2.0),  # the other leg is nearer, but out of reach
+            (2.0, 1.5, 2.0, 20.0, 8.0),
+        ],
+    )
+    def test_the_nearest_point_within_reach_stays_near_where_it_was(
+        self, x: float, y: float, s: float, reach: float, found: float
+    ) -> None:
+        # Out along y = 0, up 2 m at x = 4, back along y = 2.
+        c = _curve([(0, 0, 0, 0), (4, 0, 0, 0), (4, 2, 0, 0), (0, 2, 0, 0)])
+        assert c.nearest_within(x, y, s, reach) == pytest.approx(found)
+
+    @pytest.mark.parametrize(("s", "found"), [(15.9, 0.05), (0.05, 0.05), (0.1, 0.05)])
+    def test_on_a_loop_the_reach_runs_across_where_it_closes(self, s: float, found: float) -> None:
+        c = _curve([(0, 0, 0, 0), (4, 0, 0, 0), (4, 4, 0, 0), (0, 4, 0, 0)], closed=True)
+        assert c.nearest_within(0.05, -1.0, s, 0.3) == pytest.approx(found)
+        assert c.nearest_within(-1.0, 0.05, 0.1, 0.3) == pytest.approx(15.95)
+
     @pytest.mark.parametrize("turn", [30.0, 90.0, 120.0])
     def test_a_turn_up_to_120_degrees_keeps_the_point_s_radius(self, turn: float) -> None:
         c = _curve([(0, 0, 0, 0), (4, 0, 0, 0.5), (4 + 4 * _cos(turn), 4 * _sin(turn), 0, 0)])

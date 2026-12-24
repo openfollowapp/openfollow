@@ -107,6 +107,20 @@ class TestPull:
         assert _round(engine.move(1, 0.0, 0.0, 0.0)) == (1.0, 0.0, 0.0)
         assert engine.locked_path(1) == "cross"
 
+    @pytest.mark.parametrize("hz", [30, 60])
+    def test_pushed_past_the_middle_of_a_bend_the_marker_never_jumps(self, hz: int) -> None:
+        # Two legs 2 m apart: past y = 1 the other one is nearer.
+        engine = _engine(_path("hairpin", [(0, 0, 0), (6, 0, 0), (6, 2, 0), (0, 2, 0)], active=True), slide_time=1.0)
+        at = (1.0, 0.4, 0.0)
+        engine.press(1, at)
+        for _ in range(2 * hz):
+            before, at = at, engine.tick(1 / hz).get(1, at)
+            moved = engine.move(1, 0.0, 1.5, 1 / hz)
+            assert moved is not None
+            at = moved
+            assert math.dist(before, at) < 0.1
+        assert at == pytest.approx((1.0, 0.0, 0.0), abs=0.02)
+
     def test_height_and_osc_carry_on_during_the_pull(self) -> None:
         engine = _engine(CROSS, slide_time=1.0)
         engine.press(1, (0.0, 2.0, 0.0))
@@ -324,6 +338,20 @@ class TestConstrain:
         assert _round(engine.constrain(1, 0.0, 3.0)) == (0.0, 3.0, 0.7)
         engine.tick(0.25)
         assert _round(engine.constrain(1, 0.0, 3.0)) == (0.0, 3.0, 0.95)
+
+    @pytest.mark.parametrize("pulled", [True, False])
+    def test_nearer_to_another_stretch_it_is_pulled_there(self, pulled: bool) -> None:
+        # Two legs 2 m apart: past y = 1 the other one is nearer.
+        engine = _engine(_path("hairpin", [(0, 0, 0), (6, 0, 0), (6, 2, 0), (0, 2, 0)], active=True), slide_time=1.0)
+        engine.press(1, (1.0, 0.5, 0.0))
+        engine.tick(0.6 if pulled else 1.0)
+        at = engine.constrain(1, 1.0, 0.9)
+        for step in range(180):
+            engine.tick(1 / 60)
+            before, at = at, engine.constrain(1, 1.0, min(0.9 + step / 60, 1.5))
+            assert before is not None and at is not None
+            assert math.dist(before, at) < 0.1
+        assert at == pytest.approx((1.0, 2.0, 0.0))
 
     def test_during_the_pull_it_is_pulled_in_as_far_as_the_marker(self) -> None:
         engine = _engine(CROSS, slide_time=1.0)

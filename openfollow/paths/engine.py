@@ -26,6 +26,9 @@ Point = tuple[float, float, float]
 
 # Switching onto a path at another height eases the height over this long instead of jumping.
 HEIGHT_BLEND_S = 0.5
+# How far along its path a pulled marker's aim may run in a frame: this many times its own movement, plus a creep.
+_AIM_PER_MOVE = 4.0
+_AIM_CREEP_M = 0.01
 # How far inside its path an end looks to see which way it points.
 _END_LOOK_M = 0.5
 
@@ -37,6 +40,18 @@ class Press(Enum):
     LOCKED = "locked"
     RELEASED = "released"
     RECORD = "record"
+
+
+@dataclass
+class _Beside:
+    """The second position a lock constrains: where it was asked to be, aimed at on the path, and put."""
+
+    asked: tuple[float, float]
+    aim: Point
+    at: Point
+    # What a change of aim to another stretch left to ease out, and how far into that.
+    shift: Point = (0.0, 0.0, 0.0)
+    elapsed: float = 0.0
 
 
 @dataclass
@@ -53,6 +68,7 @@ class _Lock:
     z_elapsed: float = 0.0
     # This frame's push speed, which sets how far ahead of a junction a turn can be taken.
     speed: float = 0.0
+    beside: _Beside | None = None
 
 
 @dataclass(frozen=True)
@@ -232,6 +248,8 @@ class PathEngine:
             assert self._network is not None
             # Ticked before the frame's input: a frame without a push leaves it at 0.
             lock.speed = 0.0
+            if lock.beside is not None:
+                lock.beside.elapsed += dt
             if lock.free is not None:
                 lock.slide_elapsed += dt
                 out[marker_id] = self._pulled(lock)
@@ -262,20 +280,15 @@ class PathEngine:
         assert self._network is not None and lock.free is not None
         return self._pull(lock, lock.free, self._network.point(lock.place))
 
+    def _eased(self, elapsed: float) -> float:
+        """How far in a pull is, ``elapsed`` seconds after it began: 0 to 1."""
+        return 1.0 if self._slide_time <= 0.0 else _ease(min(elapsed / self._slide_time, 1.0))
+
     def _pull(self, lock: _Lock, start: Point, target: Point) -> Point:
         """``start`` moved towards ``target`` as far as ``lock``'s pull has got."""
-        u = 1.0 if self._slide_time <= 0.0 else min(lock.slide_elapsed / self._slide_time, 1.0)
-        k = _ease(u)
+        k = self._eased(lock.slide_elapsed)
         x0, y0, z0 = start
         return x0 + (target[0] - x0) * k, y0 + (target[1] - y0) * k, z0 + (target[2] - z0) * k
-
-    def _move_free(self, lock: _Lock, free: Point) -> Point:
-        """Carry a pulled marker's own movement on, and aim the pull at the point of the path nearest it."""
-        assert self._network is not None
-        lock.free = free
-        s, _ = self._network.curves[lock.place.path].nearest(free[0], free[1])
-        lock.place = Place(lock.place.path, s)
-        return self._pulled(lock)
 
     def move(self, marker_id: int, vx: float, vy: float, dt: float, vz: float = 0.0) -> Point | None:
         """Where a push of ``(vx, vy, vz)`` m/s for ``dt`` puts a locked marker; ``None`` when it is not locked.
@@ -288,7 +301,13 @@ class PathEngine:
         lock.speed = math.hypot(vx, vy)
         if lock.free is not None:
             x, y, z = lock.free
-            return self._move_free(lock, (x + vx * dt, y + vy * dt, z + vz * dt))
+            lock.free = x + vx * dt, y + vy * dt, z + vz * dt
+            # Near the middle between two stretches the nearest point can be on the other one: the aim runs along
+            # the path instead of changing over, so the marker never jumps.
+            reach = _AIM_PER_MOVE * lock.speed * dt + _AIM_CREEP_M
+            curve = self._network.curves[lock.place.path]
+            lock.place = Place(lock.place.path, curve.nearest_within(*lock.free[:2], lock.place.s, reach))
+            return self._pulled(lock)
         step = self._network.walk(lock.place, vx, vy, dt)
         self._set_place(lock, step.place)
         if step.released:
@@ -301,23 +320,40 @@ class PathEngine:
         if lock is None or self._network is None:
             return None
         if lock.free is not None:
-            return self._move_free(lock, (x, y, lock.free[2]))
+            lock.free = x, y, lock.free[2]
+            lock.place = Place(lock.place.path, self._network.curves[lock.place.path].nearest(x, y)[0])
+            return self._pulled(lock)
         self._set_place(lock, self._network.follow(lock.place, x, y))
         return self._at(lock)
 
     def constrain(self, marker_id: int, x: float, y: float) -> Point | None:
-        """Where ``project`` would put ``(x, y)`` for a locked marker, leaving its lock where it is.
+        """Where ``project`` would put ``(x, y)`` for a locked marker, leaving its place where it is.
 
-        For a second position that follows the marker, such as the AI Assisted output beside its anchor.
+        For a second position that follows the marker, such as the AI Assisted output beside its anchor. Where
+        that changes over to another stretch of the path it is pulled there over the slide time.
         """
         lock = self._locks.get(marker_id)
         if lock is None or self._network is None:
             return None
         if lock.free is not None:
             curve = self._network.curves[lock.place.path]
-            return self._pull(lock, (x, y, lock.free[2]), curve.point(curve.nearest(x, y)[0]))
-        px, py, pz = self._network.point(self._network.follow(lock.place, x, y))
-        return px, py, pz + self._height_left(lock)
+            aim = curve.point(curve.nearest(x, y)[0])
+            at = self._pull(lock, (x, y, lock.free[2]), aim)
+        else:
+            aim = self._network.point(self._network.follow(lock.place, x, y))
+            at = aim[0], aim[1], aim[2] + self._height_left(lock)
+        was = lock.beside
+        now = lock.beside = _Beside((x, y), aim, at)
+        if was is None:
+            return at
+        if math.dist(aim[:2], was.aim[:2]) > _AIM_PER_MOVE * math.dist((x, y), was.asked) + _AIM_CREEP_M:
+            now.shift = was.at[0] - at[0], was.at[1] - at[1], was.at[2] - at[2]
+        else:
+            now.shift, now.elapsed = was.shift, was.elapsed
+        left = 1.0 - self._eased(now.elapsed)
+        sx, sy, sz = now.shift
+        now.at = at[0] + sx * left, at[1] + sy * left, at[2] + sz * left
+        return now.at
 
     def take_over(self, marker_id: int, pos: Point) -> None:
         """Move a locked marker's lock to ``pos``, where another position now writes the marker, without a jump.

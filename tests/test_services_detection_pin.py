@@ -18,6 +18,7 @@ the exact update rule without flakiness.
 
 from __future__ import annotations
 
+from itertools import pairwise
 from types import SimpleNamespace
 
 import numpy as np
@@ -2182,6 +2183,22 @@ def test_assist_keeps_the_output_of_a_marker_locked_on_a_path_on_it(monkeypatch)
     assert app._server.get_marker(_PID).pos == pytest.approx((5.0, 1.0, 0.3))
     assert app._assist_manual[_PID].pos == pytest.approx((4.0, 1.0, 0.3))
     assert engine.move(_PID, 0.0, 0.0, 0.0) == pytest.approx((4.0, 1.0, 0.3))
+
+
+def test_released_from_its_path_an_output_glides_on_from_the_path(monkeypatch) -> None:
+    app, engine = _assist_on_a_row()
+    # The person stands at (5, 0), a metre off the path along y = 1 that holds the output.
+    detector = _AssistDetector([_det(0.5, 1)])
+    for _ in range(3):
+        _run_assist(app, detector, monkeypatch)
+    app._config.detection.smoothing = 0.1
+    engine.release(_PID)
+    ys = [1.0]
+    for _ in range(200):
+        _run_assist(app, detector, monkeypatch)
+        ys.append(app._server.get_marker(_PID).pos[1])
+    assert max(a - b for a, b in pairwise(ys)) < 0.2
+    assert ys[-1] == pytest.approx(0.0, abs=0.01)
 
 
 @pytest.mark.parametrize("off", ["tracking off", "fully automatic"])

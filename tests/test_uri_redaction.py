@@ -480,3 +480,54 @@ def test_redact_uris_in_text_still_strips_userinfo_without_a_colon() -> None:
     """The cross-slash rule declines this one (no colon to judge), so it has
     to still reach the simpler rule that runs after it."""
     assert redact_uris_in_text("location=rtsp://user@host/s") == "location=rtsp://host/s"
+
+
+_CAMERA_LOGINS = [
+    (
+        "rtsp://192.0.2.10:554/cam?username=op&password=s3cret&channel=1",
+        "rtsp://192.0.2.10:554/cam?username=***&password=***&channel=1",
+    ),
+    ("rtsp://192.0.2.10/s?Pwd=s3cret", "rtsp://192.0.2.10/s?Pwd=***"),
+    (
+        "rtsp://192.0.2.10:554/user=op&password=s3cret&channel=1&stream=0.sdp",
+        "rtsp://192.0.2.10:554/user=***&password=***&channel=1&stream=0.sdp",
+    ),
+    (
+        "rtsp://192.0.2.10:554/user=op_password=s3_cret_channel=1_stream=0.sdp",
+        "rtsp://192.0.2.10:554/user=***_password=***_channel=1_stream=0.sdp",
+    ),
+    ("rtsp://192.0.2.10/user=op/password=s3cret/ch1", "rtsp://192.0.2.10/user=***/password=***/ch1"),
+]
+
+
+@pytest.mark.parametrize(("uri", "expected"), _CAMERA_LOGINS)
+def test_a_camera_login_in_the_query_or_the_path_is_masked(uri: str, expected: str) -> None:
+    assert redact_uri(uri) == expected
+    assert redact_uris_in_text(f"Could not open '{uri}' (404)") == f"Could not open '{expected}' (404)"
+
+
+@pytest.mark.parametrize("separator", ["#", "?", ";", "%23"])
+def test_a_password_in_the_path_is_masked_whole(separator: str) -> None:
+    uri = f"rtsp://192.0.2.10/user=op_password=s3{separator}cret_channel=1"
+    expected = "rtsp://192.0.2.10/user=***_password=***_channel=1"
+    assert redact_uri(uri) == expected
+    assert redact_uris_in_text(f"open {uri} failed") == f"open {expected} failed"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "pam: session opened for user=openfollow",
+        "rtsp://192.0.2.10/superuser=1",
+        "rtsp://192.0.2.10/s?transport=tcp#t=1",
+    ],
+)
+def test_text_that_names_no_camera_login_survives(text: str) -> None:
+    assert redact_uris_in_text(text) == text
+    assert redact_uri(text) == text
+
+
+@pytest.mark.parametrize("password", ["p@ss", "x@y/z", "s@c&ret"])
+def test_a_path_login_with_an_at_still_fails_closed(password: str) -> None:
+    """A ``/`` or ``&`` behind it may belong to the password too."""
+    assert redact_uri(f"rtsp://192.0.2.10/user=op&password={password}&channel=1") == "rtsp://***"

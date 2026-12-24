@@ -96,7 +96,7 @@
     var areaSelect = root.querySelector('[data-dme="enabled"]');
 
     var SVG_NS = 'http://www.w3.org/2000/svg';
-    var masks = [];      // [{name, vertices:[[nx,ny],...], enabled}]
+    var masks = [];      // [{id, name, vertices:[[nx,ny],...], enabled}]
     var selected = -1;   // selected mask index, -1 = none
     var draft = null;    // [[nx,ny],...] while drawing, else null
     var imgW = 1280, imgH = 720;
@@ -195,7 +195,7 @@
             var chk = document.createElement('input');
             chk.type = 'checkbox'; chk.checked = m.enabled;
             chk.addEventListener('change', function() {
-                m.enabled = chk.checked; updateMask(i, { enabled: m.enabled }); render();
+                m.enabled = chk.checked; updateMask(m, { enabled: m.enabled }); render();
             });
             var name = document.createElement('input');
             name.type = 'text'; name.value = m.name; name.placeholder = 'Mask ' + (i + 1);
@@ -205,13 +205,13 @@
             name.addEventListener('input', nameCheckbox);
             name.addEventListener('focus', function() { select(i); });
             name.addEventListener('blur', function() {
-                if (name.value !== m.name) { m.name = name.value; updateMask(i, { name: m.name }); }
+                if (name.value !== m.name) { m.name = name.value; updateMask(m, { name: m.name }); }
             });
             var count = document.createElement('span');
             count.className = 'dme-count'; count.textContent = m.vertices.length + ' pts';
             var del = document.createElement('button');
             del.type = 'button'; del.textContent = 'Delete';
-            del.addEventListener('click', function() { deleteMask(i); });
+            del.addEventListener('click', function() { deleteMask(m); });
             li.appendChild(chk); li.appendChild(name); li.appendChild(count); li.appendChild(del);
             li.addEventListener('click', function(ev) { if (ev.target === li) select(i); });
             listEl.appendChild(li);
@@ -220,9 +220,6 @@
     function setHint(t) { hintEl.textContent = t || ''; }
     function updateToolbar() {
         var drawing = !!draft;
-        // Toggle a class, not the ``hidden`` attribute: the global ``button``
-        // rule sets ``display``, which (author origin) defeats the UA
-        // ``[hidden]`` rule – so a hidden button stays visible and clickable.
         btnNew.classList.toggle('dme-hidden', drawing);
         btnFinish.classList.toggle('dme-hidden', !drawing);
         btnCancel.classList.toggle('dme-hidden', !drawing);
@@ -258,20 +255,22 @@
         jsonFetch('POST', '/api/detection/masks/enabled', { enabled: !!areaSelect && areaSelect.value === 'true' })
             .catch(function() {});
     }
-    function fetchMasks() {
+    function fetchMasks(chosenId) {
         return fetch('/api/detection/masks')
             .then(function(r) { return r.ok ? r.json() : null; })
             .then(function(d) {
                 if (!d || !Array.isArray(d.masks)) return;
+                var chosen = chosenId || (masks[selected] && masks[selected].id);
                 masks = d.masks.map(function(m) {
                     return {
+                        id: m.id,
                         name: m.name || '',
                         vertices: (m.vertices || []).map(function(v) { return [v[0], v[1]]; }),
                         enabled: m.enabled !== false
                     };
                 });
                 setMasterEnabledUI(d.masks_enabled === true);
-                if (selected >= masks.length) selected = masks.length - 1;
+                selected = masks.findIndex(function(m) { return m.id === chosen; });
                 updateToolbar(); render(); renderList();
             })
             .catch(function() {});
@@ -279,12 +278,15 @@
     function createMask(vertices) {
         return jsonFetch('POST', '/api/detection/masks', { name: 'Mask ' + (masks.length + 1), vertices: vertices, enabled: true })
             .then(function(r) { return r.ok ? r.json() : null; })
-            .then(function(d) { if (d && typeof d.index === 'number') selected = d.index; return fetchMasks(); });
+            .then(function(d) { return fetchMasks(d && d.id); });
     }
-    function updateMask(i, patch) { return jsonFetch('PUT', '/api/detection/masks/' + i, patch).catch(function() {}); }
-    function deleteMask(i) {
-        return jsonFetch('DELETE', '/api/detection/masks/' + i)
-            .then(function() { selected = -1; return fetchMasks(); }).catch(function() {});
+    // A mask is addressed by its id: another browser may have deleted one before it since this list was read.
+    function maskUrl(m) { return '/api/detection/masks/' + masks.indexOf(m) + '?id=' + encodeURIComponent(m.id); }
+    // One that is gone there leaves this list too.
+    function readAgainIfGone(r) { return r.status === 404 ? fetchMasks() : null; }
+    function updateMask(m, patch) { return jsonFetch('PUT', maskUrl(m), patch).then(readAgainIfGone).catch(function() {}); }
+    function deleteMask(m) {
+        return jsonFetch('DELETE', maskUrl(m)).then(function() { return fetchMasks(); }).catch(function() {});
     }
 
     // -- drawing flow --
@@ -307,10 +309,10 @@
 
     // -- vertex drag --
     function startVertexDrag(evt, maskIndex, vertexIndex) {
-        if (draft) return;
+        if (draft || evt.button) return;
         evt.preventDefault();
         select(maskIndex);
-        drag = { mask: maskIndex, vertex: vertexIndex };
+        drag = { mask: masks[maskIndex], vertex: vertexIndex };
         window.addEventListener('pointermove', onVertexMove);
         window.addEventListener('pointerup', onVertexUp);
     }
@@ -318,16 +320,16 @@
         if (!drag) return;
         var norm = clientToNorm(evt);
         if (!norm) return;
-        masks[drag.mask].vertices[drag.vertex] = norm;
+        drag.mask.vertices[drag.vertex] = norm;
         render();
     }
     function onVertexUp() {
         if (!drag) return;
-        var i = drag.mask;
+        var m = drag.mask;
         drag = null;
         window.removeEventListener('pointermove', onVertexMove);
         window.removeEventListener('pointerup', onVertexUp);
-        updateMask(i, { vertices: masks[i].vertices });
+        updateMask(m, { vertices: m.vertices });
         renderList();
     }
     function removeVertex(maskIndex, vertexIndex) {
@@ -335,7 +337,7 @@
         if (m.vertices.length <= 3) { setHint('A mask needs at least 3 points.'); return; }
         m.vertices.splice(vertexIndex, 1);
         render(); renderList();
-        updateMask(maskIndex, { vertices: m.vertices });
+        updateMask(m, { vertices: m.vertices });
     }
 
     // -- snapshot --
@@ -397,7 +399,7 @@
     btnNew.addEventListener('click', startDraft);
     btnFinish.addEventListener('click', finishDraft);
     btnCancel.addEventListener('click', cancelDraft);
-    btnDelete.addEventListener('click', function() { if (selected >= 0) deleteMask(selected); });
+    btnDelete.addEventListener('click', function() { if (selected >= 0) deleteMask(masks[selected]); });
     btnRefresh.addEventListener('click', function() { loadSnapshot(1); });
     if (areaSelect) areaSelect.addEventListener('change', saveMasterEnabled);
     svg.addEventListener('click', onStageClick);

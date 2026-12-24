@@ -97,6 +97,7 @@ from openfollow.configuration import (
     TriggerZoneConfig,
     _coerce_axes,
     _coerce_marker_tokens,
+    _new_uuid_hex,
     apply_renamed_marker_keys,
     calibration_mark_drops,
     coerce_marker_prediction_profiles,
@@ -2736,6 +2737,26 @@ def _apply_zone_fields(zone: TriggerZoneConfig, data: Mapping[str, Any], *, part
     zone.__post_init__()
 
 
+def _entry_position(entries: Sequence[DetectionMaskConfig | TriggerZoneConfig], index: int) -> int | None:
+    """Where the zone or mask a request means is in ``entries``; None when it is gone.
+
+    A request naming its ``id`` means that one: a page drawn before another browser deleted one
+    shows it at another position.
+    """
+    entry_id = request.query.get("id", "")
+    if entry_id:
+        found = _find_by_id(entries, entry_id)
+        return found[0] if found else None
+    return index if 0 <= index < len(entries) else None
+
+
+def _entry_gone(kind: str) -> str:
+    response.status = 404
+    if request.query.get("id"):
+        return json.dumps({"error": f"This {kind} was deleted somewhere else."})
+    return json.dumps({"error": f"{kind.capitalize()} index out of range"})
+
+
 def _apply_mask_fields(mask: DetectionMaskConfig, data: Mapping[str, Any]) -> None:
     """Apply a subset of fields from ``data`` to a detection mask.
 
@@ -3842,10 +3863,11 @@ def _apply_import_data(current_cfg: AppConfig, data: dict[str, Any], *, pushed: 
             for item in raw_zones:
                 if not isinstance(item, dict):
                     continue
-                zone = TriggerZoneConfig()
+                zone = TriggerZoneConfig(id=item.get("id", ""))
                 _apply_zone_fields(zone, item)
                 new_zones.append(zone)
             cfg.trigger_zones.zones = new_zones
+            cfg.trigger_zones.__post_init__()
 
     if "paths" in data and isinstance(data["paths"], dict):
         apply_section_data(cfg, "paths", strip_device_local_fields("paths", data["paths"]))
@@ -11250,6 +11272,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             zones_out.append(
                 {
                     "index": idx,
+                    "id": z.id,
                     "name": z.name,
                     "color": z.color,
                     "trigger_source": z.trigger_source,
@@ -11311,11 +11334,11 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             return json.dumps({"error": "Expected a JSON object"})
         with _config_write_lock:
             cfg = _config_for_save(server)
-            zone = TriggerZoneConfig()
+            zone = TriggerZoneConfig(id=_new_uuid_hex())
             _apply_zone_fields(zone, data)
             cfg.trigger_zones.zones.append(zone)
             save_config(cfg, server.config_path)
-        return json.dumps({"success": True, "index": len(cfg.trigger_zones.zones) - 1})
+        return json.dumps({"success": True, "index": len(cfg.trigger_zones.zones) - 1, "id": zone.id})
 
     @app.put("/api/zones/<index:int>")
     def api_update_zone(index: int) -> Any:
@@ -11330,10 +11353,10 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         with _config_write_lock:
             cfg = _config_for_save(server)
             zones = cfg.trigger_zones.zones
-            if index < 0 or index >= len(zones):
-                response.status = 404
-                return json.dumps({"error": "Zone index out of range"})
-            _apply_zone_fields(zones[index], data, partial=True)
+            at = _entry_position(zones, index)
+            if at is None:
+                return _entry_gone("zone")
+            _apply_zone_fields(zones[at], data, partial=True)
             save_config(cfg, server.config_path)
         return json.dumps({"success": True})
 
@@ -11345,15 +11368,16 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         with _config_write_lock:
             cfg = _config_for_save(server)
             zones = cfg.trigger_zones.zones
-            if index < 0 or index >= len(zones):
-                response.status = 404
-                return json.dumps({"error": "Zone index out of range"})
-            src = zones[index]
+            at = _entry_position(zones, index)
+            if at is None:
+                return _entry_gone("zone")
+            src = zones[at]
             clone = copy.deepcopy(src)
+            clone.id = _new_uuid_hex()
             clone.name = (src.name + " (copy)") if src.name else "(copy)"
             zones.append(clone)
             save_config(cfg, server.config_path)
-        return json.dumps({"success": True, "index": len(zones) - 1})
+        return json.dumps({"success": True, "index": len(zones) - 1, "id": clone.id})
 
     # Test send. ``which`` picks one of the four zone OSC fields and
     # forwards it through the shared ``OscService.send`` path the engine
@@ -11377,6 +11401,11 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
                     "error": "which must be one of: first, additional, partial, final",
                 }
             )
+        if request.query.get("id"):
+            at = _entry_position(_request_scoped_config().trigger_zones.zones, index)
+            if at is None:
+                return _entry_gone("zone")
+            index = at
         result = server.trigger_zone_test_send(index, which)
         if not result:
             response.status = 503
@@ -11404,10 +11433,10 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         with _config_write_lock:
             cfg = _config_for_save(server)
             zones = cfg.trigger_zones.zones
-            if index < 0 or index >= len(zones):
-                response.status = 404
-                return json.dumps({"error": "Zone index out of range"})
-            del zones[index]
+            at = _entry_position(zones, index)
+            if at is None:
+                return _entry_gone("zone")
+            del zones[at]
             save_config(cfg, server.config_path)
         return json.dumps({"success": True})
 
@@ -11423,7 +11452,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         response.content_type = "application/json"
         cfg = _request_scoped_config()
         masks_out = [
-            {"index": idx, "name": m.name, "vertices": m.vertices, "enabled": m.enabled}
+            {"index": idx, "id": m.id, "name": m.name, "vertices": m.vertices, "enabled": m.enabled}
             for idx, m in enumerate(cfg.detection.masks)
         ]
         return json.dumps({"masks": masks_out, "masks_enabled": cfg.detection.masks_enabled})
@@ -11456,11 +11485,11 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             return json.dumps({"error": "Expected a JSON object"})
         with _config_write_lock:
             cfg = _config_for_save(server)
-            mask = DetectionMaskConfig()
+            mask = DetectionMaskConfig(id=_new_uuid_hex())
             _apply_mask_fields(mask, data)
             cfg.detection.masks.append(mask)
             save_config(cfg, server.config_path)
-        return json.dumps({"success": True, "index": len(cfg.detection.masks) - 1})
+        return json.dumps({"success": True, "index": len(cfg.detection.masks) - 1, "id": mask.id})
 
     @app.put("/api/detection/masks/<index:int>")
     def api_update_detection_mask(index: int) -> Any:
@@ -11475,10 +11504,10 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         with _config_write_lock:
             cfg = _config_for_save(server)
             masks = cfg.detection.masks
-            if index < 0 or index >= len(masks):
-                response.status = 404
-                return json.dumps({"error": "Mask index out of range"})
-            _apply_mask_fields(masks[index], data)
+            at = _entry_position(masks, index)
+            if at is None:
+                return _entry_gone("mask")
+            _apply_mask_fields(masks[at], data)
             save_config(cfg, server.config_path)
         return json.dumps({"success": True})
 
@@ -11489,10 +11518,10 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         with _config_write_lock:
             cfg = _config_for_save(server)
             masks = cfg.detection.masks
-            if index < 0 or index >= len(masks):
-                response.status = 404
-                return json.dumps({"error": "Mask index out of range"})
-            del masks[index]
+            at = _entry_position(masks, index)
+            if at is None:
+                return _entry_gone("mask")
+            del masks[at]
             save_config(cfg, server.config_path)
         return json.dumps({"success": True})
 

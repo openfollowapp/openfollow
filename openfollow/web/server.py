@@ -610,6 +610,7 @@ class ConfigWebServer:
         self.diagnostics_export = diagnostics_export
         self.diagnostics_archive = diagnostics_archive
         self._started_at = time.monotonic()
+        self._rebinder: threading.Thread | None = None
         self._app = Bottle()
         # Guards the HTTP-server slot assignment in ``_run`` against ``stop()``.
         # Without it, ``stop()`` could run in the window after ``start()`` sets
@@ -1509,11 +1510,14 @@ class ConfigWebServer:
         Runs on its own thread, as closing a listener takes up to half a second; ``wait_s`` waits for it.
         A request being answered finishes on its connection.
         """
-        if host == self._host:
+        if host != self._host:
+            self._host = host
+            self._rebinder = threading.Thread(target=self._relisten, daemon=True, name="ConfigWebServerRebind")
+            self._rebinder.start()
+        # A move already under way to the same address is waited for as well.
+        worker = self._rebinder
+        if worker is None:
             return
-        self._host = host
-        worker = threading.Thread(target=self._relisten, daemon=True, name="ConfigWebServerRebind")
-        worker.start()
         until = time.monotonic() + wait_s
         worker.join(wait_s)
         # Each listener opens on its own thread.
@@ -1780,10 +1784,11 @@ class ConfigWebServer:
 
     def stop(self) -> None:
         """Stop the web server and beacons."""
-        self._beacon_sender.stop()
-        self._beacon_receiver.stop()
         with self._listeners_lock:
             self._started = False
+            # After a move that was under way, which starts them again.
+            self._beacon_sender.stop()
+            self._beacon_receiver.stop()
             self._stop_listeners()
 
     def _stop_listeners(self) -> None:

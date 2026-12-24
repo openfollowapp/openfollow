@@ -4181,6 +4181,15 @@ def test_a_cleared_pin_never_takes_the_web_ui_back_to_its_interface(monkeypatch)
     _fake_ifaces(monkeypatch, {"eth0": "192.0.2.5", "eth1": "198.51.100.5"})
     services._follow_web_bind()
     assert server.moves == []
+    assert services._web_bind_advisory()["banner"] == ""
+
+
+def test_an_apply_waits_for_a_move_the_poll_began(monkeypatch) -> None:
+    services, server = _pinned_web(monkeypatch, {"eth0": "192.0.2.5"})
+    _fake_ifaces(monkeypatch, {"eth0": "192.0.2.77"})
+    services._follow_web_bind()
+    services._follow_web_bind(wait_s=3.0)
+    assert server.moves == [("192.0.2.77", 0.0), ("192.0.2.77", 3.0)]
 
 
 @pytest.mark.parametrize("pending", [False, True])

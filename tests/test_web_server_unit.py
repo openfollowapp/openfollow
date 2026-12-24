@@ -2172,6 +2172,40 @@ def test_a_rebind_moves_every_listener_and_leaves_the_beacons_running(tmp_path, 
     assert len(opened) == 4
 
 
+def test_a_rebind_to_the_same_address_waits_for_the_one_under_way(tmp_path, monkeypatch) -> None:
+    srv = _make_quiet_server(tmp_path, monkeypatch, host="10.0.0.5")
+    opened = _listening_on(monkeypatch, srv)
+    srv.rebind("10.0.0.5", wait_s=5.0)
+    srv.start()
+    _wait_for(lambda: srv._http_server is not None)
+    srv._listeners_lock.acquire()
+    try:
+        srv.rebind("10.0.0.9")
+        assert ("10.0.0.9", srv._port, "primary") not in opened
+    finally:
+        srv._listeners_lock.release()
+    srv.rebind("10.0.0.9", wait_s=5.0)
+    assert ("10.0.0.9", srv._port, "primary") in opened and srv._http_server is not None
+    srv.stop()
+
+
+def test_a_stop_ends_the_beacons_a_move_under_way_started(tmp_path, monkeypatch) -> None:
+    srv = _make_quiet_server(tmp_path, monkeypatch, host="10.0.0.5")
+    _listening_on(monkeypatch, srv)
+    calls: list[str] = []
+    for beacon in (srv._beacon_sender, srv._beacon_receiver):
+        monkeypatch.setattr(beacon, "start", lambda: calls.append("start"))
+        monkeypatch.setattr(beacon, "stop", lambda: calls.append("stop"))
+    srv.start()
+    srv._listeners_lock.acquire()
+    stopper = threading.Thread(target=srv.stop)
+    stopper.start()
+    srv._start_listeners()  # the move that holds the lock
+    srv._listeners_lock.release()
+    stopper.join(10.0)
+    assert calls[-2:] == ["stop", "stop"] and calls.count("stop") == 2
+
+
 def test_a_rebind_with_no_free_port_there_serves_on_every_interface(tmp_path, monkeypatch) -> None:
     srv = _make_quiet_server(tmp_path, monkeypatch, host="10.0.0.5")
     opened = _listening_on(monkeypatch, srv, busy={"10.0.0.9"})

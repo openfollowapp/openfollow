@@ -442,7 +442,8 @@
     // table it was made in.
     function writeFailed(el, info) {
         const saveError = window.OpenFollow.saveError;
-        saveError.show(saveError.boxFor(el), info, 'Not saved.', el.closest('table'));
+        // Outside what scrolls sideways on a phone.
+        saveError.show(saveError.boxFor(el), info, 'Not saved.', el.closest('.table-scroll') || el.closest('table'));
     }
 
     function writeResult(el) {
@@ -467,8 +468,8 @@
     // Saves queued or in flight, and until when a poll may still carry the state from before the last one.
     let selectionPending = 0;
     let selectionSettleUntil = 0;
-    // Saves run one at a time: each posts the whole selection, and two in flight
-    // could commit out of order and put back the older one.
+    // Saves run one at a time: two in flight for one marker could commit out of
+    // order and put back the older one.
     let selectionQueue = Promise.resolve();
 
     function thisStationToggle(name, markerId) {

@@ -441,6 +441,16 @@ def test_a_refused_profile_gives_way_to_the_station_s_at_the_next_poll(refusal: 
     assert out == {"value": "slow", "shown": 1}
 
 
+def test_a_refused_change_reports_outside_what_scrolls_sideways() -> None:
+    out = _run_async(
+        "var at = null; window.OpenFollow.saveError.show = function (box, info, what, near) { at = near; };"
+        " window.OpenFollow.saveError.fromResponse = function (r) { return r.json(); };"
+        " station = function () { return {status: 400, body: {error: 'x'}}; };"
+        " pollPark([]); park(3).click(); await settle(); out.at = at && at.className;"
+    )
+    assert out == {"at": "table-scroll"}
+
+
 def test_a_slow_save_holds_the_chosen_profile_until_it_answers() -> None:
     """The hold starts when the save answers, so a poll during a long save never shows the old profile."""
     out = _run_async(

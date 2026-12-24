@@ -5009,7 +5009,7 @@ def apply_runtime_config_changes(app: OpenFollowApp, new_config: AppConfig) -> b
 
             def _swap_failed() -> None:
                 app._config.detection = old_detection
-                app._config_mtime = min(app._config_mtime, retry_from)
+                app._config_mtime = retry_from
 
             if not _apply(
                 "detection_swap",

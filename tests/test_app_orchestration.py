@@ -486,6 +486,31 @@ class TestCheckConfigReload:
         orch.check_config_reload(app)
         assert load_calls == []
 
+    def test_a_save_after_the_clock_was_set_back_is_applied_once(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        now = {"t": 10.0}
+        monkeypatch.setattr(orch.time, "monotonic", lambda: now["t"])
+        applied: list[object] = []
+        monkeypatch.setattr(orch, "load_config", lambda *a, **kw: "from disk")
+        monkeypatch.setattr(orch, "apply_runtime_config_changes", lambda _app, cfg: applied.append(cfg) or True)
+
+        app = self._app("/tmp/x.toml")
+        app._get_config_mtime = lambda: 40.0  # older than the last file read
+        orch.check_config_reload(app)
+        now["t"] += 2.0
+        orch.check_config_reload(app)
+
+        assert applied == ["from disk"]
+        assert app._config_mtime == 40.0
+
+    def test_a_missing_file_is_not_read(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(orch.time, "monotonic", lambda: 10.0)
+        load_calls: list[str] = []
+        monkeypatch.setattr(orch, "load_config", lambda *a, **kw: load_calls.append("load"))
+        app = self._app("/tmp/x.toml")
+        app._get_config_mtime = lambda: 0.0
+        orch.check_config_reload(app)
+        assert load_calls == []
+
     def test_load_failure_keeps_old_config_mtime(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(orch.time, "monotonic", lambda: 10.0)
 

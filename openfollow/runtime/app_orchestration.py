@@ -280,7 +280,8 @@ def check_config_reload(app: OpenFollowApp) -> None:
     app._last_config_check = now
 
     mtime = app._get_config_mtime()
-    if mtime <= app._config_mtime:
+    # Any other mtime is a new write, an older one too: the station's clock can be set back. 0.0 is no file.
+    if mtime in (0.0, app._config_mtime):
         return
 
     try:
@@ -301,8 +302,7 @@ def check_config_reload(app: OpenFollowApp) -> None:
     try:
         applied = apply_runtime_config_changes(app, new_config)
     except Exception as error:
-        # Apply error; don't advance mtime so the next poll retries (mtime
-        # stays > _config_mtime regardless of further file changes).
+        # Apply error; don't take the mtime over, so the next poll retries.
         logger.warning("Config apply error: %s", error)
         return
 

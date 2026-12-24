@@ -7140,8 +7140,9 @@ def test_an_edit_saved_while_a_detector_is_being_built_is_built_rather_than_relo
     assert app._runtime_services.detection_changes == []
 
 
+@pytest.mark.parametrize("saved_at", [200.0, 40.0], ids=["later", "clock set back"])
 @pytest.mark.usefixtures("every_feature_on")
-def test_a_detector_swap_that_fails_after_the_reload_is_retried_on_the_next_poll(tmp_path) -> None:
+def test_a_detector_swap_that_fails_after_the_reload_is_retried_on_the_next_poll(tmp_path, saved_at: float) -> None:
     import os
 
     from openfollow.runtime import app_orchestration as orch
@@ -7155,7 +7156,7 @@ def test_a_detector_swap_that_fails_after_the_reload_is_retried_on_the_next_poll
     app._last_config_check = float("-inf")
     app._get_config_mtime = lambda: orch.get_config_mtime(app)
     save_config(AppConfig(detection=DetectionConfig(enabled=True)), path)
-    os.utime(path, (200.0, 200.0))
+    os.utime(path, (saved_at, saved_at))
 
     orch.check_config_reload(app)
     app._runtime_services.detection_swap_on_failure()

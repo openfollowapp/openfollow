@@ -23,7 +23,16 @@ REDACTION = "***"
 
 # Query parameters whose *value* is a credential. The key stays visible – that
 # a passphrase is set is the diagnostic, the passphrase itself never is.
-_REDACTED_QUERY_KEYS = frozenset({"passphrase", "streamid"})
+# IP cameras take the login there too (``?username=..&password=..``).
+_LOGIN_KEYS = ("user", "username", "usr", "password", "passwd", "pwd", "pass", "token")
+_REDACTED_QUERY_KEYS = frozenset({"passphrase", "streamid", *_LOGIN_KEYS})
+
+# A login some cameras and DVRs take in the path: ``/user=..&password=..&channel=1`` and
+# ``/user=.._password=.._channel=1``. The value runs to the next ``_key=``, ``&`` or ``/``.
+_SECRET_PATH_RE = re.compile(
+    r"(?i)(?<=[/_&;,])((?:" + "|".join(_LOGIN_KEYS) + r")=)([^&/\s\"'<>]*?)(?=_[a-z]+=|[&/\s\"'<>]|$)",
+)
+_URI_IN_TEXT_RE = re.compile(r"(?i)\b[a-z][a-z0-9+.\-]*://[^\s\"'<>]*")
 
 # ``scheme://user:pass@host`` anywhere in free text.
 #
@@ -181,7 +190,9 @@ def redact_uri(uri: str) -> str:
     survives, or the result stops being useful for diagnosing the connection
     it describes.
     """
-    stripped = strip_uri_userinfo(uri)
+    # The path login before the split: its password may hold the ``?`` or ``#`` that would end the path.
+    unmasked = strip_uri_userinfo(uri)
+    stripped = _SECRET_PATH_RE.sub(r"\g<1>" + REDACTION, unmasked)
     scheme, sep, _rest = stripped.partition("://")
     head, query, hash_sep, fragment = _split_query(stripped)
 
@@ -191,6 +202,7 @@ def redact_uri(uri: str) -> str:
     # into the path, the fragment or the query respectively, and no parse can
     # tell the difference from a URI that never had a credential.
     unsafe_at = "@" in head.partition("://")[2] or "@" in fragment
+    unsafe_at = unsafe_at or any("@" in login.group(2) for login in _SECRET_PATH_RE.finditer(unmasked))
     masked: list[str] = []
     masked_a_secret = False
     for part in query.split("&") if query else []:
@@ -235,4 +247,6 @@ def redact_uris_in_text(text: str) -> str:
     # After the scheme rules, a ``scheme://`` URI has no userinfo left, so this
     # only ever sees the schemeless form.
     text = _SCHEMELESS_USERINFO_IN_TEXT_RE.sub("", text)
-    return _SECRET_QUERY_IN_TEXT_RE.sub(r"\g<1>" + REDACTION, text)
+    text = _SECRET_QUERY_IN_TEXT_RE.sub(r"\g<1>" + REDACTION, text)
+    # Only inside a URI: ``user=`` in ordinary text is not a login.
+    return _URI_IN_TEXT_RE.sub(lambda m: _SECRET_PATH_RE.sub(r"\g<1>" + REDACTION, m.group(0)), text)

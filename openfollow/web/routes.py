@@ -1840,12 +1840,10 @@ def _active_orientation(cfg: AppConfig) -> str:
 def _turn_with_the_picture(cfg: AppConfig, old: str, new: str) -> None:
     """Move what is stored in picture coordinates (detection masks, the lens centre) with a new orientation.
 
-    A half turn is the camera rolled half a turn, so the pose follows it; a mirror has no pose.
+    The pose stays as it is: whoever turns the picture turned the camera, so only a calibration can tell the new one.
     """
     flip_h, flip_v = flips_between(old, new)
     cam = cfg.camera
-    if flip_h and flip_v:
-        cam.roll = (cam.roll + 360.0) % 360.0 - 180.0
     cam.lens_cx, cam.lens_cy = (-cam.lens_cx if flip_h else cam.lens_cx), (-cam.lens_cy if flip_v else cam.lens_cy)
     for mask in cfg.detection.masks:
         mask.vertices = [[1.0 - x if flip_h else x, 1.0 - y if flip_v else y] for x, y in mask.vertices]

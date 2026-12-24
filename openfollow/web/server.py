@@ -14,7 +14,7 @@ import socket
 import threading
 import time
 from collections.abc import Callable
-from socketserver import ThreadingMixIn
+from socketserver import TCPServer, ThreadingMixIn
 from typing import TYPE_CHECKING, Any
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer
 
@@ -306,6 +306,14 @@ class _ThreadingWSGIServer(ThreadingMixIn, WSGIServer):
     # (e.g. synchronous peer broadcasts). daemon_threads=True so
     # Python exits cleanly even if a handler is still in flight.
     daemon_threads = True
+
+    def server_bind(self) -> None:
+        # The stock one asks the DNS for the address's name between bind and listen, which takes
+        # seconds where no name server answers.
+        TCPServer.server_bind(self)
+        host, self.server_port = self.server_address[:2]
+        self.server_name = str(host)
+        self.setup_environ()
 
     def process_request_thread(self, request: Any, client_address: Any) -> None:
         # ThreadingMixIn has already spawned this worker thread. Gate
@@ -608,7 +616,7 @@ class ConfigWebServer:
         # the thread but before ``_run`` populates the slot, miss the freshly
         # bound server, and leave it squatting the port.
         self._lifecycle_lock = threading.Lock()
-        self._stopping = False
+        self._stop_event = threading.Event()
         # Held while the listeners start or stop, so a rebind never crosses a stop.
         self._listeners_lock = threading.RLock()
         self._started = False
@@ -1524,9 +1532,8 @@ class ConfigWebServer:
     def _start_listeners(self) -> bool:
         """Open the listeners on the configured host; False when no port is free there."""
 
-        # Clear the stop signal from any prior ``stop()`` so the freshly
-        # launched workers don't immediately self-shutdown.
-        self._stopping = False
+        # Its own signal for every generation: a worker still opening for the last one must see its stop.
+        self._stop_event = threading.Event()
 
         primary_ok = self._can_bind(self._host, self._port)
 
@@ -1716,6 +1723,7 @@ class ConfigWebServer:
         """
         from wsgiref.simple_server import make_server
 
+        stop = self._stop_event
         try:
             srv = make_server(
                 host,
@@ -1726,16 +1734,18 @@ class ConfigWebServer:
             )
             # Publish the slot under the lifecycle lock so a concurrent
             # ``stop()`` either sees the server here (and shuts it down) or
-            # has already flagged ``_stopping`` – in which case we shut down
+            # has already set ``stop`` – in which case we shut down
             # before ``serve_forever`` so the listener can't squat the port.
             with self._lifecycle_lock:
-                if slot == "fallback":
+                stopping = stop.is_set()
+                if stopping:
+                    pass  # the slot may be the next generation's by now
+                elif slot == "fallback":
                     self._fallback_http_server = srv
                 elif slot == "loopback":
                     self._loopback_http_server = srv
                 else:
                     self._http_server = srv
-                stopping = self._stopping
             if stopping:
                 # ``stop()`` already ran and missed this slot. Don't enter
                 # ``serve_forever`` – release the port directly. (Calling
@@ -1749,7 +1759,9 @@ class ConfigWebServer:
         except Exception:
             logger.exception("Config web UI thread crashed.")
         finally:
-            if slot == "fallback":
+            if stop is not self._stop_event:
+                pass  # the slots are the next generation's
+            elif slot == "fallback":
                 # Clear ``_fallback_http_server`` first: ``display_port``
                 # reads it as the liveness signal and would otherwise look
                 # at a server that's already shutting down.
@@ -1763,7 +1775,7 @@ class ConfigWebServer:
                 self._http_server = None
                 self._thread = None
                 fallback = self._fallback_port
-                if fallback is not None:
+                if fallback is not None and not stop.is_set():
                     self._advertise_port(fallback)
 
     def stop(self) -> None:
@@ -1778,24 +1790,20 @@ class ConfigWebServer:
         # Flag the stop and snapshot the slots under the lifecycle lock. This
         # pairs with ``_run``: either a worker has already published its slot
         # (snapshot below shuts it down) or it hasn't yet and will see
-        # ``_stopping`` and self-close instead of squatting the port.
+        # its stop event and self-close instead of squatting the port.
         with self._lifecycle_lock:
-            self._stopping = True
+            self._stop_event.set()
             servers = (self._http_server, self._fallback_http_server, self._loopback_http_server)
         for srv in servers:
             if srv is not None:
                 srv.shutdown()
                 # An answer still in flight holds the server, and would keep the port with it.
                 srv.server_close()
-        if self._thread is not None:
-            self._thread.join(timeout=3.0)
-            self._thread = None
-        if self._fallback_thread is not None:
-            self._fallback_thread.join(timeout=3.0)
-            self._fallback_thread = None
-        if self._loopback_thread is not None:
-            self._loopback_thread.join(timeout=3.0)
-            self._loopback_thread = None
+        # A worker that ends clears its own slot meanwhile.
+        for worker in (self._thread, self._fallback_thread, self._loopback_thread):
+            if worker is not None:
+                worker.join(timeout=3.0)
+        self._thread = self._fallback_thread = self._loopback_thread = None
 
     def _on_peer_discovered(self, peer: PeerInfo) -> None:
         """Called when a new peer is discovered."""

@@ -1159,11 +1159,11 @@ def test_configwebserver_rejection_count_surfaces_via_property(tmp_path, monkeyp
 def test_configwebserver_run_shuts_down_server_bound_after_stop(tmp_path, monkeypatch) -> None:
     """Regression: if ``stop()`` runs in the window before ``_run`` publishes
     its HTTP-server slot, the freshly bound server must still be released
-    rather than left squatting the port. With ``_stopping`` already set,
+    rather than left squatting the port. With the stop already set,
     ``_run`` must close the server and never enter ``serve_forever``."""
     srv = _make_quiet_server(tmp_path, monkeypatch)
     srv._thread = "sentinel"  # type: ignore[assignment]
-    srv._stopping = True  # stop() already ran and missed the slot
+    srv._stop_event.set()  # stop() already ran and missed the slot
 
     closed = {"n": 0}
     served = {"n": 0}
@@ -1188,27 +1188,27 @@ def test_configwebserver_run_shuts_down_server_bound_after_stop(tmp_path, monkey
 
 
 def test_configwebserver_stop_flags_stopping_before_snapshot(tmp_path, monkeypatch) -> None:
-    """stop() must set ``_stopping`` so a worker that publishes its slot after
+    """stop() must set its event so a worker that publishes its slot after
     stop() began still self-closes instead of holding the port."""
     srv = _make_quiet_server(tmp_path, monkeypatch)
 
-    assert srv._stopping is False
+    assert not srv._stop_event.is_set()
     srv.stop()
-    assert srv._stopping is True
+    assert srv._stop_event.is_set()
 
 
-def test_configwebserver_start_clears_stopping_flag(tmp_path, monkeypatch) -> None:
-    """A stop()+start() cycle must clear ``_stopping`` so the new workers
+def test_configwebserver_start_mints_its_own_stop_event(tmp_path, monkeypatch) -> None:
+    """A stop()+start() cycle must mint a new event so the new workers
     don't immediately self-shutdown."""
     srv = _make_quiet_server(tmp_path, monkeypatch, port=9999)
-    srv._stopping = True
+    srv._stop_event.set()
 
     monkeypatch.setattr(srv, "_can_bind", lambda h, p: True)
     monkeypatch.setattr(threading.Thread, "start", lambda self: None)
 
     srv.start()
 
-    assert srv._stopping is False
+    assert not srv._stop_event.is_set()
 
 
 def test_quiet_handler_records_the_address_the_connection_arrived_on() -> None:
@@ -2188,3 +2188,83 @@ def test_a_stopped_server_is_not_brought_back_by_a_rebind(tmp_path, monkeypatch)
     srv.rebind("10.0.0.9", wait_s=5.0)
     assert opened == []
     assert srv.bind_host == "10.0.0.9"
+
+
+def test_a_listener_still_opening_for_the_last_address_leaves_the_next_ones_alone(tmp_path, monkeypatch) -> None:
+    srv = _make_quiet_server(tmp_path, monkeypatch)
+    opening, go = threading.Event(), threading.Event()
+    closed: list[int] = []
+
+    class _LateHttp:
+        def serve_forever(self) -> None:
+            raise AssertionError("served after its stop")
+
+        def server_close(self) -> None:
+            closed.append(1)
+
+    def _make_server(*_a: object, **_kw: object) -> _LateHttp:
+        opening.set()
+        assert go.wait(5.0)
+        return _LateHttp()
+
+    import wsgiref.simple_server as wsgi_mod
+
+    monkeypatch.setattr(wsgi_mod, "make_server", _make_server)
+    late = threading.Thread(target=srv._run, args=("10.0.0.5", 80, "primary"))
+    late.start()
+    assert opening.wait(5.0)
+    srv._stop_event.set()
+    # The next generation is up before the last one's worker comes back.
+    srv._stop_event = threading.Event()
+    srv._http_server = srv._thread = current = object()  # type: ignore[assignment]
+    go.set()
+    late.join(5.0)
+    assert closed == [1]
+    assert srv._http_server is current and srv._thread is current
+
+
+def test_a_listener_closed_for_a_move_does_not_advertise_the_fallback_port(tmp_path, monkeypatch) -> None:
+    srv = _make_quiet_server(tmp_path, monkeypatch, host="10.0.0.5")
+    opened = _listening_on(monkeypatch, srv)
+    monkeypatch.setattr(srv, "_can_bind", lambda _host, _port: True)
+    monkeypatch.setattr(srv, "_run", type(srv)._run.__get__(srv))
+    ports: list[int] = []
+    monkeypatch.setattr(srv, "_advertise_port", ports.append)
+
+    class _Http:
+        def __init__(self) -> None:
+            self.closed = threading.Event()
+
+        def serve_forever(self) -> None:
+            assert self.closed.wait(5.0)
+
+        def shutdown(self) -> None:
+            self.closed.set()
+
+        def server_close(self) -> None:
+            pass
+
+    import wsgiref.simple_server as wsgi_mod
+
+    monkeypatch.setattr(wsgi_mod, "make_server", lambda *_a, **_kw: _Http())
+    srv.start()
+    _wait_for(lambda: srv._http_server is not None)
+    srv.rebind("10.0.0.9", wait_s=5.0)
+    srv.stop()
+    assert opened == []
+    assert set(ports) == {srv._port}
+
+
+def test_the_listener_never_asks_the_dns_for_its_own_name(monkeypatch) -> None:
+    from openfollow.web.server import _QuietHandler, _ThreadingWSGIServer
+
+    def _asked(*_a: object) -> str:
+        raise AssertionError("a name server was asked")
+
+    monkeypatch.setattr(socket, "getfqdn", _asked)
+    http = _ThreadingWSGIServer(("127.0.0.1", 0), _QuietHandler)
+    try:
+        assert http.server_name == "127.0.0.1"
+        assert http.base_environ["SERVER_PORT"] == str(http.server_port) != "0"
+    finally:
+        http.server_close()

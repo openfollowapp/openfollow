@@ -4173,6 +4173,16 @@ def test_the_web_ui_stays_where_it_is_with(monkeypatch, case: str) -> None:
     assert server.moves == []
 
 
+def test_a_cleared_pin_never_takes_the_web_ui_back_to_its_interface(monkeypatch) -> None:
+    """The switch to Simple clears the pin without a restart while the web UI answers everywhere."""
+    services, server = _pinned_web(monkeypatch, {"eth1": "198.51.100.5"})
+    assert server.bind_host == "0.0.0.0"
+    services._app._config.web_bind_iface = ""
+    _fake_ifaces(monkeypatch, {"eth0": "192.0.2.5", "eth1": "198.51.100.5"})
+    services._follow_web_bind()
+    assert server.moves == []
+
+
 @pytest.mark.parametrize("pending", [False, True])
 def test_an_applied_address_is_served_before_the_answer_goes_out(monkeypatch, pending: bool) -> None:
     from openfollow.network.adapter import ApplyResult, Ipv4Config, Ipv4Method

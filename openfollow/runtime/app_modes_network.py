@@ -1179,8 +1179,8 @@ def _unpin_web_ui(app: OpenFollowApp) -> None:
     """Clear the web UI's pins and ask for a restart.
 
     The lockout escape: with both cleared the UI answers on every interface
-    again. It cannot take effect without a restart because the listening
-    socket is fixed for the life of the server. ``web_bind`` goes too - it
+    again. It takes effect with a restart, as the running server follows the
+    pin it was started with. ``web_bind`` goes too - it
     outranks the interface pin, so clearing only the latter would leave a
     literal-address station exactly as unreachable while reporting success.
     """

@@ -2161,11 +2161,14 @@ def test_release_restores_full_validity_on_the_wire(monkeypatch) -> None:
     assert marker.to_psn_marker().status == 1.0
 
 
+_ROW = [PathPointConfig(0, 1, 0.3, 0), PathPointConfig(10, 1, 0.3, 0)]
+
+
 def _assist_on_a_row(slide_time: float = 0.0) -> tuple[SimpleNamespace, PathEngine]:
     """Assist with the anchor pressed onto a row along y = 1 at 0.3 m from (4, 1); the engine."""
     app = _assist_app(_assist_cfg())
     engine = PathEngine()
-    path = PathConfig(name="row", active=True, points=[PathPointConfig(0, 1, 0.3, 0), PathPointConfig(10, 1, 0.3, 0)])
+    path = PathConfig(name="row", active=True, points=_ROW)
     engine.reload(PathsConfig(slide_time=slide_time, paths=[path]), enabled=True)
     anchor = _seed_anchor(app, 4.0, 1.0, 0.3)
     engine.press(_PID, anchor.pos)
@@ -2199,6 +2202,20 @@ def test_released_from_its_path_an_output_glides_on_from_the_path(monkeypatch) -
         ys.append(app._server.get_marker(_PID).pos[1])
     assert max(a - b for a, b in pairwise(ys)) < 0.2
     assert ys[-1] == pytest.approx(0.0, abs=0.01)
+
+
+def test_handed_from_one_path_lock_to_another_an_output_starts_where_it_was(monkeypatch) -> None:
+    app, engine = _assist_on_a_row()
+    # The person stands at (5, 0), a metre off the path that holds the output.
+    detector = _AssistDetector([_det(0.5, 1)])
+    for _ in range(3):
+        _run_assist(app, detector, monkeypatch)
+    app._config.detection.smoothing = 0.1
+    engine.release(_PID)
+    engine.reload(PathsConfig(slide_time=1.0, paths=[PathConfig(name="row", active=True, points=_ROW)]), enabled=True)
+    engine.press(_PID, app._assist_manual[_PID].pos)
+    _run_assist(app, detector, monkeypatch)
+    assert app._server.get_marker(_PID).pos[1] > 0.8
 
 
 @pytest.mark.parametrize("off", ["tracking off", "fully automatic"])

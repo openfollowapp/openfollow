@@ -136,27 +136,6 @@ class PathCurve:
         i = int(np.argmin(dist2))
         return float(self.s[i] + t[i] * math.sqrt(self._seg_len2[i])), math.sqrt(float(dist2[i]))
 
-    def nearest_within(self, x: float, y: float, s: float, reach: float) -> float:
-        """The ``s`` of the point nearest ``(x, y)`` among those within ``reach`` of ``s`` along the curve."""
-        rel = np.array([x, y]) - self._seg_start
-        seg_len = np.sqrt(self._seg_len2)
-        along = np.einsum("ij,ij->i", rel, self._seg_vec) / seg_len
-        best, best_dist2 = s, math.inf
-        # A loop's stretch around ``s`` can lie on both sides of where it closes.
-        for lap in (0.0, self.length, -self.length) if self.closed else (0.0,):
-            low = np.maximum(s + lap - reach - self.s[:-1], 0.0)
-            high = np.minimum(s + lap + reach - self.s[:-1], seg_len)
-            inside = np.flatnonzero(low <= high)
-            if not inside.size:
-                continue
-            at = np.clip(along[inside], low[inside], high[inside])
-            gap = rel[inside] - (at / seg_len[inside])[:, None] * self._seg_vec[inside]
-            dist2 = np.einsum("ij,ij->i", gap, gap)
-            i = int(np.argmin(dist2))
-            if dist2[i] < best_dist2:
-                best, best_dist2 = float(self.s[inside[i]] + at[i]), float(dist2[i])
-        return best
-
     def offset(self, s_from: float, s_to: float) -> float:
         """Signed travel from ``s_from`` to ``s_to`` along the curve, the shorter way round a loop."""
         delta = s_to - s_from

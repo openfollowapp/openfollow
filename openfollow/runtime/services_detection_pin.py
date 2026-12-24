@@ -50,8 +50,8 @@ class DetectionPinState:
     # between the locked person and the manual anchor instead.
     ai_smooth_x: float | None = None
     ai_smooth_y: float | None = None
-    # Whether a path held the assist output last frame.
-    on_path: bool = False
+    # The path lock that held the assist output last frame.
+    held_by: object | None = None
     # Display only, recomputed each frame: the detection track currently attached
     # to a marker (locked in assist, tracked in replace) and the marker id it
     # drives, so the overlay can paint that one box in the marker's colour.
@@ -79,7 +79,7 @@ class DetectionPinState:
         self.feet_heights = {}
         self.ai_smooth_x = None
         self.ai_smooth_y = None
-        self.on_path = False
+        self.held_by = None
         self.attached_track_id = None
         self.attached_marker_id = None
 
@@ -641,15 +641,19 @@ def _assist_one(
     # from the registered marker's pos; never reset → the output never snaps. The
     # glide rate is frame-rate-independent (re-derived from the shared ``steps``).
     glide = ema_factor(cfg.detection.smoothing, steps)
-    locked = paths is not None and paths.is_locked(marker_id)
-    # Let go by a path, the output glides on from where the path had it, not from where the glide had got to.
-    if state.ai_smooth_x is None or state.ai_smooth_y is None or (state.on_path and not locked):
+    hold = paths.hold(marker_id) if paths is not None else None
+    # Let go by a path, or handed to another lock, the output glides on from where it was put, not from its own glide.
+    if (
+        state.ai_smooth_x is None
+        or state.ai_smooth_y is None
+        or (state.held_by is not None and state.held_by is not hold)
+    ):
         out_x, out_y, _ = out_marker.pos
         state.ai_smooth_x = out_x
         state.ai_smooth_y = out_y
     state.ai_smooth_x += glide * (target_x - state.ai_smooth_x)
     state.ai_smooth_y += glide * (target_y - state.ai_smooth_y)
-    state.on_path = locked
+    state.held_by = hold
     # On a path the output stays on it too; the anchor's place there is left alone.
     on_path = paths.constrain(marker_id, state.ai_smooth_x, state.ai_smooth_y) if paths is not None else None
     out_marker.set_pos(*(on_path if on_path is not None else (state.ai_smooth_x, state.ai_smooth_y, manual_z)))

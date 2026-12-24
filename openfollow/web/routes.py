@@ -4942,6 +4942,8 @@ def _broadcast_to_peers(
 # ---------------------------------------------------------------------------
 
 
+# How long a poll sent before the web access PIN changed may still arrive with the old login.
+_PIN_CHANGE_GRACE_S = 5.0
 _AUTH_COOKIE = "_openfollow_auth"
 
 
@@ -6338,6 +6340,14 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             page = template("refused", **page_context)
         return HTTPResponse(body=page, status=403)
 
+    pin_before, pin_before_until = "", 0.0
+
+    def _crossed_the_pin_change() -> bool:
+        """A poll that left the page before the answer with the new login reached it."""
+        if request.method != "GET" or time.monotonic() >= pin_before_until:
+            return False
+        return not pin_before or request.get_cookie(_AUTH_COOKIE, secret=pin_before) == "ok"
+
     @app.hook("before_request")
     def _check_auth() -> Any:
         cfg = _request_scoped_config()
@@ -6447,6 +6457,8 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         if path.startswith("/api/"):
             abort(401, "Authentication required")
         elif request.headers.get("HX-Request"):
+            if _crossed_the_pin_change():
+                raise HTTPResponse(status=204)
             raise HTTPResponse(body="", headers={"HX-Redirect": "/login"})
         else:
             _redirect("/login")
@@ -6463,7 +6475,9 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
 
     def _stay_logged_in(pin: str, pin_was: str) -> None:
         """The cookie is signed with the PIN: the browser that changed it gets the one for the new PIN."""
+        nonlocal pin_before, pin_before_until
         if pin and pin != pin_was:
+            pin_before, pin_before_until = pin_was, time.monotonic() + _PIN_CHANGE_GRACE_S
             _log_in(response, pin)
 
     @app.get("/login")

@@ -5577,6 +5577,28 @@ def test_the_browser_that_changes_the_pin_stays_logged_in(live_server, path: str
     assert load_config(server.config_path).web_pin == ""
 
 
+@pytest.mark.parametrize("grace_s", [60.0, 0.0], ids=["just changed", "a while ago"])
+def test_a_poll_that_crosses_a_pin_change_leaves_the_page_where_it_is(live_server, monkeypatch, grace_s) -> None:
+    """It carries the old login, or none when the PIN is new, and must not send the page that changed it to /login."""
+    monkeypatch.setattr("openfollow.web.routes._PIN_CHANGE_GRACE_S", grace_s)
+    _server, base = live_server
+
+    def polled(cookie: str, method: str = "GET") -> tuple[int, str]:
+        req = urllib.request.Request(f"{base}/section/grid", headers={"HX-Request": "true", "Cookie": cookie})
+        req.method = method
+        with urllib.request.urlopen(req, timeout=5) as answer:
+            return answer.status, answer.headers.get("HX-Redirect", "")
+
+    to_login, crossed = (200, "/login"), (204, "")
+    first = _changing_the_pin(base, "/section/general", "1234")
+    assert polled("") == (crossed if grace_s else to_login)
+    assert polled("", "POST") == to_login
+    second = _changing_the_pin(base, "/section/general", "5678", first)
+    assert polled(first) == (crossed if grace_s else to_login)
+    assert polled("") == to_login
+    assert polled(second)[0] == 200
+
+
 def test_auth_invalid_signature_fails_closed(pin_protected_server) -> None:
     _, base, _ = pin_protected_server
     body = b'{"pos_x": 2.5}'

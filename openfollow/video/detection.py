@@ -461,6 +461,8 @@ class PersonDetector:
         self._tracked: list[_TrackedPerson] = []
         # Monotonic timestamp of the previous track step, for the Kalman dt.
         self._last_track_t: float | None = None
+        # The worker's last step failed.
+        self._failing = False
         # Seconds between recent track steps: the cadence ``_step_allowance_s`` reads.
         self._step_gaps_s: deque[float] = deque(maxlen=_STEP_HISTORY)
         self._pinned_id: int | None = None  # currently followed person
@@ -675,8 +677,12 @@ class PersonDetector:
 
     @property
     def detections(self) -> list[DetectionBox]:
-        """Thread-safe read of latest detections."""
+        """The latest detections; none once the detector has stopped stepping for longer than a box coasts."""
+        now = time.monotonic()
         with self._track_lock:
+            last, allowance_s = self._last_track_t, self._step_allowance_s()
+            if last is None or self._coast_age_s(last, now, allowance_s) > self._coast_window_s(allowance_s):
+                return []
             return self._results
 
     @staticmethod
@@ -1196,9 +1202,7 @@ class PersonDetector:
                     inference_size=self._inference_size,
                 )
             except Exception as exc:
-                logger.debug("Detection inference error (%s): %s", self._backend_name, exc)
-                with self._perf_lock:
-                    self._inference_errors += 1
+                self._note_step_error(exc)
                 continue
             inference_ms = (time.perf_counter() - infer_started) * 1000.0
 
@@ -1215,11 +1219,10 @@ class PersonDetector:
             try:
                 boxes = self._track(boxes)
             except Exception as exc:
-                logger.debug("Detection tracking error: %s", exc)
-                with self._perf_lock:
-                    self._inference_errors += 1
+                self._note_step_error(exc)
                 continue
 
+            self._failing = False
             with self._track_lock:
                 self._results = boxes
             with self._perf_lock:
@@ -1231,6 +1234,18 @@ class PersonDetector:
                 self._detections_last = len(boxes)
                 self._detections_total += len(boxes)
                 self._last_inference_monotonic = time.monotonic()
+
+    def _note_step_error(self, exc: Exception) -> None:
+        """Count a step that failed; the first of a run is worth a warning, the rest repeat it."""
+        logger.log(
+            logging.DEBUG if self._failing else logging.WARNING,
+            "Person detection failed on a frame (%s): %s",
+            self._backend_name,
+            exc,
+        )
+        self._failing = True
+        with self._perf_lock:
+            self._inference_errors += 1
 
     def _preprocess(self, frame: npt.NDArray[Any]) -> npt.NDArray[Any]:
         """Apply CLAHE to normalise harsh stage lighting before inference."""

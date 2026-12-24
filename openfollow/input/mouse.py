@@ -480,7 +480,9 @@ class MouseHandler:
             marker = app._server.get_marker(marker_id)
             if marker is None:
                 continue
-            mx, my, _ = marker.pos
+            # Under assist the solid marker is drawn at the anchor, on the output's floor.
+            anchor = app._assist_manual.get(marker_id) if is_assist_controlled(app, marker_id) else None
+            mx, my, _ = (anchor or marker).pos
             z_off = cfg.grid.z_offset + marker.lift
             center = apply_overlay_distortion(
                 project_points(buf, np.array([[mx, my, z_off]], dtype=np.float64), float(w), float(h)),

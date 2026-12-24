@@ -1023,6 +1023,27 @@ class TestRunInnerLoop:
         assert det._inference_count == 1  # second call succeeded
         assert len(det._results) == 1
 
+    def test_only_the_first_error_of_a_run_warns(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        _install_gi_repository_gst(monkeypatch)
+        person = [DetectionBox(0.0, 0.0, 0.5, 0.5, confidence=0.9)]
+        failed = RuntimeError("backend exploded")
+        backend = _FakeBackendWithScriptedBoxes([failed, failed, person, failed])
+        det = self._make_detector_for_run(backend=backend, appsink=_ScriptedAppsink(["s"] * 4), monkeypatch=monkeypatch)
+        real_note = det._note_step_error
+
+        def _note(exc: Exception) -> None:
+            real_note(exc)
+            det._running = det._inference_errors < 3
+
+        monkeypatch.setattr(det, "_note_step_error", _note)
+        with caplog.at_level(logging.DEBUG, logger="openfollow.video.detection"):
+            det._run_inner()
+
+        levels = [r.levelno for r in caplog.records if "backend exploded" in r.getMessage()]
+        assert levels == [logging.WARNING, logging.DEBUG, logging.WARNING]
+
     def test_tracking_error_is_caught_and_loop_continues(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """A tracker exception (e.g. a singular Kalman matrix → LinAlgError)
         must drop the frame and bump the error counter, not propagate out of

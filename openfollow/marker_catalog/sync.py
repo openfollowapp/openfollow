@@ -181,7 +181,7 @@ def _entry_from_dict(raw: object) -> MarkerEntry | None:
             version=raw.get("version", 0),
             origin=raw.get("origin", ""),
         )
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -310,7 +310,7 @@ def _parse_beacon(data: bytes) -> dict[str, object] | None:
         return None
     try:
         decoded = json.loads(data.decode("utf-8"))
-    except (json.JSONDecodeError, UnicodeDecodeError):
+    except (ValueError, RecursionError):  # also a number of 4300 digits, and nesting past the stack
         return None
     if not isinstance(decoded, dict):
         return None
@@ -335,11 +335,10 @@ def _coerce_id_list(value: object) -> list[int]:
 def _wire_speed(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    speed = float(value)
-    # NaN and infinity fail the range too.
-    if not 0.0 <= speed <= _MAX_WIRE_SPEED:
+    # Before ``float()``, which overflows on a huge int. NaN and infinity fail the range too.
+    if not 0.0 <= value <= _MAX_WIRE_SPEED:
         return None
-    return speed
+    return float(value)
 
 
 def _control_values_from_wire(raw: object) -> ControlValues | None:
@@ -426,6 +425,7 @@ class MarkerCatalogSync:
         # below _PEER_CAP_LOG_INTERVAL at boot, which 0.0 would suppress for ~30s
         # during a startup flood. Mirrors web.discovery.
         self._peer_cap_log_ts = float("-inf")
+        self._bad_packet_log_ts = float("-inf")
         # Send-thread only. Highest id sent by the last heartbeat; the next one
         # resumes above it when the catalog needs more than one burst.
         self._heartbeat_cursor_id = 0
@@ -556,6 +556,13 @@ class MarkerCatalogSync:
                 MAX_PEER_SELECTIONS,
             )
             self._peer_cap_log_ts = now
+
+    def _note_bad_packet(self) -> None:
+        """Log a datagram that could not be handled, throttled like the peer table's."""
+        now = time.monotonic()
+        if (now - self._bad_packet_log_ts) >= _PEER_CAP_LOG_INTERVAL:
+            logger.warning("MarkerCatalogSync: dropped a datagram that could not be handled", exc_info=True)
+            self._bad_packet_log_ts = now
 
     def _note_chunk_rotation(self, total_chunks: int) -> None:
         """Log that the catalog outgrew one heartbeat's chunk budget."""
@@ -933,7 +940,10 @@ class MarkerCatalogSync:
                         continue
                     except OSError:
                         continue
-                    self._handle_packet(data, addr[0])
+                    try:
+                        self._handle_packet(data, addr[0])
+                    except Exception:  # noqa: BLE001 - one bad datagram must not end the sync
+                        self._note_bad_packet()
             finally:
                 sock.close()
 

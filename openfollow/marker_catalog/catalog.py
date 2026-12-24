@@ -93,7 +93,7 @@ class MarkerEntry:
         self.color = _coerce_hex_color(self.color, _DEFAULT_COLOR)
         try:
             self.updated_at = float(self.updated_at)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):  # an int past the float range overflows
             self.updated_at = 0.0
         # NaN/inf in timestamps breaks LWW merge; normalize to 0.0.
         if not math.isfinite(self.updated_at):
@@ -309,7 +309,7 @@ def load_catalog(path: str) -> MarkerCatalog:
             continue
         try:
             mid = int(raw_id)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
         if mid < 1:
             logger.warning("markers.toml: dropping entry with id=%r (must be >= 1)", raw_id)
@@ -329,7 +329,7 @@ def load_catalog(path: str) -> MarkerCatalog:
                 version=raw.get("version", 0),
                 origin=raw.get("origin", ""),
             )
-        except ValueError:
+        except (TypeError, ValueError, OverflowError):
             logger.warning("markers.toml: dropping invalid entry %r", raw)
             continue
         raw_name = raw.get("name")

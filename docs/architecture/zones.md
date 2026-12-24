@@ -21,8 +21,8 @@ A zone has two uses, ticked independently: `send_osc` (evaluated by the engine, 
 - `show_overlay` (bool) – renders zone polygons on the HUD. Independent of `enabled` – the overlay hotkey (`z` / `B`) flips this alone, so rendering must not be gated on `enabled`.
 - `highlight_occupied` (bool) – draws an occupied zone stronger on the HUD. Default `True`. Off, every polygon renders unoccupied; OSC and the Zone Editor's occupancy are untouched.
 - `eval_fps` (int, one of `1, 5, 10, 15, 30, 60`) – engine evaluation rate; marker/detection collection is skipped between ticks.
-- `debounce_ms` (int) – transitions inside the window are **discarded, not queued**.
-- `hysteresis` (float, metres) – inward polygon offset applied to build the exit polygon (`shrink_polygon`), so near-boundary flicker doesn't re-fire OSC.
+- `debounce_ms` (int) – after an event the zone sends nothing for this long. A change inside the window is held, not queued: the membership is compared again on every evaluation, so what still differs once the window ends is sent then, and what has gone back is never sent.
+- `hysteresis` (float, metres) – how far past the outline an occupant must be to exit (`geometry.near_outline`), so flicker at an edge doesn't re-fire OSC.
 - `zones: list[TriggerZoneConfig]` – per-zone: `vertices`, `color`, `trigger_source` (`"markers" | "detection" | "both"`), four OSC addresses (`osc_address_first_entry`, `_additional_entry`, `_partial_exit`, `_final_exit`), `destination_id` (references a shared `OscDestinationConfig`; blank/dangling = emit nothing), `send_osc` (the zone is evaluated and sends OSC), and the three [zone height](#zone-heights) fields `z_offset`, `raise_markers`, `height_transition_s`.
 
 ## Occupancy state machine (`ZoneEngine._emit_transitions`)
@@ -34,7 +34,7 @@ Per zone, tracks the set of occupants and an integer count. Transitions, in orde
 
 The frame loop hands each message to `OscService.post`, which sends in order on its own thread: a TCP destination that does not answer, or a name that does not resolve, never holds up a frame. With 256 messages waiting a new one is dropped and logged.
 
-Exit tests use the **shrunken** polygon (inward by `hysteresis`); entry tests use the original polygon.
+An entity enters at the outline. An occupant exits once it is outside **and** more than `hysteresis` from every edge. The exit limit must never lie inside the entry limit: a marker resting between the two would enter and exit on every evaluation. Two zones that share an edge overlap by the hysteresis: the entry of the next goes out before the exit of the last.
 
 ## Coordinates
 Vertices, `marker.pos`, and detection-unprojected world points all share the **PSN-absolute** frame (see [the one canonical frame](outputs.md#the-one-canonical-frame)). `services._collect_marker_positions` returns `marker.pos` verbatim – no offset arithmetic on either side of the containment check. `_populate_zone_overlay` passes vertices through unchanged.

@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from openfollow.configuration import OscDestinationConfig, OscDestinationsConfig
 from openfollow.osc.parser import coerce_osc_args, tokenize_osc_message
-from openfollow.zones.geometry import point_in_polygon, shrink_polygon
+from openfollow.zones.geometry import near_outline, point_in_polygon
 
 if TYPE_CHECKING:
     from openfollow.configuration import TriggerZoneConfig, TriggerZonesConfig
@@ -40,7 +40,6 @@ class ZoneOccupancy:
     occupants: set[EntityId] = field(default_factory=set)
     last_event_time: float = 0.0
     last_event_address: str = ""  # last fired OSC address for diagnostics
-    shrunken_vertices: list[tuple[float, float]] = field(default_factory=list)  # cached for hysteresis
     original_vertices: list[tuple[float, float]] = field(default_factory=list)  # static geometry cache
     triggered_by_set: frozenset[int] = frozenset()  # entity kinds that can trigger this zone
 
@@ -124,15 +123,9 @@ class ZoneEngine:
                 occ.last_event_address = prev.last_event_address
             verts = [(float(v[0]), float(v[1])) for v in zone.vertices if len(v) >= 2]
             occ.original_vertices = verts
-            occ.shrunken_vertices = self._compute_shrunken(verts)
             occ.triggered_by_set = frozenset(zone.triggered_by)
             self._occupancy.append(occ)
         self._refresh_states_snapshot()
-
-    def _compute_shrunken(self, verts: list[tuple[float, float]]) -> list[tuple[float, float]]:
-        if len(verts) < 3:
-            return verts
-        return shrink_polygon(verts, self._config.hysteresis)
 
     def update(
         self,
@@ -197,7 +190,7 @@ class ZoneEngine:
                 occ.last_event_address = ""
                 continue
 
-            new_set = _evaluate_zone(candidates, verts, occ.shrunken_vertices, occ.occupants)
+            new_set = _evaluate_zone(candidates, verts, self._config.hysteresis, occ.occupants)
             # Only advance occupancy when the transition was actually emitted.
             # If debounce suppressed it, hold the old set so the membership
             # change is re-evaluated next tick rather than silently swallowed –
@@ -433,22 +426,19 @@ def _zone_signature(zone: TriggerZoneConfig) -> ZoneSignature:
 
 def _evaluate_zone(
     candidates: list[EntityPos],
-    original_vertices: list[tuple[float, float]],
-    shrunken_vertices: list[tuple[float, float]],
+    vertices: list[tuple[float, float]],
+    hysteresis: float,
     previous_occupants: set[EntityId],
 ) -> set[EntityId]:
     """Return the set of entity IDs inside the zone this evaluation.
 
-    An entity already inside uses the shrunken polygon (hysteresis); an entity
-    that was outside must cross the full polygon boundary to count as entered.
+    An entity enters at the outline; one already inside leaves only once it is
+    more than ``hysteresis`` metres past it.
     """
-    use_hysteresis = bool(shrunken_vertices) and len(shrunken_vertices) >= 3
     result: set[EntityId] = set()
     for entity_id, x, y in candidates:
-        if entity_id in previous_occupants and use_hysteresis:
-            if point_in_polygon(x, y, shrunken_vertices):
-                result.add(entity_id)
-        else:
-            if point_in_polygon(x, y, original_vertices):
-                result.add(entity_id)
+        if point_in_polygon(x, y, vertices) or (
+            hysteresis > 0.0 and entity_id in previous_occupants and near_outline(x, y, vertices, hysteresis)
+        ):
+            result.add(entity_id)
     return result

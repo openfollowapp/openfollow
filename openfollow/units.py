@@ -46,16 +46,18 @@ _UNIT_TO_METERS: dict[str, float] = {
     "cm": 0.01,
     "mm": 0.001,
     "ft": _M_PER_FT,
+    "feet": _M_PER_FT,
+    "foot": _M_PER_FT,
     "'": _M_PER_FT,
     "in": _M_PER_IN,
     '"': _M_PER_IN,
 }
 
-# Parse length tokens; validate complete input.
-_LEN_TOKEN_RE = re.compile(r"(\d*\.?\d+)\s*(mm|cm|ft|in|m|'|\")?", re.IGNORECASE)
-_LEN_FULL_RE = re.compile(r"(?:\d*\.?\d+\s*(?:mm|cm|ft|in|m|'|\")?\s*)+", re.IGNORECASE)
+# One length token. Tokens are matched one after the other, never as a repeated
+# group: with the unit optional, a digit run splits into tokens in countless ways.
+_LEN_TOKEN_RE = re.compile(r"(\d+(?:\.\d+)?|\.\d+)\s*(mm|cm|feet|foot|ft|in|m|'|\")?\s*", re.IGNORECASE)
 
-_SPEED_RE = re.compile(r"([+-]?\d*\.?\d+)\s*(m/s|ft/s)?", re.IGNORECASE)
+_SPEED_RE = re.compile(r"([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*(m/s|ft/s)?", re.IGNORECASE)
 
 
 # --------------------------------------------------------------------------- #
@@ -131,12 +133,15 @@ def parse_length(raw: str, unit_system: UnitSystem) -> float:
         if s[0] == "-":
             sign = -1.0
         s = s[1:].strip()
-    if not _LEN_FULL_RE.fullmatch(s):
-        raise ValueError(f"unparseable length: {raw!r}")
+    tokens: list[re.Match[str]] = []
+    pos = 0
+    while pos < len(s) or not tokens:
+        token = _LEN_TOKEN_RE.match(s, pos)
+        if token is None:
+            raise ValueError(f"unparseable length: {raw!r}")
+        tokens.append(token)
+        pos = token.end()
     default_mult = _M_PER_FT if unit_system is UnitSystem.IMPERIAL else 1.0
-    # ``_LEN_FULL_RE`` (one-or-more tokens) already matched, so finditer
-    # yields at least one token.
-    tokens = list(_LEN_TOKEN_RE.finditer(s))
     bare = [t for t in tokens if not t.group(2)]
     # Reject ambiguous input like "5 6 in" (bare number mixed with units).
     if bare and len(tokens) > 1:

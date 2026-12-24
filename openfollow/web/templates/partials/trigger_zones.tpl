@@ -5,6 +5,7 @@
 <form id="trigger-zones-section" data-feature="zones" class="section {{'saved' if defined('saved') and saved else ''}}" data-fold-key="trigger_zones" data-help="trigger_zones"
       data-template-form="1"
       hx-post="/section/trigger_zones" hx-target="#trigger-zones-section" hx-swap="outerHTML" hx-trigger="submit">
+    <input type="hidden" name="_units" value="{{config.ui.unit_system}}">
     <div class="section-head">
         <h2>Trigger Zones</h2>
         <span class="section-note">Fire OSC messages when markers or detections enter/leave polygon regions</span>

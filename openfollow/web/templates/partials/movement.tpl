@@ -7,6 +7,7 @@
 % _spd = unit_suffix_speed(_us)
 <form id="movement-section" class="section {{'saved' if defined('saved') and saved else ''}}" data-fold-key="movement" data-help="movement"
       hx-post="/section/movement" hx-target="#movement-section" hx-swap="outerHTML" hx-trigger="submit">
+    <input type="hidden" name="_units" value="{{config.ui.unit_system}}">
     <div class="section-head">
         <h2>Marker Movement</h2>
         <span class="section-note">Marker speed limits, default speed, default position, and control frame</span>

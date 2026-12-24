@@ -16,9 +16,8 @@ The General tab hosts three foldable sub-sections:
 
 Pinned contracts:
 
-* Station name + PIN share one form (``general-network-section``) that
-  saves via ``/section/general``; the Display-units form
-  (``general-display-section``) live-applies via ``/settings/unit-system``.
+* Station name, PIN and display units share one form
+  (``general-network-section``) that saves via ``/section/general``.
 * Marker Assignment is gone from this tab (moved to Marker).
 """
 
@@ -100,12 +99,10 @@ class TestGeneralStructure:
         assert "Station name" in body
 
     def test_unit_system_select_is_in_station_settings(self) -> None:
-        # The Display-units form lives inside the Station Settings box and
-        # keeps its own id so it can swap itself on a live unit change.
-        # The control is a dropdown (``<select name="unit_system">``).
+        """Saved with the station name and the PIN, so a unit change never drops what is typed there."""
         body = _render_general()
-        assert 'id="general-display-section"' in body
-        assert '<select id="general-unit-system" name="unit_system">' in body
+        form = body[body.index('<form id="general-network-section"') :]
+        assert '<select id="general-unit-system" name="unit_system">' in form[: form.index("</form>")]
         assert 'value="imperial"' in body
 
     def test_software_update_shows_current_version(self) -> None:

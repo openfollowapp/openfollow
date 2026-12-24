@@ -9596,14 +9596,14 @@ def test_the_mdns_address_is_shown_beside_the_custom_domain_name(
 
 
 def test_the_station_settings_box_draws_one_rule_before_the_features(live_server) -> None:
-    """A ``.group`` draws a rule under itself unless it is the last in its container: name and
-    PIN, display units and the Surface Lock hold one group each, and Advanced Settings two,
+    """A ``.group`` draws a rule under itself unless it is the last in its container: name, PIN
+    and display units hold one group, the Surface Lock another, and Advanced Settings two,
     ruled off before the Features table."""
     _, base = live_server
     _, body = _get(base, "/")
     start = body.index('data-fold-key="general-station"')
     box = body[start : body.index('data-fold-key="general-network-interface"', start)]
-    assert box.count('class="group"') == 5
+    assert box.count('class="group"') == 4
     assert box.count('<div id="features-section" class="group"') == 1
     advanced = box[box.index('<details class="inline-advanced">') : box.index("</details>")]
     assert advanced.index('class="group"') < advanced.index('<div id="features-section" class="group"')

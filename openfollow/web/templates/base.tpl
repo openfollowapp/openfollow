@@ -790,7 +790,6 @@
  .row { display: flex; flex-wrap: wrap; gap: 0.72rem; margin-bottom: 0.72rem; }
  .row:last-child { margin-bottom: 0; }
  /* Station Settings stacks two forms: the second's first row keeps the row gap the first's last one drops. */
- #general-display-section { margin-top: 0.72rem; }
  /* The per-source fragment wrapper isn't the section's visual end – more rows
  (Stall Timeout, …) follow in the same group – so keep its last row's normal
  inter-row gap that .row:last-child would otherwise zero. */

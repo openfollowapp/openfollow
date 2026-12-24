@@ -168,6 +168,22 @@ class TestParseLength:
         assert parse_length("-5'6\"", IMP) == pytest.approx(-1.6764, abs=1e-9)
         assert parse_length("+5 ft 6 in", IMP) == pytest.approx(1.6764, abs=1e-9)
 
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [("3.2808398950131235 feet", 1.0), ("1 foot 6 in", 0.4572), ("5 FEET", 1.524)],
+    )
+    def test_feet_written_out(self, raw: str, expected: float) -> None:
+        assert parse_length(raw, M) == pytest.approx(expected, abs=1e-9)
+
+    @pytest.mark.parametrize("unit_system", [M, IMP])
+    def test_a_long_number_with_an_unknown_unit_is_refused_at_once(self, unit_system: UnitSystem) -> None:
+        """A pattern that can split the digits in many ways would try them all and never come back."""
+        for raw in ("1" * 200 + " yards", "3.2808398950131235" * 10 + "x"):
+            with pytest.raises(ValueError):
+                parse_length(raw, unit_system)
+            with pytest.raises(ValueError):
+                parse_speed(raw, unit_system)
+
     @pytest.mark.parametrize("raw", ["", "   ", "five feet", "5 ft junk", "ft", "5 6 in", "5 ft -6 in"])
     def test_rejects_garbage(self, raw: str) -> None:
         with pytest.raises(ValueError):

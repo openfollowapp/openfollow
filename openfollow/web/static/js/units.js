@@ -14,9 +14,10 @@
 
     // Exact SI definitions – 1 ft = 0.3048 m, 1 in = 0.0254 m.
     var M_PER_FT = 0.3048, M_PER_IN = 0.0254, IN_PER_FT = 12.0;
-    var UNIT_TO_M = {m: 1.0, cm: 0.01, mm: 0.001, ft: M_PER_FT, "'": M_PER_FT, "in": M_PER_IN, '"': M_PER_IN};
-    // Whole-magnitude validator: one-or-more unsigned tokens, nothing else.
-    var LEN_FULL_RE = /^(?:\d*\.?\d+\s*(?:mm|cm|ft|in|m|'|")?\s*)+$/i;
+    var UNIT_TO_M = {
+        m: 1.0, cm: 0.01, mm: 0.001, ft: M_PER_FT, feet: M_PER_FT, foot: M_PER_FT, "'": M_PER_FT,
+        "in": M_PER_IN, '"': M_PER_IN,
+    };
 
     var imperial = false;
 
@@ -75,17 +76,18 @@
         if (!s) return NaN;
         var sign = 1.0;
         if (s[0] === '+' || s[0] === '-') { if (s[0] === '-') sign = -1.0; s = s.slice(1).trim(); }
-        if (!LEN_FULL_RE.test(s)) return NaN;
         var defaultMult = imperial ? M_PER_FT : 1.0;
-        // Local regex so there's no shared mutable ``lastIndex`` cursor across
-        // calls. One token: a number with an optional unit suffix.
-        var tokenRe = /(\d*\.?\d+)\s*(mm|cm|ft|in|m|'|")?/gi;
-        var tokens = [], bare = 0, mt;
-        while ((mt = tokenRe.exec(s)) !== null) {
+        // One token: a number with an optional unit suffix. Tokens are taken off the
+        // front one by one: a repeated group would split a digit run in countless ways.
+        var tokenRe = /^(\d+(?:\.\d+)?|\.\d+)\s*(mm|cm|feet|foot|ft|in|m|'|")?\s*/i;
+        var tokens = [], bare = 0;
+        while (s || !tokens.length) {
+            var mt = tokenRe.exec(s);
+            if (mt === null) return NaN;
             tokens.push(mt);
             if (!mt[2]) bare++;
+            s = s.slice(mt[0].length);
         }
-        if (!tokens.length) return NaN;
         // A bare number is a complete value; mixing it with units ("5 6 in") is
         // ambiguous – reject rather than guess (matches Python).
         if (bare && tokens.length > 1) return NaN;

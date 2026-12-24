@@ -561,6 +561,53 @@ class _ClosingExplodes:
         raise OSError("simulated close failure")
 
 
+class _FakeConnection:
+    """A connection whose next read and write end as told."""
+
+    def __init__(self, recv: bytes | OSError, send: OSError | None = None) -> None:
+        self._recv = recv
+        self._send = send
+        self.closed = False
+
+    def recv(self, _size: int, _flags: int = 0) -> bytes:
+        if isinstance(self._recv, OSError):
+            raise self._recv
+        return self._recv
+
+    def send(self, _data: bytes) -> int:
+        assert self._send is not None
+        raise self._send
+
+    def close(self) -> None:
+        self.closed = True
+
+
+@pytest.mark.parametrize(
+    ("recv", "closed"),
+    [
+        (b"", True),
+        (ConnectionResetError("reset"), True),
+        (BlockingIOError("nothing to read"), False),
+        (b"x", False),
+    ],
+    ids=["ended", "reset", "quiet", "answering"],
+)
+def test_what_a_read_says_about_the_receiver(recv: bytes | OSError, closed: bool) -> None:
+    assert transport_module._peer_closed(_FakeConnection(recv)) is closed  # type: ignore[arg-type]
+
+
+def test_a_write_that_fails_closes_the_connection_and_backs_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    sender = TcpOscSender("127.0.0.1", 1)
+    connection = _FakeConnection(BlockingIOError("nothing to read"), send=ConnectionResetError("reset"))
+    sender._sock = connection  # type: ignore[assignment]
+    monkeypatch.setattr(transport_module.select, "select", lambda r, w, x, t: ([], w, []))
+    with pytest.raises(ConnectionResetError):
+        sender.send_message("/one", [])
+    assert connection.closed
+    with pytest.raises(transport_module.TcpBackoffError):
+        sender.send_message("/two", [])
+
+
 class TestCloseTolerance:
     def test_close_swallows_socket_close_oserror(self) -> None:
         sender = TcpOscSender("127.0.0.1", 1)

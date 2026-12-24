@@ -61,6 +61,48 @@ def test_seed_does_not_overwrite_existing_destination(tmp_path: Path) -> None:
     assert (dest / "yolo11s.onnx").read_bytes() == b"bundled-s"
 
 
+@pytest.mark.parametrize("left", [b"", b"bund"], ids=["empty", "half"])
+def test_seed_makes_a_copy_that_was_cut_short_again(tmp_path: Path, left: bytes) -> None:
+    """A power cut in the first start leaves the beginning of a model, which no detector loads."""
+    source = tmp_path / "bundled"
+    source.mkdir()
+    (source / "yolo26n.onnx").write_bytes(b"bundled")
+    dest = tmp_path / "models"
+    dest.mkdir()
+    (dest / "yolo26n.onnx").write_bytes(left)
+
+    assert seed_bundled_models(source, dest) == ["yolo26n.onnx"]
+    assert (dest / "yolo26n.onnx").read_bytes() == b"bundled"
+    assert seed_bundled_models(source, dest) == []
+
+
+def test_seed_keeps_a_smaller_model_of_the_operators_own(tmp_path: Path) -> None:
+    source = tmp_path / "bundled"
+    source.mkdir()
+    (source / "yolo26n.onnx").write_bytes(b"bundled")
+    dest = tmp_path / "models"
+    dest.mkdir()
+    (dest / "yolo26n.onnx").write_bytes(b"own")
+
+    assert seed_bundled_models(source, dest) == []
+    assert (dest / "yolo26n.onnx").read_bytes() == b"own"
+
+
+def test_seed_leaves_nothing_of_a_copy_that_failed_half_way(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = tmp_path / "bundled"
+    source.mkdir()
+    (source / "yolo26n.onnx").write_bytes(b"bundled")
+    dest = tmp_path / "models"
+
+    def half(_src: Path, dst: Path) -> None:
+        dst.write_bytes(b"bund")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(model_seed.shutil, "copyfile", half)
+    assert seed_bundled_models(source, dest) == []
+    assert list(dest.iterdir()) == []
+
+
 def test_seed_returns_empty_when_models_dir_cannot_be_created(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # An unwritable storage location must degrade to a no-op, not crash startup.
     source = tmp_path / "bundled"

@@ -410,6 +410,7 @@ function respond(status, body, headers) {
         status: status,
         redirected: false,
         headers: { get: function (k) { return (headers || {})[k] === undefined ? null : headers[k]; } },
+        clone: function () { return this; },
         json: function () { return Promise.resolve().then(function () { return JSON.parse(text); }); },
         text: function () { return Promise.resolve(text); },
         blob: function () { return Promise.resolve(new Blob([text])); },

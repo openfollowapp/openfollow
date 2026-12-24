@@ -913,6 +913,7 @@
  line-height: 1.2;
  transition: var(--btn-transition);
  }
+ button[hidden] { display: none; }
  button:hover, a.btn-link:hover { filter: brightness(1.1); }
  button:disabled, .btn-disabled {
  opacity: 0.5;
@@ -4240,14 +4241,17 @@
  // ``e.target`` is what was swapped in; after an outerHTML swap ``detail.target`` is the detached original.
  const savedForm = [e.target, e.detail.target].find(
  (el) => el && el.isConnected && el.classList && el.classList.contains('saved'));
- if (!savedForm) return;
+ if (savedForm) showSaved(savedForm);
+ });
+ // The green feedback of a save, for the form or box ``saved``.
+ function showSaved(saved) {
  showToast('Saved');
  // A form inside a shared box rings the box, the same box a failed save rings.
- const ring = savedForm.closest('.save-flash, .section') || savedForm;
+ const ring = saved.closest('.save-flash, .section') || saved;
  ring.classList.add('saved');
  // Outlives the 0.55 s flash-green animation, or the ring jumps to its end.
- setTimeout(() => { savedForm.classList.remove('saved'); ring.classList.remove('saved'); }, 600);
- });
+ setTimeout(() => { saved.classList.remove('saved'); ring.classList.remove('saved'); }, 600);
+ }
  document.body.addEventListener('htmx:afterSwap', (e) => {
  // Validation swap: the target is a sibling ``<span class="field-error">``
  // whose inner content is either empty (valid), an error span (invalid),

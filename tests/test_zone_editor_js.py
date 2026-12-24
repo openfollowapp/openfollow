@@ -75,6 +75,27 @@ station = function (req) {
     }
     return { body: '' };
 };
+// The station names a zone by its id: a request is answered for the zone it names, wherever that is now.
+var ids = 0;
+function withIds() { model.zones.forEach(function (z) { if (!z.id) z.id = 'zone-' + (++ids); }); }
+function addressed(answer) {
+    return function (req) {
+        withIds();
+        var m = /^\\/api\\/zones\\/(-?\\d+)([^?]*)\\?id=([^&]*)&?(.*)$/.exec(req.url);
+        if (m) {
+            var place = model.zones.findIndex(function (z) { return z.id === decodeURIComponent(m[3]); });
+            req.named = decodeURIComponent(m[3]);
+            req.url = '/api/zones/' + (place < 0 ? m[1] : place) + m[2] + (m[4] ? '?' + m[4] : '');
+            if (place < 0) return { status: 404, body: { error: 'This zone was deleted somewhere else.' } };
+        }
+        var reply = answer(req);
+        withIds();
+        if (reply.body && typeof reply.body.index === 'number') reply.body.id = model.zones[reply.body.index].id;
+        return reply;
+    };
+}
+var toasts = [];
+function showSaved(box) { toasts.push(box.id); }
 """
 
 _SETUP_CANVAS = """
@@ -111,6 +132,7 @@ def _editor(steps: str, setup: str = "") -> Any:
             f"parseHTML({json.dumps(markup)}, document.body);",
             _SETUP_CANVAS,
             setup,
+            "station = addressed(station);",
             f"var editorMarkup = {json.dumps(markup)}, editorScript = {json.dumps(script)};",
             script,
             "(async function () { var out = {}; await settle();",
@@ -1617,7 +1639,32 @@ def test_the_last_zone_deleted_twice_over_reports_the_station_answer() -> None:
         _THREE,
     )
     assert out["writes"] == ["DELETE /api/zones/2"]
-    assert out["error"] is not None and "Zone index out of range" in out["error"]
+    assert out["error"] is not None and "This zone was deleted somewhere else." in out["error"]
+
+
+@pytest.mark.parametrize("asked", ["zone-save-btn", "zone-duplicate-btn"])
+def test_a_save_of_a_zone_deleted_elsewhere_says_so_until_the_next_save(asked: str) -> None:
+    out = _camera(
+        _ZONE_STEPS
+        + f"""
+        var cleaned = 0;
+        window.markFormClean = function () {{ cleaned++; }};
+        tickIntervals(); await settle();
+        choose('camera'); await showPicture();
+        await chooseZone(2, 1040, 360);
+        model.zones.pop();
+        document.getElementById('{asked}').click();
+        await settle();
+        tickIntervals(); await settle();
+        out.error = errorLine();
+        out.details = document.getElementById('zone-details').textContent;
+        out.cleaned = cleaned;
+        """,
+        _THREE,
+    )
+    assert out["details"].startswith("Select a zone")
+    assert out["error"] is not None and "This zone was deleted somewhere else." in out["error"]
+    assert out["cleaned"] == 1
 
 
 def test_delete_zone_mid_drag_lets_go_of_the_corner_first() -> None:
@@ -2651,3 +2698,146 @@ station = function (req) {
 """,
     )
     assert out["before"] == out["line"] == "Set at least one address, or turn Send OSC off."
+
+
+# -- another browser changes the list ---------------------------------------------------
+
+_CHOOSE_SQUARE = """
+tickIntervals(); await settle();
+at('mousedown', 725, 360); at('mouseup', 725, 360); await settle();
+function field(name) { return document.querySelector('#zone-details [data-zone-field="' + name + '"]'); }
+function title() { return document.querySelector('#zone-details .group-title').textContent; }
+"""
+
+
+@pytest.mark.parametrize("polled", [False, True])
+@pytest.mark.parametrize("typing", [False, True])
+def test_a_save_lands_on_its_zone_after_one_before_it_was_deleted_elsewhere(polled: bool, typing: bool) -> None:
+    out = _editor(
+        _CHOOSE_SQUARE
+        + f"""
+        out.before = title();
+        field('name').value = 'Riser';
+        if ({json.dumps(typing)}) field('name').focus();
+        model.zones.shift();
+        if ({json.dumps(polled)}) {{
+            tickIntervals(); await settle(); out.after = title(); out.typed = field('name').value;
+        }}
+        button('zone-save-btn'); await settle();
+        out.names = model.zones.map(function (z) {{ return z.name; }});
+        """,
+        setup=_THREE,
+    )
+    assert out["before"] == "Zone 2 Details"
+    assert out["names"] == ["Riser", "Third"]
+    if polled:
+        assert (out["after"], out["typed"]) == ("Zone 1 Details", "Riser")
+
+
+def test_the_details_of_a_zone_deleted_elsewhere_close() -> None:
+    out = _editor(
+        _CHOOSE_SQUARE
+        + """
+        field('name').focus();
+        model.zones.splice(1, 1);
+        tickIntervals(); await settle();
+        out.open = !!field('name');
+        out.names = model.zones.map(function (z) { return z.name; });
+        """,
+        setup=_THREE,
+    )
+    assert out == {"open": False, "names": ["Other", "Third"]}
+
+
+@pytest.mark.parametrize("make", ["zone-add-btn", "zone-duplicate-btn"])
+def test_a_zone_made_here_is_chosen_wherever_the_station_lists_it(make: str) -> None:
+    out = _editor(
+        _CHOOSE_SQUARE
+        + f"""
+        button({json.dumps(make)}); await settle();
+        tickIntervals(); await settle();
+        out.title = title();
+        out.name = field('name').value;
+        out.last = model.zones[model.zones.length - 1].name;
+        """,
+        setup=_THREE
+        + """
+        var making = station;
+        station = function (req) {
+            var made = req.method === 'POST' && (req.url === '/api/zones' || /duplicate$/.test(req.url));
+            if (!made) return making(req);
+            model.zones.shift();
+            model.zones.push(Object.assign({}, model.zones[0], req.body, { id: 'made', name: 'Made' }));
+            return { body: { success: true, index: model.zones.length - 1 } };
+        };
+        """,
+    )
+    assert out == {"title": "Zone 3 Details", "name": "Made", "last": "Made"}
+
+
+# -- unsaved edits stay ------------------------------------------------------------------
+
+
+def test_a_corner_deleted_in_the_list_keeps_what_is_typed() -> None:
+    out = _editor(
+        _CHOOSE_SQUARE
+        + """
+        field('name').value = 'Riser';
+        document.querySelector('#zone-details [data-vertex-delete="0"]').click(); await settle();
+        out.typed = field('name').value;
+        out.corners = document.querySelectorAll('#zone-details [data-vertex-delete]').length;
+        var x = document.querySelector('#zone-details [data-vertex-field="x"]');
+        x.value = '1.5';
+        x.dispatchEvent(makeEvent('input')); x.dispatchEvent(makeEvent('change')); await settle();
+        out.moved = model.zones[0].vertices[0][0];
+        """
+    )
+    assert out == {"typed": "Riser", "corners": 3, "moved": 1.5}
+
+
+@pytest.mark.parametrize("open_dropdown", [False, True])
+def test_a_new_destination_joins_the_dropdown_and_keeps_what_is_typed(open_dropdown: bool) -> None:
+    out = _editor(
+        _CHOOSE_SQUARE
+        + f"""
+        function names() {{
+            return Array.prototype.map.call(field('destination_id').querySelectorAll('option'),
+                function (o) {{ return o.textContent; }});
+        }}
+        out.before = names();
+        field('name').value = 'Riser';
+        if ({json.dumps(open_dropdown)}) field('destination_id').focus();
+        listed = [{{ id: 'd1', name: 'Console' }}];
+        tickIntervals(); await settle();
+        out.held = names();
+        field('name').focus();
+        tickIntervals(); await settle();
+        out.after = names();
+        out.typed = field('name').value;
+        """,
+        setup="""
+        var listed = [], listing = station;
+        station = function (req) {
+            var reply = listing(req);
+            if (reply.body && reply.body.destinations) reply.body.destinations = listed;
+            return reply;
+        };
+        """,
+    )
+    assert out["before"] == ["(none)"]
+    assert out["held"] == (["(none)"] if open_dropdown else ["(none)", "Console"])
+    assert out["after"] == ["(none)", "Console"]
+    assert out["typed"] == "Riser"
+
+
+@pytest.mark.parametrize(("refuse", "shown"), [("", ["zone-editor-section"]), ("No.", [])])
+def test_save_zone_confirms_only_what_was_saved(refuse: str, shown: list[str]) -> None:
+    out = _editor(
+        _CHOOSE_SQUARE
+        + f"""
+        model.refuse = {json.dumps(refuse)};
+        button('zone-save-btn'); await settle();
+        out.toasts = toasts;
+        """
+    )
+    assert out["toasts"] == shown

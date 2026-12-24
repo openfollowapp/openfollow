@@ -9674,6 +9674,43 @@ class TestUiConfig:
         assert loaded.ui.shown_features == ["zones", "midi", "psn_input", "otp", "output_prediction", "recording"]
 
 
+class TestZoneAndMaskIds:
+    """The web editors name a zone or a mask by an id its list gives it."""
+
+    @staticmethod
+    def _ids(kind: str, entries: list) -> list[str]:
+        if kind == "zones":
+            return [zone.id for zone in TriggerZonesConfig(zones=entries).zones]
+        return [mask.id for mask in DetectionConfig(masks=entries).masks]
+
+    @pytest.mark.parametrize("kind", ["zones", "masks"])
+    @pytest.mark.parametrize(
+        ("given", "ids"),
+        [
+            ([None, None], ["1", "2"]),
+            (["a", None], ["a", "2"]),
+            ([" a ", "a", "a"], ["a", "2", "3"]),
+            (["2", None, None], ["2", "5", "3"]),
+            ([7, True, ""], ["1", "2", "3"]),
+        ],
+    )
+    def test_every_entry_has_one_of_its_own_and_the_same_every_time(self, kind: str, given: list, ids: list) -> None:
+        for _ in range(2):
+            entries = [{"name": "x"} if value is None else {"id": value} for value in given]
+            assert self._ids(kind, entries) == ids
+
+    def test_they_survive_a_save(self, temp_config_path) -> None:
+        from openfollow.configuration import DetectionMaskConfig, TriggerZoneConfig
+
+        cfg = AppConfig()
+        cfg.trigger_zones.zones = [TriggerZoneConfig(id="front"), TriggerZoneConfig()]
+        cfg.detection.masks = [DetectionMaskConfig(id="stage")]
+        save_config(cfg, str(temp_config_path))
+        loaded = load_config(str(temp_config_path))
+        assert [zone.id for zone in loaded.trigger_zones.zones] == ["front", "2"]
+        assert loaded.detection.masks[0].id == "stage"
+
+
 class TestTriggerZonesConfigDropsNonObjectZones:
     """Defence-in-depth: TriggerZonesConfig.__post_init__ drops a
     non-object zone entry (e.g. a hand-edited TOML inline array

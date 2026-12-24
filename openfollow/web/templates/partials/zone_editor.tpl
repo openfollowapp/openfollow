@@ -93,6 +93,7 @@
         zones: [],
         selectedIndex: -1,
         detailsRenderedIndex: -2,  // sentinel: never rendered
+        wantedId: null,            // a zone just made, selected once the station lists it
     };
 
     var plan = new window.OpenFollow.PolygonPlan(canvas, {
@@ -113,7 +114,7 @@
         },
         onDragMove: function(vertexIdx) { syncVertexInputs(state.selectedIndex, vertexIdx); },
         onDragEnd: function() { updateZoneVertices(state.selectedIndex); },
-        onInsert: function() { renderDetails(); },
+        onInsert: function() { redrawArea(); },
         labelAt: function(sx, sy) {
             for (var i = labelBoxes.length - 1; i >= 0; i--) {
                 var b = labelBoxes[i];
@@ -225,13 +226,13 @@
             if (!w) return false;
             zone.vertices.splice(i + 1, 0, w);
             edits++;
-            renderDetails();
+            redrawArea();
             return true;
         },
         remove: function(i) {
             chosenZone().vertices.splice(i, 1);
             edits++;
-            renderDetails();
+            redrawArea();
             return true;
         },
         grab: function(label) {
@@ -257,7 +258,7 @@
         restore: function(snap) {
             chosenZone().vertices = JSON.parse(snap);
             edits++;
-            renderDetails();
+            redrawArea();
         },
         readout: function(i) {
             var zone = chosenZone(), v = zone.vertices[i];
@@ -416,6 +417,28 @@
     }
     refreshBtn.addEventListener('click', function() { pv.load(); });
 
+    // The selected zone keeps its place in the page by its id: another browser may have deleted one before it.
+    function followSelected(incoming) {
+        function placeOf(id) { return incoming.findIndex(function(z) { return z.id === id; }); }
+        var zone = state.zones[state.selectedIndex], made = state.wantedId === null ? -1 : placeOf(state.wantedId);
+        if (made >= 0) {
+            state.wantedId = null;
+            state.selectedIndex = made;
+            state.detailsRenderedIndex = -2;
+        } else if (zone) {
+            var at = placeOf(zone.id);
+            if (state.detailsRenderedIndex === state.selectedIndex) renumberDetails(at);
+            state.selectedIndex = at;
+        }
+    }
+    // The details shown belong to the zone now at ``at``: they stay, with what is typed into them.
+    function renumberDetails(at) {
+        if (at < 0) return;
+        var title = detailsEl.querySelector('.group-title');
+        state.detailsRenderedIndex = at;
+        if (title) title.textContent = 'Zone ' + (at + 1) + ' Details';
+    }
+
     function fetchZones() {
         var asked = edits;
         fetch('/api/zones', {cache: 'no-store'})
@@ -427,23 +450,21 @@
                 // typing into its detail inputs (would clobber in-progress
                 // edits – in particular per-vertex coordinate fields).
                 var activeEl = document.activeElement;
-                var editingSelected = activeEl && detailsEl.contains(activeEl) && state.selectedIndex >= 0;
                 var incomingZones = data.zones || [];
+                var was = state.zones[state.selectedIndex];
+                followSelected(incomingZones);
+                var editingSelected = activeEl && detailsEl.contains(activeEl) && state.selectedIndex >= 0;
                 // The station's copy of the selected zone, before an edit in progress is put back over it.
                 var stored = incomingZones[state.selectedIndex];
-                if (editingSelected && state.zones[state.selectedIndex]) {
-                    var preserved = state.zones[state.selectedIndex];
+                if (editingSelected && was && stored && was.id === stored.id) {
+                    var preserved = was;
                     // Keep the page's object (the write queue finds zones by identity) and its corners, but take
                     // the station's other fields, which the picture reads; the inputs being typed in are untouched.
-                    if (stored) {
-                        Object.keys(stored).forEach(function(k) {
-                            if (k !== 'vertices') preserved[k] = stored[k];
-                        });
-                    }
+                    Object.keys(stored).forEach(function(k) {
+                        if (k !== 'vertices') preserved[k] = stored[k];
+                    });
                     state.zones = incomingZones;
-                    if (state.selectedIndex < state.zones.length) {
-                        state.zones[state.selectedIndex] = preserved;
-                    }
+                    state.zones[state.selectedIndex] = preserved;
                 } else {
                     state.zones = incomingZones;
                 }
@@ -452,27 +473,19 @@
                 camera = data.camera || null;
                 // Refresh the shared destinations so the OSC Destination
                 // dropdown follows add/rename/delete live.
-                var newDests = data.destinations || [];
-                var destsChanged = JSON.stringify(newDests) !== JSON.stringify(OSC_DESTINATIONS);
-                OSC_DESTINATIONS = newDests;
-                if (state.selectedIndex >= state.zones.length) {
-                    state.selectedIndex = -1;
-                }
+                OSC_DESTINATIONS = data.destinations || [];
                 render();
                 // Only rebuild the details panel when the selection actually
                 // changes; otherwise we'd clobber open dropdowns / color
-                // pickers / focused inputs on every poll tick. Destinations
-                // changing is the one extra reason to rebuild, but only when
-                // the operator isn't mid-edit on this zone's details.
+                // pickers / unsaved edits on every poll tick.
                 if (state.selectedIndex !== state.detailsRenderedIndex) {
-                    renderDetails();
-                } else if (destsChanged && state.selectedIndex >= 0 && !editingSelected) {
                     renderDetails();
                 } else if (state.selectedIndex >= 0) {
                     // Refresh Diagnostics tab in place (don't rebuild whole
                     // panel). Rendering fresh occupants/last_event_* into
                     // existing #zone-diag-* spans leaves focus untouched.
                     if (stored) {
+                        syncDestinations();
                         syncHeightsShown(stored);
                         renderZoneDiagnostics(stored);
                         syncFaults(stored);
@@ -647,12 +660,48 @@
         return html;
     }
 
+    // The corner list on its own: unsaved edits in the other fields stay.
+    function redrawArea() {
+        var z = state.zones[state.selectedIndex], list = document.getElementById('zone-vertex-list');
+        if (!z || !list) return;
+        list.innerHTML = areaRows(z);
+        bindVertexInputs();
+    }
+
+    // The destination dropdown's options with ``chosen`` selected.
+    function destinationOptions(chosen) {
+        var html = '<option value=""' + (!chosen ? ' selected' : '') + '>(none)</option>';
+        var found = false;
+        OSC_DESTINATIONS.forEach(function(od) {
+            var sel = (od.id === chosen) ? ' selected' : '';
+            if (sel) found = true;
+            html += '<option value="' + escapeAttr(od.id) + '"' + sel + '>' + escapeAttr(od.name || '(unnamed)') + '</option>';
+        });
+        // A zone pointing at a deleted destination keeps its dangling id: show
+        // it as a selected (disabled) option so the dropdown reflects the
+        // stored state instead of silently falling back to "(none)".
+        if (chosen && !found) {
+            html += '<option value="' + escapeAttr(chosen) + '" selected disabled>(missing destination)</option>';
+        }
+        return html;
+    }
+    // Follows a destination added, renamed or deleted; never under an open dropdown.
+    function syncDestinations() {
+        var select = document.getElementById('zone-detail-destination');
+        var shown = JSON.stringify(OSC_DESTINATIONS);
+        if (!select || select === document.activeElement || select.getAttribute('data-shown') === shown) return;
+        select.innerHTML = destinationOptions(select.value);
+        select.setAttribute('data-shown', shown);
+    }
+
     // Tabbed zone-detail panel (Basic / Area / OSC Settings / Diagnostics).
     // Reuses .row-tab-btn/.row-tab-panel CSS and global switchRowTab
     // handler with data-row-tabs-scope fallback (JS-rendered, no form).
     function renderDetails() {
+        var unsaved = state.detailsRenderedIndex >= 0;
         state.detailsRenderedIndex = state.selectedIndex;
         if (state.selectedIndex < 0) {
+            if (unsaved) window.markFormClean(editorSection);
             detailsEl.innerHTML = '<div class="section-note">Select a zone to edit its OSC addresses and trigger source.</div>';
             return;
         }
@@ -717,21 +766,9 @@
         html += '  <div class="row-tab-panel" id="row-tab-zone-settings" role="tabpanel">';
         html += '    <div class="row">';
         html += '      <div class="field"><label for="zone-detail-destination">OSC Destination</label>' +
-            '<select id="zone-detail-destination" data-zone-field="destination_id" aria-describedby="zone-detail-destination-error">';
-        html += '        <option value=""' + (!z.destination_id ? ' selected' : '') + '>(none)</option>';
-        var destFound = false;
-        for (var di = 0; di < OSC_DESTINATIONS.length; di++) {
-            var od = OSC_DESTINATIONS[di];
-            var sel = (od.id === z.destination_id) ? ' selected' : '';
-            if (sel) destFound = true;
-            html += '<option value="' + escapeAttr(od.id) + '"' + sel + '>' + escapeAttr(od.name || '(unnamed)') + '</option>';
-        }
-        // A zone pointing at a deleted destination keeps its dangling id: show
-        // it as a selected (disabled) option so the dropdown reflects the
-        // stored state instead of silently falling back to "(none)".
-        if (z.destination_id && !destFound) {
-            html += '<option value="' + escapeAttr(z.destination_id) + '" selected disabled>(missing destination)</option>';
-        }
+            '<select id="zone-detail-destination" data-zone-field="destination_id"' +
+            ' data-shown="' + escapeAttr(JSON.stringify(OSC_DESTINATIONS)) + '" aria-describedby="zone-detail-destination-error">';
+        html += destinationOptions(z.destination_id);
         html += '      </select><span class="field-error" id="zone-detail-destination-error"' +
             ' data-zone-field-error="destination_id" aria-live="polite"></span></div>';
         html += '    </div>';
@@ -805,7 +842,9 @@
         html += '</div>';
         detailsEl.innerHTML = html;
         var saveBtn = document.getElementById('zone-save-btn');
-        if (saveBtn) saveBtn.addEventListener('click', saveSelectedZone);
+        if (saveBtn) saveBtn.addEventListener('click', function() {
+            saveSelectedZone().then(function(saved) { if (saved) showSaved(editorSection); });
+        });
         var dupBtn = document.getElementById('zone-duplicate-btn');
         if (dupBtn) dupBtn.addEventListener('click', duplicateSelectedZone);
         // Wire colour swatch to hidden input for collectDetailFields.
@@ -887,7 +926,7 @@
         saveSelectedZone().then(function(saved) {
             if (!saved) return null;
             return zoneJob(z, function(at) {
-                var url = '/api/zones/' + at + '/test_send' + '?which=' + encodeURIComponent(which);
+                var url = zoneUrl(z, at, '/test_send') + '&which=' + encodeURIComponent(which);
                 return timedFetch(url, {method: 'POST'}).then(function(r) {
                     return r.text().then(function(body) { return {ok: r.ok, body: body}; });
                 });
@@ -963,13 +1002,11 @@
         // what the operator currently sees in the form.
         saveSelectedZone().then(function(saved) {
             if (!saved) return null;
-            return zoneJob(z, function(at) { return timedWrite('/api/zones/' + at + '/duplicate', {method: 'POST'}, near); });
+            return zoneJob(z, function(at) { return timedWrite(zoneUrl(z, at, '/duplicate'), {method: 'POST'}, near); });
         }).then(function(r) { return r ? r.json() : null; })
           .then(function(data) {
               if (!data) return;
-              if (typeof data.index === 'number') {
-                  state.selectedIndex = data.index;
-              }
+              state.wantedId = data.id;
               fetchZones();
           })
           .catch(function() {});
@@ -1114,7 +1151,7 @@
         if (!z || !z.vertices || z.vertices.length <= 3) return;
         var idx = parseInt(evt.target.getAttribute('data-vertex-delete'), 10);
         z.vertices.splice(idx, 1);
-        renderDetails();
+        redrawArea();
         render();
         updateZoneVertices(state.selectedIndex);
     }
@@ -1185,7 +1222,9 @@
                 saveError.clear(editor);
                 return r;
             }
-            saveError.show(editor, await saveError.fromResponse(r), 'Not saved.', near);
+            // The details of a zone that is gone leave the page with the next poll: the line goes under the buttons.
+            var gone = r.status === 404 && near;
+            saveError.show(editor, await saveError.fromResponse(r), 'Not saved.', gone ? deleteBtn.parentNode : near);
             return null;
         }, function() {
             saveError.show(editor, saveError.UNREACHABLE, 'Not saved.', near);
@@ -1226,7 +1265,7 @@
         var near = detailsEl.querySelector('.actions');
         return zoneJob(z, function(at) {
             body.vertices = z.vertices;
-            return timedWrite('/api/zones/' + at, {
+            return timedWrite(zoneUrl(z, at), {
                 method: 'PUT',
                 headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify(body),
@@ -1280,7 +1319,7 @@
             body: JSON.stringify(body),
         })).then(function(r) { return r ? r.json() : null; })
           .then(function(data) {
-              if (data && typeof data.index === 'number') state.selectedIndex = data.index;
+              if (data) state.wantedId = data.id;
               fetchZones();
           });
     }
@@ -1299,6 +1338,10 @@
         writes = after;
         return mine.then(function(r) { return after.then(function() { return r; }); },
             function(err) { return after.then(function() { throw err; }); });
+    }
+    // A zone is addressed by its id: its place on the station is another once another browser deleted one.
+    function zoneUrl(zone, at, action) {
+        return '/api/zones/' + at + (action || '') + '?id=' + encodeURIComponent(zone.id);
     }
     // The job for the zone object ``zone``, sent to its index at that moment; null when it is gone by then.
     function zoneJob(zone, send) {
@@ -1322,7 +1365,7 @@
             queuedSaves.splice(queuedSaves.indexOf(zone), 1);
             var at = state.zones.indexOf(zone);
             if (at < 0) return null;
-            return timedWrite('/api/zones/' + at, {
+            return timedWrite(zoneUrl(zone, at), {
                 method: 'PUT',
                 headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify({vertices: zone.vertices}),
@@ -1343,19 +1386,19 @@
             danger: true,
         });
         if (!ok || state.selectedIndex !== idx) return;
-        zoneJob(state.zones[idx], function(at) {
+        var zone = state.zones[idx];
+        zoneJob(zone, function(at) {
             // Said under the buttons: the zone's details may be gone by then.
-            return timedWrite('/api/zones/' + at, {method: 'DELETE'}, deleteBtn.parentNode).then(function(r) {
+            return timedWrite(zoneUrl(zone, at), {method: 'DELETE'}, deleteBtn.parentNode).then(function(r) {
                 if (!r) return;
                 state.zones.splice(at, 1);
-                if (state.selectedIndex === at) state.selectedIndex = -1;
-                else if (state.selectedIndex > at) state.selectedIndex--;
-                // Another zone's details being typed into are kept, as the poll keeps them.
-                var a = document.activeElement, title = detailsEl.querySelector('.group-title');
-                if (state.selectedIndex >= 0 && a && detailsEl.contains(a)) {
-                    state.detailsRenderedIndex = state.selectedIndex;
-                    if (title) title.textContent = 'Zone ' + (state.selectedIndex + 1) + ' Details';
-                } else renderDetails();
+                if (state.selectedIndex === at) {
+                    state.selectedIndex = -1;
+                    renderDetails();
+                } else {
+                    if (state.selectedIndex > at) state.selectedIndex--;
+                    renumberDetails(state.selectedIndex);
+                }
                 render();
             });
         }).then(fetchZones);

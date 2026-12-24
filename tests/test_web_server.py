@@ -7268,6 +7268,49 @@ def test_api_update_zone_returns_404_for_out_of_range_index(live_server) -> None
     assert "out of range" in str(body.get("error", "")).lower()
 
 
+@pytest.mark.parametrize("kind", ["zones", "detection/masks"])
+def test_an_entry_named_by_its_id_is_found_wherever_it_is(live_server, kind: str) -> None:
+    """The page's position is one too high: another browser deleted the entry before it."""
+    server, base = live_server
+    ids = [_post_json(base, f"/api/{kind}", {"name": name})[1]["id"] for name in ("A", "B", "C")]
+
+    def names() -> list[str]:
+        cfg = load_config(server.config_path)
+        return [entry.name for entry in (cfg.trigger_zones.zones if kind == "zones" else cfg.detection.masks)]
+
+    listed = _get_json(base, f"/api/{kind}")[1][kind.rsplit("/", 1)[-1]]
+    assert [entry["id"] for entry in listed] == ids
+    assert _delete(base, f"/api/{kind}/0")[0] == 200
+    assert _put_json(base, f"/api/{kind}/1?id={ids[1]}", {"name": "Stage"})[0] == 200
+    assert names() == ["Stage", "C"]
+    assert _delete(base, f"/api/{kind}/1?id={ids[1]}")[0] == 200
+    assert names() == ["C"]
+    for status, body in (
+        _put_json(base, f"/api/{kind}/0?id={ids[1]}", {"name": "Lost"}),
+        _delete(base, f"/api/{kind}/0?id={ids[1]}"),
+    ):
+        assert status == 404
+        assert body["error"].endswith("was deleted somewhere else.")
+    assert names() == ["C"]
+
+
+def test_a_zone_named_by_its_id_is_duplicated_and_tested(live_server, monkeypatch) -> None:
+    server, base = live_server
+    ids = [_post_json(base, "/api/zones", {"name": name})[1]["id"] for name in ("A", "B")]
+    sent: list[tuple[int, str]] = []
+    monkeypatch.setattr(server, "trigger_zone_test_send", lambda *a: sent.append(a) or {"success": True})
+    _delete(base, "/api/zones/0")
+    assert _post_json(base, f"/api/zones/1/test_send?which=first&id={ids[1]}", {})[0] == 200
+    assert sent == [(0, "first")]
+    status, copied = _post_json(base, f"/api/zones/1/duplicate?id={ids[1]}", {})
+    zones = load_config(server.config_path).trigger_zones.zones
+    assert status == 200 and copied["id"] not in ids
+    assert [(zone.id, zone.name) for zone in zones] == [(ids[1], "B"), (copied["id"], "B (copy)")]
+    for path in ("duplicate?", "test_send?which=first&"):
+        assert _post_json(base, f"/api/zones/0/{path}id={ids[0]}", {})[0] == 404
+    assert len(sent) == 1
+
+
 def test_api_update_zone_returns_404_for_negative_index(live_server) -> None:
     _, base = live_server
     status, body = _put_json(base, "/api/zones/-1", {"name": "Phantom"})

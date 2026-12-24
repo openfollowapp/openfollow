@@ -18,7 +18,7 @@ import tempfile
 import threading
 import time
 import tomllib
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime
 from pathlib import Path
@@ -986,6 +986,22 @@ _DETECTION_PIN_POINTS = ("top", "bottom")
 _DETECTION_PIN_MODES = ("replace", "assist")
 
 
+def _give_ids(entries: Sequence[DetectionMaskConfig | TriggerZoneConfig]) -> None:
+    """Give every entry an ``id`` of its own: the web editors name the entry they mean by it.
+
+    A missing one is counted, not random, so a file reads the same every time until it is saved.
+    """
+    taken = {entry.id for entry in entries}
+    seen: set[str] = set()
+    for number, entry in enumerate(entries, start=1):
+        if not entry.id or entry.id in seen:
+            while str(number) in taken:
+                number += len(entries)
+            entry.id = str(number)
+            taken.add(entry.id)
+        seen.add(entry.id)
+
+
 @dataclass
 class DetectionMaskConfig:
     """A single polygonal detection mask in normalised 0-1 frame coordinates.
@@ -998,8 +1014,10 @@ class DetectionMaskConfig:
     name: str = ""
     vertices: list[list[float]] = field(default_factory=list)  # [[x, y], ...] in 0-1 frame space
     enabled: bool = True
+    id: str = ""  # given by the list the mask is in
 
     def __post_init__(self) -> None:
+        self.id = _coerce_str(self.id, "").strip()
         self.name = _coerce_str(self.name, "")
         self.enabled = _coerce_bool(self.enabled, True)
         # Normalize vertices to [float, float] pairs. Drop non-finite coords:
@@ -1094,6 +1112,7 @@ class DetectionConfig:
             for m in (self.masks if isinstance(self.masks, list) else [])
             if isinstance(m, (dict, DetectionMaskConfig))
         ]
+        _give_ids(self.masks)
 
 
 @dataclass
@@ -1235,8 +1254,10 @@ class TriggerZoneConfig:
     z_offset: float = 0.0
     raise_markers: bool = False
     height_transition_s: float = 0.3
+    id: str = ""  # given by the list the zone is in
 
     def __post_init__(self) -> None:
+        self.id = _coerce_str(self.id, "").strip()
         self.z_offset = (
             0.0
             if isinstance(self.z_offset, bool)
@@ -1319,6 +1340,7 @@ class TriggerZonesConfig:
             for z in self.zones
             if isinstance(z, (dict, TriggerZoneConfig))
         ]
+        _give_ids(self.zones)
 
 
 # A path is addressed by name over OSC, so names keep to what an OSC address allows.

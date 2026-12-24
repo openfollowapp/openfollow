@@ -44,7 +44,7 @@ _NORMAL = "160,180 800,180 800,630"
 _TURNED = "1120,540 480,540 480,90"
 
 
-def _run(steps: str) -> object:
+def _run(steps: str, helpers: str = _HELPERS) -> object:
     text = _TEMPLATE.read_text(encoding="utf-8")
     markup = re.sub(r"<style>.*?</style>|<script>.*?</script>", "", text, flags=re.S)
     script = re.search(r"<script>(.*?)</script>", text, re.S)
@@ -52,7 +52,7 @@ def _run(steps: str) -> object:
     source = "\n".join(
         [
             (_TESTS / "_fake_dom.js").read_text(encoding="utf-8"),
-            _HELPERS,
+            helpers,
             f"var load = function () {{ parseHTML({json.dumps(markup)}, document.body); {script.group(1)} }};",
             "var out = [];",
             f"(async function () {{ load(); await settle(); {steps}",
@@ -99,3 +99,97 @@ def test_an_editor_that_left_the_page_asks_for_nothing() -> None:
         "out.push(asked('/api/detection/masks') - before);"
     )
     assert _run(steps) == [1]
+
+
+# A station with three masks that names them by id, as ``/api/detection/masks`` does.
+_LIST = """
+var list = ['a', 'b', 'c'].map(function(id, n) {
+    var x = n / 4;
+    return { id: id, name: id.toUpperCase(), enabled: true,
+             vertices: [[x, 0], [x + 0.125, 0], [x + 0.125, 0.5], [x, 0.5]] };
+});
+var single = station, toldError = [];
+window.OpenFollow.saveError.show = function(box, info) { toldError.push(info); };
+window.OpenFollow.saveError.fromResponse = function(r) { return r.json().then(function(b) { return b.error; }); };
+station = function(req) {
+    var m = /^\\/api\\/detection\\/masks\\/-?\\d+\\?id=(\\w+)$/.exec(req.url);
+    if (req.url === '/api/detection/masks') return { body: { masks: JSON.parse(JSON.stringify(list)) } };
+    if (!m) return single(req);
+    var at = list.findIndex(function(k) { return k.id === m[1]; });
+    if (at < 0) return { status: 404, body: { error: 'gone' } };
+    if (req.method === 'DELETE') list.splice(at, 1);
+    else Object.assign(list[at], JSON.parse(JSON.stringify(req.body)));
+    return { body: { success: true } };
+};
+svgReady = function() {
+    var svg = document.querySelector('#dme-svg');
+    svg.getScreenCTM = function() { return { inverse: function() { return null; } }; };
+    svg.createSVGPoint = function() {
+        return { x: 0, y: 0, matrixTransform: function() { return { x: this.x, y: this.y }; } };
+    };
+};
+var winListeners = {};
+window.addEventListener = function(t, f) { winListeners[t] = f; };
+window.removeEventListener = function(t) { delete winListeners[t]; };
+function rows() { return Array.prototype.slice.call(document.querySelectorAll('.dme-row')); }
+function nameBox(i) { return rows()[i].querySelectorAll('input')[1]; }
+function corner(i) { return document.querySelectorAll('circle')[i]; }
+function names() { return list.map(function(k) { return k.name; }); }
+"""
+
+
+def _list_editor(steps: str) -> object:
+    return _run("svgReady(); " + steps, helpers=_HELPERS + _LIST)
+
+
+def test_a_change_lands_on_its_mask_after_one_before_it_was_deleted_elsewhere() -> None:
+    steps = (
+        "list.shift(); nameBox(1).value = 'Stage'; nameBox(1).dispatchEvent(makeEvent('blur')); await settle();"
+        "out.push(names()); rows()[2].querySelector('button').click(); await settle(); out.push(names());"
+        "out.push(rows().length);"
+    )
+    assert _list_editor(steps) == [["Stage", "C"], ["Stage"], 1]
+
+
+def test_a_mask_deleted_elsewhere_says_so_and_leaves_the_list() -> None:
+    steps = (
+        "list.shift(); nameBox(0).value = 'Stage'; nameBox(0).dispatchEvent(makeEvent('blur')); await settle();"
+        "out.push(names(), toldError, rows().length);"
+    )
+    assert _list_editor(steps) == [["B", "C"], ["gone"], 2]
+
+
+@pytest.mark.parametrize(("mouse_button", "moved"), [(0, True), (2, False)])
+def test_only_the_main_button_drags_a_corner(mouse_button: int, moved: bool) -> None:
+    steps = (
+        "nameBox(0).dispatchEvent(makeEvent('focus')); await settle();"
+        f"corner(1).dispatchEvent(makeEvent('pointerdown', {{ button: {mouse_button} }}));"
+        "if (winListeners.pointermove) {"
+        " winListeners.pointermove({ clientX: 320, clientY: 180 }); winListeners.pointerup({}); }"
+        "await settle(); out.push(list[0].vertices[1]);"
+    )
+    assert _list_editor(steps) == [[0.25, 0.25] if moved else [0.125, 0]]
+
+
+def test_a_right_click_removes_one_corner_and_moves_none() -> None:
+    steps = (
+        "nameBox(0).dispatchEvent(makeEvent('focus')); await settle(); var c = corner(1);"
+        "c.dispatchEvent(makeEvent('pointerdown', { button: 2 })); c.dispatchEvent(makeEvent('contextmenu'));"
+        "if (winListeners.pointermove) winListeners.pointermove({ clientX: 320, clientY: 180 });"
+        "await settle(); out.push(list[0].vertices);"
+    )
+    assert _list_editor(steps) == [[[0, 0], [0.125, 0.5], [0, 0.5]]]
+
+
+def test_a_new_mask_is_chosen_wherever_the_station_lists_it() -> None:
+    steps = (
+        "var before = station; station = function(req) {"
+        " if (req.method !== 'POST') return before(req);"
+        " list.shift(); list.push(Object.assign({ id: 'd' }, req.body)); return { body: { index: 2, id: 'd' } }; };"
+        "button('new').click();"
+        "[[0, 0], [640, 0], [640, 360]].forEach(function(p) {"
+        " document.querySelector('#dme-svg').dispatchEvent(makeEvent('click', { clientX: p[0], clientY: p[1] })); });"
+        "button('finish').click(); await settle();"
+        "out.push(rows().map(function(r) { return r.classList.contains('dme-selected'); }));"
+    )
+    assert _list_editor(steps) == [[False, False, True]]

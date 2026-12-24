@@ -45,7 +45,7 @@ is Pi-only).
 | `packaging/debian/openfollow-splash.service` + `splash.sh` | Boot splash unit + KMS launcher. |
 | `packaging/debian/stop-splash.sh` | `openfollow.service`'s one start step. It stops the splash so DRM is free for Cage once the splash has been up 1.5 s, which on a boot is at once; a restart of the unit starts the splash again, so a restart shows it 1.5 s. No fixed sleep for USB devices: the unit starts after udev settles, and the inputs pick up later devices on hotplug. |
 | `packaging/debian/render-splash.sh` | Pre-renders the splash PNG at build time. |
-| `packaging/debian/{postinst,prerm,postrm}` | Create the `openfollow` user + linger, enable/disable the units. |
+| `packaging/debian/{postinst,prerm,postrm}` | Create the `openfollow` user + linger, enable and start the units. `prerm` stops them and disables them only on a removal; when dpkg aborts an upgrade or removal, `postinst abort-*` starts the version that stays, except under `apply-update.sh`, which records the failure first and then starts it. |
 | `packaging/debian/preinst.in` + `render-preinst.sh` | On upgrade, back up the station's settings before the new files unpack (see [Settings backups](#settings-backups)). |
 | `.github/workflows/release-deb.yml` | Release CI: builds the `.deb`, signs it into an `.ofupdate` bundle, and attaches both to the release – natively per arch on GitHub-hosted `ubuntu-24.04-arm` (arm64) and `ubuntu-24.04` (amd64) runners (each inside a `debian:trixie` container). |
 

@@ -135,7 +135,7 @@ _DPKG_ERROR = "E: Sub-process /usr/bin/dpkg returned an error code (1)"
 
 
 def test_a_failed_install_brings_the_station_back(tmp_path: Path) -> None:
-    """prerm disabled the units and postinst never ran, so nothing else would start them."""
+    """prerm stopped the units and postinst never ran, so nothing else would start them."""
     calls, state = _run(tmp_path, apt_exit=100, apt_output=_DPKG_ERROR)
     assert state["state"] == "failed"
     assert state["message"] == "Update failed."

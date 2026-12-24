@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 OpenFollow Project
 # Copyright (C) 2026 Paul Hermann, Michel Honold, and Vinzenz Schultz
-# Debian prerm: stop and disable the units before the files are removed.
+# Debian prerm: stop the units before the files change, disable them only on a
+# removal: a disabled station would stay dark after an upgrade that fails.
 set -e
 
 case "$1" in
@@ -10,7 +11,9 @@ case "$1" in
     if [ -d /run/systemd/system ]; then
       systemctl stop openfollow.service openfollow-splash.service || true
     fi
-    systemctl disable openfollow.service openfollow-splash.service || true
+    if [ "$1" = remove ]; then
+      systemctl disable openfollow.service openfollow-splash.service || true
+    fi
     ;;
 esac
 

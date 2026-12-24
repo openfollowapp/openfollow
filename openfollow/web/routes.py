@@ -7999,12 +7999,13 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
     def update_unit_system() -> Any:
         """Flip the installation-wide display unit system.
 
-        Persists ``[ui] unit_system`` and re-renders the General section. The
-        model stays metric; only display + form-input parsing change. Other
-        sections pick it up on their next render. An unrecognised value is
-        coerced to ``"metric"`` by ``UiConfig.__post_init__``."""
+        Persists ``[ui] unit_system`` and reloads the page: every other form on
+        it shows lengths in the previous unit, which a save would read in the
+        new one. The model stays metric. An unrecognised value is coerced to
+        ``"metric"`` by ``UiConfig.__post_init__``."""
         choice = _as_str(request.forms.get("unit_system", ""), "").strip().lower()
         cfg = _persist_ui_change(lambda c: setattr(c.ui, "unit_system", choice))
+        response.set_header("HX-Refresh", "true")
         return _render_general(cfg, saved=True)
 
     def _render_startup(startup: dict[str, Any]) -> Any:

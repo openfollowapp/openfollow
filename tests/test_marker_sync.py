@@ -1313,6 +1313,10 @@ class TestSendLoopOneIteration:
         assert marker_sync._SEND_ERROR_BACKOFF in waits
 
 
+def _sync_beacon(station_id: str = "station-B", **extra: object) -> bytes:
+    return json.dumps({"type": "openfollow-markers", "station_id": station_id, **extra}).encode()
+
+
 class TestRecvLoopOneIteration:
     """Drive ``_recv_loop`` for a single iteration with mocked sockets."""
 
@@ -1469,6 +1473,58 @@ class TestRecvLoopOneIteration:
         # The peer beacon registered in the peer table, with the address it came from.
         peers = sync.get_peer_selections()
         assert [(p.station_id, p.address) for p in peers] == [("station-B", "192.0.2.21")]
+
+    def _receive(self, sync: MarkerCatalogSync, *packets: bytes) -> None:
+        """Run the receive loop over *packets*, then stop it."""
+        queue = list(packets)
+
+        def recv_or_stop(_size):
+            if queue:
+                return (queue.pop(0), ("192.0.2.21", 50506))
+            sync._stop_event.set()
+            raise TimeoutError()
+
+        sock = MagicMock()
+        sock.recvfrom.side_effect = recv_or_stop
+        with patch.object(_socket, "socket", return_value=sock):
+            sync._recv_loop()
+
+    @pytest.mark.parametrize(
+        "packet",
+        [
+            b"[" * 60_000,
+            b'{"type": "openfollow-markers", "station_id": "x", "n": ' + b"9" * 5000 + b"}",
+            _sync_beacon(
+                station_id="x",
+                controlled_ids=[1],
+                control_values={"1": {"speed": 10**400, "min": 0, "max": 1, "profile": "off"}},
+            ),
+            _sync_beacon(station_id="x", entries=[{"id": 1, "name": "A", "updated_at": 10**400}]),
+        ],
+        ids=["deep nesting", "endless number", "huge speed", "huge time"],
+    )
+    def test_a_malformed_datagram_does_not_end_the_sync(self, packet: bytes, caplog) -> None:
+        sync = self._sync()
+        self._receive(sync, packet, _sync_beacon())
+        assert "station-B" in [p.station_id for p in sync.get_peer_selections()]
+        assert caplog.records == []
+
+    def test_a_datagram_nothing_foresaw_is_logged_once_and_dropped(self, monkeypatch, caplog) -> None:
+        sync = self._sync()
+        real, seen = sync._handle_packet, []
+
+        def handle(data: bytes, sender_ip: str = "") -> None:
+            seen.append(data)
+            if len(seen) < 3:
+                raise RuntimeError("unforeseen")
+            real(data, sender_ip)
+
+        monkeypatch.setattr(sync, "_handle_packet", handle)
+        self._receive(sync, b"a", b"b", _sync_beacon())
+        assert [p.station_id for p in sync.get_peer_selections()] == ["station-B"]
+        assert [r.getMessage() for r in caplog.records] == [
+            "MarkerCatalogSync: dropped a datagram that could not be handled"
+        ]
 
 
 class TestHandlePacketEdges:

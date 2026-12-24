@@ -56,6 +56,9 @@ class TestMarkerEntry:
         e = MarkerEntry(id=1, name=123, color="#ff0000", updated_at=0.0)  # type: ignore[arg-type]
         assert e.name == ""
 
+    def test_updated_at_past_the_float_range_falls_back(self) -> None:
+        assert MarkerEntry(id=1, name="X", color="#ff0000", updated_at=10**400).updated_at == 0.0
+
     def test_non_finite_updated_at_normalised_to_zero(self) -> None:
         """``updated_at`` drives LWW merge via ``remote.updated_at <=
         existing.updated_at`` in ``MarkerCatalog.merge_entry``. NaN
@@ -755,3 +758,10 @@ class TestLogicalClockPersistence:
         assert entry is not None
         assert entry.origin == "okbad"  # BEL stripped
         assert entry.version == 2**63 - 1  # clamped to the 64-bit cap
+
+
+@pytest.mark.parametrize("bad", ["id = inf", "id = 1\nupdated_at = [1]", "id = 1\nupdated_at = 1" + "0" * 400])
+def test_an_entry_with_an_unusable_number_does_not_cost_the_others(tmp_path, bad: str) -> None:
+    path = tmp_path / "markers.toml"
+    path.write_text(f'[[marker]]\n{bad}\nname = "bad"\n\n[[marker]]\nid = 2\nname = "good"\n')
+    assert [e.name for e in load_catalog(str(path)).all_entries()] == ["good"]

@@ -55,6 +55,7 @@ from openfollow.otp.server import (
 )
 from openfollow.psn.marker import Marker
 from tests import _pinned_iface
+from tests._send_loops import StopsAfter
 
 pytestmark = pytest.mark.unit
 
@@ -1983,3 +1984,41 @@ def test_with_no_address_to_send_from_otp_stays_closed(monkeypatch: pytest.Monke
         assert srv._try_open_multicast_socket_once(attempt=1) is False
     assert srv._socket is None
     assert "no interface has an address to send from" in caplog.text
+
+
+class TestOtpBrokenFrame:
+    @pytest.mark.parametrize("stopped", [False, True])
+    @pytest.mark.parametrize(
+        ("loop", "send"),
+        [("_transform_loop", "_send_transform_packet"), ("_advertisement_loop", "_send_advertisement_packets")],
+    )
+    def test_a_frame_that_raises_leaves_the_loop_running(
+        self, monkeypatch, loop: str, send: str, stopped: bool
+    ) -> None:
+        server = OtpServer()
+        frames: list[int] = []
+        stop = StopsAfter(2, lambda: None)
+
+        def _raise_first(_stop: threading.Event) -> None:
+            frames.append(1)
+            if len(frames) == 1:
+                if stopped:
+                    stop.set()
+                raise OverflowError("cannot convert float infinity to integer")
+
+        monkeypatch.setattr(server, send, _raise_first)
+        getattr(server, loop)(stop)
+
+        assert len(frames) == (1 if stopped else 2)
+        assert server.send_health.status().failed_total == (0 if stopped else 1)
+
+    def test_a_position_too_far_for_the_wire_costs_that_frame_only(self) -> None:
+        server = OtpServer()
+        sock = MagicMock()
+        server._socket = sock
+        marker = _marker(1, 1e305, 0.0, 0.0)
+        server.register_marker(marker)
+
+        server._transform_loop(StopsAfter(2, lambda: marker.set_pos(1.0, 0.0, 0.0)))
+
+        sock.sendto.assert_called_once()

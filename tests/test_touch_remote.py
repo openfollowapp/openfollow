@@ -22,7 +22,6 @@ from openfollow.input.touch_remote import (
     KEPT,
     LOST,
     MAX_PENDING_ACTIONS,
-    MAX_REACH_M,
     MAX_SESSIONS,
     OK,
     PATHFINDER,
@@ -35,6 +34,7 @@ from openfollow.input.touch_remote import (
     status_row,
     stick_velocity,
 )
+from openfollow.marker_limits import MAX_REACH_M
 from openfollow.operator_messages import OperatorMessageStore
 from openfollow.paths.engine import PathEngine
 from openfollow.psn.marker import Marker

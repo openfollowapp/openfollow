@@ -31,6 +31,7 @@ from typing import Any
 
 import tomli_w
 
+from openfollow.marker_limits import MAX_MARKER_ID
 from openfollow.restore_hold import unless_held
 
 try:
@@ -86,8 +87,8 @@ class MarkerEntry:
     def __post_init__(self) -> None:
         if not isinstance(self.id, int) or isinstance(self.id, bool):
             raise ValueError("MarkerEntry.id must be int")
-        if self.id < 1:
-            raise ValueError("MarkerEntry.id must be >= 1")
+        if not 1 <= self.id <= MAX_MARKER_ID:
+            raise ValueError(f"MarkerEntry.id must be 1 to {MAX_MARKER_ID}")
         self.name = _sanitize_text(self.name, _NAME_MAX_LEN)
         self.color = _coerce_hex_color(self.color, _DEFAULT_COLOR)
         try:

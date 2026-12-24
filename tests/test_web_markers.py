@@ -189,6 +189,14 @@ class TestCatalogEndpoints:
         assert data["peer_selections"] == []
         assert data["next_free_id"] == 1
 
+    @pytest.mark.parametrize(("marker_id", "expected"), [(65535, 200), (65536, 400)])
+    def test_put_refuses_an_id_no_output_can_carry(self, live_server, marker_id: int, expected: int) -> None:
+        _, base, _, catalog, _ = live_server
+        path = f"/api/markers/catalog/{marker_id}"
+        status, _body = _request(base, path, method="PUT", body={"name": "Far", "color": "#ff0000"})
+        assert status == expected
+        assert (catalog.get(marker_id) is not None) == (expected == 200)
+
     def test_put_creates_entry_and_requests_delta(self, live_server) -> None:
         _, base, _, catalog, sync = live_server
         status, body = _request(

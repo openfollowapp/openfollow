@@ -19,7 +19,7 @@ Synced to all stations within a few seconds of saving.
 - **Prediction** – the marker's prediction profile: **Off**, **Slow**, **Medium** or **Fast**. Shown while **Output prediction** is on under Features. Only on a View & Control row; a change saves at once. See *Output prediction* below.
 - **Save** / **Delete** (per row) – commit a row's name and colour, or remove the marker from all stations after a confirmation. A changed name or colour is outlined in blue, with an **Unsaved** chip, until Save; the catalog's synced values never replace it.
 
-Add a marker in the bottom row (**ID**, **Name**, **Color**, **This Station**, **Add**). The ID pre-fills with the next free integer; This Station starts at Hide.
+Add a marker in the bottom row (**ID**, **Name**, **Color**, **This Station**, **Add**). The ID, 1 to 65535, pre-fills with the next free one; This Station starts at Hide.
 
 Controllers follow the order markers were set to View & Control: **C1** drives the first, **C2** the second. A newly controlled marker takes the next slot; setting one back to View or Hide moves the ones after it up a slot.
 

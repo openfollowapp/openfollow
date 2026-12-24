@@ -908,13 +908,21 @@ class OtpServer:
         stop = self._resolve_stop(stop_event)
         interval = 1.0 / self._fps
         while not stop.is_set():
-            self._send_transform_packet(stop)
+            try:
+                self._send_transform_packet(stop)
+            except Exception as exc:
+                if not stop.is_set():
+                    self._send_health.record_broken_frame(exc, self._transform_dest)
             stop.wait(interval)
 
     def _advertisement_loop(self, stop_event: threading.Event | None = None) -> None:
         stop = self._resolve_stop(stop_event)
         while not stop.is_set():
-            self._send_advertisement_packets(stop)
+            try:
+                self._send_advertisement_packets(stop)
+            except Exception as exc:
+                if not stop.is_set():
+                    self._send_health.record_broken_frame(exc, self._advertisement_dest)
             stop.wait(ADVERTISEMENT_INTERVAL_S)
 
     def _snapshot_identity(self) -> tuple[_ComponentIdentity, list[Marker]]:

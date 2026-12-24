@@ -13,15 +13,19 @@ updates at runtime.
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass
+from unittest.mock import MagicMock
 
 import pytest
 from conftest import psn_packet_clock as _packet_clock
 
 import openfollow.psn.receiver as receiver_module
+from openfollow.marker_limits import MAX_MARKER_ID
 from openfollow.psn.receiver import PsnReceiver
 from openfollow.psn.server import PsnServer
 from tests import _pinned_iface
+from tests._send_loops import StopsAfter
 
 pytestmark = pytest.mark.unit
 
@@ -431,3 +435,53 @@ def test_server_rebind_raises_when_multicast_bind_fails(monkeypatch) -> None:
     # Retry thread / worker threads were torn back down before the raise.
     assert server._data_thread is None
     assert server._info_thread is None
+
+
+# ---------------------------------------------------------------------------
+# A frame that can't be built
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("loop", ["_data_loop", "_info_loop"])
+def test_a_frame_that_cannot_be_encoded_costs_that_frame_only(loop: str) -> None:
+    server = PsnServer(target_ip="127.0.0.1", mcast_ip=None)
+    sock = MagicMock()
+    server._socket = sock
+    server.add_marker(1, "Lead")
+    server.add_marker(MAX_MARKER_ID + 1, "Too far")
+    stop = StopsAfter(2, lambda: server.remove_marker(MAX_MARKER_ID + 1))
+
+    getattr(server, loop)(stop)
+
+    sock.sendto.assert_called_once()
+    assert server.send_health.status().failed_total == 1
+
+
+def test_a_position_beyond_a_wire_float_keeps_the_data_loop_running() -> None:
+    server = PsnServer(target_ip="127.0.0.1", mcast_ip=None)
+    sock = MagicMock()
+    server._socket = sock
+    marker = server.add_marker(1, "Lead")
+    marker.set_pos(1e300, 0.0, 0.0)
+    stop = StopsAfter(2, lambda: marker.set_pos(1.0, 0.0, 0.0))
+
+    server._data_loop(stop)
+
+    sock.sendto.assert_called_once()
+
+
+@pytest.mark.parametrize(("loop", "send"), [("_data_loop", "_send_data_packet"), ("_info_loop", "_send_info_packet")])
+def test_a_broken_frame_of_a_stopped_generation_is_not_recorded(
+    monkeypatch: pytest.MonkeyPatch, loop: str, send: str
+) -> None:
+    server = PsnServer(target_ip="127.0.0.1", mcast_ip=None)
+    stop = threading.Event()
+
+    def _stopped_mid_frame(_stop: threading.Event) -> None:
+        stop.set()
+        raise RuntimeError("late")
+
+    monkeypatch.setattr(server, send, _stopped_mid_frame)
+    getattr(server, loop)(stop)
+
+    assert server.send_health.status().failed_total == 0

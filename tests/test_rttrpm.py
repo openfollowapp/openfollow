@@ -35,6 +35,7 @@ from openfollow.rttrpm.server import (
     encode_rttrpm_trackable_module,
 )
 from openfollow.send_health import SendHealth
+from tests._send_loops import StopsAfter
 
 pytestmark = pytest.mark.unit
 
@@ -1347,3 +1348,23 @@ class TestRttrpmThreadGenerations:
 
         assert srv._socket is new_sock
         new_sock.sendto.assert_called_once()
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_a_frame_that_cannot_be_built_leaves_the_send_loop_running(monkeypatch, stopped: bool) -> None:
+    srv = RttrpmServer(host="127.0.0.1")
+    frames: list[int] = []
+    stop = StopsAfter(2, lambda: None)
+
+    def _raise_first(_stop: threading.Event) -> None:
+        frames.append(1)
+        if len(frames) == 1:
+            if stopped:
+                stop.set()
+            raise ValueError("cannot be packed")
+
+    monkeypatch.setattr(srv, "_send_packet", _raise_first)
+    srv._send_loop(stop)
+
+    assert len(frames) == (1 if stopped else 2)
+    assert srv.send_health.status().failed_total == (0 if stopped else 1)

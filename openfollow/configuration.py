@@ -33,6 +33,7 @@ from openfollow.button_names import BUTTON_NAME_STYLES
 from openfollow.keyboard_layout import LAYOUT_RE as XKB_LAYOUT_RE
 from openfollow.keyboard_layout import VARIANT_RE as XKB_VARIANT_RE
 from openfollow.lens_model import C_BOUND, pull_back_to_valid
+from openfollow.marker_limits import MAX_MARKER_ID, MAX_REACH_M
 from openfollow.net_adapters import normalize_labels
 from openfollow.network.adapter import LOOPBACK_NAMES
 from openfollow.picture_orientation import DEFAULT_ORIENTATION, ORIENTATION_VALUES
@@ -920,9 +921,9 @@ class MarkerConfig:
         self.move_speed = _coerce_float(self.move_speed, 2.0, lo=0.0)
         if self.max_speed < self.min_speed:
             self.max_speed = self.min_speed
-        self.default_pos_x = _coerce_float(self.default_pos_x, 0.0)
-        self.default_pos_y = _coerce_float(self.default_pos_y, 0.0)
-        self.default_pos_z = _coerce_float(self.default_pos_z, 1.6)
+        self.default_pos_x = _coerce_float(self.default_pos_x, 0.0, lo=-MAX_REACH_M, hi=MAX_REACH_M)
+        self.default_pos_y = _coerce_float(self.default_pos_y, 0.0, lo=-MAX_REACH_M, hi=MAX_REACH_M)
+        self.default_pos_z = _coerce_float(self.default_pos_z, 1.6, lo=-MAX_REACH_M, hi=MAX_REACH_M)
         self.control_frame = _coerce_choice(self.control_frame, CONTROL_FRAMES, "stage")
         heading = 0.0 if isinstance(self.control_heading, bool) else _coerce_float(self.control_heading, 0.0)
         wrapped = heading % 360.0
@@ -3692,9 +3693,10 @@ _LOGGED_UNVIEWED: set[tuple[str, tuple[int, ...]]] = set()
 
 
 def marker_id_list(raw: Any, *, path: str, field_name: str) -> list[int]:
-    """A selection list as it is kept: positive int marker ids in first-seen order.
+    """A selection list as it is kept: int marker ids an output can carry, in first-seen order.
 
-    Marker id 0 is reserved as "ignored" on the PSN wire, so it never gets past ``Marker.__init__``. A
+    Marker id 0 is reserved as "ignored" on the PSN wire, so it never gets past ``Marker.__init__``, and an
+    id over ``MAX_MARKER_ID`` fits neither PSN nor RTTrPM. A
     duplicate would render two marker cards and register the marker twice with PSN / RTTrPM. Anything
     but a list reads as ``[]``: ``init_markers`` iterates it. *path* names the source in the log.
     """
@@ -3705,8 +3707,8 @@ def marker_id_list(raw: Any, *, path: str, field_name: str) -> list[int]:
     for value in raw:
         if isinstance(value, bool) or not isinstance(value, int):
             continue
-        if value < 1:
-            logger.warning("%s: dropping reserved marker id %r from %s", path, value, field_name)
+        if not 1 <= value <= MAX_MARKER_ID:
+            logger.warning("%s: dropping marker id %r from %s (1 to %d)", path, value, field_name, MAX_MARKER_ID)
             continue
         if value not in kept:
             kept.append(value)

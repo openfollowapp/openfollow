@@ -408,7 +408,11 @@ class RttrpmServer:
         fps = self._fps if self._fps > 0 else 1
         interval = 1.0 / fps
         while not stop.is_set():
-            self._send_packet(stop)
+            try:
+                self._send_packet(stop)
+            except Exception as exc:
+                if not stop.is_set():
+                    self._send_health.record_broken_frame(exc, self._host)
             stop.wait(interval)
 
     def _send_packet(self, stop_event: threading.Event | None = None) -> None:

@@ -31,6 +31,11 @@ class TestMarkerEntry:
         with pytest.raises(ValueError):
             MarkerEntry(id=-3, name="X", color="#ff0000", updated_at=0.0)
 
+    def test_rejects_an_id_no_output_can_carry(self) -> None:
+        assert MarkerEntry(id=65535, name="X", color="#ff0000", updated_at=0.0).id == 65535
+        with pytest.raises(ValueError):
+            MarkerEntry(id=65536, name="X", color="#ff0000", updated_at=0.0)
+
     def test_rejects_bool_id(self) -> None:
         with pytest.raises(ValueError):
             MarkerEntry(id=True, name="X", color="#ff0000", updated_at=0.0)  # type: ignore[arg-type]
@@ -559,7 +564,7 @@ class TestMarkerEntryNameBounds:
         from openfollow.marker_catalog.sync import _MAX_TX_PACKET, _build_beacon
 
         entry = MarkerEntry(
-            id=999999,
+            id=65535,
             name="F" * 100,
             color="#ff0000",
             updated_at=1755900000.123456,

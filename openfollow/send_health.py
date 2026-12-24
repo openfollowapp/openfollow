@@ -41,6 +41,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass
 from typing import Any
 
+from openfollow.logging_setup import ThrottledExceptionLogger
 from openfollow.net_egress import is_multicast_host
 
 logger = logging.getLogger(__name__)
@@ -160,6 +161,9 @@ class SendHealth:
         self._reason = ""
         self._errno: int | None = None
         self._multicast = False
+        self._broken_frame_log = ThrottledExceptionLogger(
+            logger, f"{label}: a frame could not be sent", interval=_REMIND_EVERY_S, clock=clock
+        )
 
     def record_success(self) -> None:
         with self._lock:
@@ -206,6 +210,14 @@ class SendHealth:
         self._log_recovery(recovered)
         if entry is not None:
             logger.log(entry[0], "%s", entry[1])
+
+    def record_broken_frame(self, exc: Exception, dest: str) -> None:
+        """Count a frame for *dest* that could not be built, from inside the ``except`` that caught *exc*.
+
+        A send thread that lets the error through ends, and its output with it.
+        """
+        self._broken_frame_log.log()
+        self.record_failure(exc, dest)
 
     def record_skipped(self, cause: FailureCause | None, dest: str) -> None:
         """Count a send to *dest* skipped for want of a socket; *cause* kept the socket from opening.

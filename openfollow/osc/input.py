@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import functools
 import logging
-import math
 import threading
 import time
 from collections import deque
@@ -16,6 +15,7 @@ from collections.abc import Callable
 from typing import Any
 
 from openfollow.configuration import parse_prediction_profile
+from openfollow.marker_limits import MAX_REACH_M
 from openfollow.osc.service import OscService
 
 logger = logging.getLogger(__name__)
@@ -42,6 +42,11 @@ def _number(arg: Any) -> float:
     if isinstance(arg, bool):
         raise TypeError(f"{arg!r} is not a number")
     return float(arg)
+
+
+def _in_reach(value: float) -> bool:
+    """Whether *value* is a coordinate a marker can take; NaN and infinities are not."""
+    return abs(value) <= MAX_REACH_M
 
 
 class OscMarkerAdapter:
@@ -290,8 +295,8 @@ class OscMarkerAdapter:
         except (TypeError, ValueError) as exc:
             logger.debug("OSC %s: bad args %s – %s", address, args, exc)
             return
-        if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
-            logger.debug("OSC %s: non-finite args %s – ignoring", address, args)
+        if not all(_in_reach(v) for v in (x, y, z)):
+            logger.debug("OSC %s: args out of range %s – ignoring", address, args)
             return
         with self._lock:
             # Triple replaces any per-axis writes in the same window.
@@ -319,8 +324,8 @@ class OscMarkerAdapter:
         except (TypeError, ValueError) as exc:
             logger.debug("OSC %s: bad arg %r – %s", address, args[0], exc)
             return
-        if not math.isfinite(value):
-            logger.debug("OSC %s: non-finite arg %r – ignoring", address, args[0])
+        if not _in_reach(value):
+            logger.debug("OSC %s: arg out of range %r – ignoring", address, args[0])
             return
         with self._lock:
             self._pending.setdefault(marker_id, {})[axis] = value

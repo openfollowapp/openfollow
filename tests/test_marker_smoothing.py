@@ -84,6 +84,26 @@ class TestSmoothedSentPoint:
         assert result is not None
         assert result[1][0] == pytest.approx(before, abs=0.2)
 
+    @pytest.mark.parametrize("hz", [30, 60])
+    @pytest.mark.parametrize("smoothing_ms", [150, 500])
+    def test_the_sent_speed_is_the_speed_the_point_moves_at(self, smoothing_ms: int, hz: int) -> None:
+        state, dt, points = _seeded(), 1 / hz, [(0.0, 0.0, 0.0)]
+        for frame in range(1, 2 * hz):
+            result = smoothed_sent_point(state, (1.5 * dt * frame, 0.0, 0.0), smoothing_ms, dt, (1.5, 0.0, 0.0))
+            assert result is not None
+            points.append(result[0])
+            assert result[1][0] == pytest.approx((points[-1][0] - points[-2][0]) / dt)
+        assert result[1][0] == pytest.approx(1.5, abs=0.01)
+
+    @pytest.mark.parametrize("hz", [30, 60])
+    def test_switched_off_while_moving_the_sent_speed_stays_the_points(self, hz: int) -> None:
+        state, dt = _seeded(), 1 / hz
+        for frame in range(1, 2 * hz):
+            smoothed_sent_point(state, (1.5 * dt * frame, 0.0, 0.0), 150, dt, (1.5, 0.0, 0.0))
+        result = smoothed_sent_point(state, (3.0, 0.0, 0.0), 0, dt, (1.5, 0.0, 0.0))
+        assert result is not None
+        assert result[1][0] == pytest.approx(1.5, abs=0.01)
+
     def test_switched_back_on_while_fading_it_carries_on_from_the_fade(self) -> None:
         state = _seeded()
         x = self._walk_lagging(state)

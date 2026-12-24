@@ -266,7 +266,7 @@ class RecordBranch:
             if tee_pad is not None:
                 tee.release_request_pad(tee_pad)
             self._writer.set_state(gst.State.NULL)
-            self._path.unlink(missing_ok=True)
+            sync.discard(self._path)
             raise RuntimeError("could not link the recording branch to the record tee")
         self._pipeline, self._tee, self._tee_pad = pipeline, tee, tee_pad
 
@@ -331,7 +331,7 @@ class RecordBranch:
                 logger.warning("Recording %s did not close cleanly", self._path.name)
         self._writer.set_state(gst.State.NULL)
         if self._frames == 0:
-            self._path.unlink(missing_ok=True)
+            sync.discard(self._path)
         if self._dropped:
             logger.warning(
                 "Recording %s: %d frames dropped, the disk could not keep up", self._path.name, self._dropped

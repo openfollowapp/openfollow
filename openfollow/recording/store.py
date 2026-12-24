@@ -236,13 +236,14 @@ def _optional_float(value: Any) -> float | None:
         return None
 
 
-def _write_atomic(path: Path, text: str) -> None:
+def _write_atomic(path: Path, text: str, *, flush: bool = True) -> None:
     tmp = path.with_name(f".{path.name}.tmp")
     try:
         with tmp.open("w", encoding="utf-8") as fh:
             fh.write(text)
-            fh.flush()
-            os.fsync(fh.fileno())
+            if flush:
+                fh.flush()
+                os.fsync(fh.fileno())
         os.replace(tmp, path)
     except BaseException:
         # A half-written copy would otherwise go out with the recording's download.
@@ -250,12 +251,13 @@ def _write_atomic(path: Path, text: str) -> None:
         raise
 
 
-def _write_json_atomic(path: Path, data: Any) -> None:
-    _write_atomic(path, json.dumps(data, indent=2) + "\n")
+def _write_json_atomic(path: Path, data: Any, *, flush: bool = True) -> None:
+    _write_atomic(path, json.dumps(data, indent=2) + "\n", flush=flush)
 
 
-def write_meta(folder: Path, meta: RecordingMeta) -> None:
-    _write_json_atomic(folder / META_NAME, meta.to_json())
+def write_meta(folder: Path, meta: RecordingMeta, *, flush: bool = True) -> None:
+    """Replace *folder*'s metadata; without *flush* the caller has it put on the disk off its own thread."""
+    _write_json_atomic(folder / META_NAME, meta.to_json(), flush=flush)
 
 
 def read_meta(folder: Path) -> RecordingMeta | None:
@@ -293,8 +295,8 @@ def mark_interrupted(root: Path) -> list[str]:
     return marked
 
 
-def write_config_snapshot(folder: Path, config_dict: dict[str, Any]) -> None:
-    _write_json_atomic(folder / CONFIG_NAME, redact_config_dict(config_dict))
+def write_config_snapshot(folder: Path, config_dict: dict[str, Any], *, flush: bool = True) -> None:
+    _write_json_atomic(folder / CONFIG_NAME, redact_config_dict(config_dict), flush=flush)
 
 
 def write_diagnostics(folder: Path, text: str) -> None:

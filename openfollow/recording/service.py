@@ -19,7 +19,7 @@ from typing import Any
 from openfollow.recording import store
 from openfollow.recording.branch import RecordBranch
 from openfollow.recording.diagnostics import DiagnosticsCollection, DiagnosticsWriter
-from openfollow.recording.sync import FileSyncer
+from openfollow.recording.sync import FileSyncer, discard
 from openfollow.recording.track import EMPTY_SNAPSHOT, MarkerSnapshot, TrackWriter
 
 logger = logging.getLogger(__name__)
@@ -236,8 +236,9 @@ class RecordingService:
             name=folder.name, station=station, started_at=started_at, source_type=source_type, source=source
         )
         try:
-            store.write_config_snapshot(folder, config)
-            store.write_meta(folder, meta)
+            # The syncer puts both on the disk: a flush here would hold the picture and the markers.
+            store.write_config_snapshot(folder, config, flush=False)
+            store.write_meta(folder, meta, flush=False)
         except OSError:
             self._claimed = ""
             raise
@@ -277,7 +278,7 @@ class RecordingService:
         elapsed = self._clock() - self._started_mono
         meta = self._meta.ended(reason, detail, round(elapsed, 3))
         try:
-            store.write_meta(self._folder, meta)
+            store.write_meta(self._folder, meta, flush=False)
         except OSError:
             logger.warning("Could not write the end of recording %s", meta.name, exc_info=True)
         logger.info("Recording %s ended: %s%s", meta.name, reason, f" ({detail})" if detail else "")
@@ -401,7 +402,7 @@ class RecordingService:
             branch.attach(pipeline, tee)
         except Exception as exc:  # noqa: BLE001 - the video keeps playing whatever the recording does
             track.close()
-            track_path.unlink(missing_ok=True)
+            discard(track_path)
             logger.warning("Recording could not attach to the video: %s", exc)
             self.stop(store.END_WRITE_ERROR, str(exc))
             return
@@ -413,12 +414,12 @@ class RecordingService:
         self._write_meta()
 
     def _sync_paths(self) -> tuple[Path, ...]:
-        """The open file, its track, the metadata and the folder that lists them."""
+        """The open file, its track, the settings, the metadata and the folder that lists them."""
         folder, branch = self._folder, self._branch
         if folder is None:
             return ()
         files = (branch.path, branch.path.with_suffix(".jsonl")) if branch is not None else ()
-        return (*files, folder / store.META_NAME, folder)
+        return (*files, folder / store.CONFIG_NAME, folder / store.META_NAME, folder)
 
     def _file_path(self, index: int) -> Path:
         assert self._folder is not None
@@ -435,7 +436,7 @@ class RecordingService:
         self._finishing = tuple(f for f in (*self._finishing, branch, track) if f.closing)
         if branch.frames == 0 and self._meta is not None:
             # Nothing reached the file: the feed went down before a keyframe.
-            branch.path.with_suffix(".jsonl").unlink(missing_ok=True)
+            discard(branch.path.with_suffix(".jsonl"))
             self._meta = self._meta.without_file(branch.path.name)
             self._write_meta()
             self._file_index -= 1
@@ -454,9 +455,11 @@ class RecordingService:
     def _write_meta(self) -> None:
         assert self._folder is not None and self._meta is not None
         try:
-            store.write_meta(self._folder, self._meta)
+            store.write_meta(self._folder, self._meta, flush=False)
         except OSError:
             logger.warning("Could not write recording %s", self._meta.name, exc_info=True)
+        assert self._syncer is not None
+        self._syncer.request()
 
     def _publish(self) -> None:
         if self._meta is None:

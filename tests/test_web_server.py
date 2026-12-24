@@ -44,7 +44,7 @@ from openfollow.configuration import (
     load_config,
     save_config,
 )
-from openfollow.marker_catalog import MarkerCatalog
+from openfollow.marker_catalog import MarkerCatalog, derive_station_name
 from openfollow.palette import AUTO_PICK_ORDER
 from openfollow.runtime.overlay_links import DISCORD, INSTAGRAM, SUPPORT
 from openfollow.web import diagnostics, peer_auth
@@ -5008,9 +5008,37 @@ def test_api_config_reset_restores_defaults_and_keeps_device_fields(live_server)
     assert saved.grid.width == pytest.approx(defaults.grid.width)
     assert saved.controlled_marker_ids == []
     assert saved.psn_system_name != "Front of House"
+    assert body["station_name"] == saved.psn_system_name
     assert saved.web_port == 8123
     assert saved.psn_source_iface == "eth0"
     assert saved.detection.storage_path == "/mnt/nvme/openfollow/yolo"
+
+
+@pytest.mark.parametrize("hostname", ["front-of-house", "a-name-of-its-own"])
+def test_api_config_reset_names_the_address_the_station_moves_to(live_server, monkeypatch, hostname: str) -> None:
+    server, base = live_server
+    monkeypatch.setattr("openfollow.privilege.device_repair.current_hostname", lambda: hostname)
+    cfg = load_config(server.config_path)
+    cfg.station_id = "0" * 32
+    cfg.psn_system_name = "Front of House"
+    save_config(cfg, server.config_path)
+
+    _, body = _post_json(base, "/api/config/reset", {})
+    slug = load_config(server.config_path).psn_system_name.lower().replace(" ", "-")
+    # A host that never took the station's name keeps its address.
+    port = base.rsplit(":", 1)[1]
+    assert body.get("address") == (f"http://{slug}.local:{port}/" if hostname == "front-of-house" else None)
+
+
+def test_api_config_reset_of_a_station_with_its_first_name_names_nothing(live_server) -> None:
+    server, base = live_server
+    cfg = load_config(server.config_path)
+    cfg.station_id = "0" * 32
+    cfg.psn_system_name = derive_station_name(cfg.station_id)
+    save_config(cfg, server.config_path)
+    _, body = _post_json(base, "/api/config/reset", {})
+    assert body["success"] is True
+    assert "station_name" not in body and "address" not in body
 
 
 @pytest.mark.parametrize("state", ["queued", "running", "restarting"])

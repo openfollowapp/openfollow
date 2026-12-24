@@ -3097,6 +3097,18 @@ def test_is_private_peer_ip_rejects_non_lan_addresses(ip: str) -> None:
     assert is_private_peer_ip(ip) is False
 
 
+@pytest.mark.parametrize("section", ["general", "psn"])
+@pytest.mark.parametrize("cleared", ["", "  ", "OpenFollow"])
+def test_a_cleared_station_name_becomes_the_first_one_at_once(section: str, cleared: str) -> None:
+    from openfollow.marker_catalog import derive_station_name
+
+    cfg = AppConfig(station_id="0" * 32, psn_system_name="Front of House")
+    assert apply_section_data(cfg, section, {"psn_system_name": cleared}) is True
+    assert cfg.psn_system_name == derive_station_name(cfg.station_id) != "OpenFollow"
+    apply_section_data(cfg, section, {"psn_system_name": "Balcony"})
+    assert cfg.psn_system_name == "Balcony"
+
+
 def test_apply_section_data_general_rejects_invalid_service_name(monkeypatch) -> None:
     monkeypatch.setattr(inputs_module, "get_available_input_ids", lambda: ["rtsp", "srt"])
     monkeypatch.setattr(inputs_module, "get_input_class", lambda _input_id: None)

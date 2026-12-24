@@ -1933,7 +1933,7 @@ def _apply_section(cfg: AppConfig, section: str, data: Mapping[str, Any]) -> boo
 
     if section == "psn":
         if "psn_system_name" in data:
-            cfg.psn_system_name = _as_str(data["psn_system_name"], cfg.psn_system_name)
+            cfg.psn_system_name = _named_station(_as_str(data["psn_system_name"], cfg.psn_system_name), cfg)
         if "psn_mcast_ip" in data:
             cfg.psn_mcast_ip = _as_str(data["psn_mcast_ip"], cfg.psn_mcast_ip)
         # Strip mirrors ``AppConfig.__post_init__`` so a saved ``" eth0 "``
@@ -1954,7 +1954,7 @@ def _apply_section(cfg: AppConfig, section: str, data: Mapping[str, Any]) -> boo
 
     if section == "general":
         if "psn_system_name" in data:
-            cfg.psn_system_name = _as_str(data["psn_system_name"], cfg.psn_system_name)
+            cfg.psn_system_name = _named_station(_as_str(data["psn_system_name"], cfg.psn_system_name), cfg)
         if "psn_mcast_ip" in data:
             cfg.psn_mcast_ip = _as_str(data["psn_mcast_ip"], cfg.psn_mcast_ip)
         if "psn_source_iface" in data:
@@ -3614,6 +3614,24 @@ def restored_from_backup(restored: AppConfig, current: AppConfig) -> AppConfig:
     # The kept mode decides: a Simple station never takes a pin back from its past.
     enforce_network_mode(restored)
     return restored
+
+
+def _named_station(name: str, cfg: AppConfig) -> str:
+    """*name*, or the station's own first one for a cleared field, as the next start would have it."""
+    return derive_station_name(cfg.station_id) if name.strip() in ("", "OpenFollow") else name
+
+
+def _renamed(before: str, after: str) -> dict[str, str]:
+    """What a restart under another station name changes: the name, and the web address that goes with it."""
+    from openfollow.marker_catalog.station_name import station_name_to_hostname
+    from openfollow.privilege.device_repair import current_hostname
+
+    if before == after:
+        return {}
+    host = station_name_to_hostname(after)
+    # The address follows the name only where the host already carries it.
+    moves = bool(host) and station_name_to_hostname(before) == current_hostname() != host
+    return {"station_name": after, **({"address": _station_url(f"{host}.local")} if moves else {})}
 
 
 def reset_config_to_defaults(current_cfg: AppConfig) -> AppConfig:
@@ -10914,18 +10932,21 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         _config_for_save(server)  # before the archive: a refused reset leaves none
         backup = _backup_before(server.config_path, "defaults")
 
+        renamed: dict[str, str] = {}
+
         def write_defaults() -> None:
             with _config_write_lock:
                 current = _config_for_save(server)
-                save_config(reset_config_to_defaults(current), server.config_path)
+                fresh = reset_config_to_defaults(current)
+                save_config(fresh, server.config_path)
+                renamed.update(_renamed(current.psn_system_name, fresh.psn_system_name))
 
         # Checked again with the write: an update queued during the backup leaves the settings as they are.
         if not server.restart_after(write_defaults):
             return _save_failed(409, _UPDATE_RUNNING, after_update)
         response.content_type = "application/json"
-        return json.dumps(
-            {"success": True, "needs_restart": True, "restarting": True, "instance": server.instance_id, **backup}
-        )
+        restart = {"needs_restart": True, "restarting": True, "instance": server.instance_id}
+        return json.dumps({"success": True, **restart, **backup, **renamed})
 
     @app.get("/api/config/backups")
     def api_config_backups() -> Any:

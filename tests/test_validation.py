@@ -556,7 +556,7 @@ def test_note_inference_size_uncoercible_returns_none() -> None:
 def test_note_psn_system_name_empty_fallback_psn_section() -> None:
     msg = note("psn", "psn_system_name", "")
     assert msg is not None
-    assert "OpenFollow" in msg
+    assert "first name" in msg
 
 
 def test_note_psn_system_name_empty_fallback_general_section() -> None:

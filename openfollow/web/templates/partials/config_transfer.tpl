@@ -156,9 +156,9 @@ async function restoreDefaults() {
     window.OpenFollow.saveError.clear(document.getElementById('config-transfer-section'));
     var ok = await modalConfirm({
         title: 'Restore defaults?',
-        message: 'Every setting goes back to its default and the station restarts. Network '
-            + 'access is not reset: the web login, port and interface stay as they are, so this '
-            + 'page comes back on its own \u2013 and local file paths are kept too. A backup of '
+        message: 'Every setting goes back to its default and the station restarts. The station '
+            + 'gets its first name back, and its .local address with it. The web login, port and '
+            + 'interface stay as they are, and so do local file paths. A backup of '
             + 'the current settings is saved on the station first.',
         confirmLabel: 'Restore Defaults',
         danger: true,
@@ -199,7 +199,13 @@ async function _sendRestarting(url, init, failed, done, unreachable) {
     if (result.backup_error) {
         toastOnNextLoad(done + ' ' + NO_BACKUP_MADE, 'caution');
     }
-    openfollowAwaitRestart(result.instance || '');
+    var moved = '';
+    if (result.station_name) {
+        moved = 'The station is now called ' + result.station_name + '.'
+            + (result.address ? ' If this page does not come back, open ' + result.address : '');
+        openfollowRestartProgress(moved);
+    }
+    openfollowAwaitRestart(result.instance || '', moved);
 }
 
 var _MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];

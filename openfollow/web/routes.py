@@ -1843,10 +1843,31 @@ def _turn_with_the_picture(cfg: AppConfig, old: str, new: str) -> None:
     The pose stays as it is: whoever turns the picture turned the camera, so only a calibration can tell the new one.
     """
     flip_h, flip_v = flips_between(old, new)
-    cam = cfg.camera
-    cam.lens_cx, cam.lens_cy = (-cam.lens_cx if flip_h else cam.lens_cx), (-cam.lens_cy if flip_v else cam.lens_cy)
+    _turn_lens_centre(cfg.camera, flip_h, flip_v)
     for mask in cfg.detection.masks:
         mask.vertices = [[1.0 - x if flip_h else x, 1.0 - y if flip_v else y] for x, y in mask.vertices]
+
+
+def _fit_camera_to_orientation(cfg: AppConfig, stored: object) -> None:
+    """Drop a template camera's calibration, and turn its lens centre, when this station's picture is turned otherwise.
+
+    A template that names no orientation was saved from an unturned picture.
+    """
+    calibrated_on = stored if isinstance(stored, str) and stored in ORIENTATION_VALUES else DEFAULT_ORIENTATION
+    if calibrated_on == _active_orientation(cfg):
+        return
+    _turn_lens_centre(cfg.camera, *flips_between(calibrated_on, _active_orientation(cfg)))
+    _clear_camera_fields(cfg.camera, _CALIBRATION_FIELDS)
+
+
+def _turn_lens_centre(cam: CameraConfig, flip_h: bool, flip_v: bool) -> None:
+    cam.lens_cx, cam.lens_cy = (-cam.lens_cx if flip_h else cam.lens_cx), (-cam.lens_cy if flip_v else cam.lens_cy)
+
+
+def _clear_camera_fields(cam: CameraConfig, names: Iterable[str]) -> None:
+    blank = CameraConfig()
+    for name in names:
+        setattr(cam, name, getattr(blank, name))
 
 
 def _keep_held_orientations(cfg: AppConfig, data: Mapping[str, Any], held: Mapping[str, str]) -> None:
@@ -1892,9 +1913,7 @@ def apply_section_data(cfg: AppConfig, section: str, data: Mapping[str, Any]) ->
         stale = ("calibration_lens_rating",)
     else:
         stale = ()
-    blank = CameraConfig()
-    for name in stale:
-        setattr(cfg.camera, name, getattr(blank, name))
+    _clear_camera_fields(cfg.camera, stale)
     enforce_network_mode(cfg)
     reconcile_simple_corners(cfg)
     return applied
@@ -3763,6 +3782,9 @@ def _apply_import_data(current_cfg: AppConfig, data: dict[str, Any], *, pushed: 
     """
     cfg = copy.deepcopy(current_cfg)
     device_identity = capture_device_identity(cfg)
+    if not pushed and "video_source_type" in data and not any(name in data for name in ORIENTATION_FIELDS):
+        # Exported before pictures could be turned, so its pose, pins and masks belong to an unturned one.
+        data = {**data, **dict.fromkeys(ORIENTATION_FIELDS, DEFAULT_ORIENTATION)}
 
     # General section (top-level scalar fields)
     apply_section_data(cfg, "general", strip_device_local_fields("general", data))
@@ -10027,6 +10049,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
                 payload = {
                     "camera": asdict(cfg.camera),
                     "grid": asdict(cfg.grid),
+                    "picture_orientation": _active_orientation(cfg),
                 }
         elif template_type == "paths":
             with _config_write_lock:
@@ -10147,6 +10170,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
                 cfg = _config_for_save(server)
                 cfg.camera = CameraConfig(**without_former_camera_keys(tpl.payload["camera"]))
                 cfg.grid = GridConfig(**tpl.payload["grid"])
+                _fit_camera_to_orientation(cfg, tpl.payload.get("picture_orientation"))
                 reconcile_simple_corners(cfg)
                 save_config(cfg, server.config_path)
             return json.dumps({"ok": True})

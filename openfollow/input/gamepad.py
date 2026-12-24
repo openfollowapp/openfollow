@@ -679,10 +679,13 @@ class GamepadHandler:
         # button behind a logical id mid-frame – leaving stale bus-
         # prev state would emit a spurious press / release the very
         # next tick. Cleared together so both edge detectors restart
-        # from the fresh post-config baseline.
+        # from the fresh post-config baseline; what the bus saw pressed is
+        # released first, and a button still held fires nothing.
+        self.release_bus_presses()
         self._button_prev.clear()
         self._button_bus_prev.clear()
         self._bus_unannounced.clear()
+        self.resync_edges()
 
     def _detect_controllers(self, force: bool = False) -> None:
         """Open every attached controller from scratch.
@@ -839,7 +842,9 @@ class GamepadHandler:
         self._stick_unprimed.add(device.key)
 
     def _prune_device_state(self, *, keep: set[int]) -> None:
-        """Drop per-device state for every key not in ``keep``."""
+        """Drop per-device state for every key not in ``keep``, ending the presses the bus saw from it."""
+        for key in [k for k in self._button_bus_prev if k not in keep]:
+            self._release_bus_presses(key)
         for state in (
             self._bumper_state,
             self._shoulder_axis_baselines,
@@ -1968,17 +1973,21 @@ class GamepadHandler:
         return held
 
     def release_bus_presses(self) -> None:
-        """Send the bus a release for every button it saw pressed, as the Surface Lock closes the pads."""
+        """Send the bus a release for every button it saw pressed."""
+        for controller_idx in self._button_bus_prev:
+            self._release_bus_presses(controller_idx)
+
+    def _release_bus_presses(self, controller_idx: int) -> None:
         from openfollow.input.events import ButtonEvent
 
         bus = self._event_bus
-        for controller_idx, prev in self._button_bus_prev.items():
-            unannounced = self._bus_unannounced.pop(controller_idx, set())
-            for name, button_id in BUTTON_NAME_TO_ID.items():
-                if prev.get(button_id, False):
-                    prev[button_id] = False
-                    if bus is not None and button_id not in unannounced:
-                        bus.emit_button(ButtonEvent(button=name, controller_index=controller_idx, edge="release"))
+        prev = self._button_bus_prev[controller_idx]
+        unannounced = self._bus_unannounced.pop(controller_idx, set())
+        for name, button_id in BUTTON_NAME_TO_ID.items():
+            if prev.get(button_id, False):
+                prev[button_id] = False
+                if bus is not None and button_id not in unannounced:
+                    bus.emit_button(ButtonEvent(button=name, controller_index=controller_idx, edge="release"))
 
     def resume_after_lock(self) -> None:
         """Back from the Surface Lock: held buttons fire nothing, and a held stick moves nothing until centred."""

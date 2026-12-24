@@ -816,6 +816,8 @@ class KeyboardHandler:
         self.app: OpenFollowApp = app
         self._poller: KeyboardPoller = create_keyboard_poller()
         self._prev_key_state: dict[str, bool] = {}
+        # Keys the trigger bus saw pressed, with the modifiers they were pressed with.
+        self._press_modifiers: dict[str, frozenset[str]] = {}
         self._pending_presses: list[str] = []
         self._is_fallback: bool = isinstance(self._poller, FallbackKeyboardPoller)
         self._keyboard_connected_cache: bool = self._poller.is_available()
@@ -985,8 +987,8 @@ class KeyboardHandler:
           matching ``HotkeyTrigger`` rows.
 
         Modifier state is snapshotted once at the top of the call,
-        so every event emitted from this frame carries the same
-        modifier set – see :meth:`_current_modifiers`.
+        so every press emitted from this frame carries the same
+        modifier set, and its release repeats it – see :meth:`_current_modifiers`.
 
         When no bus is attached (headless / test harnesses), the
         bus-only ``POLLED_KEYS`` walk would burn ``is_key_pressed``
@@ -1024,10 +1026,10 @@ class KeyboardHandler:
                 if key in discrete:
                     self._pending_presses.append(key)
                 if self._event_bus is not None:
+                    self._press_modifiers[key] = modifiers
                     self._emit_key_event(key, modifiers, "press")
             elif not is_pressed and was_pressed:
-                if self._event_bus is not None:
-                    self._emit_key_event(key, modifiers, "release")
+                self._emit_key_release(key)
             self._prev_key_state[key] = is_pressed
         # Drop edge state for keys no longer polled (discrete-set shrink on a
         # rebind, or the bus-less narrowing) so a key that leaves the polled
@@ -1035,6 +1037,11 @@ class KeyboardHandler:
         stale = [k for k in self._prev_key_state if k not in keys_to_poll]
         for k in stale:
             del self._prev_key_state[k]
+
+    def _emit_key_release(self, key: str) -> None:
+        """End a press on the bus, with the modifiers it began with: the operator may let go of those first."""
+        if self._event_bus is not None and key in self._press_modifiers:
+            self._emit_key_event(key, self._press_modifiers.pop(key), "release")
 
     def _emit_key_event(
         self,
@@ -1098,8 +1105,8 @@ class KeyboardHandler:
         (or one whose key-up GTK dropped under load) can't keep driving the
         marker once control comes back. Resets
         the fallback poller's pressed set and the handler's edge state together
-        so the next poll sees no stale ``was_pressed`` (no spurious release
-        edge). The hardware pollers (macOS, evdev) read the keyboard directly
+        so the next poll sees no stale ``was_pressed``, and sends the trigger
+        bus the release of every key it saw pressed. The hardware pollers (macOS, evdev) read the keyboard directly
         and have no ``clear``; only their edge state is reset.
 
         On the fallback this recovers on a context switch, not mid-gameplay: a
@@ -1109,6 +1116,8 @@ class KeyboardHandler:
         clear_fn = getattr(self._poller, "clear", None)
         if callable(clear_fn):
             clear_fn()
+        for key in [k for k, held in self._prev_key_state.items() if held]:
+            self._emit_key_release(key)
         self._prev_key_state.clear()
 
     def update(self, dt: float) -> tuple[float, float, float] | None:

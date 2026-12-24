@@ -481,16 +481,13 @@ def _reachability_notices(app: OpenFollowApp, ifaces: list[tuple[str, str]]) -> 
                 {"kind": "notice", "level": "info", "label": f"Web UI is served only at {bind_host}", "value": ""}
             )
         else:
-            # The bind is fixed for the life of the process, so an address that
-            # moved under it (a DHCP lease change on the pinned interface)
-            # leaves the UI answering nowhere. Naming it as gone is the
-            # difference between a station that looks dead and one that tells
-            # the operator which action brings it back.
+            # A pinned interface that lost its address, until the web UI follows
+            # it, or a ``web_bind`` address no interface has: the UI answers nowhere.
             notices.append(
                 {
                     "kind": "notice",
                     "level": "error",
-                    "label": f"Web UI is served at {bind_host}, which no interface has any more - restart to move it",
+                    "label": f"Web UI is served at {bind_host}, which no interface has any more",
                     "value": "",
                 }
             )

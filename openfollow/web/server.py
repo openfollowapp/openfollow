@@ -609,6 +609,9 @@ class ConfigWebServer:
         # bound server, and leave it squatting the port.
         self._lifecycle_lock = threading.Lock()
         self._stopping = False
+        # Held while the listeners start or stop, so a rebind never crosses a stop.
+        self._listeners_lock = threading.RLock()
+        self._started = False
         self._thread: threading.Thread | None = None
         self._http_server: Any = None
         self._fallback_thread: threading.Thread | None = None
@@ -1486,8 +1489,40 @@ class ConfigWebServer:
         ``_fallback_thread`` too, otherwise a primary-failed restart would
         re-probe and log a spurious hard error.
         """
-        if self._thread is not None or self._fallback_thread is not None:
+        with self._listeners_lock:
+            if self._thread is not None or self._fallback_thread is not None:
+                return
+            if self._start_listeners():
+                self._started = True
+
+    def rebind(self, host: str, *, wait_s: float = 0.0) -> None:
+        """Serve on ``host`` from now on, the port and the beacons as they are; every interface if it cannot.
+
+        Runs on its own thread, as closing a listener takes up to half a second; ``wait_s`` waits for it.
+        A request being answered finishes on its connection.
+        """
+        if host == self._host:
             return
+        self._host = host
+        worker = threading.Thread(target=self._relisten, daemon=True, name="ConfigWebServerRebind")
+        worker.start()
+        until = time.monotonic() + wait_s
+        worker.join(wait_s)
+        # Each listener opens on its own thread.
+        while self._started and not (self._http_server or self._fallback_http_server) and time.monotonic() < until:
+            time.sleep(0.01)
+
+    def _relisten(self) -> None:
+        with self._listeners_lock:
+            if not self._started:
+                return
+            self._stop_listeners()
+            if not self._start_listeners() and self._host != net_utils.WEB_BIND_ALL:
+                self._host = net_utils.WEB_BIND_ALL
+                self._start_listeners()
+
+    def _start_listeners(self) -> bool:
+        """Open the listeners on the configured host; False when no port is free there."""
 
         # Clear the stop signal from any prior ``stop()`` so the freshly
         # launched workers don't immediately self-shutdown.
@@ -1520,7 +1555,7 @@ class ConfigWebServer:
                 self._port,
                 ", ".join(str(p) for p in tried),
             )
-            return
+            return False
 
         serving = fallback_port if not primary_ok and fallback_port is not None else self._port
         # Probed before any listener binds: on macOS the station's own wildcard would read as sharing 127.0.0.1.
@@ -1528,7 +1563,7 @@ class ConfigWebServer:
         self._fallback_port = fallback_port
         self._advertise_port(serving)
 
-        # Start beacon discovery (only once at least one HTTP socket will bind).
+        # Start beacon discovery (only once at least one HTTP socket will bind); a no-op while it runs.
         self._beacon_sender.start()
         self._beacon_receiver.start()
 
@@ -1585,6 +1620,7 @@ class ConfigWebServer:
             )
             self._loopback_thread.start()
             logger.info("Config web UI also reachable at http://127.0.0.1:%d (loopback)", serving)
+        return True
 
     def _needs_loopback_listener(self) -> bool:
         """True when the external listener does not hold 127.0.0.1 itself: a
@@ -1604,8 +1640,8 @@ class ConfigWebServer:
     def bind_host(self) -> str:
         """Address the external listener was started on.
 
-        The listening socket is fixed for the life of the server, so this is
-        what a configured pin has to be compared against to tell whether a
+        Moved only by ``rebind``, which follows the pin the server started
+        with, so a configured pin is compared against this to tell whether a
         restart is still pending.
         """
         return self._host
@@ -1734,6 +1770,11 @@ class ConfigWebServer:
         """Stop the web server and beacons."""
         self._beacon_sender.stop()
         self._beacon_receiver.stop()
+        with self._listeners_lock:
+            self._started = False
+            self._stop_listeners()
+
+    def _stop_listeners(self) -> None:
         # Flag the stop and snapshot the slots under the lifecycle lock. This
         # pairs with ``_run``: either a worker has already published its slot
         # (snapshot below shuts it down) or it hasn't yet and will see
@@ -1744,6 +1785,8 @@ class ConfigWebServer:
         for srv in servers:
             if srv is not None:
                 srv.shutdown()
+                # An answer still in flight holds the server, and would keep the port with it.
+                srv.server_close()
         if self._thread is not None:
             self._thread.join(timeout=3.0)
             self._thread = None

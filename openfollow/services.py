@@ -830,6 +830,8 @@ def _start_daemon(work: Callable[[], None]) -> None:
 
 # How long a web request waits for the main loop to start or stop a recording.
 _RECORDING_ANSWER_S = 5.0
+# How long an Apply waits for the web UI to serve at its new address before it answers.
+_WEB_REBIND_WAIT_S = 3.0
 # How often the same refusal of an OSC start is logged while a sender repeats it.
 _OSC_REFUSAL_REPEAT_S = 5.0
 
@@ -873,6 +875,7 @@ class AppRuntimeServices:
         self._web_bind_banner = ""
         self._web_bind_resolved_ip = ""
         self._web_bind_pin_at_start: tuple[str, str] = ("", "")
+        self._web_bind_down_polls = 0
         self._overlay_renderer: CairoOverlayRenderer | None = None  # set in init_video
         self._hud_render: HudRenderThread | None = None  # set in init_video when there is a screen
         self._recording: RecordingService | None = None  # set in init_video
@@ -1829,6 +1832,7 @@ class AppRuntimeServices:
         # every adapter, and housekeeping runs at 100 ms.
         if observer.poll():
             self._follow_station_ip()
+            self._follow_web_bind()
 
     def _follow_station_ip(self) -> None:
         """Repoint the services that track the station address rather than pin one.
@@ -2053,9 +2057,8 @@ class AppRuntimeServices:
         unreachable config UI leaves nobody able to correct the pin that caused
         it. The on-screen Network screen is the second escape.
 
-        The advisory records what the bind actually did, and the bind only
-        changes on restart – so a pin whose interface returns later keeps
-        reporting the fallback, because the server is still on the wildcard.
+        The advisory records what the bind did last: ``_follow_web_bind`` moves
+        it with the interface's address.
         """
         from openfollow.net_utils import resolve_web_bind
 
@@ -2067,15 +2070,42 @@ class AppRuntimeServices:
         # interface is down, because that resolves to the same wildcard the
         # server is already on.
         self._web_bind_pin_at_start = (cfg.web_bind, cfg.web_bind_iface)
+        self._note_web_bind(cfg.web_bind_iface, host, status)
+        return host
+
+    def _follow_web_bind(self, *, wait_s: float = 0.0) -> None:
+        """Move the web UI with the address of the interface it was started on, or to every interface without one.
+
+        A pin saved since then waits for the restart. A missing address counts once it lasts, as for every
+        other plane, so an Apply or a DHCP renewal does not open the web UI to every interface in between.
+        """
+        from openfollow.net_utils import WEB_BIND_ALL, get_iface_ipv4
+
+        bind, iface = self._web_bind_pin_at_start
+        if bind or not iface:
+            return
+        server = self._app._web_server
+        if server is None:
+            return
+        address = get_iface_ipv4(iface)
+        self._web_bind_down_polls = 0 if address else self._web_bind_down_polls + 1
+        if not address and self._web_bind_down_polls < DOWN_POLLS_BEFORE_SUSPEND:
+            return
+        host = address or WEB_BIND_ALL
+        if host != server.bind_host:
+            logger.info("Web UI follows %s: serving on %s", iface, address or "every interface")
+            self._note_web_bind(iface, host, "iface" if address else "down")
+            server.rebind(host, wait_s=wait_s)
+
+    def _note_web_bind(self, iface: str, host: str, status: str) -> None:
         self._web_bind_status = "" if status == "none" else status
         self._web_bind_resolved_ip = host if status == "iface" else ""
         self._web_bind_banner = (
-            f"Web UI is pinned to {self._iface_display_name(cfg.web_bind_iface)}, which has no address. "
+            f"Web UI is pinned to {self._iface_display_name(iface)}, which has no address. "
             "Serving on all interfaces instead so the UI stays reachable."
             if status == "down"
             else ""
         )
-        return host
 
     def _web_bind_advisory(self) -> dict[str, str]:
         """Web provider: how the web UI's interface pin was resolved at bind
@@ -4005,7 +4035,11 @@ class AppRuntimeServices:
         if not adapter.is_writable():
             return ApplyResult(ok=False, message="Read-only host – cannot apply.")
         with self.network_change():
-            return cast(ApplyResult, adapter.apply_ipv4(iface, config))
+            result = cast(ApplyResult, adapter.apply_ipv4(iface, config))
+        if result.ok and not result.pending:
+            # The answer sends the browser to the new address, so the web UI serves there first.
+            self._follow_web_bind(wait_s=_WEB_REBIND_WAIT_S)
+        return result
 
     def _handle_network_renew(self, iface: str) -> ApplyResult:
         """Renew the DHCP lease on ``iface`` via the adapter, serialised

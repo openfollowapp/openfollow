@@ -42,7 +42,7 @@ A station-wide `lo0` moves every plane that follows the station interface, disco
 
 ## `web_bind_iface`
 
-Serve the web UI on this interface only, **by name**; empty = every interface. Resolved by `net_utils.resolve_web_bind`, which an explicit `web_bind` address outranks. The **one plane that fails open**: an unresolvable pin serves everywhere and records an advisory, because a silent output is diagnosable from another station and an unreachable config UI is not. Device-local.
+Serve the web UI on this interface only, **by name**; empty = every interface. Resolved by `net_utils.resolve_web_bind`, which an explicit `web_bind` address outranks. The **one plane that fails open**: an unresolvable pin serves everywhere and records an advisory, because a silent output is diagnosable from another station and an unreachable config UI is not. The listeners follow the pin they were started with: `_follow_web_bind`, run with the plane observer's poll, moves them (`ConfigWebServer.rebind`) to the interface's new address at once, to every interface after `DOWN_POLLS_BEFORE_SUSPEND` polls without one, and back when it returns. An Apply from the web UI moves them before it answers, so the redirect to the new address finds the web UI there. A newly saved pin waits for the restart. Device-local.
 
 ## Web UI port
 

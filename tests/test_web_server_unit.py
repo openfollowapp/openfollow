@@ -802,6 +802,9 @@ def test_stop_joins_loopback_thread(tmp_path, monkeypatch) -> None:
         def shutdown(self) -> None:
             shutdown_count["n"] += 1
 
+        def server_close(self) -> None:
+            pass
+
     class _FakeThread:
         def join(self, timeout: float) -> None:
             join_count["n"] += 1
@@ -826,6 +829,9 @@ def test_configwebserver_stop_joins_fallback_thread(tmp_path, monkeypatch) -> No
         def shutdown(self) -> None:
             shutdown_count["n"] += 1
 
+        def server_close(self) -> None:
+            pass
+
     class _FakeThread:
         def join(self, timeout: float) -> None:
             join_count["n"] += 1
@@ -849,6 +855,9 @@ def test_configwebserver_stop_joins_existing_thread(tmp_path, monkeypatch) -> No
     class _FakeHttp:
         def shutdown(self) -> None:
             shutdown_called["n"] += 1
+
+        def server_close(self) -> None:
+            pass
 
     class _FakeThread:
         def __init__(self) -> None:
@@ -2098,3 +2107,84 @@ def test_configwebserver_advertises_its_psn_group_and_follows_a_change(tmp_path,
     srv.update_psn_group("236.10.10.10")
     assert srv.beacon_sender._packet.psn_group == "236.10.10.10"
     assert srv.get_local_peer_info().psn_group == "236.10.10.10"
+
+
+# ---------------------------------------------------------------------------
+# rebind: the listeners move to another address, the beacons stay up
+# ---------------------------------------------------------------------------
+
+
+def _listening_on(monkeypatch, srv: ConfigWebServer, busy: set[str] | None = None) -> list[tuple[str, int, str]]:
+    """Fake listeners that block until closed; the hosts they opened on, in order. No port is free on ``busy``."""
+    opened: list[tuple[str, int, str]] = []
+
+    class _Http:
+        def __init__(self, host: str) -> None:
+            self.closed = threading.Event()
+
+        def serve_forever(self) -> None:
+            assert self.closed.wait(5.0)
+
+        def shutdown(self) -> None:
+            self.closed.set()
+
+        def server_close(self) -> None:
+            pass
+
+    def _run(host: str, port: int, slot: str) -> None:
+        name = {"primary": "_http_server", "fallback": "_fallback_http_server", "loopback": "_loopback_http_server"}[
+            slot
+        ]
+        http = _Http(host)
+        setattr(srv, name, http)
+        opened.append((host, port, slot))
+        http.serve_forever()
+        setattr(srv, name, None)
+
+    monkeypatch.setattr(srv, "_run", _run)
+    monkeypatch.setattr(srv, "_can_bind", lambda host, port: port == srv._port and host not in (busy or set()))
+    return opened
+
+
+def _wait_for(condition) -> None:  # noqa: ANN001
+    deadline = time.monotonic() + 5.0
+    while not condition():
+        assert time.monotonic() < deadline
+        time.sleep(0.005)
+
+
+def test_a_rebind_moves_every_listener_and_leaves_the_beacons_running(tmp_path, monkeypatch) -> None:
+    srv = _make_quiet_server(tmp_path, monkeypatch, host="10.0.0.5")
+    opened = _listening_on(monkeypatch, srv)
+    stopped: list[int] = []
+    monkeypatch.setattr(srv._beacon_sender, "stop", lambda: stopped.append(1))
+    srv.start()
+    _wait_for(lambda: len(opened) == 2)
+
+    srv.rebind("10.0.0.9", wait_s=5.0)
+    _wait_for(lambda: len(opened) == 4)
+
+    assert {(host, slot) for host, _port, slot in opened[2:]} == {("10.0.0.9", "primary"), ("127.0.0.1", "loopback")}
+    assert srv.bind_host == "10.0.0.9"
+    assert stopped == []
+    srv.rebind("10.0.0.9")
+    srv.stop()
+    assert len(opened) == 4
+
+
+def test_a_rebind_with_no_free_port_there_serves_on_every_interface(tmp_path, monkeypatch) -> None:
+    srv = _make_quiet_server(tmp_path, monkeypatch, host="10.0.0.5")
+    opened = _listening_on(monkeypatch, srv, busy={"10.0.0.9"})
+    srv.start()
+    srv.rebind("10.0.0.9", wait_s=5.0)
+    _wait_for(lambda: opened[-1][0] in ("0.0.0.0", "127.0.0.1") and len(opened) >= 3)
+    assert srv.bind_host == "0.0.0.0"
+    srv.stop()
+
+
+def test_a_stopped_server_is_not_brought_back_by_a_rebind(tmp_path, monkeypatch) -> None:
+    srv = _make_quiet_server(tmp_path, monkeypatch, host="10.0.0.5")
+    opened = _listening_on(monkeypatch, srv)
+    srv.rebind("10.0.0.9", wait_s=5.0)
+    assert opened == []
+    assert srv.bind_host == "10.0.0.9"

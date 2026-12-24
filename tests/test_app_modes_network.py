@@ -2657,9 +2657,8 @@ class TestTheDpadCursorIsVisibleBeforeItChangesAnything:
 
 class TestAStaleBindIsNamedRatherThanLeftLookingDead:
     def test_a_bind_no_interface_has_any_more_is_called_out(self, monkeypatch) -> None:
-        """The socket is fixed for the life of the process, so a DHCP lease
-        that moves under a pinned web UI leaves it answering nowhere. Reporting
-        only "served at X" would read as working."""
+        """Until the web UI follows a lease that moved, it answers nowhere.
+        Reporting only "served at X" would read as working."""
         _patch_ifaces(monkeypatch, {"eth0": "192.168.1.77"})  # lease moved
         app = _make_app()
         app._config.web_bind_iface = "eth0"
@@ -2668,7 +2667,6 @@ class TestAStaleBindIsNamedRatherThanLeftLookingDead:
 
         notices = [str(r["label"]) for r in _rows_by_kind(app, "notice")]
         assert any("no interface has any more" in n and "192.168.1.5" in n for n in notices)
-        assert any("restart" in n for n in notices), "the operator was not told what fixes it"
 
     def test_a_live_restricted_bind_is_not_called_stale(self, monkeypatch) -> None:
         _patch_ifaces(monkeypatch, {"eth0": "192.168.1.5"})

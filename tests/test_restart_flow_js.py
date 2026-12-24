@@ -311,6 +311,26 @@ def test_restore_defaults_waits_for_a_new_openfollow_like_every_restart() -> Non
     }
 
 
+@pytest.mark.parametrize(
+    ("answer", "note"),
+    [
+        ({"station_name": "OpenFollow bold-ant"}, "The station is now called OpenFollow bold-ant."),
+        (
+            {"station_name": "OpenFollow bold-ant", "address": "http://openfollow-bold-ant.local/"},
+            "The station is now called OpenFollow bold-ant. "
+            "If this page does not come back, open http://openfollow-bold-ant.local/",
+        ),
+    ],
+    ids=["name", "address"],
+)
+def test_restore_defaults_names_what_the_station_is_called_now(answer: dict[str, str], note: str) -> None:
+    out = _restore(
+        f"{{ body: {json.dumps({**_RESET, **answer})} }}",
+        "release(); await settle(); out.modal = shown();",
+    )
+    assert out == {"modal": _progress(note)}
+
+
 def test_restore_defaults_without_a_backup_says_so_after_the_reload() -> None:
     out = _restore(
         f"{{ body: {json.dumps({**_RESET, 'backup_error': 'disk full'})} }}",

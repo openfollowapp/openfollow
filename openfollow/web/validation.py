@@ -18,7 +18,6 @@ from openfollow.axes import AXES_UP_CHOICES
 from openfollow.button_names import BUTTON_NAME_STYLES
 from openfollow.configuration import (
     _DEFAULT_PSN_MCAST_IP,
-    _DEFAULT_PSN_SYSTEM_NAME,
     CONTROL_FRAMES,
     MENU_RESERVED_BUTTONS,
     MOUSE3D_AXES,
@@ -1118,7 +1117,7 @@ def note(
     # clears them. Surface as advisory so they understand what will save.
     if not value:
         if section in ("psn", "general") and field == "psn_system_name":
-            return f"Empty value will be replaced with {_DEFAULT_PSN_SYSTEM_NAME!r}."
+            return "Empty value will be replaced with the station's original name."
         if section in ("psn", "general") and field == "psn_mcast_ip":
             return f"Empty value will be replaced with {_DEFAULT_PSN_MCAST_IP!r}."
         return None

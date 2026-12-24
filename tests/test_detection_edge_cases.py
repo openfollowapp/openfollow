@@ -566,6 +566,7 @@ def test_detections_property_returns_internal_results_list() -> None:
     detection_module = _load_detection_module()
     detector = detection_module.PersonDetector(DetectionConfig(enabled=False))
     box = detection_module.DetectionBox(0.1, 0.1, 0.2, 0.2, 0.9, track_id=1)
+    (box,) = detector._track([box])
     detector._results = [box]
     assert detector.detections == [box]
 

@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 
 import openfollow.input.input_manager as input_manager_module
-from openfollow.configuration import AppConfig, CameraConfig
+from openfollow.configuration import AppConfig, CameraConfig, UiConfig
 from openfollow.input.gamepad import GamepadUpdate
 from openfollow.input.input_manager import InputManager
 from openfollow.operator_messages import OperatorMessageStore
@@ -173,6 +173,7 @@ def test_get_marker_redirects_every_controlled_id_to_ghost_in_assist_mode(monkey
 
     app = _DummyApp()  # _controlled_ids = [10, 11], _selected_id = 10
     app._config.detection.enabled = True
+    app._config.ui = UiConfig(shown_features=["detection"])
     app._config.detection.pin_mode = "assist"
     manager = InputManager(app)
 
@@ -214,6 +215,7 @@ def test_keyboard_movement_steers_ghost_in_assist_mode(monkeypatch) -> None:
     _FakeKeyboardHandler.next_velocity = (0.5, 0.0, 0.0)
     app = _DummyApp()
     app._config.detection.enabled = True
+    app._config.ui = UiConfig(shown_features=["detection"])
     app._config.detection.pin_mode = "assist"
     manager = InputManager(app)
     manager.update(2.0)
@@ -1219,6 +1221,7 @@ def test_when_assist_stops_input_moves_a_locked_marker_on_from_its_output(path_a
 
     app = path_app
     app._config.detection.enabled = True
+    app._config.ui = UiConfig(shown_features=["detection"])
     app._config.detection.pin_mode = "assist"
     app._detection_pin_states = {}
     app._detection_pin_mode = "assist"

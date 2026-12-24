@@ -461,8 +461,14 @@ class PersonDetector:
         self._tracked: list[_TrackedPerson] = []
         # Monotonic timestamp of the previous track step, for the Kalman dt.
         self._last_track_t: float | None = None
+        # When the tracker last answered: the age of the results. A step that fails leaves it.
+        self._results_t: float | None = None
+        # The worker's last step failed.
+        self._failing = False
         # Seconds between recent track steps: the cadence ``_step_allowance_s`` reads.
         self._step_gaps_s: deque[float] = deque(maxlen=_STEP_HISTORY)
+        # Seconds recent steps worked on their frame, as long as they took.
+        self._step_work_s: deque[float] = deque(maxlen=_STEP_HISTORY)
         self._pinned_id: int | None = None  # currently followed person
         # Normalised centre of the box last returned for the pinned person. Lets
         # re-acquisition re-lock onto the same person (by position) when their
@@ -675,8 +681,12 @@ class PersonDetector:
 
     @property
     def detections(self) -> list[DetectionBox]:
-        """Thread-safe read of latest detections."""
+        """The latest detections; none once the detector has stopped stepping for longer than a box coasts."""
+        now = time.monotonic()
         with self._track_lock:
+            last, allowance_s = self._results_t, self._step_allowance_s()
+            if last is None or self._coast_age_s(last, now, allowance_s) > self._coast_window_s(allowance_s):
+                return []
             return self._results
 
     @staticmethod
@@ -714,7 +724,8 @@ class PersonDetector:
         Inference time sets the cadence and ``interval_ms`` is only the pull
         timeout, so it floors the longest recent gap rather than replacing it.
         """
-        return max(self._config.interval_ms / 1000.0, max(self._step_gaps_s, default=0.0))
+        interval_s = self._config.interval_ms / 1000.0
+        return max(interval_s, max(self._step_gaps_s, default=0.0), max(self._step_work_s, default=0.0))
 
     @staticmethod
     def _coast_age_s(last_seen: float, now: float, allowance_s: float) -> float:
@@ -749,7 +760,7 @@ class PersonDetector:
             tracked = self._tracked
             results = self._results
             last_center = self._last_pinned_center
-            last_track_t = self._last_track_t
+            results_t = self._results_t
             allowance_s = self._step_allowance_s()
         coast_s = self._coast_window_s(allowance_s)
 
@@ -770,7 +781,7 @@ class PersonDetector:
 
         # Results were all matched at the last step; past the coast window they
         # are a stalled detector, not people.
-        age_s = 0.0 if last_track_t is None else self._coast_age_s(last_track_t, now, allowance_s)
+        age_s = 0.0 if results_t is None else self._coast_age_s(results_t, now, allowance_s)
         if not results or age_s > coast_s:
             return None
 
@@ -875,7 +886,9 @@ class PersonDetector:
             self._tracker.reset()
             self._tracked = []
             self._last_track_t = None
+            self._results_t = None
             self._step_gaps_s.clear()
+            self._step_work_s.clear()
             self._pinned_id = None
             self._last_pinned_center = None
         self._thread = threading.Thread(target=self._run, daemon=True, name="PersonDetector")
@@ -1112,6 +1125,7 @@ class PersonDetector:
 
         with self._track_lock:
             self._tracked = full
+            self._results_t = now
         with self._perf_lock:
             self._tracked_count = len(full)
         return matched
@@ -1188,6 +1202,7 @@ class PersonDetector:
             raw_cap = max(self._config.max_persons * 3, _RAW_DETECTION_CAP)
 
             infer_started = time.perf_counter()
+            began = time.monotonic()
             try:
                 boxes = backend.predict(
                     frame=frame,
@@ -1196,9 +1211,7 @@ class PersonDetector:
                     inference_size=self._inference_size,
                 )
             except Exception as exc:
-                logger.debug("Detection inference error (%s): %s", self._backend_name, exc)
-                with self._perf_lock:
-                    self._inference_errors += 1
+                self._note_step_error(exc)
                 continue
             inference_ms = (time.perf_counter() - infer_started) * 1000.0
 
@@ -1206,6 +1219,9 @@ class PersonDetector:
             # out-of-mask detections (e.g. audience) never spawn tracklets.
             # Gated on the master switch: off ⇒ the whole frame is detected.
             boxes = filter_detections_to_masks(boxes, self._config.masks, masks_enabled=self._config.masks_enabled)
+
+            with self._track_lock:
+                self._step_work_s.append(time.monotonic() - began)
 
             # Associate detections to tracklets (two-stage ByteTrack). Guarded
             # like inference: a numerical edge in the tracker (e.g. a singular
@@ -1215,11 +1231,10 @@ class PersonDetector:
             try:
                 boxes = self._track(boxes)
             except Exception as exc:
-                logger.debug("Detection tracking error: %s", exc)
-                with self._perf_lock:
-                    self._inference_errors += 1
+                self._note_step_error(exc)
                 continue
 
+            self._failing = False
             with self._track_lock:
                 self._results = boxes
             with self._perf_lock:
@@ -1231,6 +1246,18 @@ class PersonDetector:
                 self._detections_last = len(boxes)
                 self._detections_total += len(boxes)
                 self._last_inference_monotonic = time.monotonic()
+
+    def _note_step_error(self, exc: Exception) -> None:
+        """Count a step that failed; the first of a run is worth a warning, the rest repeat it."""
+        logger.log(
+            logging.DEBUG if self._failing else logging.WARNING,
+            "Person detection failed on a frame (%s): %s",
+            self._backend_name,
+            exc,
+        )
+        self._failing = True
+        with self._perf_lock:
+            self._inference_errors += 1
 
     def _preprocess(self, frame: npt.NDArray[Any]) -> npt.NDArray[Any]:
         """Apply CLAHE to normalise harsh stage lighting before inference."""

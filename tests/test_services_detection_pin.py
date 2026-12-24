@@ -167,7 +167,11 @@ def _make_app(
         server = _StubServer(marker)
     return SimpleNamespace(
         _config=SimpleNamespace(
-            detection=detection_cfg, grid=grid, camera=CameraConfig(), trigger_zones=TriggerZonesConfig(), ui=UiConfig()
+            detection=detection_cfg,
+            grid=grid,
+            camera=CameraConfig(),
+            trigger_zones=TriggerZonesConfig(),
+            ui=UiConfig(shown_features=["detection"]),
         ),
         _video_receiver=_StubVideoReceiver(resolution),
         _camera=_StubCamera(),
@@ -359,7 +363,7 @@ def _person_box(
 def _raise_around(app: SimpleNamespace, x: float, y: float, z: float) -> None:
     """One zone that raises markers by ``z`` around ``(x, y)``."""
     square = [[x - 1, y - 1], [x + 1, y - 1], [x + 1, y + 1], [x - 1, y + 1]]
-    app._config.ui = UiConfig(shown_features=["zones", "zone_heights"])
+    app._config.ui = UiConfig(shown_features=["detection", "zones", "zone_heights"])
     app._config.trigger_zones = TriggerZonesConfig(
         zones=[TriggerZoneConfig(vertices=square, z_offset=z, raise_markers=True)]
     )
@@ -414,7 +418,7 @@ _FRONT_CAMERA = CameraConfig(pos_x=0.0, pos_y=-15.0, pos_z=8.0, pitch=-20.0, yaw
 def _riser_app(cfg: DetectionConfig, transition: float, marker: object) -> SimpleNamespace:
     app = _make_app(detection_cfg=cfg, marker=marker) if cfg.pin_mode == "replace" else _assist_app(cfg, marker=marker)
     app._camera = SimpleNamespace(to_config=lambda: _FRONT_CAMERA)
-    app._config.ui = UiConfig(shown_features=["zones", "zone_heights"])
+    app._config.ui = UiConfig(shown_features=["detection", "zones", "zone_heights"])
     app._config.trigger_zones = TriggerZonesConfig(
         zones=[
             TriggerZoneConfig(
@@ -1270,7 +1274,7 @@ class TestUnprojectionsAreKeptBetweenResults:
         elif change == "zone off":
             app._config.trigger_zones.zones[0].raise_markers = False
         elif change == "feature off":
-            app._config.ui = UiConfig(shown_features=["zones"])
+            app._config.ui = UiConfig(shown_features=["detection", "zones"])
         elif mode == "replace":
             marker.set_pos(0.0, 2.0, 1.8)
         else:
@@ -1945,13 +1949,17 @@ def test_replace_writes_invalid_when_the_pin_point_does_not_unproject(monkeypatc
     assert app._detection_pin_states[0].status == 0.0
 
 
-def test_turning_detection_off_restores_full_validity(monkeypatch) -> None:
+@pytest.mark.parametrize("off", ["tracking", "feature"])
+def test_turning_detection_off_restores_full_validity(monkeypatch, off: str) -> None:
     app = _make_app(detection_cfg=_status_cfg(), resolution=(1000, 1000))
     marker = app._server.get_marker(0)
     _run(app, _StubDetector(_tracked(0.6)), monkeypatch, unproject=_linear_unproject)
     assert marker.status == pytest.approx(0.75)
 
-    app._config.detection = DetectionConfig(enabled=False)
+    if off == "tracking":
+        app._config.detection = DetectionConfig(enabled=False)
+    else:
+        app._config.ui = UiConfig(shown_features=[])
     _run(app, _StubDetector(_tracked(0.6)))
 
     assert marker.status == 1.0

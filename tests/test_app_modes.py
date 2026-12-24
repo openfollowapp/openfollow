@@ -3389,6 +3389,18 @@ class TestPathKeys:
         assert not app._paths.is_locked(10)
         assert marker.pos == (5.0, 6.0, 7.0)
 
+    def test_the_reset_key_resets_the_anchor_in_ai_assisted(self, tmp_path) -> None:  # noqa: ANN001
+        app, _, marker = self._app(tmp_path)
+        app._config.ui.shown_features = ["detection"]
+        app._config.detection.enabled = True
+        app._config.detection.pin_mode = "assist"
+        app._controlled_ids = [10]
+        app._assist_manual = {10: SimpleNamespace(set_pos=lambda *p: resets.append(p))}
+        resets: list[tuple[float, ...]] = []
+        handle_key_press(app, app._config.controller.key_reset)
+        assert resets == [(5.0, 6.0, 7.0)]
+        assert marker.pos == (0.0, 1.0, 0.0)
+
     def test_the_reset_key_leaves_a_marker_the_touch_remote_holds(self, tmp_path) -> None:  # noqa: ANN001
         from openfollow.input.touch_remote import TouchRemote
 

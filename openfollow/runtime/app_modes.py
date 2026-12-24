@@ -25,6 +25,7 @@ from openfollow.input.slot_pin_capture import CAPTURE_TIMEOUT_S, PINNED
 from openfollow.input.touch_remote import holds
 from openfollow.restore_hold import is_held
 from openfollow.runtime import paths_runtime
+from openfollow.runtime.services_detection_pin import steered_marker
 from openfollow.runtime.still_image import showing_last_frame
 from openfollow.surface_lock import is_surface_locked
 from openfollow.video.failure import SourceKind, VideoFailure, failure_action, failure_sentence
@@ -912,10 +913,9 @@ def handle_key_press(app: OpenFollowApp, key: str) -> None:
     elif cc.key_reset and key == cc.key_reset and app._selected_id is not None and app._server is not None:
         if holds(app, app._selected_id) or is_parked(app, app._selected_id):
             return
-        marker = app._server.get_marker(app._selected_id)
+        marker = steered_marker(app, app._selected_id)
         # pragma: no branch – _selected_id is set only when its marker
-        # is registered with the server, so get_marker(_selected_id)
-        # never returns None at the call site.
+        # is registered with the server, so there is always one to steer.
         if marker is not None:  # pragma: no branch
             paths_runtime.release(app, app._selected_id)
             marker.set_pos(*app._get_default_marker_position())

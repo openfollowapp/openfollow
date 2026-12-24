@@ -818,6 +818,15 @@ class _ScriptedAppsink:
         return self._samples.pop(0)
 
 
+def _advance(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The detector's clock, moved by hand."""
+    clock = [100.0]
+    monkeypatch.setattr(
+        detection_module, "time", types.SimpleNamespace(monotonic=lambda: clock[0], perf_counter=lambda: 0.0)
+    )
+    return clock
+
+
 class _FakeBackendWithScriptedBoxes:
     def __init__(self, scripts: list[list[DetectionBox] | Exception]) -> None:
         self._scripts = list(scripts)
@@ -1022,6 +1031,71 @@ class TestRunInnerLoop:
         assert det._inference_errors == 1
         assert det._inference_count == 1  # second call succeeded
         assert len(det._results) == 1
+
+    def test_a_step_longer_than_the_grace_period_keeps_its_people_until_the_next(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _install_gi_repository_gst(monkeypatch)
+        clock = _advance(monkeypatch)
+        person = DetectionBox(0.0, 0.0, 0.5, 0.5, confidence=0.9)
+        appsink = _ScriptedAppsink(["s"] * 3)
+        seen: list[int] = []
+
+        class _Slow:
+            def predict(self, **_kw: Any) -> list[DetectionBox]:
+                clock[0] += 2.5
+                seen.append(len(det.detections))
+                det._running = len(seen) < 3
+                return [person]
+
+        det = self._make_detector_for_run(backend=_Slow(), appsink=appsink, monkeypatch=monkeypatch)
+        det._run_inner()
+        assert seen == [0, 1, 1]
+        clock[0] += 10.0
+        assert det.detections == []
+
+    def test_a_tracker_that_fails_on_every_frame_hands_out_nobody(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _install_gi_repository_gst(monkeypatch)
+        clock = _advance(monkeypatch)
+        person = [DetectionBox(0.0, 0.0, 0.5, 0.5, confidence=0.9)]
+        det = self._make_detector_for_run(
+            backend=_FakeBackendWithScriptedBoxes([person] * 40),
+            appsink=_ScriptedAppsink(["s"] * 40),
+            monkeypatch=monkeypatch,
+        )
+        det._results = det._track(person)
+        assert len(det.detections) == 1
+
+        def _fail(*_a: Any, **_kw: Any) -> None:
+            clock[0] += 0.1
+            det._running = det._inference_errors < 30
+            raise RuntimeError("singular matrix")
+
+        monkeypatch.setattr(det._tracker, "update", _fail)
+        det._run_inner()
+        assert det.detections == []
+        assert det.tracked_detection is None
+
+    def test_only_the_first_error_of_a_run_warns(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        _install_gi_repository_gst(monkeypatch)
+        person = [DetectionBox(0.0, 0.0, 0.5, 0.5, confidence=0.9)]
+        failed = RuntimeError("backend exploded")
+        backend = _FakeBackendWithScriptedBoxes([failed, failed, person, failed])
+        det = self._make_detector_for_run(backend=backend, appsink=_ScriptedAppsink(["s"] * 4), monkeypatch=monkeypatch)
+        real_note = det._note_step_error
+
+        def _note(exc: Exception) -> None:
+            real_note(exc)
+            det._running = det._inference_errors < 3
+
+        monkeypatch.setattr(det, "_note_step_error", _note)
+        with caplog.at_level(logging.DEBUG, logger="openfollow.video.detection"):
+            det._run_inner()
+
+        levels = [r.levelno for r in caplog.records if "backend exploded" in r.getMessage()]
+        assert levels == [logging.WARNING, logging.DEBUG, logging.WARNING]
 
     def test_tracking_error_is_caught_and_loop_continues(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """A tracker exception (e.g. a singular Kalman matrix → LinAlgError)

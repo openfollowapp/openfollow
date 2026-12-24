@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import numpy.typing as npt
 
-from openfollow.configuration import effective_lens
+from openfollow.configuration import effective_lens, feature_on
 from openfollow.input.parking import is_parked
 from openfollow.input.touch_remote import holds
 from openfollow.runtime.frame_timing import NOMINAL_FRAME_DT, dt_steps, ema_factor
@@ -98,16 +98,20 @@ class DetectionPinState:
         self.feet_heights = {}
 
 
+def detection_on(cfg: Any) -> bool:
+    """Tracking is on, and so is the feature it belongs to."""
+    return bool(cfg.detection.enabled) and feature_on(cfg, "detection")
+
+
 def assist_active(app: Any) -> bool:
     """True when AI-assisted tracking is engaged.
 
     Detection's only on/off is ``enabled`` (the Tracking control); assist is the
     active mode when ``pin_mode == "assist"``. Gating on ``enabled`` keeps the
     ghosts, the input redirect, and the assist glide off together when person
-    detection is switched off.
+    detection, or its whole feature, is switched off.
     """
-    det = app._config.detection
-    return bool(det.enabled) and det.pin_mode == "assist"
+    return detection_on(app._config) and app._config.detection.pin_mode == "assist"
 
 
 def is_assist_controlled(app: Any, marker_id: int | None) -> bool:
@@ -121,6 +125,13 @@ def is_assist_controlled(app: Any, marker_id: int | None) -> bool:
     if marker_id is None:
         return False
     return assist_active(app) and marker_id in app._controlled_ids and not is_parked(app, marker_id)
+
+
+def steered_marker(app: Any, marker_id: int) -> Marker | None:
+    """The marker operator input moves: the manual anchor under assist, else the registered one."""
+    if is_assist_controlled(app, marker_id):
+        return get_or_create_manual_marker(app, marker_id)
+    return app._server.get_marker(marker_id) if app._server is not None else None
 
 
 def _get_pin_state(app: Any, marker_id: int) -> DetectionPinState:
@@ -398,7 +409,7 @@ def apply_detection_pin(
     unproject_cache.next_frame()
     cfg = app._config
     det = cfg.detection
-    if not det.enabled:
+    if not detection_on(cfg):
         # Detection off – drop every ghost + per-marker state so a later
         # re-engage re-seeds fresh from the live markers.
         _prune_manual_markers(app, keep=set())

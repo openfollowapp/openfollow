@@ -34,7 +34,7 @@ import pytest
 
 from openfollow import platform_support
 from openfollow.button_names import ButtonNameStyle
-from openfollow.configuration import AppConfig, MarkerConfig
+from openfollow.configuration import AppConfig, MarkerConfig, UiConfig
 from openfollow.marker_catalog.control_conflicts import ControlConflict, single_remote_controllers
 from openfollow.marker_catalog.sync import ControlValues, PeerSelection
 from openfollow.psn.marker import MARKER_STALE_AFTER_S, Marker
@@ -1944,6 +1944,7 @@ class TestZoneLiftOnTheScreen:
         marker.lift = 0.4
         app = _build_app(controlled=[1], viewer=[1], server_markers={1: marker})
         app._config.detection.enabled = True
+        app._config.ui = UiConfig(shown_features=["detection"])
         app._config.detection.pin_mode = "assist"
         get_or_create_manual_marker(app, 1).set_pos(7.0, 8.0, 1.0)
         state = _build(app)
@@ -2286,6 +2287,7 @@ class TestPredictedPositionGhost:
     def _assist(self, *, shown: bool) -> tuple[SimpleNamespace, Marker]:
         app, marker = self._app(shown=shown)
         app._config.detection.enabled = True
+        app._config.ui.shown_features = [*app._config.ui.shown_features, "detection"]
         app._config.detection.pin_mode = "assist"
         get_or_create_manual_marker(app, 1).set_pos(-4.0, 1.0, 1.0)
         return app, marker
@@ -2527,6 +2529,7 @@ class TestAssistGhostOverlay:
             server_markers={1: _FakeMarker(1, pos=(2.0, 3.0, 0.0))},
         )
         app._config.detection.enabled = True
+        app._config.ui = UiConfig(shown_features=["detection"])
         app._config.detection.pin_mode = "assist"
         anchor = get_or_create_manual_marker(app, 1)
         anchor.set_pos(*anchor_pos)
@@ -2569,6 +2572,7 @@ class TestAssistGhostOverlay:
             server_markers={1: _FakeMarker(1, pos=(2.0, 3.0, 0.0))},
         )
         app._config.detection.enabled = True
+        app._config.ui = UiConfig(shown_features=["detection"])
         app._config.detection.pin_mode = "assist"
         app._assist_manual.clear()  # assist active, but no anchor seeded yet
         state = _build(app)
@@ -2593,6 +2597,7 @@ class TestAssistGhostOverlay:
             },
         )
         app._config.detection.enabled = True
+        app._config.ui = UiConfig(shown_features=["detection"])
         app._config.detection.pin_mode = "assist"
         get_or_create_manual_marker(app, 1).set_pos(10.0, 11.0, 0.0)
         get_or_create_manual_marker(app, 2).set_pos(20.0, 21.0, 0.0)

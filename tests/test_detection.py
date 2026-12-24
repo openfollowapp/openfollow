@@ -386,6 +386,19 @@ def test_the_fade_completes_before_the_tracker_drops_the_track(monkeypatch) -> N
     assert detector.tracked_detection is None
 
 
+def test_a_detector_that_stopped_stepping_hands_out_nobody(monkeypatch) -> None:
+    detection_module = _load_detection_module()
+    detector = detection_module.PersonDetector(DetectionConfig(enabled=False, grace_period_ms=500, interval_ms=100))
+    monkeypatch.setattr(detection_module.time, "monotonic", lambda: 100.0)
+    detector._results = detector._track([detection_module.DetectionBox(0.1, 0.1, 0.4, 0.6, 0.9)])
+
+    # One step due at 100.1, then the grace period.
+    monkeypatch.setattr(detection_module.time, "monotonic", lambda: 100.55)
+    assert len(detector.detections) == 1
+    monkeypatch.setattr(detection_module.time, "monotonic", lambda: 100.65)
+    assert detector.detections == []
+
+
 def test_with_no_grace_a_missed_step_coasts_for_one_step_then_drops(monkeypatch) -> None:
     """A zero grace keeps the one step of headroom: the step that misses the
     person carries the track so the fade can run, and the next step drops it."""

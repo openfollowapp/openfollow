@@ -146,6 +146,7 @@ def _make_app(
     cfg.grid = grid
     cfg.camera = camera
     cfg.detection = detection_cfg
+    cfg.ui.shown_features = ["detection"]
     return SimpleNamespace(
         _config=cfg,
         _server=_StubServer(),

@@ -22,10 +22,12 @@ from openfollow.configuration import (
     CameraConfig,
     DetectionConfig,
     GridConfig,
+    UiConfig,
 )
 from openfollow.input.mouse import MouseHandler
 from openfollow.input.parking import set_parked
 from openfollow.psn.marker import Marker
+from openfollow.runtime.services_detection_pin import get_or_create_manual_marker
 from openfollow.scene.solver import project_points, unproject_to_plane
 
 pytestmark = pytest.mark.unit
@@ -872,6 +874,7 @@ class TestDoubleClickReset:
         app = _DummyApp()
         app._config.detection.enabled = True
         app._config.detection.pin_marker = True
+        app._config.ui = UiConfig(shown_features=["detection"])
         app._config.detection.pin_mode = "assist"
         handler, clock = self._handler_with_clock(app)
         cx, cy = self._grab_then(handler, app)
@@ -892,6 +895,7 @@ class TestAssistRedirect:
     def _assist_app() -> _DummyApp:
         app = _DummyApp()  # _controlled_ids = [1], _selected_id = 1
         app._config.detection.enabled = True
+        app._config.ui = UiConfig(shown_features=["detection"])
         app._config.detection.pin_mode = "assist"
         return app
 
@@ -942,6 +946,7 @@ class TestAssistRedirect:
         # False, so the mouse drives the registered marker and creates no ghost.
         app = _DummyApp()
         app._config.detection.enabled = False
+        app._config.ui = UiConfig(shown_features=["detection"])
         app._config.detection.pin_mode = "assist"
         handler = MouseHandler(app)
         cx, cy = _ground_center(app, 1)
@@ -949,6 +954,27 @@ class TestAssistRedirect:
         handler.on_pointer_move(cx + 80, cy + 40)
         handler.update()
 
+        assert app._server.get_marker(1).pos != (0.0, 0.0, 0.0)
+        assert app._assist_manual == {}
+
+    def test_the_ring_drawn_at_the_anchor_is_the_one_a_click_grabs(self) -> None:
+        app = self._assist_app()
+        output = _ground_center(app, 1)
+        get_or_create_manual_marker(app, 1).set_pos(4.0, 2.0, 0.0)
+        handler = MouseHandler(app)
+
+        assert handler.on_pointer_down(*output, 1) is False
+        assert handler.on_pointer_down(*_stage_point_on_screen(app, 4.0, 2.0), 1) is True
+
+    @pytest.mark.parametrize("shown", [["zones"], []])
+    def test_the_mouse_steers_the_marker_itself_while_the_feature_is_off(self, shown: list[str]) -> None:
+        app = self._assist_app()
+        app._config.ui = UiConfig(shown_features=shown)
+        handler = MouseHandler(app)
+        cx, cy = _ground_center(app, 1)
+        handler.on_pointer_down(cx, cy, 1)
+        handler.on_pointer_move(cx + 80, cy + 40)
+        handler.update()
         assert app._server.get_marker(1).pos != (0.0, 0.0, 0.0)
         assert app._assist_manual == {}
 

@@ -9362,9 +9362,10 @@ def test_csrf_device_origin_allowed_reaches_auth(pin_protected_server) -> None:
     assert _post_status_with_headers(base, "/api/restart", extra_headers={"Origin": base}) == 401
 
 
-def test_csrf_origin_null_treated_as_absent(pin_protected_server) -> None:
+def test_csrf_origin_null_is_a_foreign_origin(pin_protected_server) -> None:
+    """A sandboxed frame or a local file sends it; the station's own pages never do."""
     _, base, _ = pin_protected_server
-    assert _post_status_with_headers(base, "/api/restart", extra_headers={"Origin": "null"}) == 401
+    assert _post_status_with_headers(base, "/api/restart", extra_headers={"Origin": "null"}) == 403
 
 
 def test_csrf_unparseable_origin_treated_as_absent(pin_protected_server) -> None:

@@ -9,6 +9,8 @@ v0.6.0
 
 **Surface lock.** Locks the station's controls from the Operator Screen's Settings menu or the web UI.
 
+**Recording.** Records RTSP, RTP and SRT video as received, with the position of every marker: **Recording** on the **Camera & Grid** tab. Switch it off in the **Features** table.
+
 **Diagnostics kept across restarts.** The station keeps its log, settings history and diagnostics bundles. **Download diagnostics bundle** saves them as one ZIP.
 
 **And more:** **Picture orientation** under **Video Source**, restart and shut down from the web UI and the Operator Screen, station clocks in step without internet, and an **OTP output** switch in the **Features** table.

@@ -78,7 +78,6 @@ _BADGED_HEADERS = [
     ("partials/detection.tpl", "<h2>Sensitivity &amp; Overlay"),
     ("partials/detection_mask_editor.tpl", "<h2>Detection Masks"),
     ("partials/rttrpm_output.tpl", "<h2>RTTrPM Output"),
-    ("partials/recording.tpl", "<h2>Recording"),
 ]
 
 
@@ -86,6 +85,10 @@ _BADGED_HEADERS = [
 def test_section_header_carries_badge(rel: str, heading: str) -> None:
     line = _line_with(_read(rel), heading)
     assert "badge-experimental" in line, f"{rel}: {heading!r} header is missing the Experimental badge"
+
+
+def test_the_recording_header_carries_no_badge() -> None:
+    assert "badge-experimental" not in _line_with(_read("partials/recording.tpl"), "<h2>Recording")
 
 
 def _template_texts() -> list[str]:

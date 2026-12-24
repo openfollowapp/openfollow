@@ -1539,12 +1539,13 @@ def test_parse_prediction_profile_refuses_what_names_no_profile(raw: object) -> 
     assert parse_prediction_profile(raw) is None
 
 
-def test_output_prediction_is_a_standard_feature_on_by_default() -> None:
+@pytest.mark.parametrize("feature", ["output_prediction", "recording"])
+def test_a_standard_feature_is_offered_and_on_by_default(feature: str) -> None:
     from openfollow.configuration import DEFAULT_SHOWN_FEATURES, EXPERIMENTAL_FEATURES, OFFERED_FEATURES
 
-    assert "output_prediction" not in EXPERIMENTAL_FEATURES
-    assert "output_prediction" in OFFERED_FEATURES
-    assert "output_prediction" in DEFAULT_SHOWN_FEATURES
+    assert feature not in EXPERIMENTAL_FEATURES
+    assert feature in OFFERED_FEATURES
+    assert feature in DEFAULT_SHOWN_FEATURES
 
 
 def test_marker_move_speeds_round_trip(temp_config_path) -> None:
@@ -9415,7 +9416,7 @@ class TestUiConfig:
         from openfollow.configuration import EXPERIMENTAL_FEATURES, FEATURE_KEYS, UiConfig
 
         assert UiConfig().shown_features == [key for key in FEATURE_KEYS if key not in EXPERIMENTAL_FEATURES]
-        assert UiConfig().shown_features == ["zones", "midi", "psn_input", "otp", "output_prediction"]
+        assert UiConfig().shown_features == ["zones", "midi", "psn_input", "otp", "output_prediction", "recording"]
 
     def test_otp_is_a_standard_feature_on_by_default(self) -> None:
         from openfollow.configuration import EXPERIMENTAL_FEATURES, OFFERED_FEATURES, UiConfig
@@ -9426,19 +9427,19 @@ class TestUiConfig:
     @pytest.mark.parametrize(
         ("ui_toml", "expected"),
         [
-            # Written before the OTP and Output prediction rows: both read as on, and the experimental rows it
-            # knew stay as written.
-            ('shown_features = ["zones"]\n', ["zones", "otp", "output_prediction"]),
-            ("shown_features = []\n", ["otp", "output_prediction"]),
+            # Written before the OTP, Output prediction and Recording rows: all read as on, and the experimental
+            # rows it knew stay as written.
+            ('shown_features = ["zones"]\n', ["zones", "otp", "output_prediction", "recording"]),
+            ("shown_features = []\n", ["otp", "output_prediction", "recording"]),
             # Written knowing of it: switched off stays off.
             (
                 'shown_features = ["zones"]\n'
-                'known_features = ["zones", "midi", "psn_input", "otp", "output_prediction"]\n',
+                'known_features = ["zones", "midi", "psn_input", "otp", "output_prediction", "recording"]\n',
                 ["zones"],
             ),
             (
                 'shown_features = ["zones"]\nknown_features = ["otp", "warp_drive"]\n',
-                ["zones", "midi", "psn_input", "output_prediction"],
+                ["zones", "midi", "psn_input", "output_prediction", "recording"],
             ),
             # Not a list: read as knowing every feature, so nothing is switched on behind the operator.
             ('shown_features = ["zones"]\nknown_features = "otp"\n', ["zones"]),
@@ -9466,7 +9467,16 @@ class TestUiConfig:
         temp_config_path.write_text('[ui]\nshown_features = ["zones", "midi", "psn_input", "rttrpm"]\n')
         loaded = load_config(str(temp_config_path))
         assert loaded.ui.feature_on("output_prediction")
-        assert loaded.ui.shown_features == ["zones", "midi", "psn_input", "otp", "rttrpm", "output_prediction"]
+        assert loaded.ui.feature_on("recording")
+        assert loaded.ui.shown_features == [
+            "zones",
+            "midi",
+            "psn_input",
+            "otp",
+            "rttrpm",
+            "output_prediction",
+            "recording",
+        ]
         assert loaded.marker_prediction_profiles == {}
 
     def test_an_experimental_feature_new_since_the_list_was_written_stays_off(self) -> None:
@@ -9478,6 +9488,7 @@ class TestUiConfig:
             "psn_input",
             "otp",
             "output_prediction",
+            "recording",
         ]
 
     def test_lens_line_suggestions_are_experimental_and_offered(self) -> None:
@@ -9495,7 +9506,7 @@ class TestUiConfig:
             '[ui]\nshown_features = ["zones", "lens_distortion", "psn_input"]\n'
         )
         loaded = load_config(str(temp_config_path))
-        assert loaded.ui.shown_features == ["zones", "psn_input", "otp", "output_prediction"]
+        assert loaded.ui.shown_features == ["zones", "psn_input", "otp", "output_prediction", "recording"]
         assert effective_lens(loaded) == (-0.2, 0.05, 0.03, -0.01)
 
     def test_shown_features_keeps_known_keys_in_list_order(self) -> None:
@@ -9553,8 +9564,14 @@ class TestUiConfig:
             ("show_experimental_features = false\n", "default"),
             ('show_experimental_features = "maybe"\n', "default"),
             ('unit_system = "metric"\n', "default"),
-            ('show_experimental_features = true\nshown_features = ["midi"]\n', ["midi", "otp", "output_prediction"]),
-            ('show_experimental_features = false\nshown_features = ["paths"]\n', ["otp", "paths", "output_prediction"]),
+            (
+                'show_experimental_features = true\nshown_features = ["midi"]\n',
+                ["midi", "otp", "output_prediction", "recording"],
+            ),
+            (
+                'show_experimental_features = false\nshown_features = ["paths"]\n',
+                ["otp", "paths", "output_prediction", "recording"],
+            ),
         ],
     )
     def test_show_experimental_features_migrates_on_load(self, temp_config_path, ui_toml, expected) -> None:  # noqa: ANN001
@@ -9626,7 +9643,7 @@ class TestUiConfig:
         save_config(AppConfig(ui=UiConfig(developer_mode=True)), str(temp_config_path))
         loaded = load_config(str(temp_config_path))
         assert loaded.ui.developer_mode is True
-        assert loaded.ui.shown_features == ["zones", "midi", "psn_input", "otp", "output_prediction"]
+        assert loaded.ui.shown_features == ["zones", "midi", "psn_input", "otp", "output_prediction", "recording"]
 
 
 class TestTriggerZonesConfigDropsNonObjectZones:
@@ -10951,7 +10968,7 @@ def test_a_stored_calibration_points_feature_is_dropped_as_unknown(temp_config_p
 
     temp_config_path.write_text('[ui]\nshown_features = ["calibration_points", "paths"]\n', encoding="utf-8")
     # Written before OTP had a row, so it reads as on.
-    assert load_config(str(temp_config_path)).ui.shown_features == ["otp", "paths", "output_prediction"]
+    assert load_config(str(temp_config_path)).ui.shown_features == ["otp", "paths", "output_prediction", "recording"]
     assert "calibration_points" not in FEATURE_KEYS
     assert "calibration_points" not in EXPERIMENTAL_FEATURES
 

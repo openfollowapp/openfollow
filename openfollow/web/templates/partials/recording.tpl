@@ -1,6 +1,6 @@
 <div id="recording-section" class="section" data-feature="recording" data-fold-key="recording" data-help="recording">
     <div class="section-head">
-        <h2>Recording <span class="badge-experimental">Experimental</span></h2>
+        <h2>Recording</h2>
         <span class="section-note">Camera stream and marker positions on this station</span>
     </div>
     <div id="recording-body">

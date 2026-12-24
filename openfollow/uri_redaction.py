@@ -104,12 +104,17 @@ def _strip_scheme_userinfo_across_slash(text: str) -> str:
 # A password holding a raw ``#``, ``?`` or space ends every run above, and with
 # it a URI's authority: ``rtsp://user:pa#ss@host``. What stands before it tells:
 # a word after the colon is a password, digits are a port.
+_LOGIN_IN_TEXT = r"(?i)\b([a-z][a-z0-9+.\-]*://)[^\s:/?#@\[]*:"
+_NO_PORT = r"(?!\d+(?!\w))"
 _CUT_PASSWORD_RE = re.compile(
-    r"(?i)\b([a-z][a-z0-9+.\-]*://)[^\s:/?#@\[]*:([^\s/?#]*)([?#])((?:(?!://)[^\s\"'<>])*)@",
+    _LOGIN_IN_TEXT + r"(" + _NO_PORT + r"[^\s?#\"'<>]{0,200}|[^\s/?#]*)([?#])((?:(?!://)[^\s\"'<>])*)@",
 )
 # Across spaces only as far as a password goes, and only up to something like a host.
+# An ``@`` before the space ends the login already, unless what follows it is no host.
 _SPACED_PASSWORD_RE = re.compile(
-    r"(?i)\b([a-z][a-z0-9+.\-]*://)[^\s:/?#@\[]*:(?!\d+[\s?#])[^\s/@]+ (?:(?!://)[^@\r\n\"'<>]){0,64}?@(?=[\w\[])",
+    _LOGIN_IN_TEXT
+    + _NO_PORT
+    + r"(?:[^\s@\"'<>]{1,200} (?:(?!://)[^@\r\n\"'<>]){0,64}?|[^\s/@]*@[^\s@./:]+ [^\s@\"'<>]{1,200})@(?=[\w\[])",
 )
 
 

@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 OpenFollow Project
+# Copyright (C) 2026 Michel Honold and Paul Hermann
+"""What **Apply to all stations** posts (base.tpl), run in node."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess  # nosec B404 - runs the local node binary on a fixed script
+from pathlib import Path
+
+import pytest
+
+pytestmark = [pytest.mark.unit, pytest.mark.skipif(shutil.which("node") is None, reason="needs node")]
+
+_BASE = Path(__file__).parent.parent / "openfollow" / "web" / "templates" / "base.tpl"
+
+
+def test_typed_values_are_posted_as_typed_and_checkboxes_as_booleans() -> None:
+    template = _BASE.read_text(encoding="utf-8")
+    start = template.index("function broadcastSection(")
+    source = (
+        """
+        const window = {OpenFollow: {saveError: {clear() {}}}};
+        class FormData { entries() { return [['width', '40'], ['depth', "5'6"], ['visible', 'on']]; } }
+        const form = {querySelectorAll: () => [{name: 'visible'}, {name: 'origin_visible'}]};
+        function fetch(url, options) {
+            process.stdout.write(JSON.stringify({url, body: JSON.parse(options.body)}));
+            return {then: () => ({catch() {}})};
+        }
+        """
+        + template[start : template.index("// Disable Save/Broadcast buttons", start)]
+        + "broadcastSection('grid', form);"
+    )
+    node = shutil.which("node")
+    assert node is not None
+    done = subprocess.run([node, "-e", source], capture_output=True, text=True, timeout=20)  # nosec B603
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == {
+        "url": "/api/config/grid/broadcast",
+        "body": {"width": "40", "depth": "5'6", "visible": True, "origin_visible": False},
+    }

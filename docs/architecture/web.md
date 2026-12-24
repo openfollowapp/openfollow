@@ -69,7 +69,7 @@ read only when opened.
 | `/api/config/import` | POST | Import config JSON (preserves device identity); every section applies live |
 | `/api/config/reset` | POST | Restore every setting to `AppConfig()` defaults, keeping the device-identity fields; restarts |
 | `/api/config/<section>` | GET/POST | JSON config API |
-| `/api/config/<section>/broadcast` | POST | Push config to all peers |
+| `/api/config/<section>/broadcast` | POST | Save the form and push it to all peers. Its texts are read in this station's units like a form save (JSON numbers are metric); the peers get the saved Camera or Grid, in metres |
 | `/wizard` | GET | Setup Wizard: Video Source, Lens, Camera Calibration, Review |
 | `/api/video/snapshot/full` | GET | Full-resolution JPEG snapshot (503 if no feed) |
 | `/api/wizard/solve` | POST | The camera from `marks` (Simple's four corners or Advanced's points) with `mode`, `hint` and the lens; 422 while it cannot solve, 409 when superseded |

@@ -26,6 +26,7 @@
 % _errors = pin_errors(_cam, *_vs) if _vs else {}
 % _ratings = {"excellent": "Excellent", "good": "Good", "fair": "Fair", "poor": "Poor", "user_input": "User input", "loaded": "Loaded", "opencv": "OpenCV calibration"}
 <form id="camera-section" class="section {{'saved' if defined('saved') and saved else ''}}" data-fold-key="camera" data-help="camera"
+      hx-get="/section/camera" hx-trigger="picture-orientation-changed from:body" hx-target="this" hx-swap="outerHTML"
       data-template-form="1">
     <div class="section-head">
         <h2>Camera &amp; Lens Calibration</h2>

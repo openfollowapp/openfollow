@@ -23,7 +23,7 @@ H.265 decodes in software on a Raspberry Pi, about 0.6 of a Pi 5 core at 1080p30
 
 Long-haul or lossy networks and internet bridges.
 
-- **SRT URL** – `srt://0.0.0.0:5000` to listen, `srt://203.0.113.10:5000` to connect.
+- **SRT URL** – the sender's address, `srt://203.0.113.10:5000`. The station always connects (caller), so the sender must listen (listener).
 - **Passphrase (optional)** – the encryption key, when the sender encrypts. Overrides a passphrase in the URL.
 
 ### RTP

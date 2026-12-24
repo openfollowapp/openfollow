@@ -527,13 +527,21 @@ def _allowed_request_hosts(fqdn: str = "") -> set[str]:
     return hosts
 
 
+# Named in the refusal; as a host it matches none. Browsers send ``Origin: null`` for a sandboxed
+# frame or a local file, never for this station's own pages.
+_OPAQUE_ORIGIN = "a page without an address"
+
+
 def _request_origin_host() -> str | None:
     """Lower-cased hostname from the request's ``Origin`` (preferred) or
     ``Referer`` header, or ``None`` when neither is present/parseable. Port
-    and IPv6 brackets are stripped by ``urlsplit().hostname``."""
+    and IPv6 brackets are stripped by ``urlsplit().hostname``. ``Origin: null``
+    is an origin like any other foreign one, not a missing header."""
     raw = (request.headers.get("Origin") or request.headers.get("Referer") or "").strip()
-    if not raw or raw == "null":
+    if not raw:
         return None
+    if raw.lower() == "null":
+        return _OPAQUE_ORIGIN
     try:
         return urlsplit(raw).hostname
     except ValueError:

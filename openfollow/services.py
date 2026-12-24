@@ -1068,6 +1068,8 @@ class AppRuntimeServices:
         self._network_reading: tuple[int, float, NetworkReading] | None = None
         self._network_reading_ticket = 0
         self._network_reading_floor = 0
+        self._hostname_lock = threading.Lock()
+        self._hostname_wanted = ""
         self._fqdn_lock = threading.Lock()
         self._fqdn_generation = 0
         # The name the DHCP side was last set to and what came of it, replaced whole.
@@ -3072,7 +3074,7 @@ class AppRuntimeServices:
         if self._app._rttrpm_server is not None:
             self._app._rttrpm_server.set_axes(self._app._config.rttrpm_output.axis_map)
 
-    def apply_psn_system_name_change(self, new_name: str) -> None:
+    def apply_psn_system_name_change(self, new_name: str) -> threading.Thread:
         """Propagate a ``psn_system_name`` change into running services.
 
         Touches:
@@ -3102,11 +3104,28 @@ class AppRuntimeServices:
 
         # Keep the OS hostname (and thus the ``<slug>.local`` mDNS name) in
         # step with the station name, so renaming the unit in the web UI also
-        # renames it on the network. Best-effort + passwordless-gated: a no-op
-        # off-appliance or when the name already matches; never raises.
+        # renames it on the network.
+        return self.sync_system_hostname(canonical)
+
+    def sync_system_hostname(self, station_name: str) -> threading.Thread:
+        """Name the system, and its ``<slug>.local``, after the station. The latest name wins.
+
+        Off the calling thread: each ``sudo`` can wait for a DNS server that is not there.
+        Best-effort and passwordless-gated: a no-op off-appliance or when the name matches.
+        """
+        self._hostname_wanted = station_name
+        worker = threading.Thread(
+            target=self._sync_system_hostname, args=(station_name,), name="station-hostname", daemon=True
+        )
+        worker.start()
+        return worker
+
+    def _sync_system_hostname(self, station_name: str) -> None:
         from openfollow.privilege.device_repair import sync_station_hostname
 
-        sync_station_hostname(self._privilege_broker, canonical, self._app._config.station_fqdn)
+        with self._hostname_lock:
+            if station_name == self._hostname_wanted:
+                sync_station_hostname(self._privilege_broker, station_name, self._app._config.station_fqdn)
 
     def apply_station_fqdn_change(self, fqdn: str) -> threading.Thread:
         """List ``fqdn`` in /etc/hosts and send it by DHCP on every interface, reconnecting each.

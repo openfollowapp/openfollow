@@ -1314,20 +1314,14 @@ class TestDelegators:
         assert received == [app]
 
 
-def test_sync_system_hostname_delegates(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``_sync_system_hostname`` forwards the broker, station name and FQDN to
-    ``device_repair.sync_station_hostname``, so /etc/hosts carries the FQDN from boot."""
-    calls: list[tuple[Any, str, str]] = []
-    monkeypatch.setattr(
-        "openfollow.privilege.device_repair.sync_station_hostname",
-        lambda broker, name, fqdn: calls.append((broker, name, fqdn)),
-    )
+def test_the_system_hostname_follows_the_station_name_from_boot() -> None:
+    named: list[str] = []
     fake = SimpleNamespace(
-        _runtime_services=SimpleNamespace(privilege_broker="BROKER"),
-        _config=SimpleNamespace(psn_system_name="Station X", station_fqdn="of-1.stage.example.com"),
+        _runtime_services=SimpleNamespace(sync_system_hostname=named.append),
+        _config=SimpleNamespace(psn_system_name="Station X"),
     )
     OpenFollowApp._sync_system_hostname(fake)
-    assert calls == [("BROKER", "Station X", "of-1.stage.example.com")]
+    assert named == ["Station X"]
 
 
 class TestBlurHandler:

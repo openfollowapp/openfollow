@@ -129,6 +129,50 @@ class TestSyncStationHostname:
         assert sync_station_hostname(broker, "OpenFollow noble-bear") is False
         assert len(broker.calls) == 1
 
+    @staticmethod
+    def _hosts_after_each_call(monkeypatch, tmp_path, broker: FakeBroker) -> list[tuple[str, str]]:
+        """Every broker call with the 127.0.1.1 line it ran under; ``tee`` really writes."""
+        hosts = tmp_path / "hosts"
+        hosts.write_text("127.0.0.1\tlocalhost\n127.0.1.1\topenfollow\n")
+        monkeypatch.setattr("openfollow.privilege.device_repair._ETC_HOSTS", hosts)
+        seen: list[tuple[str, str]] = []
+        real_run = broker.run
+
+        def _run(capability, argv, **kwargs):
+            seen.append((Path(argv[0]).name, hosts.read_text().splitlines()[1]))
+            if argv[0] == "/usr/bin/tee":
+                hosts.write_text(kwargs["stdin"])
+            return real_run(capability, argv, **kwargs)
+
+        monkeypatch.setattr(broker, "run", _run)
+        return seen
+
+    def test_the_running_name_is_in_the_hosts_file_for_every_sudo(self, monkeypatch, tmp_path) -> None:
+        self._arrange(monkeypatch, current="openfollow")
+        broker = FakeBroker()
+        seen = self._hosts_after_each_call(monkeypatch, tmp_path, broker)
+        assert sync_station_hostname(broker, "OpenFollow noble-bear") is True
+        assert seen == [
+            ("tee", "127.0.1.1\topenfollow"),
+            ("hostnamectl", "127.0.1.1\topenfollow-noble-bear openfollow"),
+            ("tee", "127.0.1.1\topenfollow-noble-bear openfollow"),
+        ]
+        assert (tmp_path / "hosts").read_text() == "127.0.0.1\tlocalhost\n127.0.1.1\topenfollow-noble-bear\n"
+
+    def test_a_refused_rename_leaves_the_old_name_in_the_hosts_file(self, monkeypatch, tmp_path) -> None:
+        self._arrange(monkeypatch, current="openfollow")
+        broker = FakeBroker(exceptions=[None, make_failure("hostnamectl blew up")])
+        self._hosts_after_each_call(monkeypatch, tmp_path, broker)
+        assert sync_station_hostname(broker, "OpenFollow noble-bear") is False
+        assert (tmp_path / "hosts").read_text() == "127.0.0.1\tlocalhost\n127.0.1.1\topenfollow\n"
+
+    def test_a_refused_rename_of_a_host_with_no_name_writes_no_empty_name(self, monkeypatch, tmp_path) -> None:
+        self._arrange(monkeypatch, current="")
+        broker = FakeBroker(exceptions=[None, make_failure("hostnamectl blew up")])
+        self._hosts_after_each_call(monkeypatch, tmp_path, broker)
+        assert sync_station_hostname(broker, "OpenFollow noble-bear") is False
+        assert (tmp_path / "hosts").read_text().splitlines()[1] == "127.0.1.1\topenfollow-noble-bear"
+
     def test_also_syncs_etc_hosts_after_rename(self, monkeypatch, tmp_path) -> None:
         """After the hostname is set, the 127.0.1.1 line in /etc/hosts is
         rewritten too so ``sudo`` can resolve the new name."""
@@ -138,8 +182,8 @@ class TestSyncStationHostname:
         monkeypatch.setattr("openfollow.privilege.device_repair._ETC_HOSTS", hosts)
         broker = FakeBroker()
         assert sync_station_hostname(broker, "OpenFollow noble-bear") is True
-        assert [c.capability for c in broker.calls] == [DEVICE_SET_HOSTNAME, DEVICE_HOSTS_WRITE]
-        hosts_call = broker.calls[1]
+        assert [c.capability for c in broker.calls] == [DEVICE_HOSTS_WRITE, DEVICE_SET_HOSTNAME, DEVICE_HOSTS_WRITE]
+        hosts_call = broker.calls[2]
         assert hosts_call.argv == ["/usr/bin/tee", str(hosts)]
         assert "127.0.1.1\topenfollow-noble-bear" in hosts_call.stdin
 
@@ -164,7 +208,7 @@ class TestSyncStationHostname:
         monkeypatch.setattr("openfollow.privilege.device_repair._ETC_HOSTS", hosts)
         broker = FakeBroker()
         sync_station_hostname(broker, "OpenFollow noble-bear", "of-1.stage.example.com")
-        hosts_call = next(c for c in broker.calls if c.capability is DEVICE_HOSTS_WRITE)
+        hosts_call = [c for c in broker.calls if c.capability is DEVICE_HOSTS_WRITE][-1]
         assert "127.0.1.1\tof-1.stage.example.com openfollow-noble-bear\n" in hosts_call.stdin
 
     @pytest.mark.parametrize(

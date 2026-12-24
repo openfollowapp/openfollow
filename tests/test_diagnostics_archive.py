@@ -159,7 +159,7 @@ class TestLog:
         monkeypatch.setattr(logging, "raiseExceptions", False)
         archive = station.archive()
         _log(archive, "%d", logging.INFO, "not a number")
-        assert archive.handler.take() == []
+        assert archive.handler.take() == ([], 0)
 
     def test_errors_are_handed_over_once_without_their_arguments(self, station: _Station) -> None:
         archive = station.archive()
@@ -195,7 +195,88 @@ class TestLog:
         station.later(30)
         _log(archive, "back")
         archive.tick()
-        assert "back" in _text(archive, LOGS)[0]
+        assert [line.rsplit(" ", 1)[-1] for line in _text(archive, LOGS)[0].splitlines()] == ["lost"] * 3 + ["back"]
+
+    @pytest.mark.parametrize("before", [[], ["earlier"]], ids=["new segment", "open segment"])
+    @pytest.mark.parametrize("step", ["flush", "fsync"])
+    def test_lines_the_disk_refused_are_written_once_when_it_takes_them(
+        self, station: _Station, monkeypatch, before: list[str], step: str
+    ) -> None:
+        archive = station.archive()
+        for message in before:
+            _log(archive, message)
+            archive.tick()
+        real_open_log = archive._open_log
+
+        class _HalfWritten:
+            """Takes the bytes, then says the disk is full."""
+
+            def __init__(self, log: Any) -> None:
+                self._log = log
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(self._log, name)
+
+            def flush(self) -> None:
+                self._log.flush()
+                raise OSError(errno.ENOSPC, "No space left on device")
+
+        def refuse(_fd: int) -> None:
+            raise OSError(errno.EIO, "Input/output error")
+
+        with monkeypatch.context() as patched:
+            if step == "flush":
+                patched.setattr(archive, "_open_log", lambda: _HalfWritten(real_open_log()))
+            else:
+                patched.setattr(da.os, "fsync", refuse)
+            _log(archive, "refused")
+            archive.flush()
+        assert [text.split()[-1] for text in _text(archive, LOGS)] == before
+        _log(archive, "after")
+        archive.flush()
+        written = [line.rsplit(" ", 1)[-1] for text in reversed(_text(archive, LOGS)) for line in text.splitlines()]
+        assert written == [*before, "refused", "after"]
+
+    def test_a_sync_that_fails_later_leaves_the_written_lines_alone(self, station: _Station, monkeypatch) -> None:
+        archive = station.archive()
+        _log(archive, "written")
+        archive.tick()
+        with monkeypatch.context() as patched:
+            patched.setattr(da.os, "fsync", lambda _fd: (_ for _ in ()).throw(OSError("I/O error")))
+            archive.flush()
+        archive.flush()
+        assert [text.split()[-1] for text in _text(archive, LOGS)] == ["written"]
+
+    def test_a_long_refusal_keeps_the_newest_lines_and_counts_the_rest(self, station: _Station, monkeypatch) -> None:
+        monkeypatch.setattr(da, "_MAX_PENDING_LINES", 3)
+        archive = station.archive()
+        with monkeypatch.context() as patched:
+
+            def full(*_args: Any, **_kw: Any) -> Any:
+                _log(archive, "line 4")  # logged while the write runs
+                raise OSError("full")
+
+            patched.setattr(da, "open", full, raising=False)
+            for i in range(4):
+                _log(archive, f"line {i}")
+            archive.flush()
+            _log(archive, "line 5")
+        archive.flush()
+        lines = _text(archive, LOGS)[0].splitlines()
+        assert lines[0] == "[3 lines dropped]"
+        assert [line[-1] for line in lines[1:]] == ["3", "4", "5"]
+
+    def test_a_settings_copy_that_keeps_failing_is_said_once(self, station: _Station, monkeypatch, caplog) -> None:
+        station.config.write_text("web_port = 8080\n")
+        archive = station.archive()
+        monkeypatch.setattr(da.os, "replace", lambda *_a: (_ for _ in ()).throw(OSError("read-only")))
+        with caplog.at_level(logging.WARNING, logger=da.__name__):
+            for _ in range(3):
+                _log(archive, "the log still works")
+                archive.tick()
+                station.later(31)
+        assert len(caplog.records) == 1
+        assert _text(archive, LOGS)[0].count("the log still works") == 3
 
 
 # -- the settings -------------------------------------------------------------

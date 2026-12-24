@@ -125,11 +125,21 @@ class ArchiveLogHandler(logging.Handler):
         if record.levelno >= logging.ERROR:
             self.urgent.set()
 
-    def take(self) -> list[str]:
+    def take(self) -> tuple[list[str], int]:
+        """The queued lines, and how many older ones the queue had no room for."""
         with self._queue_lock:
             lines, self._lines = list(self._lines), deque()
             dropped, self._dropped = self._dropped, 0
-        return [f"[{dropped} lines dropped]", *lines] if dropped else lines
+        return lines, dropped
+
+    def put_back(self, lines: list[str], dropped: int) -> None:
+        """Return what :meth:`take` gave, ahead of what was logged since; the oldest go when it is too much."""
+        with self._queue_lock:
+            self._lines.extendleft(reversed(lines))
+            self._dropped += dropped
+            while len(self._lines) > _MAX_PENDING_LINES:
+                self._lines.popleft()
+                self._dropped += 1
 
     def take_errors(self) -> list[tuple[str, str]]:
         """Each error logged since the last call, as ``(logger, message template)``."""
@@ -170,6 +180,7 @@ class DiagnosticsArchive:
         self._unsynced = False
         self._synced_at = clock()
         self._retry_at: float | None = None
+        self._failing: set[str] = set()  # the folders whose last write the disk refused
         self._config_seen: tuple[int, int, int] | None = None
         self._settings: str | None = None
         self._stop: threading.Event | None = None
@@ -287,11 +298,15 @@ class DiagnosticsArchive:
             self._write_lines(sync=True)
 
     def _write_lines(self, *, sync: bool) -> None:
-        lines = self.handler.take()
+        lines, dropped = self.handler.take()
+        wrote = bool(lines)
+        start: int | None = None  # the segment's length before this write
         try:
             if lines:
                 log = self._open_log()
-                text = "\n".join(redact_log_line(part) for line in lines for part in line.split("\n"))
+                start = log.tell()
+                noted = [f"[{dropped} lines dropped]", *lines] if dropped else lines
+                text = "\n".join(redact_log_line(part) for line in noted for part in line.split("\n"))
                 log.write(text.encode("utf-8", "replace") + b"\n")
                 log.flush()
                 self._unsynced = True
@@ -300,19 +315,39 @@ class DiagnosticsArchive:
                 os.fsync(self._log.fileno())
                 self._unsynced = False
                 self._synced_at = self._clock()
+            lines = []  # written: a failure from here on is no reason to write them again
             if self._log is not None and self._log.tell() >= SEGMENT_BYTES:
                 self._close_log()
                 self._prune()
         except OSError as exc:
+            path = self._log_path
             self._drop_log()
-            self._failed(exc)
+            if lines:
+                if path is not None and start is not None:
+                    self._cut(path, start)
+                self.handler.put_back(lines, dropped)
+            self._failed(LOGS, exc)
             return
-        if lines:
-            self._retry_at = None
+        if wrote:
+            self._worked(LOGS)
 
-    def _failed(self, exc: OSError) -> None:
-        """Leave the disk alone for a while; said once until a write succeeds."""
-        first = self._retry_at is None
+    @staticmethod
+    def _cut(path: Path, length: int) -> None:
+        """Take a half-finished write off the end of *path*, or the file if it held nothing before."""
+        with contextlib.suppress(OSError):
+            if length:
+                os.truncate(path, length)
+            else:
+                path.unlink()
+
+    def _worked(self, folder: str) -> None:
+        self._failing.discard(folder)
+        self._retry_at = None
+
+    def _failed(self, folder: str, exc: OSError) -> None:
+        """Leave the disk alone for a while; said once until every folder that failed takes a write again."""
+        first = not self._failing
+        self._failing.add(folder)
         self._retry_at = self._clock() + _RETRY_AFTER_S
         self._prune()
         if first:
@@ -418,9 +453,9 @@ class DiagnosticsArchive:
                 path = self._new_path(folder, kind, extension, saved_at)
                 self._replace(path, packed)
             except OSError as exc:
-                self._failed(exc)
+                self._failed(folder, exc)
                 return None
-            self._retry_at = None
+            self._worked(folder)
             self._prune()
             return path
 

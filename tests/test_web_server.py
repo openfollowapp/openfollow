@@ -36,7 +36,14 @@ import pytest
 import openfollow
 import openfollow.services as services_module
 import openfollow.web.discovery as discovery_module
-from openfollow.configuration import MOUSE3D_AXIS_FORM_LABELS, AppConfig, CameraConfig, load_config, save_config
+from openfollow.configuration import (
+    MOUSE3D_AXIS_FORM_LABELS,
+    AppConfig,
+    CalibrationMarkConfig,
+    CameraConfig,
+    load_config,
+    save_config,
+)
 from openfollow.marker_catalog import MarkerCatalog
 from openfollow.palette import AUTO_PICK_ORDER
 from openfollow.runtime.overlay_links import DISCORD, INSTAGRAM, SUPPORT
@@ -5993,6 +6000,46 @@ def test_update_video_source_post_renders_video_source_partial(live_server) -> N
 
     saved = load_config(server.config_path)
     assert saved.video_source_type == "rtsp"
+
+
+@pytest.mark.parametrize(
+    ("form", "announced"),
+    [
+        ({"rtsp_orientation": "rotate_180"}, "rotate_180"),
+        ({"rtsp_orientation": "normal"}, None),
+        ({"srt_orientation": "rotate_180"}, None),
+        ({"video_source_type": "srt", "srt_orientation": "mirror_vertical"}, "mirror_vertical"),
+        ({"video_source_type": "testpattern"}, None),
+    ],
+    ids=["turned", "kept", "another-input", "switched-and-turned", "no-orientation"],
+)
+def test_a_save_that_turns_the_picture_tells_the_page(live_server, form: dict, announced: str | None) -> None:
+    """The mask editor holds the masks as they were before the save turned them."""
+    server, base = live_server
+    cfg = load_config(server.config_path)
+    cfg.video_source_type = "rtsp"
+    save_config(cfg, server.config_path)
+    status, _body, headers = _post_form_full(base, "/section/video_source", form)
+    assert status == 200
+    expected = json.dumps({"picture-orientation-changed": announced}) if announced else None
+    assert headers.get("Hx-Trigger") == expected
+
+
+def test_the_camera_box_reloads_when_the_picture_was_turned(live_server) -> None:
+    """The save cleared the calibration the box shows."""
+    server, base = live_server
+    cfg = load_config(server.config_path)
+    cfg.video_source_type = "rtsp"
+    cfg.camera.calibration_mode = "simple"
+    cfg.camera.calibration_marks = [CalibrationMarkConfig(id=1, name="Corner 1", x=0.0, y=0.0, z=0.0)]
+    save_config(cfg, server.config_path)
+    box = _get(base, "/section/camera")[1]
+    assert "<dd>Simple</dd>" in box
+    form = box[box.index('<form id="camera-section"') :].split(">", 1)[0]
+    assert 'hx-get="/section/camera"' in form
+    assert 'hx-trigger="picture-orientation-changed from:body"' in form
+    _post_form_full(base, "/section/video_source", {"rtsp_orientation": "rotate_180"})
+    assert "<dd>Simple</dd>" not in _get(base, "/section/camera")[1]
 
 
 class _LookupsStarted:

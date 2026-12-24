@@ -7951,9 +7951,14 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         form_data = dict(request.forms)
         with _config_write_lock:
             cfg = _load_config_for_edit()
+            held = {name: getattr(cfg, name) for name in ORIENTATION_FIELDS}
             apply_section_data(cfg, "video_source", form_data)
             save_config(cfg, server.config_path)
 
+        field = _orientation_field(cfg)
+        if field in held and held[field] != getattr(cfg, field):
+            # The save turned the stored masks: the mask editor on this page holds the old ones.
+            response.set_header("HX-Trigger", json.dumps({"picture-orientation-changed": getattr(cfg, field)}))
         _prefetch_video_source(cfg)
         return _render_video_source(cfg, saved=True)
 

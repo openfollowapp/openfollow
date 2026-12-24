@@ -101,6 +101,8 @@
     var draft = null;    // [[nx,ny],...] while drawing, else null
     var imgW = 1280, imgH = 720;
     var snapshotUrl = null;
+    var awaitedOrientation = null;  // the orientation the next still must have, else null
+    var SNAPSHOT_TRIES = 15;        // a second apart, while the video input is rebuilt
     var drag = null;     // {mask, vertex} during a vertex drag
     var CLOSE_PX = 12;   // screen-px proximity to first vertex that closes a polygon
     var DEDUP_PX = 6;    // ignore a click this close to the previous point (de-bounces double-click)
@@ -345,9 +347,15 @@
         noFeed.hidden = ok;
         btnNew.disabled = !ok;
     }
-    function loadSnapshot() {
+    function loadSnapshot(attempt) {
         fetch('/api/video/snapshot/full')
-            .then(function(r) { if (!r.ok) throw new Error('no feed'); return r.blob(); })
+            .then(function(r) {
+                if (!r.ok) throw new Error('no feed');
+                var shown = r.headers.get('X-Picture-Orientation');
+                if (awaitedOrientation && shown && shown !== awaitedOrientation) throw new Error('not turned yet');
+                awaitedOrientation = null;
+                return r.blob();
+            })
             .then(function(blob) {
                 var prev = snapshotUrl;
                 var url = URL.createObjectURL(blob);
@@ -365,21 +373,38 @@
                 im.onerror = function() { try { URL.revokeObjectURL(url); } catch (e) {} setFeed(false); };
                 im.src = url;
             })
-            .catch(function() { setFeed(false); });
+            .catch(function() {
+                setFeed(false);
+                if (awaitedOrientation && attempt < SNAPSHOT_TRIES) setTimeout(function() { loadSnapshot(attempt + 1); }, 1000);
+                else awaitedOrientation = null;
+            });
+    }
+
+    // A save turned the picture, and the stored masks with it.
+    function onOrientationChanged(evt) {
+        if (!document.body.contains(root)) {
+            document.removeEventListener('picture-orientation-changed', onOrientationChanged);
+            return;
+        }
+        if (draft) cancelDraft();
+        awaitedOrientation = evt.detail.value;
+        fetchMasks();
+        loadSnapshot(1);
     }
 
     // -- wire up --
+    document.addEventListener('picture-orientation-changed', onOrientationChanged);
     btnNew.addEventListener('click', startDraft);
     btnFinish.addEventListener('click', finishDraft);
     btnCancel.addEventListener('click', cancelDraft);
     btnDelete.addEventListener('click', function() { if (selected >= 0) deleteMask(selected); });
-    btnRefresh.addEventListener('click', loadSnapshot);
+    btnRefresh.addEventListener('click', function() { loadSnapshot(1); });
     if (areaSelect) areaSelect.addEventListener('change', saveMasterEnabled);
     svg.addEventListener('click', onStageClick);
     svg.addEventListener('dblclick', function(ev) { if (draft) { ev.preventDefault(); finishDraft(); } });
 
     updateToolbar();
     fetchMasks();
-    loadSnapshot();
+    loadSnapshot(1);
 })();
 </script>

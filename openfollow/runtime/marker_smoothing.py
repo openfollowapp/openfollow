@@ -36,6 +36,18 @@ def _follow(at: Vec3, rate: Vec3, towards: Vec3, omega: float, seconds: float) -
     return (moved[0], moved[1], moved[2]), (moving[0], moving[1], moving[2])
 
 
+def _travelled(start: Vec3, end: Vec3, seconds: float, rate: Vec3) -> Vec3:
+    """The speed the point moved at over the frame, *rate* for one of no length.
+
+    The follower takes its target as standing still for the frame, so its velocity at the end of one
+    is below the speed of a point that keeps up with a moving target.
+    """
+    if seconds <= 0.0:
+        return rate
+    dx, dy, dz = _minus(end, start)
+    return dx / seconds, dy / seconds, dz / seconds
+
+
 def _settled(offset: Vec3, rate: Vec3) -> bool:
     return math.hypot(*offset) < _SETTLED_M and math.hypot(*rate) < _SETTLED_MPS
 
@@ -77,9 +89,11 @@ def smoothed_sent_point(
     state.smoothing_ms = smoothing_ms
     sent, sent_rate = _follow(state.sent, state.sent_rate, target, _omega(smoothing_ms), seconds)
     if _settled(_minus(sent, target), sent_rate):
-        sent, sent_rate = target, _ZERO
+        state.sent, state.sent_rate = target, _ZERO
+        return target, _ZERO
+    speed = _travelled(state.sent, sent, seconds, sent_rate)
     state.sent, state.sent_rate = sent, sent_rate
-    return sent, clamped_speed(sent_rate)
+    return sent, clamped_speed(speed)
 
 
 def land_sent_point(state: MarkerVelocityState, target: Vec3, velocity: Vec3) -> None:
@@ -95,7 +109,8 @@ def _fade_out(state: MarkerVelocityState, target: Vec3, seconds: float, velocity
     if state.sent is not None:
         # The follower's step for this frame, then its offset is carried with the target while it fades.
         sent, sent_rate = _follow(state.sent, state.sent_rate, target, _omega(state.smoothing_ms), seconds)
-        state.fade = (_minus(sent, target), _minus(sent_rate, moving))
+        speed = _travelled(state.sent, sent, seconds, sent_rate)
+        state.fade = (_minus(sent, target), _minus(speed, moving))
         state.sent, state.sent_rate = None, _ZERO
     elif state.fade is not None:
         state.fade = _follow(*state.fade, _ZERO, _omega(state.smoothing_ms), seconds)

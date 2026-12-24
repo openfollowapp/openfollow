@@ -712,7 +712,7 @@
         // dataset.value; picker wired once here.
         // Add-row status span reports duplicate / success / error.
         tr.innerHTML =
-            '<td><input type="number" min="1" id="new-marker-id" style="width: 4rem;"></td>' +
+            '<td><input type="number" min="1" max="65535" id="new-marker-id" style="width: 4rem;"></td>' +
             '<td><input type="text" id="new-marker-name" maxlength="64"></td>' +
             '<td><button type="button" class="color-swatch-trigger" id="new-marker-color" ' +
                 'data-color-picker="full" aria-label="New marker colour"></button></td>' +
@@ -735,8 +735,8 @@
 
         function submit() {
             const id = parseInt(idIn.value, 10);
-            if (!id || id < 1) {
-                flash('Enter an id ≥ 1', 'error');
+            if (!id || id < 1 || id > 65535) {
+                flash('Enter an id from 1 to 65535', 'error');
                 idIn.focus();
                 return;
             }

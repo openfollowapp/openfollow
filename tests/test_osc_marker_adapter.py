@@ -135,6 +135,20 @@ def test_handle_drops_non_finite_values() -> None:
     assert a.flush_updates() == {}
 
 
+@pytest.mark.parametrize("far", [10_000.1, -10_000.1, 1e300])
+def test_a_coordinate_no_stage_has_is_dropped(far: float) -> None:
+    a = _adapter()
+    a._handle_triple("/marker/0", 1.0, far, 2.0)
+    a._handle_axis("x", "/marker/1/x", far)
+    assert a.flush_updates() == {}
+
+
+def test_the_furthest_coordinate_is_kept() -> None:
+    a = _adapter()
+    a._handle_triple("/marker/0", 10_000.0, -10_000.0, 0.0)
+    assert a.flush_updates() == {0: {"x": 10_000.0, "y": -10_000.0, "z": 0.0}}
+
+
 def test_handle_drops_non_integer_marker_id() -> None:
     a = _adapter()
     a._handle_triple("/marker/foo", 1.0, 2.0, 3.0)

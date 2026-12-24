@@ -411,6 +411,21 @@ class TestFailureCause:
         assert cause.error == "Can't assign requested address"
 
 
+class TestBrokenFrames:
+    def test_one_counts_as_a_failure_and_leaves_its_traceback_once_a_minute(self, caplog) -> None:
+        health, clock = _health()
+        with caplog.at_level(logging.ERROR):
+            for _ in range(3):
+                try:
+                    raise ValueError("cannot be packed")
+                except ValueError as exc:
+                    health.record_broken_frame(exc, _GROUP)
+                clock.now += 1.0
+        assert health.status().failed_total == 3
+        assert health.status().error == "cannot be packed"
+        assert [r.getMessage() for r in caplog.records if r.exc_info] == ["PSN: a frame could not be sent"]
+
+
 class TestLogging:
     def test_a_streak_logs_its_start_its_persistence_and_its_end(self, caplog: pytest.LogCaptureFixture) -> None:
         health, clock = _health()

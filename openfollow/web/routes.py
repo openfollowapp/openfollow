@@ -134,6 +134,7 @@ from openfollow.lens_model import pull_back_to_valid
 # Module-level so handler closures resolve ``save_catalog`` from this
 # namespace at call time (tests monkeypatch it for persist-failure paths).
 from openfollow.marker_catalog import derive_station_name, save_catalog
+from openfollow.marker_limits import MAX_MARKER_ID, MAX_REACH_M
 from openfollow.net_egress import LOOPBACK_ONLY
 from openfollow.net_utils import (
     HOST_RESOLVER,
@@ -5068,9 +5069,9 @@ def _register_marker_catalog_routes(
     def api_put_marker_catalog_entry(marker_id: int) -> Any:
         """Create or update a catalog entry."""
         response.content_type = "application/json"
-        if marker_id < 1:
+        if not 1 <= marker_id <= MAX_MARKER_ID:
             response.status = 400
-            return json.dumps({"error": "marker id must be >= 1"})
+            return json.dumps({"error": f"marker id must be 1 to {MAX_MARKER_ID}"})
         data = _load_json_body()
         if not isinstance(data, dict):
             response.status = 400
@@ -5850,7 +5851,7 @@ def _register_recording_routes(app: Bottle, server: ConfigWebServer) -> None:
 
 def _register_touch_remote_routes(app: Bottle, server: ConfigWebServer) -> None:
     """Register the touch remote's routes: sessions, holds, driving and the card's state."""
-    from openfollow.input.touch_remote import ACTIONS, GLIDE, KEPT, LOST, MAX_REACH_M, OK, RemoteAction
+    from openfollow.input.touch_remote import ACTIONS, GLIDE, KEPT, LOST, OK, RemoteAction
 
     def _gate() -> tuple[Any, AppConfig] | str:
         response.content_type = "application/json"

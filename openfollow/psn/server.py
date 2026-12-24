@@ -409,14 +409,22 @@ class PsnServer:
         stop = self._resolve_stop(stop_event)
         interval = 1.0 / self._data_fps
         while not stop.is_set():
-            self._send_data_packet(stop)
+            try:
+                self._send_data_packet(stop)
+            except Exception as exc:
+                if not stop.is_set():
+                    self._send_health.record_broken_frame(exc, self._mcast_ip or self._target_ip)
             stop.wait(interval)
 
     def _info_loop(self, stop_event: threading.Event | None = None) -> None:
         stop = self._resolve_stop(stop_event)
         interval = 1.0 / self._info_fps
         while not stop.is_set():
-            self._send_info_packet(stop)
+            try:
+                self._send_info_packet(stop)
+            except Exception as exc:
+                if not stop.is_set():
+                    self._send_health.record_broken_frame(exc, self._mcast_ip or self._target_ip)
             stop.wait(interval)
 
     def _make_psn_info(self, frame_id: int, timestamp: int, packet_count: int) -> pypsn.PsnInfo:

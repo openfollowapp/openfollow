@@ -60,8 +60,9 @@ from openfollow.input.slot_pin_capture import (
     CaptureResult,
     PinCapture,
 )
-from openfollow.input.touch_remote import MAX_REACH_M, RESET, holds, snap_z, stick_velocity
+from openfollow.input.touch_remote import RESET, holds, snap_z, stick_velocity
 from openfollow.logging_setup import ThrottledExceptionLogger
+from openfollow.marker_limits import MAX_REACH_M
 from openfollow.net_utils import plane_source_iface
 from openfollow.osc.input import OscMarkerAdapter
 from openfollow.osc.operator_message import OperatorMessageOscAdapter

@@ -53,6 +53,7 @@ from openfollow.configuration import (
 )
 from openfollow.keyboard_layout import LAYOUT_RE, VARIANT_RE
 from openfollow.lens_model import C_BOUND, lens_warp_is_valid
+from openfollow.marker_limits import MAX_REACH_M
 from openfollow.net_adapters import LABEL_MAX_LEN
 from openfollow.station_fqdn import FQDN_INPUT_MAX_LEN, fqdn_problem
 from openfollow.text_hygiene import CONTROL_CHARS_RE
@@ -501,9 +502,15 @@ FIELD_RULES: dict[str, dict[str, FieldRule]] = {
         "min_speed": FieldRule(_as_float, lo=0.0, human_error="Min speed must be ≥ 0."),
         "max_speed": FieldRule(_as_float, lo=0.0, human_error="Max speed must be ≥ 0."),
         "move_speed": FieldRule(_as_float, lo=0.0, human_error="Move speed must be ≥ 0."),
-        "default_pos_x": FieldRule(_as_float, human_error="Must be a number."),
-        "default_pos_y": FieldRule(_as_float, human_error="Must be a number."),
-        "default_pos_z": FieldRule(_as_float, human_error="Must be a number."),
+        "default_pos_x": FieldRule(
+            _as_float, lo=-MAX_REACH_M, hi=MAX_REACH_M, human_error=f"Must be within ±{MAX_REACH_M:,.0f} m."
+        ),
+        "default_pos_y": FieldRule(
+            _as_float, lo=-MAX_REACH_M, hi=MAX_REACH_M, human_error=f"Must be within ±{MAX_REACH_M:,.0f} m."
+        ),
+        "default_pos_z": FieldRule(
+            _as_float, lo=-MAX_REACH_M, hi=MAX_REACH_M, human_error=f"Must be within ±{MAX_REACH_M:,.0f} m."
+        ),
         "control_frame": FieldRule(
             _as_str,
             choices=CONTROL_FRAMES,

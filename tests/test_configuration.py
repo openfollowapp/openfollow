@@ -6697,6 +6697,25 @@ def test_load_config_strips_zero_and_negative_marker_ids(tmp_path) -> None:
     assert cfg.viewer_marker_ids == [2, 1, 5]
 
 
+def test_load_config_drops_marker_ids_no_output_can_carry(tmp_path) -> None:
+    from openfollow.configuration import load_config
+
+    path = tmp_path / "config.toml"
+    path.write_text(
+        "controlled_marker_ids = [65535, 65536]\nviewer_marker_ids = [70000, 2]\n",
+        encoding="utf-8",
+    )
+    cfg = load_config(str(path))
+    assert cfg.controlled_marker_ids == [65535]
+    assert cfg.viewer_marker_ids == [2, 65535]
+
+
+@pytest.mark.parametrize("axis", ["x", "y", "z"])
+@pytest.mark.parametrize(("raw", "kept"), [(1e300, 10_000.0), (-1e300, -10_000.0), (-12.5, -12.5)])
+def test_a_default_position_stays_within_reach(axis: str, raw: float, kept: float) -> None:
+    assert getattr(MarkerConfig(**{f"default_pos_{axis}": raw}), f"default_pos_{axis}") == kept
+
+
 def test_load_config_dedupes_marker_id_lists(tmp_path) -> None:
     from openfollow.configuration import load_config
 

@@ -1049,6 +1049,26 @@ def test_subscribe_during_dispatch_does_not_break_iteration() -> None:
 
 
 @pytest.mark.skipif(not _PYTHONOSC_AVAILABLE, reason="python-osc not installed")
+def test_a_bundle_from_a_sender_whose_clock_is_ahead_is_applied_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Waiting for its time tag would hold up every later message from every sender."""
+    from pythonosc.osc_bundle_builder import OscBundleBuilder
+    from pythonosc.osc_message_builder import OscMessageBuilder
+
+    waited: list[float] = []
+    monkeypatch.setattr("pythonosc.dispatcher.time.sleep", waited.append)
+    svc = OscService()
+    received: list[tuple] = []
+    svc.subscribe("/marker/1/x", lambda _addr, *args: received.append(args))
+    message = OscMessageBuilder(address="/marker/1/x")
+    message.add_arg(2.5)
+    bundle = OscBundleBuilder(time.time() + 3600.0)
+    bundle.add_content(message.build())
+    svc._dispatcher.call_handlers_for_packet(bundle.build().dgram, ("127.0.0.1", 1))
+    assert received == [(2.5,)]
+    assert waited == []
+
+
+@pytest.mark.skipif(not _PYTHONOSC_AVAILABLE, reason="python-osc not installed")
 def test_guarded_dispatcher_still_matches_patterns() -> None:
     """The lock guard must not change dispatch semantics: a subscribed
     glob pattern still routes a matching address to its handler."""

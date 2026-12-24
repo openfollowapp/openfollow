@@ -232,7 +232,8 @@ if _PYTHONOSC_AVAILABLE:  # pragma: no branch
         """
 
         def __init__(self) -> None:
-            super().__init__()
+            # Strict timing would sleep on the listener thread until a bundle's time tag, holding up every message.
+            super().__init__(strict_timing=False)
             self._map_lock = threading.Lock()
 
         def map(self, address: str, handler: Any, *args: Any, **kwargs: Any) -> Any:

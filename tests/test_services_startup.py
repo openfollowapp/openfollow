@@ -4103,3 +4103,107 @@ def test_startup_logs_an_unsupported_platform_once(monkeypatch, caplog, supporte
         services_module.AppRuntimeServices(_DummyApp())
     warned = [r.getMessage() for r in caplog.records if "Unsupported platform" in r.getMessage()]
     assert warned == ([] if supported else [f"Unsupported platform: Windows. {platform_support.STEP}"])
+
+
+# ---------------------------------------------------------------------------
+# The web UI follows the interface it was started on
+# ---------------------------------------------------------------------------
+
+
+class _PinnedWebServer:
+    def __init__(self, bind_host: str) -> None:
+        self.bind_host = bind_host
+        self.moves: list[tuple[str, float]] = []
+
+    def rebind(self, host: str, *, wait_s: float = 0.0) -> None:
+        self.bind_host = host
+        self.moves.append((host, wait_s))
+
+
+def _pinned_web(monkeypatch, addresses: dict[str, str], *, web_bind: str = "") -> tuple:
+    services = _build_services_with_psutil_backend(monkeypatch)
+    _fake_ifaces(monkeypatch, addresses)
+    services._app._config.web_bind_iface = "eth0"
+    services._app._config.web_bind = web_bind
+    services._app._web_server = server = _PinnedWebServer(services._resolve_web_bind())
+    return services, server
+
+
+def test_the_web_ui_follows_a_new_address_of_its_interface(monkeypatch) -> None:
+    services, server = _pinned_web(monkeypatch, {"eth0": "192.0.2.5"})
+    services._follow_web_bind()
+    assert server.moves == []
+    _fake_ifaces(monkeypatch, {"eth0": "192.0.2.77"})
+    services._follow_web_bind()
+    assert server.moves == [("192.0.2.77", 0.0)]
+    assert services._web_bind_advisory()["resolved_ip"] == "192.0.2.77"
+
+
+def test_the_web_ui_opens_to_every_interface_once_its_own_stays_away_and_goes_back(monkeypatch) -> None:
+    from openfollow.runtime.network_observer import DOWN_POLLS_BEFORE_SUSPEND
+
+    services, server = _pinned_web(monkeypatch, {"eth0": "192.0.2.5", "eth1": "198.51.100.5"})
+    _fake_ifaces(monkeypatch, {"eth1": "198.51.100.5"})
+    for _ in range(DOWN_POLLS_BEFORE_SUSPEND - 1):
+        services._follow_web_bind()
+    assert server.moves == []
+    services._follow_web_bind()
+    assert server.moves == [("0.0.0.0", 0.0)]
+    assert services._web_bind_advisory()["status"] == "down"
+    _fake_ifaces(monkeypatch, {"eth0": "192.0.2.5"})
+    services._follow_web_bind()
+    assert server.bind_host == "192.0.2.5"
+    assert services._web_bind_advisory()["banner"] == ""
+
+
+@pytest.mark.parametrize("case", ["another pin saved", "an address configured", "no server"])
+def test_the_web_ui_stays_where_it_is_with(monkeypatch, case: str) -> None:
+    services, server = _pinned_web(
+        monkeypatch,
+        {"eth0": "192.0.2.5", "eth1": "198.51.100.5"},
+        web_bind="192.0.2.5" if case == "an address configured" else "",
+    )
+    if case == "another pin saved":
+        services._app._config.web_bind_iface = "eth1"
+    else:
+        _fake_ifaces(monkeypatch, {"eth0": "192.0.2.77"})
+    if case == "no server":
+        services._app._web_server = None
+    services._follow_web_bind()
+    assert server.moves == []
+
+
+def test_a_cleared_pin_never_takes_the_web_ui_back_to_its_interface(monkeypatch) -> None:
+    """The switch to Simple clears the pin without a restart while the web UI answers everywhere."""
+    services, server = _pinned_web(monkeypatch, {"eth1": "198.51.100.5"})
+    assert server.bind_host == "0.0.0.0"
+    services._app._config.web_bind_iface = ""
+    _fake_ifaces(monkeypatch, {"eth0": "192.0.2.5", "eth1": "198.51.100.5"})
+    services._follow_web_bind()
+    assert server.moves == []
+    assert services._web_bind_advisory()["banner"] == ""
+
+
+def test_an_apply_waits_for_a_move_the_poll_began(monkeypatch) -> None:
+    services, server = _pinned_web(monkeypatch, {"eth0": "192.0.2.5"})
+    _fake_ifaces(monkeypatch, {"eth0": "192.0.2.77"})
+    services._follow_web_bind()
+    services._follow_web_bind(wait_s=3.0)
+    assert server.moves == [("192.0.2.77", 0.0), ("192.0.2.77", 3.0)]
+
+
+@pytest.mark.parametrize("pending", [False, True])
+def test_an_applied_address_is_served_before_the_answer_goes_out(monkeypatch, pending: bool) -> None:
+    from openfollow.network.adapter import ApplyResult, Ipv4Config, Ipv4Method
+
+    services, server = _pinned_web(monkeypatch, {"eth0": "192.0.2.5"})
+    adapter = _FakeWritableAdapter([_iface()], None)
+
+    def _apply(_iface_name: str, _config: Ipv4Config) -> ApplyResult:
+        _fake_ifaces(monkeypatch, {"eth0": "192.0.2.77"})
+        return ApplyResult(ok=True, message="", pending=pending)
+
+    adapter.apply_ipv4 = _apply
+    services._network_adapter = adapter
+    services._handle_network_apply("eth0", Ipv4Config(method=Ipv4Method.DHCP))
+    assert [host for host, wait_s in server.moves if wait_s > 0] == ([] if pending else ["192.0.2.77"])

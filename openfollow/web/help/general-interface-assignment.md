@@ -17,7 +17,7 @@ A pinned function stops; it never moves to another interface. The Address column
 - **OSC input** – the interface for the OSC multicast subscription. It does nothing unless a multicast group is set under OSC Input, and it does not change which addresses OSC is accepted at (use **Allowed sender IPs**). A pinned interface without an address holds no subscription.
 - **RTTrPM output** and each **OSC Destination** – the interface those messages leave from. A destination the interface cannot reach gets nothing. A destination on this station reads `Loopback` or `This station`.
 - **Video input** – the interface the camera is reached through. `Interface down` means the pinned interface has no address; `Wrong interface` means the camera is reached through another one. The video returns by itself. NDI, Pi Camera, USB cameras and the Media Gallery are not pinned.
-- **Web UI** – blank answers on every interface. Pinned, it answers only at that interface's address. If that interface goes away it falls back to answering everywhere. The row takes effect only after a restart: **Save**, then the red **Restart OpenFollow**. If you pin it to the wrong interface, **Serve web UI on all interfaces** on the station's own **Network** screen puts it back.
+- **Web UI** – blank answers on every interface. Pinned, it answers only at that interface's address and follows it when it changes. While that interface has no address, it answers everywhere. A change of the row takes effect only after a restart: **Save**, then the red **Restart OpenFollow**. If you pin it to the wrong interface, **Serve web UI on all interfaces** on the station's own **Network** screen puts it back.
 
 Pins are left out of a config export.
 

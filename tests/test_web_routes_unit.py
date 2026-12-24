@@ -1674,7 +1674,7 @@ class TestWebBindNotice:
         assert "eth1 has no address" in notice
         assert "serves the web UI on every interface" in notice
         # ... and says what would restore the pin, rather than how to undo it.
-        assert "once that interface has an address at startup" in notice
+        assert "once that interface has an address." in notice
 
     def test_a_down_interface_is_named_by_its_label(self) -> None:
         cfg = self._cfg(web_bind="", web_bind_iface="eth1")

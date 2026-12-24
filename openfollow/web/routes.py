@@ -1436,7 +1436,7 @@ def build_web_bind_notice(cfg: AppConfig, resolved: tuple[str, str], display_por
         return (
             f"{shown} has no address, so a restart serves the web UI on every "
             f"interface instead. It answers only on {shown} once that interface "
-            "has an address at startup."
+            "has an address."
         )
     port = "" if display_port == 80 else f":{display_port}"
     return (

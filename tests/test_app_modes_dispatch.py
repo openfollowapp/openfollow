@@ -2585,6 +2585,7 @@ def test_process_input_clears_keyboard_on_return_from_modal() -> None:
     from openfollow.input.gamepad import GamepadUpdate
 
     cleared: list[bool] = []
+    taken: list[bool] = []
     released: list[bool] = []
 
     class _KB:
@@ -2600,6 +2601,7 @@ def test_process_input_clears_keyboard_on_return_from_modal() -> None:
     class _IM:
         keyboard_handler = _KB()
         control_frame = _CF()
+        mouse3d_manager = SimpleNamespace(take_presses=lambda: taken.append(True))
 
         def update(self, _dt):  # noqa: ANN001
             return GamepadUpdate()
@@ -2624,6 +2626,7 @@ def test_process_input_clears_keyboard_on_return_from_modal() -> None:
     app_modes.process_input(app, 0.016)
     assert cleared == [True]
     assert released == [True]
+    assert taken == [True]
     assert app._marker_control_suspended is False
 
 

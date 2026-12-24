@@ -3361,6 +3361,37 @@ def test_taken_presses_include_a_tap_between_frames_and_a_fresh_press() -> None:
     assert h.take_presses() == set()
 
 
+def test_a_button_pressed_under_a_menu_does_nothing_once_it_closes(wired) -> None:  # noqa: ANN001
+    """The menus never read the puck, so its press waited for the first frame back on the marker."""
+    from openfollow.runtime import app_modes
+
+    manager, app = wired
+    app._config.mouse3d.enabled = True
+    puck = _handler(_cfg(btn_reset=1), snapshot=_state(buttons=[0, 0]))
+    manager.mouse3d_manager.update = lambda dt: {0: puck.update(dt)}
+    manager.mouse3d_manager.take_presses = lambda: {0: puck.take_presses()}
+    manager.keyboard_handler.clear = lambda: None
+    manager.gamepad_handler.read_settings_toggle = lambda: False
+    app._input_manager = manager
+    app._button_detection = app._video_receiver = None
+    app._source_type_selection_active = app._field_choice_active = False
+    app._url_editor_active = app._browser_active = False
+    app._process_settings_menu_input = lambda: None
+    marker = app._server.get_marker(10)
+    marker.set_pos(1.0, 2.0, 3.0)
+
+    app._settings_menu_active = True
+    app_modes.process_input(app, 0.016)
+    puck._pending_edges = {1}
+    app._settings_menu_active = False
+    app_modes.process_input(app, 0.016)
+    assert marker.pos == pytest.approx((1.0, 2.0, 3.0))
+
+    puck._pending_edges = {1}
+    app_modes.process_input(app, 0.016)
+    assert marker.pos == pytest.approx((5.0, 6.0, 7.0))
+
+
 def test_a_puck_with_no_reading_has_no_presses_and_holds_nothing() -> None:
     h = _handler()
     assert h.take_presses() == set()

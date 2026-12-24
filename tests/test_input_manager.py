@@ -1409,6 +1409,7 @@ def _grabbed(monkeypatch: pytest.MonkeyPatch) -> tuple[_DummyApp, InputManager]:
     app = _DummyApp()
     app._config.controller.mouse_enabled = True
     app._config.controller.mouse_smoothing = 0.0
+    monkeypatch.setattr(app, "get_marker_move_speed", lambda _marker_id: 1.0, raising=False)
     manager = InputManager(app)
     monkeypatch.setattr(manager.mouse_handler, "_hit_test", lambda _x, _y: 10)
     monkeypatch.setattr(manager.mouse_handler, "_unproject", lambda _x, _y: (3.0, 3.0))
@@ -1443,8 +1444,8 @@ def test_a_reset_ends_the_mouse_grab(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.parametrize(
     "movements",
-    [{1: (1.0, 0.0, 0.0)}, {0: (0.0, 0.0, 1.0)}],
-    ids=["another marker", "height only"],
+    [{1: (1.0, 0.0, 0.0)}, {0: (0.0, 0.0, 1.0)}, {0: (0.04, 0.03, 0.0)}],
+    ids=["another marker", "height only", "a stick that rests off centre"],
 )
 def test_the_mouse_grab_goes_on_when_only(
     monkeypatch: pytest.MonkeyPatch, movements: dict[int, tuple[float, float, float]]
@@ -1453,4 +1454,4 @@ def test_the_mouse_grab_goes_on_when_only(
     _FakeGamepadHandler.next_update = GamepadUpdate(movements=movements)
     manager.update(0.1)
     assert manager.mouse_handler.active
-    assert app._server.get_marker(10).pos[:2] == (3.0, 3.0)
+    assert app._server.get_marker(10).pos[:2] == pytest.approx((3.0, 3.0), abs=0.01)

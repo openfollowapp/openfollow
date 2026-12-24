@@ -157,7 +157,7 @@ async function restoreDefaults() {
     var ok = await modalConfirm({
         title: 'Restore defaults?',
         message: 'Every setting goes back to its default and the station restarts. The station '
-            + 'gets its first name back, and its .local address with it. The web login, port and '
+            + 'gets its original name back, and its .local address with it. The web login, port and '
             + 'interface stay as they are, and so do local file paths. A backup of '
             + 'the current settings is saved on the station first.',
         confirmLabel: 'Restore Defaults',

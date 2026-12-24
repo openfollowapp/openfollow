@@ -3617,7 +3617,7 @@ def restored_from_backup(restored: AppConfig, current: AppConfig) -> AppConfig:
 
 
 def _named_station(name: str, cfg: AppConfig) -> str:
-    """*name*, or the station's own first one for a cleared field, as the next start would have it."""
+    """*name*, or the station's original one for a cleared field, as the next start would have it."""
     return derive_station_name(cfg.station_id) if name.strip() in ("", "OpenFollow") else name
 
 

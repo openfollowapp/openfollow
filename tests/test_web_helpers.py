@@ -3099,7 +3099,7 @@ def test_is_private_peer_ip_rejects_non_lan_addresses(ip: str) -> None:
 
 @pytest.mark.parametrize("section", ["general", "psn"])
 @pytest.mark.parametrize("cleared", ["", "  ", "OpenFollow"])
-def test_a_cleared_station_name_becomes_the_first_one_at_once(section: str, cleared: str) -> None:
+def test_a_cleared_station_name_becomes_the_original_one_at_once(section: str, cleared: str) -> None:
     from openfollow.marker_catalog import derive_station_name
 
     cfg = AppConfig(station_id="0" * 32, psn_system_name="Front of House")

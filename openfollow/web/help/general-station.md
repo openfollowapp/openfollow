@@ -2,7 +2,7 @@
 
 This station's name, web access and display units, plus the settings you set once and leave alone.
 
-**Station name displayed on the network** – up to 64 characters, shown in the web UI header and the Station Network list, and sent as the PSN system name. Cleared, the station gets its first name back.
+**Station name displayed on the network** – up to 64 characters, shown in the web UI header and the Station Network list, and sent as the PSN system name. Cleared, the station gets its original name back.
 
 **Web access PIN (leave empty to disable)** – a numeric PIN (1–32 digits) that protects the web UI. While unset, anyone on the network can open it. Stations also use it to authenticate configuration exchanges with each other.
 

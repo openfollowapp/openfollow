@@ -1117,7 +1117,7 @@ def note(
     # clears them. Surface as advisory so they understand what will save.
     if not value:
         if section in ("psn", "general") and field == "psn_system_name":
-            return "Empty value will be replaced with the station's first name."
+            return "Empty value will be replaced with the station's original name."
         if section in ("psn", "general") and field == "psn_mcast_ip":
             return f"Empty value will be replaced with {_DEFAULT_PSN_MCAST_IP!r}."
         return None

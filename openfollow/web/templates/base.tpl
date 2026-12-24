@@ -1422,6 +1422,8 @@
  .data-table { width: 100%; border-collapse: collapse; font-size: var(--btn-font-sm); }
  .data-table th, .data-table td { text-align: left; vertical-align: middle; padding: 0.4rem 0.6rem; border-bottom: 1px solid var(--border-soft); }
  .data-table thead th { color: var(--muted); font-weight: 600; }
+ /* Around a table wider than a phone: it scrolls, not the page. ``relative`` holds the hidden radios of its toggles too. */
+ .table-scroll { position: relative; overflow-x: auto; }
  .data-table input, .data-table select { font-size: inherit; }
  .data-table td.row-actions { white-space: nowrap; text-align: right; }
  .data-table td.row-actions > * + * { margin-left: 0.4rem; }

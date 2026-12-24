@@ -109,7 +109,7 @@ dataclasses, the directions are deliberately asymmetric:
 | Direction | Result |
 |---|---|
 | **Old template → newer build** (upgrade) | Loads cleanly. Missing fields fall back to dataclass defaults; older enum values stay valid; a former setting the build names (`configuration.without_former_camera_keys`) is dropped. This is a **guaranteed, tested contract**. |
-| **New template → older build** (downgrade) | **Rejected, never silently degraded.** An unknown field or enum fails validation – applying it half-way would silently drop operator intent, which is worse than refusing. |
+| **New template → older build** (downgrade) | **Rejected, never silently degraded.** An unknown field or enum fails validation – applying it half-way would silently drop operator intent, which is worse than refusing. A set of zones is the exception: an unknown field of a zone is ignored, so each zone also carries its **Send OSC** as `enabled`, the name 0.5.0 reads. |
 
 When a downgrade rejection happens and the file's `app_version` is newer than
 the running build, the error is annotated with the skew (e.g. *"this template

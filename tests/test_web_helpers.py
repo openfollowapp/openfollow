@@ -1251,6 +1251,18 @@ def test_apply_import_data_maps_a_zones_old_enabled_flag_onto_its_uses() -> None
     assert (imported.send_osc, imported.raise_markers) == (False, False)
 
 
+def test_an_export_names_a_zones_osc_switch_as_an_older_version_reads_it() -> None:
+    from openfollow.configuration import TriggerZoneConfig
+    from openfollow.web.routes import _apply_import_data, _config_dict_redacted
+
+    cfg = AppConfig()
+    cfg.trigger_zones.zones = [TriggerZoneConfig(send_osc=False, raise_markers=True)]
+    exported = _config_dict_redacted(cfg)
+    assert exported["trigger_zones"]["zones"][0]["enabled"] is False
+    zone = _apply_import_data(AppConfig(), exported).trigger_zones.zones[0]
+    assert (zone.send_osc, zone.raise_markers) == (False, True)
+
+
 def test_apply_import_data_reads_the_control_direction_flip_as_heading_180() -> None:
     """An exported config carrying ``invert_control_direction = true`` imports as Fixed heading 180."""
     from openfollow.web.routes import _apply_import_data

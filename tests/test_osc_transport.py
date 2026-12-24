@@ -220,7 +220,9 @@ class TestReconnect:
         self,
         server: _LocalTcpServer,
         reset: bool,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        monkeypatch.setattr(transport_module, "_RECONNECT_MIN_AGE_S", 0.0)
         sender = TcpOscSender("127.0.0.1", server.port)
         try:
             for n in range(1, 5):
@@ -245,7 +247,8 @@ class TestReconnect:
         finally:
             sender.close()
 
-    def test_a_receiver_gone_for_good_backs_off(self, server: _LocalTcpServer) -> None:
+    def test_a_receiver_gone_for_good_backs_off(self, server: _LocalTcpServer, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(transport_module, "_RECONNECT_MIN_AGE_S", 0.0)
         sender = TcpOscSender("127.0.0.1", server.port)
         try:
             sender.send_message("/one", [])
@@ -594,6 +597,30 @@ class _FakeConnection:
 )
 def test_what_a_read_says_about_the_receiver(recv: bytes | OSError, closed: bool) -> None:
     assert transport_module._peer_closed(_FakeConnection(recv)) is closed  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(("age_s", "replaced"), [(0.1, False), (0.3, True)])
+def test_a_connection_ended_at_once_is_not_replaced_for_every_message(
+    monkeypatch: pytest.MonkeyPatch, age_s: float, replaced: bool
+) -> None:
+    """A receiver that takes one client only ends the others right away: their sender backs off."""
+    monkeypatch.setattr(transport_module, "_now", lambda: 100.0)
+    monkeypatch.setattr(transport_module.select, "select", lambda r, w, x, t: ([], w, []))
+    sender = TcpOscSender("127.0.0.1", 1)
+    sender._sock = _FakeConnection(b"", send=ConnectionResetError("reset"))  # type: ignore[assignment]
+    sender._opened_at = 100.0 - age_s
+    connects: list[int] = []
+
+    def refuse() -> socket.socket:
+        connects.append(1)
+        raise ConnectionRefusedError("refused")
+
+    monkeypatch.setattr(sender, "_connect", refuse)
+    with pytest.raises(ConnectionRefusedError if replaced else ConnectionResetError):
+        sender.send_message("/one", [])
+    assert len(connects) == replaced
+    with pytest.raises(transport_module.TcpBackoffError):
+        sender.send_message("/two", [])
 
 
 def test_a_write_that_fails_closes_the_connection_and_backs_off(monkeypatch: pytest.MonkeyPatch) -> None:

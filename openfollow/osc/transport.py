@@ -69,6 +69,8 @@ _BACKOFF_SCHEDULE_MS: tuple[int, ...] = (250, 500, 1000, 2000, 5000)
 _CONNECT_TIMEOUT_S = 0.250
 _WRITE_DEADLINE_S = 0.100
 _READER_POLL_S = 0.5
+# A receiver that ends its connections at once would otherwise get a new one per message.
+_RECONNECT_MIN_AGE_S = 0.250
 _SHUTDOWN_JOIN_S = 1.0
 
 
@@ -176,6 +178,7 @@ class TcpOscSender:
         # The host's addresses, looked up for every connection; ``OscService`` passes a bounded lookup.
         self._resolve = resolve
         self._sock: socket.socket | None = None
+        self._opened_at: float = 0.0
         self._reader_thread: threading.Thread | None = None
         self._reader_stop: threading.Event = threading.Event()
         self._lock = threading.Lock()
@@ -202,7 +205,7 @@ class TcpOscSender:
         or interleaving bytes mid-frame (breaking framing).
         """
         with self._send_lock:
-            if self._sock is not None and _peer_closed(self._sock):
+            if self._sock is not None and _now() - self._opened_at >= _RECONNECT_MIN_AGE_S and _peer_closed(self._sock):
                 self._drop_socket()
             if self._sock is None:
                 now = _now()
@@ -278,6 +281,7 @@ class TcpOscSender:
             self._mark_failed()
             raise
         sock.setblocking(False)
+        self._opened_at = _now()
         # Fresh stop event for the new reader; ``close()`` may have set
         # the previous one.
         self._reader_stop = threading.Event()

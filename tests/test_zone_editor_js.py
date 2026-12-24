@@ -1642,6 +1642,31 @@ def test_the_last_zone_deleted_twice_over_reports_the_station_answer() -> None:
     assert out["error"] is not None and "This zone was deleted somewhere else." in out["error"]
 
 
+@pytest.mark.parametrize("asked", ["zone-save-btn", "zone-duplicate-btn"])
+def test_a_save_of_a_zone_deleted_elsewhere_says_so_until_the_next_save(asked: str) -> None:
+    out = _camera(
+        _ZONE_STEPS
+        + f"""
+        var cleaned = 0;
+        window.markFormClean = function () {{ cleaned++; }};
+        tickIntervals(); await settle();
+        choose('camera'); await showPicture();
+        await chooseZone(2, 1040, 360);
+        model.zones.pop();
+        document.getElementById('{asked}').click();
+        await settle();
+        tickIntervals(); await settle();
+        out.error = errorLine();
+        out.details = document.getElementById('zone-details').textContent;
+        out.cleaned = cleaned;
+        """,
+        _THREE,
+    )
+    assert out["details"].startswith("Select a zone")
+    assert out["error"] is not None and "This zone was deleted somewhere else." in out["error"]
+    assert out["cleaned"] == 1
+
+
 def test_delete_zone_mid_drag_lets_go_of_the_corner_first() -> None:
     out = _camera(
         _ZONE_STEPS

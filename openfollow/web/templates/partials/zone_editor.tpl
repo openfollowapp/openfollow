@@ -698,8 +698,10 @@
     // Reuses .row-tab-btn/.row-tab-panel CSS and global switchRowTab
     // handler with data-row-tabs-scope fallback (JS-rendered, no form).
     function renderDetails() {
+        var unsaved = state.detailsRenderedIndex >= 0;
         state.detailsRenderedIndex = state.selectedIndex;
         if (state.selectedIndex < 0) {
+            if (unsaved) window.markFormClean(editorSection);
             detailsEl.innerHTML = '<div class="section-note">Select a zone to edit its OSC addresses and trigger source.</div>';
             return;
         }
@@ -1220,7 +1222,9 @@
                 saveError.clear(editor);
                 return r;
             }
-            saveError.show(editor, await saveError.fromResponse(r), 'Not saved.', near);
+            // The details of a zone that is gone leave the page with the next poll: the line goes under the buttons.
+            var gone = r.status === 404 && near;
+            saveError.show(editor, await saveError.fromResponse(r), 'Not saved.', gone ? deleteBtn.parentNode : near);
             return null;
         }, function() {
             saveError.show(editor, saveError.UNREACHABLE, 'Not saved.', near);

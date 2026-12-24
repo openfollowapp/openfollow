@@ -103,7 +103,7 @@ The file for a support report.
 
 ::: linux
 - **Download diagnostics bundle** – one ZIP file, named `ofdiag-<station>-<UTC date and time>.zip`. At its top is a text file on the station right now: whether the platform is supported, the video signal, network, configuration, recent errors and a log tail, versions and power or USB faults. Beside it is what the station kept from before, up to 30 MB, newest first:
-  - `bundles` – taken by the station itself when something went wrong and at every stop, restart and update.
+  - `bundles` – taken by the station itself when something went wrong (at most one per cause in ten minutes) and at every stop, restart and update.
   - `settings` – a copy of the settings after every change.
   - `logs` – the log, across restarts.
 
@@ -111,7 +111,7 @@ The file for a support report.
 :::
 ::: macos
 - **Download diagnostics bundle** – one ZIP file, named `ofdiag-<station>-<UTC date and time>.zip`. At its top is a text file on the station right now: whether the platform is supported, the video signal, network, configuration, recent errors and a log tail, versions and USB faults. Beside it is what the station kept from before, up to 30 MB, newest first:
-  - `bundles` – taken by the station itself when something went wrong and at every stop, restart and update.
+  - `bundles` – taken by the station itself when something went wrong (at most one per cause in ten minutes) and at every stop, restart and update.
   - `settings` – a copy of the settings after every change.
   - `logs` – the log, across restarts.
 

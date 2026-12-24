@@ -11138,6 +11138,9 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         data = _load_json_body()
         if data is None:
             return json.dumps({"error": "Invalid JSON"})
+        if not isinstance(data, dict):
+            response.status = 400
+            return json.dumps({"error": "Expected a JSON object"})
 
         pushed_by = _pushed_by()
         scrubbed = strip_device_local_fields(section, data)
@@ -11191,6 +11194,9 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         data = _load_json_body()
         if data is None:
             return json.dumps({"error": "Invalid JSON"})
+        if not isinstance(data, dict):
+            response.status = 400
+            return json.dumps({"error": "Expected a JSON object"})
 
         with _config_write_lock:
             # Local apply is an operator saving their own form, so overlay the

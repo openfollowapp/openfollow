@@ -2211,6 +2211,16 @@ def test_api_get_unknown_section_returns_404(live_server) -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("path", ["/api/config/camera", "/api/config/camera/broadcast"])
+@pytest.mark.parametrize("payload", [[1, 2], [], "abc", 5, True])
+def test_a_section_body_that_is_no_object_is_refused(live_server, path: str, payload: object) -> None:
+    server, base = live_server
+    before = load_config(server.config_path)
+    status, data = _post_raw_json(base, path, payload)
+    assert (status, data) == (400, {"error": "Expected a JSON object"})
+    assert load_config(server.config_path) == before
+
+
 def test_api_post_camera_persists_values(live_server) -> None:
     server, base = live_server
     status, data = _post_json(base, "/api/config/camera", {"pos_x": 3.5, "pos_z": 7.0})

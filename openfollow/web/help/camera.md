@@ -41,5 +41,5 @@ In Simple, changing the grid's width, depth or offsets unpins the corners.
 
 ## Saving & sharing
 
-- **Apply to all stations** – copy this camera and its calibration to every station on the network.
+- **Apply to all stations** – copy this camera and its calibration to every station on the network. If the grid differs there, apply the grid first.
 - **Save as template… / Load template…** – store Camera and Grid together; the chooser can **Export** and **Import** `.oftemplate` files.

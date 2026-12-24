@@ -59,10 +59,11 @@ fail() {
     exit 1
 }
 
-# prerm stops and disables both units and only postinst brings them back, so a
-# failed install would leave the station down with no web UI to retry from. The
-# failure is recorded first: the starting app must not read "running" and take
-# itself for the update. Then whatever dpkg left half-done is finished.
+# prerm stops both units, an older version's disables them too, and postinst may
+# never run, so a failed install could leave the station down with no web UI to
+# retry from. The failure is recorded first: the starting app must not read
+# "running" and take itself for the update. Then whatever dpkg left half-done is
+# finished.
 fail_install() {
     write_state failed "Update failed." "$1"
     cleanup_spec
@@ -95,6 +96,8 @@ missing_packages() {
 }
 
 export DEBIAN_FRONTEND=noninteractive
+# Tells postinst's abort-* that fail_install starts the station, once the failure is recorded.
+export OPENFOLLOW_APPLY_UPDATE=1
 # apt's messages untranslated, so missing_packages can read them.
 export LC_ALL=C
 

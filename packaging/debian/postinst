@@ -76,6 +76,15 @@ case "$1" in
     fi
     ;;
   abort-upgrade|abort-remove|abort-deconfigure)
+    # This version stays installed: undo what its prerm did.
+    if [ "$1" = abort-remove ]; then
+      systemctl enable openfollow.service openfollow-splash.service || true
+    fi
+    # Under apply-update.sh the start is its own: the app must find the failure recorded.
+    if [ -d /run/systemd/system ] && [ -z "${OPENFOLLOW_APPLY_UPDATE:-}" ]; then
+      systemctl daemon-reload || true
+      systemctl start openfollow.service || true
+    fi
     ;;
 esac
 

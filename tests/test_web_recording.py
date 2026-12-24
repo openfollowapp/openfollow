@@ -119,6 +119,7 @@ def _finished(control: _Control, started_at: str = _STARTED) -> str:
     assert control.recording is not None
     name = control.start_recording(started_at, by="test")
     control.stop_recording(by="test")
+    control.recording.wait_closed(5.0)
     return name
 
 

@@ -151,7 +151,15 @@ class RecordingService:
         return store.list_recordings(self._root, skip=[self._claimed, *self._closing_names()])
 
     def _closing_names(self) -> list[str]:
-        return [f.path.parent.name for f in self._finishing if f.closing]
+        """The recordings whose files or metadata are not all written yet."""
+        files = [f.path.parent.name for f in self._finishing if f.closing]
+        return files + [s.name for s in self._ending if s.closing]
+
+    def wait_closed(self, timeout_s: float) -> None:
+        """Wait up to *timeout_s* until what was recorded is written and listed. Never on the main loop."""
+        deadline = time.monotonic() + timeout_s
+        while self._closing_names() and time.monotonic() < deadline:
+            time.sleep(0.01)
 
     def download(self, name: str) -> Iterator[bytes] | None:
         """Recording *name* as a ZIP, held from deletion until the download ends; ``None`` when there is none."""
@@ -247,7 +255,7 @@ class RecordingService:
         self._file_index = 0
         self._free = free
         self._next_space_check = self._started_mono + _SPACE_CHECK_S
-        self._syncer = FileSyncer(self._sync_paths)
+        self._syncer = FileSyncer(self._sync_paths, folder.name)
         self._finishing = tuple(f for f in self._finishing if f.closing)
         if diagnostics is not None:
             self._keep_diagnostics(folder, diagnostics)
@@ -276,11 +284,8 @@ class RecordingService:
             return
         self._close_file()
         elapsed = self._clock() - self._started_mono
-        meta = self._meta.ended(reason, detail, round(elapsed, 3))
-        try:
-            store.write_meta(self._folder, meta, flush=False)
-        except OSError:
-            logger.warning("Could not write the end of recording %s", meta.name, exc_info=True)
+        meta = self._meta = self._meta.ended(reason, detail, round(elapsed, 3))
+        self._write_meta()
         logger.info("Recording %s ended: %s%s", meta.name, reason, f" ({detail})" if detail else "")
         assert self._syncer is not None
         self._syncer.stop()
@@ -453,13 +458,17 @@ class RecordingService:
             self._write_meta()
 
     def _write_meta(self) -> None:
-        assert self._folder is not None and self._meta is not None
-        try:
-            store.write_meta(self._folder, self._meta, flush=False)
-        except OSError:
-            logger.warning("Could not write recording %s", self._meta.name, exc_info=True)
-        assert self._syncer is not None
-        self._syncer.request()
+        """Have the syncer write the metadata: even a rename waits for a disk that is busy."""
+        assert self._folder is not None and self._meta is not None and self._syncer is not None
+        folder, meta = self._folder, self._meta
+
+        def write() -> None:
+            try:
+                store.write_meta(folder, meta, flush=False)
+            except OSError:
+                logger.warning("Could not write recording %s", meta.name, exc_info=True)
+
+        self._syncer.request(write)
 
     def _publish(self) -> None:
         if self._meta is None:

@@ -5719,6 +5719,10 @@ _REMOTE_API = "/api/remote"
 _REMOTE_MAX_NOTCHES = 1000
 
 
+# How long an answer to Stop waits for the files of the recording to close.
+_RECORDING_LISTED_S = 2.0
+
+
 def _recording_context(server: ConfigWebServer, cfg: AppConfig) -> dict[str, Any]:
     """What the Recording section's templates read."""
     recorder = recorder_view(server.recording, cfg)
@@ -5765,6 +5769,9 @@ def _register_recording_routes(app: Bottle, server: ConfigWebServer) -> None:
             control.stop_recording(by=SOURCE_WEB)
         except RecordingRefused as exc:
             return _save_failed(409, str(exc))
+        # So that the answer lists the recording that just ended.
+        assert control.recording is not None
+        control.recording.wait_closed(_RECORDING_LISTED_S)
         return _body(cfg)
 
     def _json_control() -> RecordingControl | None:

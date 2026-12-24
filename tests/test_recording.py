@@ -871,7 +871,19 @@ def _start(service: RecordingService, tap: Any = None, *, recordable: bool = Tru
     )
 
 
+def _written(service: RecordingService) -> None:
+    """Wait for the metadata a thread of its own writes."""
+    syncers = [s for s in (service._syncer, *service._ending) if s is not None]
+    _Live.wait_for(lambda: not any(s.closing for s in syncers))
+
+
+def _stop(service: RecordingService) -> None:
+    service.stop()
+    _written(service)
+
+
 def _meta(service: RecordingService, name: str) -> store.RecordingMeta:
+    _written(service)
     meta = store.read_meta(service.root / name)
     assert meta is not None
     return meta
@@ -1237,6 +1249,31 @@ class TestRecordingService:
         assert service.status().state == IDLE
         assert service.status().last_end_reason == store.END_OPERATOR
 
+    def test_the_main_loop_never_waits_for_the_metadata(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A busy disk holds even a rename: the markers would stand still for seconds."""
+        service = _service(tmp_path)
+        name = _start(service)
+        free, held = threading.Event(), threading.Event()
+        real = store.write_meta
+
+        def slow(*args: Any, **options: Any) -> None:
+            held.set()
+            assert free.wait(5.0)
+            real(*args, **options)
+
+        monkeypatch.setattr(store, "write_meta", slow)
+        service.stop()
+        assert held.wait(5.0)
+        assert service.status().state == IDLE
+        assert service.recordings() == []
+        with pytest.raises(RecordingRefused, match="still being written"):
+            service.delete(name)
+        service.wait_closed(0.02)
+        assert service.recordings() == []
+        free.set()
+        service.wait_closed(5.0)
+        assert [(e.meta.name, e.meta.state) for e in service.recordings()] == [(name, store.STATE_STOPPED)]
+
     def test_the_main_loop_never_waits_for_the_disk(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """A flush there would hold the picture and every marker for as long as the card takes."""
         flushed: list[str] = []
@@ -1444,7 +1481,7 @@ class TestFinishedRecordings:
         clock = _Clock()
         service = _service(tmp_path, clock=clock)
         first = _start(service)
-        service.stop()
+        _stop(service)
         clock.now += 60
         running = service.start(
             "2026-12-17T20:30:05+01:00",
@@ -1463,7 +1500,7 @@ class TestFinishedRecordings:
         assert (service.root / running).is_dir()
         assert _zipped(service, first)
 
-        service.stop()
+        _stop(service)
         assert [e.meta.name for e in service.recordings()] == [running, first]
         assert service.delete(first)
         assert service.download(first) is None
@@ -1500,7 +1537,7 @@ def test_a_recording_being_started_is_never_listed_or_deleted(tmp_path: Path, mo
 def test_a_start_that_cannot_write_its_folder_claims_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     service = _service(tmp_path)
     _start(service)
-    service.stop()
+    _stop(service)
 
     def refuse(_folder: Path, _config: Any, **_options: bool) -> None:
         raise OSError(28, "No space left on device")
@@ -1562,7 +1599,7 @@ class TestDiagnosticsInARecording:
     def test_a_recording_keeps_the_stations_diagnostics_from_its_start(self, tmp_path: Path) -> None:
         service = _service(tmp_path)
         name = _start(service, diagnostics=_Bundle())
-        service.stop()
+        _stop(service)
         _finished(service, name)
         assert (service.root / name / store.DIAGNOSTICS_NAME).read_text() == "A1. Station, run 1\n"
         chunks = service.download(name)
@@ -1573,7 +1610,7 @@ class TestDiagnosticsInARecording:
     def test_without_a_builder_there_is_no_diagnostics_file(self, tmp_path: Path) -> None:
         service = _service(tmp_path)
         name = _start(service)
-        service.stop()
+        _stop(service)
         assert not (service.root / name / store.DIAGNOSTICS_NAME).exists()
 
     def test_a_recording_is_held_until_its_diagnostics_are_written(self, tmp_path: Path) -> None:
@@ -1582,7 +1619,7 @@ class TestDiagnosticsInARecording:
         name = _start(service, diagnostics=bundle)
         # The recording runs on while the bundle is collected.
         assert service.status().state == PAUSED
-        service.stop()
+        _stop(service)
         try:
             assert service.recordings() == []
             with pytest.raises(RecordingRefused, match="still being written"):
@@ -1604,12 +1641,12 @@ class TestDiagnosticsInARecording:
         names = []
         try:
             names.append(_start_at(service, "2026-12-17T19:30:05+01:00", bundle))
-            service.stop()
+            _stop(service)
             # The first collection is under way; the next waits for it, and both later starts share that one.
             _Live.wait_for(lambda: bundle.runs == 1)
             for second in ("06", "07"):
                 names.append(_start_at(service, f"2026-12-17T19:30:{second}+01:00", bundle))
-                service.stop()
+                _stop(service)
             assert bundle.runs == 1
         finally:
             bundle.release()
@@ -1628,10 +1665,10 @@ class TestDiagnosticsInARecording:
         service = _service(tmp_path)
         try:
             first = _start_at(service, "2026-12-17T19:30:05+01:00", hung)
-            service.stop()
+            _stop(service)
             _Live.wait_for(lambda: hung.runs == 1)
             second = _start_at(service, "2026-12-17T19:31:05+01:00", _Bundle())
-            service.stop()
+            _stop(service)
             _finished(service, second)
             assert (service.root / second / store.DIAGNOSTICS_NAME).read_text() == "A1. Station, run 1\n"
             _finished(service, first)
@@ -1643,10 +1680,10 @@ class TestDiagnosticsInARecording:
         bundle = _Bundle()
         service = _service(tmp_path)
         first = _start_at(service, "2026-12-17T19:30:05+01:00", bundle)
-        service.stop()
+        _stop(service)
         _finished(service, first)
         second = _start_at(service, "2026-12-17T19:31:05+01:00", bundle)
-        service.stop()
+        _stop(service)
         _finished(service, second)
         assert (service.root / second / store.DIAGNOSTICS_NAME).read_text() == "A1. Station, run 2\n"
 
@@ -1659,7 +1696,7 @@ class TestDiagnosticsInARecording:
         service = _service(tmp_path)
         with caplog.at_level("WARNING", logger="openfollow.recording.diagnostics"):
             name = _start(service, diagnostics=build)
-            service.stop()
+            _stop(service)
             _finished(service, name)
         assert not (service.root / name / store.DIAGNOSTICS_NAME).exists()
         assert _meta(service, name).end_reason == store.END_OPERATOR
@@ -1675,7 +1712,7 @@ class TestDiagnosticsInARecording:
         service = _service(tmp_path)
         with caplog.at_level("WARNING", logger="openfollow.recording.diagnostics"):
             name = _start(service, diagnostics=_Bundle())
-            service.stop()
+            _stop(service)
             _finished(service, name)
         assert not (service.root / name / store.DIAGNOSTICS_NAME).exists()
         assert "could not be written" in caplog.text
@@ -1689,7 +1726,7 @@ class TestDiagnosticsInARecording:
         try:
             with caplog.at_level("WARNING", logger="openfollow.recording.diagnostics"):
                 name = _start(service, diagnostics=bundle)
-                service.stop()
+                _stop(service)
                 _finished(service, name)
             assert not (service.root / name / store.DIAGNOSTICS_NAME).exists()
             assert "not collected in time" in caplog.text
@@ -1708,7 +1745,7 @@ class TestDiagnosticsInARecording:
             name = _start(service, diagnostics=_Bundle())
         assert service.status().name == name
         assert "its thread did not start" in caplog.text
-        service.stop()
+        _stop(service)
         assert [e.meta.name for e in service.recordings()] == [name]
 
     def test_the_diagnostics_folder_entry_reaches_the_disk(
@@ -1722,7 +1759,7 @@ class TestDiagnosticsInARecording:
         bundle = _Bundle(held=True)
         service = _service(tmp_path)
         name = _start(service, diagnostics=bundle)
-        service.stop()
+        _stop(service)
         # The recording's own last flush has passed before the bundle lands.
         _Live.wait_for(lambda: not any(t.name == "RecordingSync" for t in threading.enumerate()))
         bundle.release()
@@ -1745,7 +1782,7 @@ class TestDiagnosticsInARecording:
         service = _service(tmp_path)
         for minute in range(30, 35):
             name = _start_at(service, f"2026-12-17T19:{minute}:05+01:00", _Bundle())
-            service.stop()
+            _stop(service)
             _finished(service, name)
         assert len(service._finishing) <= 1
 
@@ -1765,7 +1802,7 @@ class TestARecordingInUse:
     def test_a_recording_whose_file_is_still_closing_is_held(self, tmp_path: Path, suffix: str) -> None:
         service = _service(tmp_path)
         name = _start(service)
-        service.stop()
+        _stop(service)
         closing = SimpleNamespace(closing=True, path=service.root / name / f"{name}-01{suffix}")
         service._finishing = (closing,)  # type: ignore[assignment]
         for other in (name, name.lower()):
@@ -1794,7 +1831,7 @@ class TestARecordingInUse:
         service = _service(tmp_path)
         name = _start(service, (live_jpeg.pipeline, live_jpeg.tee))
         _Live.wait_for(lambda: (service.poll(), service.status().frames)[1] >= 5)
-        service.stop()
+        _stop(service)
         assert service.recordings() == []
         with pytest.raises(RecordingRefused, match="still being written"):
             service.delete(name)
@@ -1816,7 +1853,7 @@ class TestARecordingInUse:
         first = _start(service, (live_jpeg.pipeline, live_jpeg.tee))
         _Live.wait_for(lambda: (service.poll(), service.status().frames)[1] >= 5)
         lagging.append(first)
-        service.stop()
+        _stop(service)
         # The next recording reconnects again and again while it does.
         _start(service)
         for _ in range(6):
@@ -1831,7 +1868,7 @@ class TestARecordingInUse:
     def test_a_recording_being_downloaded_is_not_deleted(self, tmp_path: Path) -> None:
         service = _service(tmp_path)
         name = _start(service)
-        service.stop()
+        _stop(service)
         first = service.download(name)
         second = service.download(name)
         assert first is not None and second is not None
@@ -1851,7 +1888,7 @@ class TestARecordingInUse:
     ) -> None:
         service = _service(tmp_path)
         name = _start(service)
-        service.stop()
+        _stop(service)
         outcome: list[object] = []
 
         def delete() -> None:
@@ -1880,7 +1917,7 @@ class TestARecordingInUse:
     def test_a_download_that_fails_lets_go(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         service = _service(tmp_path)
         name = _start(service)
-        service.stop()
+        _stop(service)
 
         def broken(_folder: Path) -> Iterator[bytes]:
             raise OSError(5, "I/O error")

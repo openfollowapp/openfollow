@@ -4253,21 +4253,13 @@ def park_changes_applied(parked: list[int], changes: Mapping[int, bool]) -> list
 
 
 def save_park_changes(config: AppConfig, path: str, changes: Mapping[int, bool]) -> bool:
-    """Apply *changes* to the parked markers of the file at *path* in one read-modify-write under the lock.
-
-    The file's parked and controlled sets are the base, so a park another writer saved since *config*
-    was read survives. A missing file is written from a copy of *config* with the changes applied; an
-    empty or unreadable one raises. Returns whether the file was written.
-    """
-    with config_write_lock:
-        on_disk = read_config_whole(path)
-        target = copy.deepcopy(config) if on_disk is None else on_disk
-        parked = parked_within(target.controlled_marker_ids, park_changes_applied(target.parked_marker_ids, changes))
-        if on_disk is not None and parked == on_disk.parked_marker_ids:
-            return False
-        target.parked_marker_ids = parked
-        save_config(target, path)
-        return True
+    """Apply *changes* to the parked markers of the file at *path*; see :func:`_save_marker_field`."""
+    return _save_marker_field(
+        config,
+        path,
+        "parked_marker_ids",
+        lambda cfg: parked_within(cfg.controlled_marker_ids, park_changes_applied(cfg.parked_marker_ids, changes)),
+    )
 
 
 def profiles_applied(profiles: Mapping[int, str], changes: Mapping[int, str]) -> dict[int, str]:
@@ -4275,8 +4267,8 @@ def profiles_applied(profiles: Mapping[int, str], changes: Mapping[int, str]) ->
     return coerce_marker_prediction_profiles({**profiles, **changes})
 
 
-# Per file: its stat signature when last read or written here, and the profiles it then held.
-_profile_files: dict[str, tuple[tuple[int, int, int] | None, dict[int, str]]] = {}
+# Per file: its stat signature when last read or written here, and the config it then held.
+_marker_files: dict[str, tuple[tuple[int, int, int] | None, AppConfig]] = {}
 
 
 def _file_signature(path: str) -> tuple[int, int, int] | None:
@@ -4287,33 +4279,52 @@ def _file_signature(path: str) -> tuple[int, int, int] | None:
     return st.st_ino, st.st_size, st.st_mtime_ns
 
 
-def save_profile_changes(config: AppConfig, path: str, changes: Mapping[int, str]) -> bool:
-    """Apply *changes* to the prediction profiles in the file at *path* in one read-modify-write under the lock.
+def _save_marker_field(config: AppConfig, path: str, field_name: str, changed: Callable[[AppConfig], object]) -> bool:
+    """Set one field of the file at *path* to ``changed(file)``, in one read-modify-write under the lock.
 
-    The file is the base, as in :func:`save_park_changes`, so a profile the web UI saved since survives.
-    A file unchanged since it last held these profiles is not read again: OSC may resend every frame.
-    Returns whether the file was written.
+    The file is the base, so what another writer saved since *config* was read survives. A missing file is
+    written from a copy of *config* with the change applied; an empty or unreadable one raises. A file
+    unchanged since it last held this value is not read again: OSC may resend every frame. Returns whether
+    the file was written.
     """
     with config_write_lock:
         signature = _file_signature(path)
-        seen = _profile_files.get(path)
+        seen = _marker_files.get(path)
         if signature is not None and seen is not None and seen[0] == signature:
-            if profiles_applied(seen[1], changes) == seen[1]:
+            if changed(seen[1]) == getattr(seen[1], field_name):
                 return False
         on_disk = read_config_whole(path)
         target = copy.deepcopy(config) if on_disk is None else on_disk
-        profiles = profiles_applied(target.marker_prediction_profiles, changes)
-        written = on_disk is None or profiles != on_disk.marker_prediction_profiles
+        value = changed(target)
+        written = on_disk is None or value != getattr(on_disk, field_name)
         if written:
-            target.marker_prediction_profiles = profiles
+            setattr(target, field_name, value)
             save_config(target, path)
-        _profile_files[path] = (_file_signature(path), profiles)
+        _marker_files[path] = (_file_signature(path), target)
         return written
+
+
+def save_profile_changes(config: AppConfig, path: str, changes: Mapping[int, str]) -> bool:
+    """Apply *changes* to the prediction profiles in the file at *path*; see :func:`_save_marker_field`."""
+    return _save_marker_field(
+        config,
+        path,
+        "marker_prediction_profiles",
+        lambda cfg: profiles_applied(cfg.marker_prediction_profiles, changes),
+    )
 
 
 # ---------------------------------------------------------------------------
 # Runtime Hot-Reload
 # ---------------------------------------------------------------------------
+
+
+def _keep_returned_speeds(app: OpenFollowApp, *, before: list[int]) -> None:
+    """Have the move speeds of markers back under control saved: the save that released them dropped them."""
+    returned = set(app._config.controlled_marker_ids).difference(before)
+    if returned & app._config.marker_move_speeds.keys():
+        app._marker_speeds_dirty = True
+        app._marker_speeds_dirty_since = time.monotonic()
 
 
 def _apply_with_fallback(
@@ -4698,7 +4709,8 @@ def apply_runtime_config_changes(app: OpenFollowApp, new_config: AppConfig) -> b
     if new_config.network != app._config.network:
         app._config.network = new_config.network
 
-    controlled_changed = new_config.controlled_marker_ids != app._config.controlled_marker_ids
+    was_controlled = app._config.controlled_marker_ids
+    controlled_changed = new_config.controlled_marker_ids != was_controlled
     if controlled_changed:
         # Defense-in-depth: filter ``< 1`` ids again (this path can bypass
         # ``load_config``'s filter via programmatic apply). ``Marker.__init__``
@@ -4808,6 +4820,9 @@ def apply_runtime_config_changes(app: OpenFollowApp, new_config: AppConfig) -> b
         ]
         app._viewer_ids = list(filtered_viewer)
         app._config.viewer_marker_ids = filtered_viewer
+
+    if controlled_changed:
+        _keep_returned_speeds(app, before=was_controlled)
 
     # Against the committed controlled set, which may also have moved the selection onto a parked marker.
     parked = parked_within(app._config.controlled_marker_ids, new_config.parked_marker_ids)

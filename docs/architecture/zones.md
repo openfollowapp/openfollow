@@ -34,7 +34,7 @@ Per zone, tracks the set of occupants and an integer count. Transitions, in orde
 
 The frame loop hands each message to `OscService.post`, which sends in order on its own thread: a TCP destination that does not answer, or a name that does not resolve, never holds up a frame. With 256 messages waiting a new one is dropped and logged.
 
-An entity enters at the outline. An occupant exits once it is outside **and** more than `hysteresis` from every edge. The exit limit must never lie inside the entry limit: a marker resting between the two would enter and exit on every evaluation.
+An entity enters at the outline. An occupant exits once it is outside **and** more than `hysteresis` from every edge. The exit limit must never lie inside the entry limit: a marker resting between the two would enter and exit on every evaluation. Two zones that share an edge overlap by the hysteresis: the entry of the next goes out before the exit of the last.
 
 ## Coordinates
 Vertices, `marker.pos`, and detection-unprojected world points all share the **PSN-absolute** frame (see [the one canonical frame](outputs.md#the-one-canonical-frame)). `services._collect_marker_positions` returns `marker.pos` verbatim – no offset arithmetic on either side of the containment check. `_populate_zone_overlay` passes vertices through unchanged.

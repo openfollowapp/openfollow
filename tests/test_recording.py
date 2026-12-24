@@ -1223,7 +1223,7 @@ class TestRecordingService:
         try:
             _start(service, (pipeline, pipeline.get_by_name("record_tee")))
 
-            def refuse(*_args: object) -> None:
+            def refuse(*_args: object, **_kwargs: object) -> None:
                 raise OSError("read-only file system")
 
             monkeypatch.setattr(store, "write_meta", refuse)
@@ -1232,6 +1232,53 @@ class TestRecordingService:
             pipeline.set_state(Gst.State.NULL)
         assert service.status().state == IDLE
         assert service.status().last_end_reason == store.END_OPERATOR
+
+    def test_the_main_loop_never_waits_for_the_disk(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A flush there would hold the picture and every marker for as long as the card takes."""
+        flushed: list[str] = []
+        real = os.fsync
+        monkeypatch.setattr(os, "fsync", lambda fd: (flushed.append(threading.current_thread().name), real(fd))[1])
+        service = _service(tmp_path)
+        pipeline = Gst.parse_launch(_RTP_JPEG)
+        try:
+            tap = (pipeline, pipeline.get_by_name("record_tee"))
+            name = _start(service, tap)
+            pipeline.set_state(Gst.State.PLAYING)
+            _Live.wait_for(lambda: (service.poll(), service.status().frames)[1] > 3)
+            service.pipeline_closing()
+            service.pipeline_built(*tap)
+            service.stop()
+            assert service.wait_finished()
+        finally:
+            pipeline.set_state(Gst.State.NULL)
+        assert "RecordingSync" in flushed
+        assert threading.main_thread().name not in flushed
+        assert _meta(service, name).state == store.STATE_STOPPED
+
+    @pytest.mark.parametrize("at", ["open", "close"])
+    def test_a_disk_gone_read_only_never_keeps_a_recording_going(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, at: str
+    ) -> None:
+        service = _service(tmp_path)
+        pipeline = Gst.parse_launch(_RTP_JPEG)
+        tap = (pipeline, pipeline.get_by_name("record_tee"))
+
+        def refuse(*_args: object, **_kwargs: object) -> None:
+            raise OSError(30, "Read-only file system")
+
+        _start(service, tap if at == "close" else None)
+        monkeypatch.setattr(Path, "unlink", refuse)
+        if at == "close":
+            service.pipeline_closing()
+            assert service.status().state == PAUSED
+            service.stop()
+            assert service.status().last_end_reason == store.END_OPERATOR
+        else:
+            monkeypatch.setattr(RecordBranch, "attach", refuse)
+            service.pipeline_built(*tap)
+            assert service.status().last_end_reason == store.END_WRITE_ERROR
+        assert not service.active
+        pipeline.set_state(Gst.State.NULL)
 
     def test_a_root_that_is_no_folder_holds_nothing_interrupted(self, tmp_path: Path) -> None:
         (tmp_path / "rec").write_text("not a folder")
@@ -1430,8 +1477,8 @@ def test_a_recording_being_started_is_never_listed_or_deleted(tmp_path: Path, mo
     seen: list[Any] = []
     written = store.write_meta
 
-    def write_meta(folder: Path, meta: store.RecordingMeta) -> None:
-        written(folder, meta)
+    def write_meta(folder: Path, meta: store.RecordingMeta, **options: bool) -> None:
+        written(folder, meta, **options)
         # Its metadata is on disk and the start has not finished.
         if meta.state == store.STATE_RECORDING and not seen:
             with pytest.raises(RecordingRefused, match="running cannot be deleted"):
@@ -1451,7 +1498,7 @@ def test_a_start_that_cannot_write_its_folder_claims_nothing(tmp_path: Path, mon
     _start(service)
     service.stop()
 
-    def refuse(_folder: Path, _config: Any) -> None:
+    def refuse(_folder: Path, _config: Any, **_options: bool) -> None:
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(store, "write_config_snapshot", refuse)

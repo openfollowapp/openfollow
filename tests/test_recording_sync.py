@@ -72,6 +72,17 @@ class TestFileSyncer:
         _wait(lambda: not syncer.running)
         assert set(synced) == {Path("a.mkv"), Path("rec")}
 
+    def test_a_start_and_a_request_are_flushed_at_once(
+        self, synced: list[Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(sync, "SYNC_S", 60.0)
+        syncer = FileSyncer(lambda: (Path("recording.json"),))
+        _wait(lambda: len(synced) == 1)
+        syncer.request()
+        _wait(lambda: len(synced) == 2)
+        syncer.stop()
+        _wait(lambda: not syncer.running)
+
     def test_a_stop_flushes_the_paths_last_named_once_more(self, synced: list[Path]) -> None:
         named = [(Path("a.mkv"), Path("recording.json"))]
         syncer = FileSyncer(lambda: named[0])
@@ -86,16 +97,16 @@ class TestFileSyncer:
     def test_a_stop_flushes_the_paths_named_as_it_is_asked(
         self, synced: list[Path], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # No pass of its own before the stop.
         monkeypatch.setattr(sync, "SYNC_S", 60.0)
-        named = [(Path("a.mkv"), Path("recording.json"))]
+        named: list[tuple[Path, ...]] = [()]
         syncer = FileSyncer(lambda: named[0])
+        named[0] = (Path("a.mkv"), Path("recording.json"))
         syncer.stop()
         # The caller lets go of them before the thread has woken.
         named[0] = ()
         syncer.wait(5.0)
         assert not syncer.running
-        assert synced == [Path("a.mkv"), Path("recording.json")]
+        assert synced[-2:] == [Path("a.mkv"), Path("recording.json")]
 
     def test_a_stop_can_be_waited_for_a_bounded_time(self, monkeypatch: pytest.MonkeyPatch) -> None:
         disk = threading.Event()

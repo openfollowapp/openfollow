@@ -3,33 +3,52 @@ name: pre-push-ci
 description: >-
   Use before pushing, committing, or opening a PR on OpenFollow, or when asked
   "is this ready", "run CI", "run make ci", "pre-push check". Encodes the
-  project's pre-push gate and the rules around it: `make ci-remote` runs the gate
-  on the testing Pi (falling back to the Mac), the full gate must pass, format
+  project's pre-push gate and the rules around it: `make check` before every
+  push, `make ci-remote` on the testing Pi (falling back to the Mac) before a
+  release and for changes that behave differently on a Pi, format
   fixes go through make format (not by hand), no -k / --no-verify / red-branch
   pushes, the offline runtime contract, branch hygiene, and the docs gate.
 ---
 
 # Pre-push gate
 
-`make ci-remote` is the authoritative gate. It runs `make ci`
-(lint + typecheck + security + unit/integration tests + build – a stricter
-superset of `.github/workflows/ci.yml`, which runs everything **except**
-`typecheck`/mypy) **on a reachable testing Pi** – the real deployment target
-(aarch64 / Python 3.13 / trixie), which catches wheel and typecheck gaps the
-dev Mac masks. When no Pi is reachable it falls back to
-running `make ci` locally. One green run on one platform is enough. **It must
-pass before every `git push`.** No
-exceptions for "trivial" changes.
+| Run | When | What |
+|---|---|---|
+| `make check` | before every `git push` | lint, mypy, bandit, the tests of the change, every changed line of `openfollow/` run by them |
+| GitHub `test` job | on every pull request and on `main` | the full suite with the coverage gate, mypy, e2e smoke test, build |
+| `make ci-remote` | before a release or release candidate, and before the push of a change that behaves differently on a Pi | `make ci`, the full suite on the real target (aarch64 / Python 3.13 / trixie), and the comparison of the drawing cost |
 
-The one exception is a Markdown-only (docs-only) push: when every changed file is
-Markdown, help and What's new `.md` under `openfollow/` included, skip the
-gate. Adding, removing or renaming a `.md` under `openfollow/` still runs it:
-tests pair every help id in a template with its file.
+There are no exceptions for "trivial" changes. The one exception is a
+Markdown-only (docs-only) push: when every changed file is Markdown, help and
+What's new `.md` under `openfollow/` included, skip both. Adding, removing or
+renaming a `.md` under `openfollow/` still runs `make check
+TESTS="tests/test_web_help.py"`: tests pair every help id in a template with its
+file.
 
-## Run it
+## `make check`
 
 ```bash
-make ci-remote   # Pi if reachable, else local
+make check TESTS="tests/test_configuration.py tests/test_web_helpers.py"
+```
+
+It runs the test files the change touches and the ones named in `TESTS`. Name
+every file that covers the changed code: find them with `git grep` for the
+changed function, route or template, not by file name alone. A test that breaks
+elsewhere shows on the pull request, so a wide change (`services.py`,
+`configuration.py`, `web/routes.py`) names more files rather than fewer.
+
+It fails when a changed line or branch of `openfollow/` is not run by these
+tests, with the place. Then a test is missing, or not named. A branch for
+another base than `main` sets `CHECK_BASE`.
+
+At the end it names the files that need `make ci-remote`. The list is `NEEDS_PI`
+in `scripts/check_changes.py`; run `make ci-remote` as well when a change
+depends on the Pi in a way the list does not show.
+
+## `make ci-remote`
+
+```bash
+make ci-remote   # Pi if reachable, else local; one green run is enough
 ```
 
 It rsyncs the working tree onto the Pi, syncs the Pi's poetry env to the
@@ -94,5 +113,5 @@ OpenFollow runs on isolated show LANs with no WAN. The app – including the web
   `openfollow/web/help/<section>.md`, the matching `docs/architecture/` guide,
   and/or another `docs/` file. A behaviour change with stale docs is incomplete.
 
-**Done when:** `make ci-remote` exits 0 (on the Pi when reachable, else locally)
-and the docs reflect the change.
+**Done when:** `make check` exits 0, `make ci-remote` too where the change needs
+it, and the docs reflect the change.

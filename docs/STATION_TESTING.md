@@ -5,7 +5,7 @@ level covers it, and what is left for a person to check before a release.
 
 | Level | Runs | Proves |
 |---|---|---|
-| **Gate** | `make ci`, before every push, on a Raspberry Pi or a Mac | The code does what its tests say: every line and branch of `openfollow/` except the lines listed in [`COVERAGE.md`](COVERAGE.md#pragma-audit). Devices, displays and the network are simulated. |
+| **Gate** | `make ci`: on GitHub for every pull request, on a Raspberry Pi before a release and for changes that behave differently there | The code does what its tests say: every line and branch of `openfollow/` except the lines listed in [`COVERAGE.md`](COVERAGE.md#pragma-audit). Devices, displays and the network are simulated. |
 | **Script** | On a station with the release candidate installed, before a release | The installed package works on the real system: systemd, the display session, GStreamer with the station's decoders, real sockets, real files. Nobody has to be at the station. |
 | **By hand** | A person at the station, before a release | What needs hands, eyes, or equipment that no script can operate. |
 
@@ -21,7 +21,7 @@ cannot reach.
 - unit and integration tests, with a coverage gate
 - the browser code, run in Node (skipped where Node is not installed, which
   includes the testing Pis; GitHub runs it)
-- the drawing cost of the Operator Screen
+- the drawing cost of the Operator Screen (with `make ci-remote` only)
 - the end-to-end smoke test: a real GStreamer pipeline, and a PSN packet that
   comes out of the OTP and RTTrPM sockets
 - the package build

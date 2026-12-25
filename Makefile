@@ -5,7 +5,7 @@
 # Local CI gate and developer task runner: mirrors the CI workflow's
 # lint / typecheck / security / test / build steps plus coverage and mutation.
 
-.PHONY: ci ci-remote perf-ab lint format typecheck security audit test test-unit test-integration test-smoke-e2e build dmg coverage coverage-html coverage-xml install-hooks \
+.PHONY: ci ci-remote check perf-ab lint format typecheck security audit test test-unit test-integration test-smoke-e2e build dmg coverage coverage-html coverage-xml install-hooks \
         mutation mutation-deps mutation-module mutation-results mutation-show mutation-clean
 
 # Combined line + branch coverage floor – ratchet up with every PR.
@@ -61,11 +61,22 @@ PYTEST_THREAD_CAPS ?= OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 # where the GStreamer runtime is absent.
 ci: lint typecheck security test test-smoke-e2e build
 
-# Pre-push gate. Runs `make ci` on a reachable testing Pi (the real
+# Before every `git push`, a few minutes: the static checks, the tests the change
+# touches plus the ones named in TESTS, and whether they run every changed line of
+# openfollow/. GitHub runs the full suite on the pull request.
+#   make check TESTS="tests/test_configuration.py tests/test_web_helpers.py"
+# CHECK_BASE is the branch the change goes to.
+CHECK_BASE ?= origin/main
+TESTS ?=
+check: lint typecheck security
+	@$(PYTEST_THREAD_CAPS) poetry run python scripts/check_changes.py --base "$(CHECK_BASE)" --pytest-args="$(PYTEST_PARALLEL)" $(TESTS)
+
+# The full gate on the target. Runs `make ci` on a reachable testing Pi (the real
 # aarch64 / py3.13 / trixie target – catches wheel/typecheck gaps the Mac
 # masks), falling back to a local `make ci` when no Pi is reachable. Host
 # list + behaviour are env-overridable; see scripts/ci-remote.sh header.
-# Use this – not bare `make ci` – before every `git push`.
+# Before a release or release candidate, and before pushing a change `make check`
+# names as one that behaves differently on a Pi.
 ci-remote:
 	@bash scripts/ci-remote.sh
 

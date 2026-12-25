@@ -10,7 +10,8 @@ Closes #<n>
 
 ## Verification
 
-- [ ] `make ci-remote` green (ran on: Pi / Mac)
+- [ ] `make check` green
+- [ ] `make ci-remote` green (ran on: Pi / Mac), or n/a: `make check` did not ask for it
 - [ ] Manual test (what, on which target):
 - [ ] Claude Code `/code-review`: no major finding left
 - Hardware tests outstanding (none / list):

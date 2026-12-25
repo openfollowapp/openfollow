@@ -104,9 +104,10 @@ ranges. Diagnostics bundles stay in the support channel.
    already has its own clone and needs none.
 3. **Base branch:** `main`; a macOS-only change bases on
    `macos-integration-branch` and sets
-   `OPENFOLLOW_CI_PERF_BASE=origin/macos-integration-branch` for the gate's HUD benchmark.
-4. **Gate:** tests per the next section, push gate per "Development" on one
-   platform, the Pi or the Mac.
+   `CHECK_BASE=origin/macos-integration-branch` for `make check` and
+   `OPENFOLLOW_CI_PERF_BASE` to the same for the HUD benchmark of `make ci-remote`.
+4. **Gate:** tests per the next section, `make check` or `make ci-remote` per
+   "Development".
 5. **Review loop:** run Claude Code `/code-review` on the branch, fix, repeat
    until no major finding (correctness, security, broken invariant) is left.
    A review of the whole codebase or of a large change also goes through
@@ -372,15 +373,22 @@ Each of these has broken before or would break silently. The guides hold the why
 
 - **Poetry** for everything: `poetry install`, `poetry run openfollow`,
   `poetry run pytest`. System GStreamer/GTK setup: [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
-- **`make ci-remote` passes before every `git push`** (the `pre-push-ci` skill
-  has the rules). It runs `make ci` on a testing Pi when one is reachable
-  (`OPENFOLLOW_CI_HOSTS`), else locally. `make ci` = lint + typecheck + security
-  + tests + e2e smoke + build, a superset of GitHub CI (which skips mypy).
-  One green run on one platform is enough; the other need not run.
-  A push that changes only Markdown files (Markdown-only, also called
-  docs-only) skips the gate, help and What's new
-  `.md` under `openfollow/` included. Adding, removing or renaming a `.md`
-  under `openfollow/` still runs it: tests pair every help id with its file.
+- **`make check` passes before every `git push`** (the `pre-push-ci` skill has the
+  rules): lint, type check, security scan, the tests of the change, and every
+  changed line of `openfollow/` run by them. Name the tests that cover the change
+  beside the ones it touches: `make check TESTS="tests/test_x.py"`. GitHub runs
+  the full suite on the pull request.
+- **`make ci-remote` passes before a release or release candidate, and before the
+  push of a change that behaves differently on a Pi**: video, Operator Screen
+  drawing, input devices, privileged helpers, packaging, dependencies.
+  `make check` names it when it is one. It runs `make ci` (the full suite, e2e
+  smoke and build included) on a testing Pi when one is reachable
+  (`OPENFOLLOW_CI_HOSTS`), else locally; one green run on one platform is enough.
+- A push that changes only Markdown files (Markdown-only, also called
+  docs-only) needs neither, help and What's new `.md` under `openfollow/`
+  included. Adding, removing or renaming a `.md` under `openfollow/` still runs
+  `make check TESTS="tests/test_web_help.py"`: tests pair every help id with its
+  file. GitHub skips its tests for Markdown that no test reads.
 - `make format` fixes a lint formatting failure. No `-k`, no `--no-verify`.
 - The pre-commit hook runs ruff and bandit from the poetry env (`repo: local`).
   Never give either a `rev:`-pinned hook repo: it re-pins what `pyproject.toml`

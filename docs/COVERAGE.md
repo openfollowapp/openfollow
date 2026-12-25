@@ -19,6 +19,9 @@ legitimate `# pragma: no cover` exclusions and equivalent mutants.
 
 `make ci` → `make test-integration` → `pytest ... --cov-fail-under=$(COVERAGE_MIN)`.
 
+Before a push, `make check` holds the same bar for the changed lines only: the
+tests of the change have to run each of them, branches included.
+
 The gate lives in [`Makefile`][makefile] as `COVERAGE_MIN`. Treat it as
 a ratchet: every PR either raises the floor or stays flat, never
 lowers it. Lowering is only allowed when a module is deliberately

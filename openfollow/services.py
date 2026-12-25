@@ -836,6 +836,8 @@ _WEB_REBIND_WAIT_S = 3.0
 _SAVE_WAIT_S = 20.0
 # How often the same refusal of an OSC start is logged while a sender repeats it.
 _OSC_REFUSAL_REPEAT_S = 5.0
+# How old the answer which detection packages are missing may get.
+_DETECTION_DEPS_TTL_S = 5.0
 
 
 def _idle_add_once(work: Callable[[], None]) -> None:
@@ -910,13 +912,10 @@ class AppRuntimeServices:
         self._remote_controllers: dict[int, str] = {}
         # From the same publish: how the one peer controlling a marker drives it, for that marker's card.
         self._remote_control_values: dict[int, ControlValues] = {}
-        # Cache the detection-deps probe so the 4Hz stats loop doesn't call
-        # importlib.util.find_spec() on every publish; invalidated by TTL and
-        # by any change to the detection config signature.
-        self._detection_deps_cache: list[str] | None = None
-        self._detection_deps_cache_signature: str | None = None
-        self._detection_deps_cache_at: float = 0.0
-        self._detection_deps_cache_ttl = 5.0
+        # What the last detection-deps probe found, and when it started; None before the first.
+        self._detection_deps: list[str] = []
+        self._detection_deps_probed_at: float | None = None
+        self._detection_deps_probe: threading.Thread | None = None
 
         self._setup_gc_tuning()
 
@@ -4935,26 +4934,26 @@ class AppRuntimeServices:
                 return float(state.status)
         return None
 
-    def _resolve_detection_missing_deps(
-        self,
-        detection_cfg: Any,
-        now_monotonic: float,
-    ) -> list[str]:
-        signature = repr(detection_cfg)
-        cached = self._detection_deps_cache
-        if (
-            cached is not None
-            and self._detection_deps_cache_signature == signature
-            and (now_monotonic - self._detection_deps_cache_at) < self._detection_deps_cache_ttl
-        ):
-            return list(cached)
+    def _detection_missing_deps(self, now_monotonic: float) -> list[str]:
+        """The packages detection misses, as last probed; an old answer has a thread probe again.
+
+        The probe lists directories, one of them the folder the config is saved in, so it can wait for the
+        card as long as a save does. It never runs on the frame loop.
+        """
+        probing = self._detection_deps_probe is not None and self._detection_deps_probe.is_alive()
+        probed_at = self._detection_deps_probed_at
+        if not probing and (probed_at is None or now_monotonic - probed_at >= _DETECTION_DEPS_TTL_S):
+            self._detection_deps_probed_at = now_monotonic
+            self._detection_deps_probe = threading.Thread(
+                target=self._probe_detection_deps, daemon=True, name="DetectionDepsProbe"
+            )
+            self._detection_deps_probe.start()
+        return list(self._detection_deps)
+
+    def _probe_detection_deps(self) -> None:
         from openfollow.video.detection import check_detection_dependencies
 
-        fresh = check_detection_dependencies(detection_cfg)
-        self._detection_deps_cache = list(fresh)
-        self._detection_deps_cache_signature = signature
-        self._detection_deps_cache_at = now_monotonic
-        return fresh
+        self._detection_deps = check_detection_dependencies(self._app._config.detection)
 
     def publish_runtime_stats(self, *, force: bool = False) -> None:
         """Publish a thread-safe runtime telemetry snapshot for the web UI."""
@@ -5118,10 +5117,7 @@ class AppRuntimeServices:
         if self._person_detector is not None:
             detection_snapshot = dict(self._person_detector.performance_stats)
         detection_snapshot["pin_status"] = self._detection_pin_status()
-        detection_snapshot["missing_deps"] = self._resolve_detection_missing_deps(
-            cfg.detection,
-            now_monotonic,
-        )
+        detection_snapshot["missing_deps"] = self._detection_missing_deps(now_monotonic)
 
         snapshot = {
             "timestamp": float(time.time()),

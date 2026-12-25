@@ -8,7 +8,7 @@ This covers:
 
 * ``_default_runtime_stats_snapshot`` – the bootstrap payload before the
   first ``publish_runtime_stats`` tick.
-* ``_resolve_detection_missing_deps`` – TTL + signature cache over
+* ``_detection_missing_deps`` – the last answer of a threaded probe over
   ``check_detection_dependencies``.
 * ``publish_runtime_stats`` – throttling, receiver-present / receiver-absent
   branches, and the controller + detection sub-sections.
@@ -19,6 +19,7 @@ This covers:
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any
@@ -270,78 +271,75 @@ class TestDefaultRuntimeStatsSnapshot:
 
 
 # --------------------------------------------------------------------------- #
-# _resolve_detection_missing_deps – TTL cache
+# _detection_missing_deps – probed on a thread, the last answer published
 # --------------------------------------------------------------------------- #
 
 
-class TestResolveDetectionMissingDeps:
-    def _patch_check(self, monkeypatch: pytest.MonkeyPatch, values: list[list[str]]) -> list[Any]:
-        calls: list[Any] = []
+class TestDetectionMissingDeps:
+    def _patch_check(self, monkeypatch: pytest.MonkeyPatch, *answers: list[str]) -> list[str]:
+        """Answer with *answers* in turn, the last one from then on; returns the names of the threads that asked."""
+        threads: list[str] = []
 
-        def _spy(cfg: Any) -> list[str]:
-            calls.append(cfg)
-            return values[len(calls) - 1] if len(calls) <= len(values) else values[-1]
+        def _check(_cfg: Any = None) -> list[str]:
+            threads.append(threading.current_thread().name)
+            return list(answers[min(len(threads), len(answers)) - 1])
 
-        # The function is re-imported inside the method via
-        # ``from openfollow.video.detection import check_detection_dependencies``
-        # so we patch it on that submodule.
-        import openfollow.video.detection as detection_module
+        monkeypatch.setattr("openfollow.video.detection.check_detection_dependencies", _check)
+        return threads
 
-        monkeypatch.setattr(detection_module, "check_detection_dependencies", _spy)
-        return calls
+    def _ask(self, services: AppRuntimeServices, now: float) -> list[str]:
+        out = services._detection_missing_deps(now)
+        assert services._detection_deps_probe is not None
+        services._detection_deps_probe.join(5.0)
+        return out
 
-    def test_fresh_call_populates_cache(self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch) -> None:
-        calls = self._patch_check(monkeypatch, [["numpy", "onnx"]])
-        cfg = services._app._config.detection
-
-        out = services._resolve_detection_missing_deps(cfg, now_monotonic=100.0)
-        assert out == ["numpy", "onnx"]
-        assert len(calls) == 1
-        # Cached signature reflects the arg.
-        assert services._detection_deps_cache == ["numpy", "onnx"]
-
-    def test_cache_hit_skips_underlying_call(
+    def test_the_answer_is_there_from_the_next_publish_on(
         self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        calls = self._patch_check(monkeypatch, [["x"]])
-        cfg = services._app._config.detection
-        services._resolve_detection_missing_deps(cfg, now_monotonic=100.0)
-        services._resolve_detection_missing_deps(cfg, now_monotonic=102.0)  # within TTL
-        # Only the first call actually invokes the underlying probe.
-        assert len(calls) == 1
+        threads = self._patch_check(monkeypatch, ["onnxruntime"])
+        self._ask(services, 100.0)
+        assert self._ask(services, 100.25) == ["onnxruntime"]
+        assert threads == ["DetectionDepsProbe"]
 
-    def test_cache_expires_after_ttl(self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch) -> None:
-        calls = self._patch_check(monkeypatch, [["a"], ["b"]])
-        cfg = services._app._config.detection
-        services._resolve_detection_missing_deps(cfg, now_monotonic=100.0)
-        services._resolve_detection_missing_deps(cfg, now_monotonic=200.0)  # > TTL
-        assert len(calls) == 2
+    def test_an_old_answer_is_probed_again(self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch) -> None:
+        threads = self._patch_check(monkeypatch, ["onnxruntime"], [])
+        self._ask(services, 100.0)
+        assert self._ask(services, 104.9) == ["onnxruntime"]
+        assert len(threads) == 1
+        self._ask(services, 105.0)
+        assert self._ask(services, 105.25) == []
+        assert len(threads) == 2
 
-    def test_cache_invalidates_on_signature_change(
+    def test_a_probe_that_waits_for_the_card_holds_up_no_publish(
         self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        calls = self._patch_check(monkeypatch, [["a"], ["b"]])
+        card_answers = threading.Event()
+        probes: list[int] = []
 
-        cfg_a = services._app._config.detection
-        cfg_b = AppConfig(psn_system_name="x").detection
-        # Force different repr by setting a different attribute on a shallow copy.
-        from dataclasses import replace
+        def _waits(_cfg: Any = None) -> list[str]:
+            probes.append(1)
+            assert threading.current_thread() is not threading.main_thread(), "the frame loop waits for the card"
+            card_answers.wait(10.0)
+            return []
 
-        cfg_b = replace(cfg_b, model="yolov8s.onnx")
+        monkeypatch.setattr("openfollow.video.detection.check_detection_dependencies", _waits)
+        try:
+            for now in (100.0, 110.0, 120.0):
+                assert services._detection_missing_deps(now) == []
+            assert services._detection_deps_probe is not None
+            assert services._detection_deps_probe.is_alive()
+        finally:
+            card_answers.set()
+        services._detection_deps_probe.join(5.0)
+        assert len(probes) == 1, "a second probe started beside the one that waits"
 
-        services._resolve_detection_missing_deps(cfg_a, now_monotonic=100.0)
-        services._resolve_detection_missing_deps(cfg_b, now_monotonic=100.0)
-        assert len(calls) == 2
-
-    def test_returns_list_is_defensively_copied(
+    def test_the_caller_may_change_the_answer(
         self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        self._patch_check(monkeypatch, [["a", "b"]])
-        cfg = services._app._config.detection
-        out = services._resolve_detection_missing_deps(cfg, now_monotonic=100.0)
-        out.append("c")
-        # Cache unaffected by caller mutation.
-        assert services._detection_deps_cache == ["a", "b"]
+        self._patch_check(monkeypatch, ["a"])
+        self._ask(services, 100.0)
+        self._ask(services, 100.25).append("b")
+        assert self._ask(services, 100.5) == ["a"]
 
 
 # --------------------------------------------------------------------------- #
@@ -824,6 +822,9 @@ class TestPublishRuntimeStats:
 
         monkeypatch.setattr(det, "check_detection_dependencies", lambda cfg: ["onnxruntime"])
 
+        services.publish_runtime_stats(force=True)
+        assert services._detection_deps_probe is not None
+        services._detection_deps_probe.join(5.0)
         services.publish_runtime_stats(force=True)
         tracking = services.get_runtime_stats_snapshot()["tracking"]
         assert tracking["missing_deps"] == ["onnxruntime"]

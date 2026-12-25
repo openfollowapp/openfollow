@@ -226,3 +226,65 @@ def test_an_image_whose_sudo_configuration_fails_its_check_fails_the_build(tmp_p
 
     assert _run_sudoers_hook(root, bin_dir, visudo_status=3).returncode == 3
     assert (bin_dir / "chroot-calls").read_text().splitlines() == [str(root), "visudo", "-c"]
+
+
+def _hook(marker: str) -> str:
+    (hook,) = [h for h in _customize_hooks() if marker in h]
+    return hook
+
+
+def test_the_first_start_runs_behind_the_splash_and_once() -> None:
+    hook = _hook("openfollow-first-start.service")
+    splash = (_LAYER.parents[2] / "debian" / "splash.sh").read_text(encoding="utf-8")
+    marker = "/var/lib/openfollow/first-start"
+
+    assert f'touch "$1{marker}"' in hook and f'FIRST_START = "{marker}"' in splash
+    assert f"ConditionPathExists={marker}" in hook
+    # ExecStopPost also runs after a failure or a timeout, so no start repeats it.
+    assert f"ExecStopPost=+/usr/bin/rm -f {marker}" in hook
+    assert "Before=openfollow.service" in hook
+    after = re.search(r"^ *After=(.*)$", hook, re.MULTILINE)
+    assert after is not None
+    assert {"openfollow-splash.service", "openfollow-mount-nvme.service"} <= set(after.group(1).split())
+
+
+def _chroot_stub(tmp_path: Path) -> dict[str, str]:
+    """A ``chroot`` that runs the command on the image root, without the owner only root can set."""
+    stub = tmp_path / "bin" / "chroot"
+    stub.parent.mkdir()
+    stub.write_text(
+        '#!/bin/sh\nroot=$1; shift\necho "$*" >> "$root/calls"\n'
+        '[ "$1" = install ] || exit 0\nfor path; do case $path in /*) mkdir -p "$root$path" ;; esac; done\n'
+    )
+    stub.chmod(0o755)
+    return {"PATH": f"{stub.parent}:/usr/bin:/bin"}
+
+
+@pytest.mark.skipif(shutil.which("sh") is None, reason="no POSIX sh available")
+@pytest.mark.parametrize("names", [["n.onnx", "s.onnx"], []], ids=["models", "built-without-models"])
+def test_the_image_has_the_models_in_place_without_a_second_copy(tmp_path: Path, names: list[str]) -> None:
+    root = tmp_path / "root"
+    bundled = root / "usr" / "share" / "openfollow" / "models"
+    bundled.mkdir(parents=True)
+    for name in names:
+        (bundled / name).write_bytes(b"model")
+
+    subprocess.run(
+        ["sh", "-c", _hook("usr/share/openfollow/models"), "hook", str(root)],
+        env=_chroot_stub(tmp_path),
+        check=True,
+        timeout=10,
+    )
+
+    placed = root / "var" / "lib" / "openfollow" / "yolo" / "models"
+    assert sorted(path.name for path in placed.iterdir()) == names
+    assert all((placed / name).samefile(bundled / name) for name in names)
+    assert "-o openfollow -g openfollow" in (root / "calls").read_text()
+
+
+def test_the_image_leaves_systemd_no_update_work_for_the_first_start() -> None:
+    """A stamp older than ``/usr`` makes systemd rebuild the linker cache on the first start."""
+    doc = yaml.safe_load(_LAYER.read_text(encoding="utf-8"))
+    last = doc["mmdebstrap"]["cleanup-hooks"][-1]
+    assert last.index("ldconfig") < last.index("touch")
+    assert 'touch -d \'+1 day\' "$1/etc/.updated" "$1/var/.updated"' in last

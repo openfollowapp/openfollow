@@ -232,6 +232,9 @@ PY
 log "rendering boot splash ..."
 "$DEBIAN_DIR/render-splash.sh" "$REPO_ROOT/openfollow/web/static/openfollow.svg" \
   "$SHARE/splash.png" 1920 1080
+# Shown instead while the first start of a new image runs (splash.sh).
+"$VENV/bin/python" "$DEBIAN_DIR/render_first_start.py" \
+  "$REPO_ROOT/openfollow/web/static/openfollow.svg" "$SHARE" 1920 1080
 
 # --- sudoers drop-in (privilege broker) ---------------------------------------
 # The app's privilege broker runs specific commands via `sudo -n` (network

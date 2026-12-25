@@ -21,6 +21,7 @@ openfollow/              # Single unified package
 ├── kiosk_display.py     # What the kiosk session fell back to without a usable display
 ├── marker_limits.py     # Highest marker id and furthest position a marker may have (config, web, OSC and catalog read it)
 ├── keyboard_layout.py   # Kiosk session keyboard layout resolver (stdlib-only; also the .deb helper)
+├── first_start.py       # What a new image does behind the splash on its first start
 ├── button_names.py      # Gamepad button names and symbols per pad family (stdlib-only; HUD and web read it)
 ├── send_health.py       # Whether each sender's datagrams are leaving; refused-send status rows
 ├── runtime/clock_sync.py # The station clock's source: NTP, a browser or another station

@@ -42,9 +42,10 @@ is Pi-only).
 | `packaging/build-deb.sh` | Builds the `.deb` (run natively on the target arch; `arch` comes from `dpkg --print-architecture`). |
 | `packaging/debian/control.in` | Package metadata; `@VERSION@/@ARCH@/@PYTHON_DEP@/@ALSA_DEP@` are filled in by the build from the build host. |
 | `packaging/debian/openfollow.service` | Main systemd unit (Cage Wayland kiosk, runs the bundled venv). |
-| `packaging/debian/openfollow-splash.service` + `splash.sh` | Boot splash unit + KMS launcher. |
+| `packaging/debian/openfollow-splash.service` + `splash.sh` | Boot splash unit + KMS launcher. It starts as soon as the display driver is up, and shows the first start's pictures while the image's marker file is there (see [First start](#first-start)). |
 | `packaging/debian/stop-splash.sh` | `openfollow.service`'s one start step. It stops the splash so DRM is free for Cage once the splash has been up 1.5 s, which on a boot is at once; a restart of the unit starts the splash again, so a restart shows it 1.5 s. No fixed sleep for USB devices: the unit starts after udev settles, and the inputs pick up later devices on hotplug. |
 | `packaging/debian/render-splash.sh` | Pre-renders the splash PNG at build time. |
+| `packaging/debian/render_first_start.py` | Pre-renders the first start's pictures at build time, with the Operator Screen's spinner and QR code. |
 | `packaging/debian/{postinst,prerm,postrm}` | Create the `openfollow` user + linger, enable and start the units. `prerm` stops them and disables them only on a removal; when dpkg aborts an upgrade or removal, `postinst abort-*` starts the version that stays, except under `apply-update.sh`, which records the failure first and then starts it. |
 | `packaging/debian/preinst.in` + `render-preinst.sh` | On upgrade, back up the station's settings before the new files unpack (see [Settings backups](#settings-backups)). |
 | `.github/workflows/release-deb.yml` | Release CI: builds the `.deb`, signs it into an `.ofupdate` bundle, and attaches both to the release – natively per arch on GitHub-hosted `ubuntu-24.04-arm` (arm64) and `ubuntu-24.04` (amd64) runners (each inside a `debian:trixie` container). |
@@ -55,7 +56,7 @@ is Pi-only).
 /opt/openfollow/venv/                      all Python deps + the openfollow package (incl. the detection backend: onnxruntime + opencv)
 /usr/lib/systemd/system/openfollow.service
 /usr/lib/systemd/system/openfollow-splash.service
-/usr/share/openfollow/{openfollow.svg,splash.png,splash.sh,stop-splash.sh,config.example.toml,install-ndi.sh,install-detection.sh}
+/usr/share/openfollow/{openfollow.svg,splash.png,splash-first-start-NN.png,splash.sh,stop-splash.sh,config.example.toml,install-ndi.sh,install-detection.sh}
 /usr/share/openfollow/scripts/export_onnx.py   model-export script (Download Model action shells out to it)
 /usr/share/openfollow/models/{yolo26n,yolo26s,yolo26m}.onnx   pre-shipped quality tiers (Fastest/Fast/Balanced)
 /usr/share/openfollow/write-to-media         root helper: saves one file to an unmounted USB drive (media.write)
@@ -457,6 +458,28 @@ first boot.
 Write `openfollow-pi5_<version>.img.xz` to a microSD card with **Raspberry Pi
 Imager** (**Choose OS → Use custom**) or `dd`, then boot the Pi 5 from it. The
 rootfs auto-expands to fill the card on first boot.
+
+### First start
+
+The first start of an image takes longer than any later one, minutes from a slow
+card: the root filesystem grows to fill the card, and every program is read for the
+first time. The boot splash says so while it runs, with a spinner and a QR code to
+`https://openfollow.app/docs/first-start` (`FIRST_START` in
+`runtime/overlay_links.py`). The website forwards that address to the current
+manual, so it must keep resolving.
+
+- The image ships the marker `/var/lib/openfollow/first-start`. While it is there,
+  `splash.sh` plays `splash-first-start-NN.png` instead of `splash.png`.
+- `openfollow-first-start.service` (`layer/openfollow.yaml` hook 2f) runs
+  `python -m openfollow.first_start` between the splash and the session: it loads
+  the graphics driver, GTK and the app's modules, has GStreamer write its plugin registry, and copies the
+  detection models to an NVMe drive. The Operator Screen then follows the splash
+  within seconds. Whatever fails or takes more than ten minutes is left to the app,
+  and the marker goes either way.
+- The detection models are already in `/var/lib/openfollow/yolo/models`, as hard
+  links to the packaged ones (hook 2e).
+- `/etc/.updated` and `/var/.updated` are stamped in the build, so systemd does not
+  rebuild the linker cache on the first start.
 
 ### Root reference (boots by filesystem UUID)
 

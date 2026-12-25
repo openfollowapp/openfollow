@@ -42,6 +42,20 @@ CADENCE_FLAG = os.path.join(os.path.expanduser("~"), ".openfollow-gl-cadence")
 DEFAULT_REFRESH_US = 16_667
 REPORT_EVERY_US = 10_000_000
 
+EGL_NONE = 0x3038
+EGL_RENDERABLE_TYPE = 0x3040
+EGL_OPENGL_BIT = 0x0008
+_ChooseConfig = ctypes.CFUNCTYPE(
+    ctypes.c_uint,
+    ctypes.c_void_p,
+    ctypes.POINTER(ctypes.c_int),
+    ctypes.c_void_p,
+    ctypes.c_int,
+    ctypes.POINTER(ctypes.c_int),
+)
+# What libepoxy calls for GTK; it must live as long as the process.
+_epoxy_choose_config: Any = None
+
 
 def cadence_for_mode() -> Cadence[Any]:
     """The cadence the flag file asks for; by default each frame shows at the refresh after it arrives."""
@@ -162,12 +176,64 @@ class GiveWay:
         self._idle_add(tell)
 
 
+def with_renderable_type(attributes: Sequence[int]) -> list[int] | None:
+    """An EGL config request, without its end mark, asking for desktop GL; None when it names an API itself."""
+    if EGL_RENDERABLE_TYPE in attributes[::2]:
+        return None
+    return [*attributes, EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT]
+
+
+def config_chooser(egl_choose_config: Any) -> Any:
+    """``eglChooseConfig`` that asks again for desktop GL, the API GTK makes its context with, when nothing matched."""
+
+    def choose_config(display: Any, request: Any, configs: Any, size: int, count: Any) -> int:
+        found = int(egl_choose_config(display, request, configs, size, count))
+        if not (found and request and count and count[0] == 0):
+            return found
+        attributes: list[int] = []
+        while request[len(attributes)] != EGL_NONE:
+            attributes += request[len(attributes) : len(attributes) + 2]
+        named = with_renderable_type(attributes)
+        if named is None:
+            return found
+        again = (ctypes.c_int * (len(named) + 1))(*named, EGL_NONE)
+        return int(egl_choose_config(display, again, configs, size, count))
+
+    return _ChooseConfig(choose_config)
+
+
+def _choose_config_of_gtk() -> tuple[Any, Any]:  # pragma: no cover - needs libepoxy and libEGL
+    """libepoxy's pointer, which GTK calls EGL through, and EGL's own function."""
+    pointer = ctypes.c_void_p.in_dll(ctypes.CDLL("libepoxy.so.0"), "epoxy_eglChooseConfig")
+    function = ctypes.CDLL("libEGL.so.1").eglChooseConfig
+    return pointer, _ChooseConfig(ctypes.cast(function, ctypes.c_void_p).value or 0)
+
+
+def name_the_api_in_gtks_config_request() -> None:
+    """Make GTK's EGL config request work with a Mesa built without OpenGL ES 1.
+
+    GTK 3 leaves the renderable type out, and EGL reads that as OpenGL ES 1. A request that matches, or
+    names its API, stays as it is.
+    """
+    global _epoxy_choose_config
+    if _epoxy_choose_config is not None:
+        return
+    try:
+        pointer, function = _choose_config_of_gtk()
+    except (OSError, ValueError, AttributeError) as exc:
+        logger.debug("GTK's EGL config request stays as it is: %s", exc)
+        return
+    _epoxy_choose_config = config_chooser(function)
+    pointer.value = ctypes.cast(_epoxy_choose_config, ctypes.c_void_p).value
+
+
 def probe_gl_context(gdk_window: Any) -> str | None:  # pragma: no cover - needs a display and a GPU
     """Why ``gdk_window`` cannot give the GL display a hardware context and its shaders, or None when it can."""
     if gdk_window is None:
         return "no window to make a GL context on"
     from gi.repository import Gdk
 
+    name_the_api_in_gtks_config_request()
     try:
         context = gdk_window.create_gl_context()
         context.set_use_es(True)

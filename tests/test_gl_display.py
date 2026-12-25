@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import ctypes
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -543,3 +544,96 @@ def test_with_no_run_the_display_draws_no_flash_and_reports_nothing() -> None:
     assert [args for name, args in gl.calls if name == "glClearColor"] == [(0.0, 0.0, 0.0, 1.0)]
     assert gl.calls[-1][0] == "glDrawArrays"
     assert presented == []
+
+
+_GTK_REQUEST = [0x3033, 0x0004, 0x303F, 0x308E, 0x3024, 8, 0x3023, 8, 0x3022, 8, 0x3021, 8]
+_ES1, _ES2, _GL = 0x0001, 0x0004, 0x0008
+
+
+class _FakeEgl:
+    """EGL whose configs offer the APIs in *apis*; one that names none asks for OpenGL ES 1."""
+
+    def __init__(self, apis: int, answer: int = 1) -> None:
+        self.requests: list[list[int]] = []
+        self._apis = apis
+        self._answer = answer
+        self.function = gl_display._ChooseConfig(self._choose)
+
+    def _choose(self, _display: Any, request: Any, _configs: Any, _size: int, count: Any) -> int:
+        attributes: list[int] = []
+        while request[len(attributes)] != gl_display.EGL_NONE:
+            attributes.append(request[len(attributes)])
+        self.requests.append(attributes)
+        wanted = dict(zip(attributes[::2], attributes[1::2], strict=True)).get(gl_display.EGL_RENDERABLE_TYPE, _ES1)
+        count[0] = 20 if self._apis & wanted == wanted else 0
+        return self._answer
+
+
+def _ask(choose_config: Any, attributes: list[int]) -> tuple[int, int]:
+    """The return value and the number of configs for *attributes*, through the C interface GTK uses."""
+    request = (ctypes.c_int * (len(attributes) + 1))(*attributes, gl_display.EGL_NONE)
+    count = ctypes.c_int(-1)
+    return choose_config(None, request, None, 0, ctypes.byref(count)), count.value
+
+
+def test_gtk_gets_a_config_from_a_mesa_without_opengl_es_1() -> None:
+    egl = _FakeEgl(_ES2 | _GL)
+
+    assert _ask(egl.function, _GTK_REQUEST) == (1, 0)
+    assert _ask(gl_display.config_chooser(egl.function), _GTK_REQUEST) == (1, 20)
+    assert egl.requests[-1] == [*_GTK_REQUEST, gl_display.EGL_RENDERABLE_TYPE, _GL]
+
+
+def test_a_request_that_matches_is_asked_once_and_unchanged() -> None:
+    egl = _FakeEgl(_ES1 | _ES2 | _GL)
+
+    assert _ask(gl_display.config_chooser(egl.function), _GTK_REQUEST) == (1, 20)
+    assert egl.requests == [_GTK_REQUEST]
+
+
+def test_a_request_that_names_its_api_is_left_alone() -> None:
+    """A GTK with the attribute, or WebKit in the same process, gets EGL's own answer."""
+    egl = _FakeEgl(_GL)
+    request = [*_GTK_REQUEST, gl_display.EGL_RENDERABLE_TYPE, _ES2]
+
+    assert _ask(gl_display.config_chooser(egl.function), request) == (1, 0)
+    assert egl.requests == [request]
+
+
+def test_an_egl_error_is_passed_on() -> None:
+    egl = _FakeEgl(_GL, answer=0)
+
+    assert _ask(gl_display.config_chooser(egl.function), _GTK_REQUEST) == (0, 0)
+    assert len(egl.requests) == 1
+
+
+def test_an_attribute_value_that_equals_the_renderable_type_names_no_api() -> None:
+    assert gl_display.with_renderable_type([0x3020, gl_display.EGL_RENDERABLE_TYPE]) is not None
+
+
+def test_gtks_pointer_is_replaced_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    egl = _FakeEgl(_GL)
+    pointer = ctypes.c_void_p(ctypes.cast(egl.function, ctypes.c_void_p).value)
+    looked_up: list[int] = []
+    monkeypatch.setattr(gl_display, "_epoxy_choose_config", None)
+    monkeypatch.setattr(gl_display, "_choose_config_of_gtk", lambda: looked_up.append(1) or (pointer, egl.function))
+
+    gl_display.name_the_api_in_gtks_config_request()
+    replaced = pointer.value
+    gl_display.name_the_api_in_gtks_config_request()
+
+    assert (pointer.value, looked_up) == (replaced, [1])
+    assert _ask(gl_display._ChooseConfig(replaced), _GTK_REQUEST) == (1, 20)
+
+
+@pytest.mark.parametrize("error", [OSError("no library"), ValueError("no symbol"), AttributeError("no function")])
+def test_a_system_without_the_libraries_keeps_gtks_request(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
+    def missing() -> Any:
+        raise error
+
+    monkeypatch.setattr(gl_display, "_epoxy_choose_config", None)
+    monkeypatch.setattr(gl_display, "_choose_config_of_gtk", missing)
+
+    gl_display.name_the_api_in_gtks_config_request()
+
+    assert gl_display._epoxy_choose_config is None

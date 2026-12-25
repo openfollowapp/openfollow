@@ -2,7 +2,7 @@
 # Copyright (C) 2026 OpenFollow Project
 # Copyright (C) 2026 Paul Hermann, Michel Honold, and Vinzenz Schultz
 # Copyright (C) 2026 Paul Hermann and Michel Honold
-# CI pipeline: lint, bandit, unit/integration/smoke tests + coverage, build, weekly audit.
+# CI pipeline: lint, mypy, bandit, unit/integration/smoke tests + coverage, build, weekly audit.
 name: CI
 
 on:
@@ -30,10 +30,14 @@ concurrency:
 
 jobs:
   test:
+    needs: changes
     # Weekly `schedule` trigger only drives the `audit` job below;
     # full gate has no reason to re-run on a timer (runs on every main push
-    # and PR). Skip on schedule runs.
-    if: github.event_name != 'schedule'
+    # and PR). Skip on schedule runs, and on a PR of Markdown that no test reads:
+    # a skipped job satisfies the required check. Only a plain "false" skips, so a
+    # failed ``changes`` job runs the tests; ``!cancelled()`` because it is skipped
+    # outside PRs.
+    if: ${{ !cancelled() && github.event_name != 'schedule' && (github.event_name != 'pull_request' || needs.changes.outputs.tests != 'false') }}
     runs-on: ubuntu-latest
 
     # Run hypothesis under derandomized ``ci`` profile (tests/conftest.py)
@@ -119,6 +123,9 @@ jobs:
       - name: Lint (ruff)
         run: make lint
 
+      - name: Type check (mypy)
+        run: make typecheck
+
       # Static security scan: bandit over openfollow package.
       # Offline + deterministic, gates every PR.
       # Supply-chain audit (pip-audit) is decoupled into the `audit` job
@@ -146,20 +153,22 @@ jobs:
         run: poetry build --no-interaction
 
       # End-to-end smoke test: real GStreamer pipeline + PSN→OTP/RTTrPM.
-      # Opt-in, kept out of coverage gate. Main pushes only (post-merge signal).
-      # GStreamer already installed above.
+      # Kept out of the coverage gate. GStreamer already installed above.
       - name: E2E smoke test
-        if: github.event_name == 'push'
         run: make test-smoke-e2e
 
-  # Whether a PR edits what the audit job runs: this workflow or the Makefile's
-  # ``audit`` target. The merge commit's first parent is the base branch head,
-  # so a two-commit fetch is enough to diff exactly the PR's changes.
+  # What a PR edits: ``audit`` for what the audit job runs (this workflow or the
+  # Makefile's ``audit`` target), ``tests`` for anything but Markdown that no test
+  # reads. The tests read all Markdown under openfollow/ and the documents named
+  # below; ``test_ci_test_job.py`` holds that list to what they name. The merge
+  # commit's first parent is the base branch head, so a two-commit fetch is enough
+  # to diff exactly the PR's changes.
   changes:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     outputs:
       audit: ${{ steps.diff.outputs.audit }}
+      tests: ${{ steps.diff.outputs.tests }}
 
     steps:
       - name: Checkout
@@ -167,14 +176,20 @@ jobs:
         with:
           fetch-depth: 2
 
-      - name: Detect audit-relevant edits
+      - name: Detect what the PR edits
         id: diff
         run: |
-          changed="$(git diff --name-only HEAD^1 HEAD)"
+          changed="$(git diff --name-only --no-renames HEAD^1 HEAD)"
           if grep -qxE '\.github/workflows/ci\.yml|Makefile' <<< "$changed"; then
             echo "audit=true" >> "$GITHUB_OUTPUT"
           else
             echo "audit=false" >> "$GITHUB_OUTPUT"
+          fi
+          read_by_tests='openfollow/.*|(THIRD_PARTY_NOTICES|WRITTEN_OFFER)\.md|docs/(PACKAGING|STATUS_LANGUAGE)\.md|docs/help-reference/.*|docs/plans/setup-wizard-calibration-modes\.md'
+          if [ -z "$changed" ] || grep -qvE '\.md$' <<< "$changed" || grep -qxE "$read_by_tests" <<< "$changed"; then
+            echo "tests=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "tests=false" >> "$GITHUB_OUTPUT"
           fi
 
   # Supply-chain audit (pip-audit), decoupled from per-PR gate.

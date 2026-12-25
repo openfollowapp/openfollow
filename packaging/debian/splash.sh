@@ -17,6 +17,9 @@
 # unpinned kmssink. The helper holds until systemd stops the unit; on SIGTERM it
 # exits hard (KillMode=control-group reaps the in-process kmssink), skipping
 # GStreamer's NULL-state teardown which can deadlock on kmssink.
+#
+# While the first start of a new image runs, the picture says so: the image ships
+# the marker file, and openfollow-first-start.service removes it when it is done.
 set -u
 PNG="/usr/share/openfollow/splash.png"
 exec python3 - "$PNG" <<'PYEOF'
@@ -27,6 +30,8 @@ import signal
 import sys
 
 DRM = "/sys/class/drm"
+FIRST_START = "/var/lib/openfollow/first-start"
+SPINNER_FPS = 12  # one turn a second
 DRM_IOCTL_SET_MASTER = 0x641E  # _IO('d', 0x1e)
 _CONNECTOR = re.compile(r"card(\d+)-.")
 
@@ -37,6 +42,12 @@ def _read(path):
             return f.read().strip()
     except (OSError, ValueError):
         return ""
+
+
+def pick_picture(png, marker=FIRST_START):
+    """The pictures that explain the first start, ``%02d`` in their name, while its marker is there; else *png*."""
+    first = os.path.join(os.path.dirname(png), "splash-first-start-%02d.png")
+    return first if os.path.exists(marker) and os.path.exists(first % 0) else png
 
 
 def pick_outputs(drm=DRM):
@@ -74,8 +85,15 @@ def pick_outputs(drm=DRM):
 
 def pipeline_desc(png, fd, cids):
     """The splash pipeline on the card behind *fd* (``None``: kmssink picks one), one sink per connector id."""
-    head = "filesrc location=%s ! pngdec ! imagefreeze ! videoconvert ! " % png
-    sink = "kmssink force-modesetting=true sync=false"
+    if "%" in png:
+        head = 'multifilesrc location="%s" loop=true caps=image/png,framerate=%d/1 ! pngdec ! videoconvert ! ' % (
+            png,
+            SPINNER_FPS,
+        )
+        sink = "kmssink force-modesetting=true"
+    else:
+        head = "filesrc location=%s ! pngdec ! imagefreeze ! videoconvert ! " % png
+        sink = "kmssink force-modesetting=true sync=false"
     if fd is None:
         return head + sink
     if not cids:
@@ -97,7 +115,7 @@ def main():
         fd = os.open(card, os.O_RDWR | os.O_CLOEXEC)
         ctypes.CDLL("libc.so.6", use_errno=True).ioctl(fd, DRM_IOCTL_SET_MASTER, 0)
     Gst.init(None)
-    pipe = Gst.parse_launch(pipeline_desc(sys.argv[1], fd, cids))
+    pipe = Gst.parse_launch(pipeline_desc(pick_picture(sys.argv[1]), fd, cids))
     pipe.set_state(Gst.State.PLAYING)
     signal.signal(signal.SIGTERM, lambda *_a: os._exit(0))
     GLib.MainLoop().run()

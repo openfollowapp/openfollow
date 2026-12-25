@@ -247,6 +247,48 @@ mmdebstrap:
       ln -sf /etc/systemd/system/openfollow-mount-nvme.service \
         "$1/etc/systemd/system/multi-user.target.wants/openfollow-mount-nvme.service"
 
+    # 2e. The bundled detection models go where a station without an NVMe drive
+    #     keeps them, as hard links: copying them is what a slow card takes longest
+    #     for on the first start. The app replaces and deletes them as its own copies.
+    - |-
+      set -eu
+      chroot "$1" install -d -o openfollow -g openfollow \
+        /var/lib/openfollow/yolo /var/lib/openfollow/yolo/models
+      for model in "$1"/usr/share/openfollow/models/*.onnx; do
+        [ -e "$model" ] || continue
+        ln "$model" "$1/var/lib/openfollow/yolo/models/"
+      done
+
+    # 2f. First start. The marker makes the boot splash say that the station is
+    #     being set up. The unit runs what a slow card takes longest for while the
+    #     splash still shows, then removes the marker, also when it failed or ran
+    #     out of time: the app does the same work when it starts. With an NVMe
+    #     drive that includes copying the models to it.
+    - |-
+      set -eu
+      touch "$1/var/lib/openfollow/first-start"
+      cat > "$1/etc/systemd/system/openfollow-first-start.service" <<'UNIT'
+      [Unit]
+      Description=Prepare OpenFollow on the first start of this image
+      ConditionPathExists=/var/lib/openfollow/first-start
+      After=openfollow-growroot.service openfollow-mount-nvme.service openfollow-splash.service
+      Before=openfollow.service
+
+      [Service]
+      Type=oneshot
+      User=openfollow
+      WorkingDirectory=/var/lib/openfollow
+      ExecStart=/opt/openfollow/venv/bin/python -m openfollow.first_start
+      ExecStopPost=+/usr/bin/rm -f /var/lib/openfollow/first-start
+      TimeoutStartSec=600
+
+      [Install]
+      WantedBy=multi-user.target
+      UNIT
+      mkdir -p "$1/etc/systemd/system/multi-user.target.wants"
+      ln -sf /etc/systemd/system/openfollow-first-start.service \
+        "$1/etc/systemd/system/multi-user.target.wants/openfollow-first-start.service"
+
     # 3. Silent kiosk boot: console off the active VT (-> tty3) and quiet the
     #    kernel/systemd so nothing paints over the splash/kiosk on HDMI. Preserve
     #    the root=ROOTDEV placeholder (rpi-image-gen substitutes it at assembly).
@@ -300,3 +342,10 @@ mmdebstrap:
   cleanup-hooks:
     - rm -f "$1/tmp/openfollow.deb"
     - chroot "$1" apt-get clean
+    # systemd rebuilds the linker cache and a few others on a boot where /usr is
+    # newer than these stamps, minutes on a slow card. The build made them all, so
+    # it stamps them done: a day ahead, as /usr may be touched after this hook.
+    - |-
+      set -eu
+      chroot "$1" ldconfig
+      touch -d '+1 day' "$1/etc/.updated" "$1/var/.updated"

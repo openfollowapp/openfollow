@@ -24,6 +24,7 @@ import pytest
 from openfollow.runtime.overlay_links import (
     DISCORD,
     DOCS,
+    FIRST_START,
     INSTAGRAM,
     INSTALL_PACKAGES,
     LINKS,
@@ -36,8 +37,9 @@ from tests._fake_cairo import FakeCairo
 
 pytestmark = pytest.mark.unit
 
-# Every stored symbol: the Settings screen's links, the web UI's install article and its Welcome step's Instagram.
-_CODES = (*LINKS, INSTALL_PACKAGES, INSTAGRAM)
+# Every stored symbol: the Settings screen's links, the web UI's install article and its Welcome step's
+# Instagram, and the first start's page on the boot splash.
+_CODES = (*LINKS, INSTALL_PACKAGES, FIRST_START, INSTAGRAM)
 
 _FINDER = (
     "#######",

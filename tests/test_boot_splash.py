@@ -203,6 +203,7 @@ def _launcher(
     monkeypatch.setitem(splash, "signal", SimpleNamespace(signal=lambda *_a: None, SIGTERM=15))
     monkeypatch.setitem(splash, "sys", SimpleNamespace(argv=["-", "/s.png"]))
     monkeypatch.setitem(splash, "pick_outputs", lambda: outputs)
+    monkeypatch.setitem(splash, "pick_picture", lambda png: png)
     splash["main"]()
     return events
 
@@ -228,3 +229,43 @@ def test_no_card_opens_nothing(splash: dict[str, Any], monkeypatch: pytest.Monke
         ("state", "playing"),
         ("run",),
     ]
+
+
+def _first_start(tmp_path: Path, *, marker: bool, pictures: bool) -> tuple[str, str]:
+    """The plain splash's path and the marker's, with the first start's *pictures* and *marker* there or not."""
+    if pictures:
+        (tmp_path / "splash-first-start-00.png").write_bytes(b"")
+    path = tmp_path / "first-start"
+    if marker:
+        path.touch()
+    return str(tmp_path / "splash.png"), str(path)
+
+
+def test_the_first_start_of_an_image_shows_its_own_pictures(splash: dict[str, Any], tmp_path: Path) -> None:
+    png, marker = _first_start(tmp_path, marker=True, pictures=True)
+    assert splash["pick_picture"](png, marker) == str(tmp_path / "splash-first-start-%02d.png")
+
+
+@pytest.mark.parametrize(("marker", "pictures"), [(False, True), (True, False), (False, False)])
+def test_any_other_start_shows_the_plain_splash(
+    splash: dict[str, Any], tmp_path: Path, marker: bool, pictures: bool
+) -> None:
+    png, path = _first_start(tmp_path, marker=marker, pictures=pictures)
+    assert splash["pick_picture"](png, path) == png
+
+
+def test_the_first_starts_pictures_play_in_a_loop_at_their_rate(splash: dict[str, Any]) -> None:
+    desc = splash["pipeline_desc"]("/s-%02d.png", 7, ["35", "44"])
+    assert desc.startswith('multifilesrc location="/s-%02d.png" loop=true caps=image/png,framerate=12/1 ! pngdec ! ')
+    assert desc.count("kmssink force-modesetting=true fd=7") == 2
+    assert "sync=false" not in desc
+
+
+def test_the_splash_waits_for_the_display_driver_only() -> None:
+    """After ``sysinit.target`` it would come minutes into the first start of an image on a slow card."""
+    unit = (_SPLASH.parent / "openfollow-splash.service").read_text(encoding="utf-8")
+    settings = dict(line.split("=", 1) for line in unit.splitlines() if re.match(r"[A-Z]\w+=", line))
+    assert settings["DefaultDependencies"] == "no"
+    assert settings["After"].split() == ["local-fs.target", "systemd-udev-settle.service"]
+    assert settings["Wants"] == "systemd-udev-settle.service"
+    assert "shutdown.target" in settings["Before"].split() and settings["Conflicts"] == "shutdown.target"

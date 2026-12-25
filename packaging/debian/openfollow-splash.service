@@ -4,8 +4,13 @@
 # systemd unit that renders the boot splash via KMS before openfollow.service.
 [Unit]
 Description=OpenFollow boot splash
-After=local-fs.target
-Before=openfollow.service
+# Shown as soon as the display driver is up, not only after sysinit.target: on
+# the first start of an image, that waits for minutes of work on a slow card.
+DefaultDependencies=no
+Wants=systemd-udev-settle.service
+After=local-fs.target systemd-udev-settle.service
+Before=openfollow.service shutdown.target
+Conflicts=shutdown.target
 # A KMS card exists (DRM minor numbering isn't stable, so glob rather than pin
 # card1 – splash.sh picks the card with a connected display), and the rendered
 # splash + launcher are present.

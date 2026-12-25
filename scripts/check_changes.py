@@ -12,6 +12,7 @@ differently on a Pi, which needs ``make ci-remote`` as well.
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import os
 import re
@@ -46,10 +47,16 @@ def changed_files(base: str) -> tuple[list[str], set[str]]:
     return sorted({name for name in tracked if name} | new), new
 
 
-def needs_pi(base: str) -> list[str]:
-    """The files of the change, deleted ones included, that need the gate on a Pi."""
-    deleted = _git("diff", "-z", "--name-only", "--no-renames", "--diff-filter=D", base).split("\0")
-    return [name for name in sorted({*changed_files(base)[0], *deleted}) if NEEDS_PI.match(name)]
+def deleted_files(base: str) -> list[str]:
+    names = _git("diff", "-z", "--name-only", "--no-renames", "--diff-filter=D", base).split("\0")
+    return [name for name in names if name]
+
+
+def needs_tests(base: str, changed: list[str], new: set[str]) -> list[str]:
+    """The files under ``openfollow/`` whose change needs a test run: all but an edit of Markdown."""
+    added = {*new, *_git("diff", "-z", "--name-only", "--no-renames", "--diff-filter=A", base).split("\0")}
+    touched = [name for name in changed if not name.endswith(".md") or name in added] + deleted_files(base)
+    return [name for name in touched if name.startswith("openfollow/")]
 
 
 def added_lines(base: str, name: str, untracked: bool) -> set[int]:
@@ -62,6 +69,19 @@ def added_lines(base: str, name: str, untracked: bool) -> set[int]:
     ):
         lines.update(range(int(start), int(start) + int(count or 1)))
     return lines
+
+
+def statement_starts(source: str) -> dict[int, int]:
+    """For each line of a statement that spans several, its first line, the one coverage reports."""
+    starts: dict[int, int] = {}
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.stmt):
+            body = getattr(node, "body", None) or getattr(node, "cases", None)
+            first = body[0] if body else None
+            inner = getattr(first, "pattern", first)
+            end = max(node.lineno, inner.lineno - 1) if inner else node.end_lineno or node.lineno
+            starts.update(dict.fromkeys(range(node.lineno, end + 1), node.lineno))
+    return starts
 
 
 def gaps(report: dict[str, Any], name: str, added: set[int]) -> list[str]:
@@ -103,16 +123,18 @@ def main(argv: list[str]) -> int:
                 return 1
             report = json.loads(report_file.read_text(encoding="utf-8"))
         for name in code:
-            left_out += gaps(report, name, added_lines(base, name, name in untracked))
-    elif code:
+            starts = statement_starts(Path(name).read_text(encoding="utf-8"))
+            added = added_lines(base, name, name in untracked)
+            left_out += gaps(report, name, added | {starts.get(line, line) for line in added})
+    elif needs_tests(base, changed, untracked):
         print('The change has no test of its own. Name the ones that cover it: make check TESTS="tests/test_x.py"')
         return 1
     if left_out:
         print("These tests do not cover the whole change. Add tests, or name more with TESTS=:", file=sys.stderr)
         print("\n".join(f"  {place}" for place in left_out), file=sys.stderr)
         return 1
-    print(f"The tests cover the change ({len(code)} files of openfollow/, {len(tests)} test files).")
-    if on_pi := needs_pi(base):
+    print(f"{len(tests)} test files passed and run every changed line of {len(code)} Python files of openfollow/.")
+    if on_pi := [name for name in sorted({*changed, *deleted_files(base)}) if NEEDS_PI.match(name)]:
         print("Run make ci-remote before the push, this change behaves differently on a Pi:")
         print("\n".join(f"  {name}" for name in on_pi))
     return 0

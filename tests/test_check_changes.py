@@ -78,7 +78,7 @@ def test_a_covered_change_passes(repo: _Repo) -> None:
     repo.commit()
     result = repo.check()
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "The tests cover the change" in result.stdout
+    assert "run every changed line of 1 Python files" in result.stdout
     assert "ci-remote" not in result.stdout
 
 
@@ -95,6 +95,28 @@ def test_a_way_past_a_changed_line_no_test_takes_fails(repo: _Repo) -> None:
     result = repo.check()
     assert result.returncode == 1
     assert "openfollow/calc.py:2: never goes on to line 4" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "line"),
+    [
+        ("    return max(\n        x,\n        1,\n    )\n", "        2,", 9),
+        ("    if (\n        x\n        or 1\n    ):\n        return 1\n    return 2\n", "        or 2", 9),
+        ("    match (\n        x,\n        1,\n    ):\n        case _:\n            return 1\n", "        2,", 9),
+    ],
+    ids=["call", "condition", "match"],
+)
+def test_a_later_line_of_a_statement_counts_as_the_statement(repo: _Repo, before: str, after: str, line: int) -> None:
+    text = _CODE + "\n\ndef old(x):\n\n" + before
+    repo.write("openfollow/calc.py", text)
+    repo.commit()
+    repo.git("branch", "-f", "main")
+    lines = text.splitlines()
+    lines[line - 1] = after
+    repo.write("openfollow/calc.py", "\n".join(lines) + "\n")
+    result = repo.check("tests/test_calc.py")
+    assert result.returncode == 1
+    assert "openfollow/calc.py:7: not run" in result.stderr
 
 
 def test_a_line_that_was_uncovered_before_is_not_the_changes_fault(repo: _Repo) -> None:
@@ -125,6 +147,26 @@ def test_a_red_or_empty_test_file_fails(repo: _Repo, body: str) -> None:
     assert repo.check().returncode == 1
 
 
+@pytest.mark.parametrize("change", ["template", "deleted module", "new help page"])
+def test_a_change_of_the_app_that_is_not_python_needs_a_test_named(repo: _Repo, change: str) -> None:
+    if change == "deleted module":
+        (repo.root / "openfollow/video/feed.py").unlink()
+    else:
+        repo.write("openfollow/web/" + {"template": "grid.tpl", "new help page": "help/grid.md"}[change], "text\n")
+    result = repo.check()
+    assert result.returncode == 1
+    assert "make check TESTS=" in result.stdout
+    assert repo.check("tests/test_calc.py").returncode == 0
+
+
+def test_an_edited_help_page_needs_no_test(repo: _Repo) -> None:
+    repo.write("openfollow/web/help/grid.md", "text\n")
+    repo.commit()
+    repo.git("branch", "-f", "main")
+    repo.write("openfollow/web/help/grid.md", "other text\n")
+    assert repo.check().returncode == 0
+
+
 def test_a_change_without_code_or_tests_passes(repo: _Repo) -> None:
     repo.write("README.md", "text\n")
     assert repo.check().returncode == 0
@@ -142,6 +184,6 @@ def test_a_change_that_differs_on_a_pi_says_so(repo: _Repo, change: str) -> None
         (repo.root / "openfollow/video/feed.py").unlink()
     else:
         repo.write("packaging/build.sh", "true\n")
-    result = repo.check()
+    result = repo.check("tests/test_calc.py")
     assert result.returncode == 0, result.stdout + result.stderr
     assert "Run make ci-remote before the push" in result.stdout

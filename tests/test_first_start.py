@@ -28,6 +28,40 @@ def test_every_module_of_the_first_step_exists() -> None:
     assert "openfollow.app" in sys.modules
 
 
+class _Egl:
+    """libEGL as far as the step calls it; *started* is what ``eglInitialize`` answers."""
+
+    def __init__(self, started: int) -> None:
+        self.calls: list[tuple[Any, ...]] = []
+
+        def get(*args: Any) -> int:
+            self.calls.append(args)
+            return 7
+
+        def initialize(*args: Any) -> int:
+            self.calls.append(args)
+            return started
+
+        self.eglGetPlatformDisplay = get
+        self.eglInitialize = initialize
+
+
+def test_the_graphics_driver_is_loaded_without_a_display(monkeypatch: pytest.MonkeyPatch) -> None:
+    egl = _Egl(started=1)
+    monkeypatch.setattr(first_start.ctypes, "CDLL", lambda _name: egl)
+
+    first_start.load_the_graphics_driver()
+
+    assert egl.calls == [(0x31DD, None, None), (7, None, None)]
+
+
+def test_a_graphics_driver_that_does_not_start_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(first_start.ctypes, "CDLL", lambda _name: _Egl(started=0))
+
+    with pytest.raises(RuntimeError):
+        first_start.load_the_graphics_driver()
+
+
 def test_gstreamer_writes_its_plugin_registry(monkeypatch: pytest.MonkeyPatch) -> None:
     started: list[Any] = []
     repository = ModuleType("gi.repository")

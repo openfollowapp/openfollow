@@ -109,6 +109,8 @@ ranges. Diagnostics bundles stay in the support channel.
    platform, the Pi or the Mac.
 5. **Review loop:** run Claude Code `/code-review` on the branch, fix, repeat
    until no major finding (correctness, security, broken invariant) is left.
+   A review of the whole codebase or of a large change also goes through
+   [`docs/REVIEW_CHECKLIST.md`](docs/REVIEW_CHECKLIST.md), class by class.
    Remaining minor findings go in the PR description.
 6. **PR** from [`.github/pull_request_template.md`](.github/pull_request_template.md),
    checklist filled in. The maintainer reviews and merges; agents never merge on

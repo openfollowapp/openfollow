@@ -204,6 +204,8 @@ def _launcher(
     monkeypatch.setitem(splash, "sys", SimpleNamespace(argv=["-", "/s.png"]))
     monkeypatch.setitem(splash, "pick_outputs", lambda: outputs)
     monkeypatch.setitem(splash, "pick_picture", lambda png: png)
+    monkeypatch.setitem(splash, "read_ahead", lambda png: events.append(("read", png)))
+    monkeypatch.setitem(splash, "glob", SimpleNamespace(glob=lambda _pattern: []))
     splash["main"]()
     return events
 
@@ -213,6 +215,7 @@ def test_the_chosen_card_is_opened_once_as_master_and_feeds_every_sink(
 ) -> None:
     """The one fd the sinks share is the chosen card's, made DRM master before the pipeline starts."""
     assert _launcher(splash, monkeypatch, ("/dev/dri/card1", ["35", "44"])) == [
+        ("read", "/s.png"),
         ("open", "/dev/dri/card1", os.O_RDWR),
         ("ioctl", 7, splash["DRM_IOCTL_SET_MASTER"]),
         ("init",),
@@ -224,6 +227,7 @@ def test_the_chosen_card_is_opened_once_as_master_and_feeds_every_sink(
 
 def test_no_card_opens_nothing(splash: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     assert _launcher(splash, monkeypatch, (None, [])) == [
+        ("read", "/s.png"),
         ("init",),
         ("launch", splash["pipeline_desc"]("/s.png", None, [])),
         ("state", "playing"),
@@ -259,6 +263,107 @@ def test_the_first_starts_pictures_play_in_a_loop_at_their_rate(splash: dict[str
     assert desc.startswith('multifilesrc location="/s-%02d.png" loop=true caps=image/png,framerate=12/1 ! pngdec ! ')
     assert desc.count("kmssink force-modesetting=true fd=7") == 2
     assert "sync=false" not in desc
+
+
+@pytest.mark.parametrize(
+    ("png", "read"),
+    [("splash-first-start-%02d.png", ["splash-first-start-00.png", "splash-first-start-01.png"]), ("a.png", ["a.png"])],
+)
+def test_the_kernel_reads_every_picture_ahead(
+    splash: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, png: str, read: list[str]
+) -> None:
+    """Read one after another as they are shown, the spinner stands still while the card is busy."""
+    for name in ("splash-first-start-01.png", "splash-first-start-00.png", "a.png"):
+        (tmp_path / name).write_bytes(b"x")
+    asked: list[str] = []
+    opened: dict[int, str] = {}
+
+    def _open(path: str, mode: str) -> Any:
+        f = open(path, mode)  # noqa: SIM115 - handed to the launcher's own with block
+        opened[f.fileno()] = Path(path).name
+        return f
+
+    monkeypatch.setitem(splash, "open", _open)
+    fake_os = SimpleNamespace(
+        posix_fadvise=lambda fd, _offset, _length, _advice: asked.append(opened[fd]), POSIX_FADV_WILLNEED=3
+    )
+    monkeypatch.setitem(splash, "os", fake_os)
+    splash["read_ahead"](str(tmp_path / png))
+    assert asked == read
+
+
+def test_a_picture_that_cannot_be_read_ahead_stops_nothing(
+    splash: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    (tmp_path / "a.png").write_bytes(b"x")
+
+    def _refused(*_args: int) -> None:
+        raise OSError(22, "Invalid argument")
+
+    monkeypatch.setitem(splash, "os", SimpleNamespace(posix_fadvise=_refused, POSIX_FADV_WILLNEED=3))
+    splash["read_ahead"](str(tmp_path / "a.png"))
+
+
+def _start_gstreamer(
+    splash: dict[str, Any], monkeypatch: pytest.MonkeyPatch, folder: Path
+) -> tuple[list[str], dict[str, str]]:
+    """The plugin files loaded one by one after GStreamer's start, and what the environment held at that start."""
+    loaded: list[str] = []
+    at_start: dict[str, str] = {}
+    gst = SimpleNamespace(
+        init=lambda _argv: (loaded.clear(), at_start.update(os.environ)),
+        Plugin=SimpleNamespace(load_file=lambda path: loaded.append(Path(path).name)),
+    )
+    repository = ModuleType("gi.repository")
+    repository.Gst = gst  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "gi", ModuleType("gi"))
+    monkeypatch.setitem(sys.modules, "gi.repository", repository)
+    for name in ("GST_PLUGIN_SYSTEM_PATH_1_0", "GST_REGISTRY"):
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
+    assert splash["start_gstreamer"](str(folder)) is gst
+    return loaded, at_start
+
+
+def test_the_splash_loads_its_own_plugins_without_looking_through_the_others(
+    splash: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """GStreamer lists every installed plugin on a system's first start, minutes from a slow card."""
+    for name in (*splash["PIPELINE_PLUGINS"], "libav"):
+        (tmp_path / f"libgst{name}.so").touch()
+    loaded, env = _start_gstreamer(splash, monkeypatch, tmp_path)
+    assert loaded == [f"libgst{name}.so" for name in splash["PIPELINE_PLUGINS"]]
+    assert env["GST_PLUGIN_SYSTEM_PATH_1_0"] == ""
+    assert env["GST_REGISTRY"].startswith("/run/")
+
+
+def test_a_missing_plugin_leaves_the_search_to_gstreamer(
+    splash: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    for name in splash["PIPELINE_PLUGINS"][1:]:
+        (tmp_path / f"libgst{name}.so").touch()
+    loaded, env = _start_gstreamer(splash, monkeypatch, tmp_path)
+    assert loaded == []
+    assert "GST_PLUGIN_SYSTEM_PATH_1_0" not in env and "GST_REGISTRY" not in env
+
+
+_PLUGIN_OF = {
+    "filesrc": "coreelements",
+    "imagefreeze": "imagefreeze",
+    "kmssink": "kms",
+    "multifilesrc": "multifile",
+    "pngdec": "png",
+    "queue": "coreelements",
+    "tee": "coreelements",
+    "videoconvert": "videoconvertscale",
+}
+
+
+@pytest.mark.parametrize("png", ["/s.png", "/s-%02d.png"])
+def test_every_element_of_the_pipelines_comes_from_a_loaded_plugin(splash: dict[str, Any], png: str) -> None:
+    desc = splash["pipeline_desc"](png, 7, ["35", "44"])
+    elements = {part.split()[0] for part in re.split(r"!|\bt\. ", desc) if part.strip()}
+    assert {_PLUGIN_OF[element] for element in elements} <= set(splash["PIPELINE_PLUGINS"])
 
 
 def test_the_splash_waits_for_the_display_driver_only() -> None:

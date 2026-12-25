@@ -375,6 +375,9 @@ Changes that only a whole station shows (the `.deb`, boot, the network backend,
 platform detection on generic Debian) are tried on a disposable Debian VM:
 [VM_TESTING.md](VM_TESTING.md).
 
+What the gate, a script on a station and a person each test before a release is
+listed in [STATION_TESTING.md](STATION_TESTING.md).
+
 ## Runtime baseline capture
 
 Before and after runtime-related refactors, capture a baseline from existing telemetry (`/api/stats`):

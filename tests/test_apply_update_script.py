@@ -34,10 +34,11 @@ def _run(
     fetch_exit: int = 0,
     fetch_output: str = "",
     locale_aware: bool = False,
+    unit_state: str = "active",
 ) -> tuple[list[str], dict]:
     """Run the script against stubs; ``systemctl_exits`` overrides ``systemctl_exit`` per subcommand, and the
     ``fetch_*`` values answer apt's ``--download-only`` run. A ``locale_aware`` apt answers in German unless
-    ``LC_ALL=C``."""
+    ``LC_ALL=C``. ``unit_state`` is what systemd says about openfollow.service after the install."""
     if not _SCRIPT.is_file():
         pytest.skip("no packaging/debian/apply-update.sh in this tree")
     source = _SCRIPT.read_text(encoding="utf-8")
@@ -52,6 +53,7 @@ def _run(
     calls = tmp_path / "calls"
     # ``systemctl start`` also logs the recorded state, so the order of the two can be checked.
     seen_at_start = f'[ "$1" = start ] && echo "state at start: $(cat "{state}")" >> "{calls}"\n'
+    state_after = f'[ "$1" = show ] && {{ echo "{unit_state}"; exit 0; }}\n'
     per_verb = "".join(f'[ "$1" = {verb} ] && exit {code}\n' for verb, code in (systemctl_exits or {}).items())
     fetch = tmp_path / "fetch-output"
     fetch.write_text(fetch_output, encoding="utf-8")
@@ -64,7 +66,7 @@ def _run(
         stub = bin_dir / name
         stub.write_text(
             f'#!/bin/sh\necho "{name} $*" >> "{calls}"\n'
-            + (seen_at_start + per_verb if name == "systemctl" else "")
+            + (state_after + seen_at_start + per_verb if name == "systemctl" else "")
             + (fetching if name == "apt-get" else "")
             + f'printf "%s\\n" "{output}"\nexit {code}\n',
             encoding="utf-8",
@@ -117,16 +119,29 @@ def test_a_conffile_the_operator_changed_never_stops_the_install(tmp_path: Path)
     assert "Dpkg::Options::=--force-confnew" not in apt
 
 
-def test_starts_the_service_without_cycling_the_instance_postinst_started(tmp_path: Path) -> None:
-    # prerm stops the unit and postinst starts it again, so a restart here would
-    # stop the new version while it is still starting.
-    calls, _state = _run(tmp_path)
-    systemctl = [line for line in calls if line.startswith("systemctl ")]
-    assert systemctl == ["systemctl start openfollow.service"]
+def _orders(calls: list[str]) -> list[str]:
+    """The ``systemctl`` calls that change something."""
+    return [line for line in calls if line.startswith("systemctl ") and " show " not in line]
+
+
+@pytest.mark.parametrize("unit_state", ["active", "activating", "reloading"])
+def test_a_service_postinst_started_is_left_alone(tmp_path: Path, unit_state: str) -> None:
+    """A restart would stop the new version while it is still starting, and a start brings back the boot splash the
+    unit wants, which then runs beside the session."""
+    calls, state = _run(tmp_path, unit_state=unit_state)
+    assert _orders(calls) == []
+    assert state["state"] == "restarting"
+
+
+@pytest.mark.parametrize("unit_state", ["inactive", "failed", "deactivating", ""])
+def test_a_service_that_does_not_run_after_the_install_is_started(tmp_path: Path, unit_state: str) -> None:
+    calls, state = _run(tmp_path, unit_state=unit_state)
+    assert _orders(calls) == ["systemctl start openfollow.service"]
+    assert state["state"] == "restarting"
 
 
 def test_a_failed_start_is_reported(tmp_path: Path) -> None:
-    _calls, state = _run(tmp_path, systemctl_exit=1)
+    _calls, state = _run(tmp_path, systemctl_exit=1, unit_state="inactive")
     assert state["state"] == "failed"
     assert state["message"] == "Start failed. Service may need manual attention."
 

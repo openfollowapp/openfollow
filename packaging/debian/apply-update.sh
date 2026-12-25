@@ -123,8 +123,13 @@ fi
 
 # Success: prerm stopped the unit and postinst started the new version, so
 # `start` only covers a postinst start that failed. Never restart here: that
-# stops the instance postinst just started while it is still starting.
+# stops the instance postinst just started while it is still starting. Never
+# start one that runs or starts either: it would start the boot splash again,
+# beside the session that has the display.
 write_state restarting "Update installed. Restarting…"
 cleanup_spec
+case $(systemctl show -P ActiveState openfollow.service 2>/dev/null) in
+    active|activating|reloading) exit 0 ;;
+esac
 systemctl start openfollow.service \
     || { write_state failed "Start failed. Service may need manual attention." ""; exit 1; }

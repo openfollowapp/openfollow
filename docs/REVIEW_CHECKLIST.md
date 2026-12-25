@@ -16,8 +16,9 @@ on-screen menu runs on one thread. While it waits, no marker moves and the outpu
 withhold the markers.
 
 - **Disk.** `fsync`, a rename, a directory scan, closing a recording: each can take
-  half a minute on a busy or slow card. Look for: `fsync`, `save_`, `open(`,
-  `.stop()`, `.join(` reached from the frame loop.
+  half a minute on a busy or slow card. So can `find_spec` and a first `import`, which
+  list the folder the config is saved in. Look for: `fsync`, `save_`, `open(`,
+  `find_spec`, `.stop()`, `.join(` reached from the frame loop.
 - **A lock another thread holds while it waits.** Look for: what every `with <lock>`
   block does inside, and whether the frame loop ever takes the same lock.
 - **Name lookups, connections and programs.** Look for: any host name handled outside

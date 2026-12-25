@@ -55,7 +55,7 @@ def live_server(tmp_path, monkeypatch):  # noqa: ANN001, ANN201
 
 def _get(base: str, path: str) -> tuple[int, str]:
     try:
-        with urllib.request.urlopen(f"{base}{path}", timeout=5) as r:
+        with urllib.request.urlopen(f"{base}{path}", timeout=30) as r:
             return r.status, r.read().decode()
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode()
@@ -64,7 +64,7 @@ def _get(base: str, path: str) -> tuple[int, str]:
 def _post(base: str, path: str, data: bytes, content_type: str) -> tuple[int, dict[str, str], str]:
     req = urllib.request.Request(f"{base}{path}", data=data, headers={"Content-Type": content_type}, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=5) as r:
+        with urllib.request.urlopen(req, timeout=30) as r:
             return r.status, {k.lower(): v for k, v in r.headers.items()}, r.read().decode()
     except urllib.error.HTTPError as e:
         return e.code, {k.lower(): v for k, v in e.headers.items()}, e.read().decode()

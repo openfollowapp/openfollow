@@ -73,7 +73,7 @@ The five YOLO26 sizes ship as quality tiers (`_DETECTION_TIERS` in `web/routes.p
 - `services.init_video()` calls `check_detection_dependencies()` before constructing `PersonDetector`; when deps are missing it logs a warning and leaves the detector as `None` (no crash loop)
 - The web UI detection section renders a red banner listing missing packages. `routes._get_detection_missing_deps()` probes at render time and is passed as `detection_missing` to `partials/detection.tpl` from the `index` page and every render of the section (`_render_detection`)
 - `check_detection_dependencies(cfg.detection)` reports the missing pip packages (`opencv-python` / `onnxruntime`) so the banner names them; the `config` argument is accepted but does not change the result
-- `publish_runtime_stats` caches the probe via `_resolve_detection_missing_deps` (TTL = 5s, keyed by `repr(detection_cfg)`) so the 4Hz stats loop doesn't call `find_spec` every tick; it also refreshes whenever the detection config changes
+- `publish_runtime_stats` publishes the last answer of the probe (`_detection_missing_deps`). An answer older than 5 s has a `DetectionDepsProbe` thread probe again: `find_spec` lists directories, the config's own among them, so on the frame loop it would wait for the card whenever a save does
 - The "Person Detection" stats panel shows an `Unavailable` chip + banner when `tracking_missing` is non-empty AND detection is enabled; a disabled-but-missing state shows `Off` without the alert
 - `onnxruntime` is imported lazily inside `_OnnxBackend`; its absence is logged there, not surfaced in the banner
 

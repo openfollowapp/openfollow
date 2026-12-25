@@ -203,6 +203,17 @@ class TestDiscoverSourcesHandler:
         assert '<option value="Studio A" selected>Studio A</option>' in html
         assert '<option value="Studio B">Studio B</option>' in html
 
+    @pytest.mark.parametrize("found", [[], ["Studio B"]], ids=["nothing found", "another source"])
+    def test_a_saved_source_that_is_not_on_the_network_stays_selected(
+        self, found: list[str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Else the list shows another source, and saving any field of the form stores it."""
+        monkeypatch.setattr(NdiInput, "discover_sources", classmethod(lambda cls, timeout: found))
+        html = NdiInput().handle_discover_sources({"ndi_source_name": "Studio <A>"})
+        assert html.startswith('<option value="Studio &lt;A&gt;" selected>Studio &lt;A&gt; (unavailable)</option>')
+        assert html.count(" selected") == 1
+        assert html.count("<option") == 1 + len(found)
+
     def test_substring_config_does_not_mark_option_selected(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """A configured name that is only a substring of a discovered source
         must NOT be highlighted – only an exact match selects an option."""
@@ -212,7 +223,7 @@ class TestDiscoverSourcesHandler:
             classmethod(lambda cls, timeout: ["HOST (Studio A)"]),
         )
         html = NdiInput().handle_discover_sources({"ndi_source_name": "Studio A"})
-        assert "selected" not in html
+        assert '<option value="HOST (Studio A)">HOST (Studio A)</option>' in html
 
     def test_substring_source_does_not_steal_selection_from_exact_match(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Exactly one option is selected when a longer source shares the

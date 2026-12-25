@@ -299,6 +299,9 @@
                 <div class="field">
                     <label>Detection rate (FPS)</label>
                     <select name="interval_ms">
+                        % if det.interval_ms not in (1000, 500, 200, 100, 67, 33):
+                        <option value="{{det.interval_ms}}" selected>{{f"{1000 / det.interval_ms:.3g}"}} FPS</option>
+                        % end
                         <option value="1000" {{'selected' if det.interval_ms == 1000 else ''}}>1 FPS</option>
                         <option value="500" {{'selected' if det.interval_ms == 500 else ''}}>2 FPS</option>
                         <option value="200" {{'selected' if det.interval_ms == 200 else ''}}>5 FPS</option>

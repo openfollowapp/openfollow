@@ -352,7 +352,11 @@ class NdiInput(VideoInputBase):
         current = config.get("ndi_source_name", "")
 
         options: list[str] = []
-        if not sources:
+        # The saved source stays selected while it is off the network; the browser would show another one, and save it.
+        if current and current not in sources:
+            safe = self._esc(current)
+            options.append(f'<option value="{safe}" selected>{safe} (unavailable)</option>')
+        elif not sources:
             options.append('<option value="">-- No sources found --</option>')
         for src in sources:
             safe = self._esc(src)

@@ -355,7 +355,11 @@ class AvfInput(VideoInputBase):
         current = config.get("avf_unique_id", "")
 
         options: list[str] = []
-        if not devices:
+        # The saved camera stays selected while it is unplugged; the browser would show another one, and save it.
+        if current and current not in {dev["unique_id"] for dev in devices}:
+            uid = self._esc(current)
+            options.append(f'<option value="{uid}" selected>{uid} (unavailable)</option>')
+        elif not devices:
             options.append('<option value="">-- No devices found --</option>')
         for dev in devices:
             uid = self._esc(dev["unique_id"])

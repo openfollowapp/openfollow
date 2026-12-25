@@ -24,6 +24,7 @@ set -u
 PNG="/usr/share/openfollow/splash.png"
 exec python3 - "$PNG" <<'PYEOF'
 import ctypes
+import glob
 import os
 import re
 import signal
@@ -32,6 +33,8 @@ import sys
 DRM = "/sys/class/drm"
 FIRST_START = "/var/lib/openfollow/first-start"
 SPINNER_FPS = 12  # one turn a second
+PLUGINS = "/usr/lib/*/gstreamer-1.0"
+PIPELINE_PLUGINS = ("coreelements", "imagefreeze", "kms", "multifile", "png", "videoconvertscale")
 DRM_IOCTL_SET_MASTER = 0x641E  # _IO('d', 0x1e)
 _CONNECTOR = re.compile(r"card(\d+)-.")
 
@@ -102,11 +105,29 @@ def pipeline_desc(png, fd, cids):
     return head + "tee name=t " + branches
 
 
+def start_gstreamer(folder=PLUGINS):
+    """GStreamer with the pipeline's plugins alone, or with every one when they are not all found.
+
+    Its own start looks through every installed plugin to list them the first time: minutes from a slow card.
+    """
+    files = [path for name in PIPELINE_PLUGINS for path in glob.glob("%s/libgst%s.so" % (folder, name))[:1]]
+    alone = len(files) == len(PIPELINE_PLUGINS)
+    if alone:
+        # A list of its own, should GStreamer write one: the empty one must not replace root's.
+        os.environ.update(GST_PLUGIN_SYSTEM_PATH_1_0="", GST_REGISTRY="/run/openfollow-splash.registry")
+    from gi.repository import Gst
+
+    Gst.init(None)
+    for path in files if alone else ():
+        Gst.Plugin.load_file(path)
+    return Gst
+
+
 def main():
     import gi
 
     gi.require_version("Gst", "1.0")
-    from gi.repository import GLib, Gst
+    from gi.repository import GLib
 
     card, cids = pick_outputs()
     fd = None
@@ -114,7 +135,7 @@ def main():
         # One DRM master fd shared by every sink – the whole point.
         fd = os.open(card, os.O_RDWR | os.O_CLOEXEC)
         ctypes.CDLL("libc.so.6", use_errno=True).ioctl(fd, DRM_IOCTL_SET_MASTER, 0)
-    Gst.init(None)
+    Gst = start_gstreamer()
     pipe = Gst.parse_launch(pipeline_desc(pick_picture(sys.argv[1]), fd, cids))
     pipe.set_state(Gst.State.PLAYING)
     signal.signal(signal.SIGTERM, lambda *_a: os._exit(0))

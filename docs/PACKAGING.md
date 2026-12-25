@@ -470,6 +470,10 @@ manual, so it must keep resolving.
 
 - The image ships the marker `/var/lib/openfollow/first-start`. While it is there,
   `splash.sh` plays `splash-first-start-NN.png` instead of `splash.png`.
+- The splash loads the few GStreamer plugins it uses (`PIPELINE_PLUGINS` in
+  `splash.sh`) by file. GStreamer's own start would first list every installed
+  plugin for root, minutes from a slow card before the first picture. An element
+  added to the splash's pipeline needs its plugin in that list.
 - `openfollow-first-start.service` (`layer/openfollow.yaml` hook 2f) runs
   `python -m openfollow.first_start` between the splash and the session: it loads
   the graphics driver, GTK and the app's modules, has GStreamer write its plugin registry, and copies the

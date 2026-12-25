@@ -204,6 +204,7 @@ def _launcher(
     monkeypatch.setitem(splash, "sys", SimpleNamespace(argv=["-", "/s.png"]))
     monkeypatch.setitem(splash, "pick_outputs", lambda: outputs)
     monkeypatch.setitem(splash, "pick_picture", lambda png: png)
+    monkeypatch.setitem(splash, "glob", SimpleNamespace(glob=lambda _pattern: []))
     splash["main"]()
     return events
 
@@ -259,6 +260,68 @@ def test_the_first_starts_pictures_play_in_a_loop_at_their_rate(splash: dict[str
     assert desc.startswith('multifilesrc location="/s-%02d.png" loop=true caps=image/png,framerate=12/1 ! pngdec ! ')
     assert desc.count("kmssink force-modesetting=true fd=7") == 2
     assert "sync=false" not in desc
+
+
+def _start_gstreamer(
+    splash: dict[str, Any], monkeypatch: pytest.MonkeyPatch, folder: Path
+) -> tuple[list[str], dict[str, str]]:
+    """The plugin files loaded one by one after GStreamer's start, and what the environment held at that start."""
+    loaded: list[str] = []
+    at_start: dict[str, str] = {}
+    gst = SimpleNamespace(
+        init=lambda _argv: (loaded.clear(), at_start.update(os.environ)),
+        Plugin=SimpleNamespace(load_file=lambda path: loaded.append(Path(path).name)),
+    )
+    repository = ModuleType("gi.repository")
+    repository.Gst = gst  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "gi", ModuleType("gi"))
+    monkeypatch.setitem(sys.modules, "gi.repository", repository)
+    for name in ("GST_PLUGIN_SYSTEM_PATH_1_0", "GST_REGISTRY"):
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
+    assert splash["start_gstreamer"](str(folder)) is gst
+    return loaded, at_start
+
+
+def test_the_splash_loads_its_own_plugins_without_looking_through_the_others(
+    splash: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """GStreamer lists every installed plugin on a system's first start, minutes from a slow card."""
+    for name in (*splash["PIPELINE_PLUGINS"], "libav"):
+        (tmp_path / f"libgst{name}.so").touch()
+    loaded, env = _start_gstreamer(splash, monkeypatch, tmp_path)
+    assert loaded == [f"libgst{name}.so" for name in splash["PIPELINE_PLUGINS"]]
+    assert env["GST_PLUGIN_SYSTEM_PATH_1_0"] == ""
+    assert env["GST_REGISTRY"].startswith("/run/")
+
+
+def test_a_missing_plugin_leaves_the_search_to_gstreamer(
+    splash: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    for name in splash["PIPELINE_PLUGINS"][1:]:
+        (tmp_path / f"libgst{name}.so").touch()
+    loaded, env = _start_gstreamer(splash, monkeypatch, tmp_path)
+    assert loaded == []
+    assert "GST_PLUGIN_SYSTEM_PATH_1_0" not in env and "GST_REGISTRY" not in env
+
+
+_PLUGIN_OF = {
+    "filesrc": "coreelements",
+    "imagefreeze": "imagefreeze",
+    "kmssink": "kms",
+    "multifilesrc": "multifile",
+    "pngdec": "png",
+    "queue": "coreelements",
+    "tee": "coreelements",
+    "videoconvert": "videoconvertscale",
+}
+
+
+@pytest.mark.parametrize("png", ["/s.png", "/s-%02d.png"])
+def test_every_element_of_the_pipelines_comes_from_a_loaded_plugin(splash: dict[str, Any], png: str) -> None:
+    desc = splash["pipeline_desc"](png, 7, ["35", "44"])
+    elements = {part.split()[0] for part in re.split(r"!|\bt\. ", desc) if part.strip()}
+    assert {_PLUGIN_OF[element] for element in elements} <= set(splash["PIPELINE_PLUGINS"])
 
 
 def test_the_splash_waits_for_the_display_driver_only() -> None:

@@ -53,6 +53,16 @@ def pick_picture(png, marker=FIRST_START):
     return first if os.path.exists(marker) and os.path.exists(first % 0) else png
 
 
+def read_ahead(png):
+    """Have the kernel read the pictures while the rest loads: one by one, a busy card holds the spinner for seconds."""
+    for path in sorted(glob.glob(png.replace("%02d", "??"))):
+        try:
+            with open(path, "rb") as f:
+                os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_WILLNEED)
+        except OSError:
+            pass
+
+
 def pick_outputs(drm=DRM):
     """The card to drive and the ids of its connected connectors, or ``(None, [])``.
 
@@ -124,6 +134,9 @@ def start_gstreamer(folder=PLUGINS):
 
 
 def main():
+    png = pick_picture(sys.argv[1])
+    read_ahead(png)
+
     import gi
 
     gi.require_version("Gst", "1.0")
@@ -136,7 +149,7 @@ def main():
         fd = os.open(card, os.O_RDWR | os.O_CLOEXEC)
         ctypes.CDLL("libc.so.6", use_errno=True).ioctl(fd, DRM_IOCTL_SET_MASTER, 0)
     Gst = start_gstreamer()
-    pipe = Gst.parse_launch(pipeline_desc(pick_picture(sys.argv[1]), fd, cids))
+    pipe = Gst.parse_launch(pipeline_desc(png, fd, cids))
     pipe.set_state(Gst.State.PLAYING)
     signal.signal(signal.SIGTERM, lambda *_a: os._exit(0))
     GLib.MainLoop().run()

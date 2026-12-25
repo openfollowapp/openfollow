@@ -474,6 +474,9 @@ manual, so it must keep resolving.
   `splash.sh`) by file. GStreamer's own start would first list every installed
   plugin for root, minutes from a slow card before the first picture. An element
   added to the splash's pipeline needs its plugin in that list.
+- The splash has the kernel read all of the spinner's pictures at once, and its unit
+  reads before everything else that starts (`IOSchedulingClass=realtime`). Read one
+  by one while the card is busy, each picture would hold the spinner for seconds.
 - `openfollow-first-start.service` (`layer/openfollow.yaml` hook 2f) runs
   `python -m openfollow.first_start` between the splash and the session: it loads
   the graphics driver, GTK and the app's modules, has GStreamer write its plugin registry, and copies the

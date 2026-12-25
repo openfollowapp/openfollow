@@ -24,6 +24,8 @@ ConditionPathExists=/usr/share/openfollow/splash.sh
 # (see /usr/share/openfollow/splash.sh).
 Type=simple
 ExecStart=/usr/share/openfollow/splash.sh
+# Its few files come before everything else that starts from a slow card.
+IOSchedulingClass=realtime
 TimeoutStopSec=2
 KillMode=control-group
 Restart=no

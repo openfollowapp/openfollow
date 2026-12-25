@@ -87,6 +87,7 @@ class TestPathfinder:
     def test_a_full_path_takes_no_more_points(self, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
         full = PathConfig(name="full", points=[PathPointConfig(x=i) for i in range(MAX_PATH_POINTS)])
         app = _App(tmp_path, full)
+        save_config(app._config, app._config_path)
         app._paths.record("full", app._config.paths)
         with caplog.at_level(logging.WARNING):
             paths_runtime.pathfinder(app, 3, _Marker(9, 9, 0))

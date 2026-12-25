@@ -3550,3 +3550,14 @@ class TestSourcePickSave:
         assert banners == [
             ("The NDI® source is live but could not be saved.", "Check the station's storage, then pick it again.")
         ]
+
+    def test_a_save_that_fails_once_the_surface_is_locked_opens_no_menu(self, tmp_path) -> None:  # noqa: ANN001
+        from openfollow.runtime.app_modes import save_source_pick
+
+        app, _path, banners = self._station(tmp_path)
+        app._config_path = str(tmp_path / "gone" / "config.toml")
+        app._surface_lock = SimpleNamespace(locked=True)
+
+        save_source_pick(app, "ndi_source_name", "NEW (B)")
+
+        assert banners == []

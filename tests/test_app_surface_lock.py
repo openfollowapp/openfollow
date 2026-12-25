@@ -16,6 +16,7 @@ import pytest
 from openfollow.configuration import AppConfig, load_config, save_config
 from openfollow.runtime import app_modes
 from openfollow.runtime.app_surface_lock import apply_surface_lock_request, process_locked_input, set_surface_lock
+from openfollow.runtime.config_writer import ConfigWriter
 from openfollow.surface_lock import SOURCE_GAMEPAD, SOURCE_MENU, SOURCE_WEB, SurfaceLock
 
 pytestmark = pytest.mark.unit
@@ -70,6 +71,7 @@ def _app(tmp_path: Path, *, locked: bool = False) -> SimpleNamespace:
     return SimpleNamespace(
         _config=config,
         _config_path=str(path),
+        _config_writer=ConfigWriter(),
         _surface_lock=SurfaceLock(locked),
         _input_manager=_Manager(),
         _settings_menu_active=False,

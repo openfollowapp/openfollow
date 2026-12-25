@@ -24,6 +24,7 @@ from types import SimpleNamespace
 import pytest
 
 from openfollow.runtime import app_modes
+from openfollow.runtime.config_writer import ConfigWriter
 
 pytestmark = pytest.mark.unit
 
@@ -303,6 +304,7 @@ def test_ctrl_or_cmd_s_saves_nothing(modifier: str, monkeypatch, tmp_path) -> No
     app = _key_app(
         _config=AppConfig(camera=camera),
         _config_path=str(tmp_path / "c.toml"),
+        _config_writer=ConfigWriter(),
         _config_mtime=0,
         _camera=SimpleNamespace(to_config=lambda: CameraConfig(pos_x=9.0, fov=42.0)),
     )
@@ -979,6 +981,7 @@ def test_process_input_toggle_zones_pressed_flips_overlay(tmp_path) -> None:
         _browser_active=False,
         _config=cfg,
         _config_path=str(cfg_path),
+        _config_writer=ConfigWriter(),
         _settings_key_pressed=False,
     )
     app_modes.process_input(app, 0.01)
@@ -1003,13 +1006,15 @@ def test_toggle_zone_overlay_logs_the_field_on_save_failure(tmp_path, caplog) ->
 
     cfg = AppConfig()
     cfg.trigger_zones.show_overlay = False
-    app = SimpleNamespace(_config=cfg, _config_path=str(tmp_path / "missing-dir" / "cfg.toml"))
+    app = SimpleNamespace(
+        _config=cfg, _config_path=str(tmp_path / "missing-dir" / "cfg.toml"), _config_writer=ConfigWriter()
+    )
 
-    with caplog.at_level(_logging.WARNING, logger="openfollow.runtime.app_modes"):
+    with caplog.at_level(_logging.WARNING, logger="openfollow.runtime.config_writer"):
         app_modes._toggle_zone_overlay(app)
 
     assert cfg.trigger_zones.show_overlay is True
-    assert any("Failed to persist trigger_zones.show_overlay" in rec.message for rec in caplog.records)
+    assert any("Failed to save trigger_zones.show_overlay" in rec.message for rec in caplog.records)
 
 
 def test_process_source_selection_input_logs_on_exception(caplog) -> None:
@@ -1852,6 +1857,7 @@ def test_handle_key_press_main_mode_action_keys_dispatch_correctly() -> None:
         _selected_id=7,
         _server=_Server(),
         _config_path="/dev/null",
+        _config_writer=ConfigWriter(),
     )
     app.adjust_move_speed = lambda direction: speed_calls.append(direction)
     app._get_default_marker_position = lambda: (1.0, 2.0, 3.0)
@@ -2198,6 +2204,7 @@ def test_process_button_detection_completion_applies_results(tmp_path) -> None:
     app = SimpleNamespace(
         _config=cfg,
         _config_path=str(cfg_path),
+        _config_writer=ConfigWriter(),
         _config_mtime=0,
         _input_manager=_IM(),
         _button_detection=_Wizard(),
@@ -2341,6 +2348,7 @@ def test_handle_key_press_main_mode_toggle_zones_persists_overlay(tmp_path) -> N
     app = SimpleNamespace(
         _config=cfg,
         _config_path=str(cfg_path),
+        _config_writer=ConfigWriter(),
         _button_detection=None,
         _settings_menu_active=False,
         _video_receiver=None,

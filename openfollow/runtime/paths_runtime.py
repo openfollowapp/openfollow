@@ -9,10 +9,9 @@ import logging
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from openfollow.configuration import MAX_PATH_POINTS, AppConfig, PathConfig, PathPointConfig, save_config_change
+from openfollow.configuration import MAX_PATH_POINTS, AppConfig, PathConfig, PathPointConfig, save_config_changes
 from openfollow.osc.paths import PathActive, PathCommand
 from openfollow.paths.engine import Press
-from openfollow.restore_hold import HeldForRestartError
 
 logger = logging.getLogger(__name__)
 
@@ -52,18 +51,19 @@ def _record_point(app: Any, marker: Any) -> None:
     x, y, z = marker.pos
     full: list[str] = []
 
+    # Runs for the running config, then on the writer's thread for the file.
     def add_point(cfg: AppConfig) -> None:
         path = cfg.paths.find(name)
         if path is None:
             return
         if len(path.points) >= MAX_PATH_POINTS:
+            if not full:
+                logger.warning("Path %s already has %d points; not adding another", path.name, MAX_PATH_POINTS)
             full.append(path.name)
             return
         path.points.append(PathPointConfig(x, y, z))
 
     _write(app, add_point)
-    if full:
-        logger.warning("Path %s already has %d points; not adding another", full[0], MAX_PATH_POINTS)
     # A rebuild from a running config without the path would stop recording it; the reload watcher brings it.
     if app._config.paths.find(name) is not None:
         reload_paths(app)
@@ -148,9 +148,8 @@ def _write(app: Any, change: Callable[[AppConfig], None]) -> None:
     Only the change is written, so a web save the reload watcher has not applied yet is kept, and
     the file is not marked as loaded, so the watcher still applies it.
     """
-    try:
-        save_config_change(app._config_path, app._config, change)
-    except HeldForRestartError:
-        logger.info("Paths change not saved: OpenFollow is restarting after a restore.")
-    except Exception:
-        logger.exception("Failed to save the paths change.")
+    change(app._config)
+    path, running = app._config_path, app._config
+    app._config_writer.put(
+        "paths", {change: None}, lambda changes: save_config_changes(path, running, changes), what="the paths change"
+    )

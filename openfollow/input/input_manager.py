@@ -23,7 +23,6 @@ from openfollow.configuration import (
     park_changes_applied,
     parked_within,
     profiles_applied,
-    save_config_fields,
     save_park_changes,
     save_profile_changes,
 )
@@ -67,7 +66,6 @@ from openfollow.net_utils import plane_source_iface
 from openfollow.osc.input import OscMarkerAdapter
 from openfollow.osc.operator_message import OperatorMessageOscAdapter
 from openfollow.osc.paths import PathOscAdapter
-from openfollow.restore_hold import HeldForRestartError
 from openfollow.runtime import paths_runtime
 from openfollow.runtime.services_detection_pin import (
     get_or_create_manual_marker,
@@ -703,10 +701,10 @@ class InputManager:
             self.app._config.parked_marker_ids = parked
             set_parked(self.app, parked)
         # The file, not the running config, is the base: a web park may not have reached this thread yet.
-        try:
-            save_park_changes(self.app._config, self.app._config_path, parks)
-        except Exception:
-            logger.exception("Failed to save the parked markers.")
+        config, path = self.app._config, self.app._config_path
+        self.app._config_writer.put(
+            "parked", parks, lambda changes: save_park_changes(config, path, changes), what="the parked markers"
+        )
 
     def _apply_osc_profiles(self, requests: list[tuple[int | None, str]]) -> None:
         """Set prediction profiles from OSC in arrival order; ``None`` is every controlled marker."""
@@ -739,10 +737,13 @@ class InputManager:
         config = self.app._config
         config.marker_prediction_profiles = profiles_applied(config.marker_prediction_profiles, changes)
         # The file, not the running config, is the base: a web change may not have reached this thread yet.
-        try:
-            save_profile_changes(config, self.app._config_path, changes)
-        except Exception:
-            logger.exception("Failed to save the prediction profiles.")
+        path = self.app._config_path
+        self.app._config_writer.put(
+            "profiles",
+            changes,
+            lambda merged: save_profile_changes(config, path, merged),
+            what="the prediction profiles",
+        )
 
     def _apply_osc_position(self, marker_id: int, axes: dict[str, float], paths: PathEngine | None) -> None:
         if marker_id not in self.app._controlled_ids or holds(self.app, marker_id):
@@ -897,12 +898,7 @@ class InputManager:
         if not applied:
             app._config.detection = before
             return
-        try:
-            save_config_fields(app._config, app._config_path, ("detection.enabled",))
-        except HeldForRestartError:
-            logger.info("Person detection switched off, not saved: OpenFollow is restarting after a restore.")
-        except Exception:
-            logger.exception("Failed to save person detection switched off.")
+        app._config_writer.put_fields(app, "detection.enabled", what="person detection switched off")
         logger.warning("The touch remote took a marker: person detection is switched off.")
 
     def _apply_mouse3d(

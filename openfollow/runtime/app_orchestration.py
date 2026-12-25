@@ -16,10 +16,8 @@ from openfollow.configuration import (
     ConfigFileEmptyError,
     apply_runtime_config_changes,
     load_config,
-    save_config_fields,
 )
 from openfollow.psn.marker import MARKER_STALE_AFTER_S
-from openfollow.restore_hold import HeldForRestartError
 from openfollow.runtime.app_modes import _exclusive_mode_active
 from openfollow.runtime.app_surface_lock import apply_surface_lock_request
 from openfollow.runtime.services_marker_visuals import control_values
@@ -162,6 +160,7 @@ def housekeeping(app: OpenFollowApp) -> bool:
     # callback raised) AND can't starve the checks after it – a broken restart
     # check must not block Pi-network draining / button-detection forever.
     for check in (
+        app._config_writer.report_failures,
         app._check_config_reload,
         app._check_update_request,
         app._check_restart_request,
@@ -281,6 +280,9 @@ def check_config_reload(app: OpenFollowApp) -> None:
     now = time.monotonic()
     if now - app._last_config_check < 1.0:
         return
+    # The file lacks a change that runs already: reloading it would take that change back.
+    if app._config_writer.busy:
+        return
     app._last_config_check = now
 
     mtime = app._get_config_mtime()
@@ -347,16 +349,10 @@ def check_marker_speeds_persist(app: OpenFollowApp) -> None:
     if time.monotonic() - app._marker_speeds_dirty_since < _SPEED_PERSIST_SETTLE_S:
         return
 
-    try:
-        save_config_fields(app._config, app._config_path, ["marker_move_speeds"])
-    except HeldForRestartError:
-        logger.info("Per-marker move speeds not saved: OpenFollow is restarting after a restore.")
-        return
-    except Exception:
-        logger.exception("Failed to persist per-marker move speeds.")
-        # Back off to the settle cadence so a persistent failure (e.g. a full
-        # disk, or a transiently-malformed file) doesn't retry + log on every
-        # housekeeping tick. Stays dirty, so it still retries after the window.
+    def _again() -> None:
+        # Tried again after the settle time, so a full disk is not asked and logged on every tick.
+        app._marker_speeds_dirty = True
         app._marker_speeds_dirty_since = time.monotonic()
-        return
+
     app._marker_speeds_dirty = False
+    app._config_writer.put_fields(app, "marker_move_speeds", what="the marker speeds", on_failure=_again)

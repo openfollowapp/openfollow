@@ -20,6 +20,7 @@ from types import SimpleNamespace
 import pytest
 
 import openfollow.runtime.app_orchestration as orch
+from openfollow.runtime.config_writer import ConfigWriter
 
 pytestmark = pytest.mark.unit
 
@@ -144,6 +145,7 @@ def _make_fake_app(
         _web_listener_wait=None,
         _poll_web_listener_wait=lambda: False,
         _config_path=config_path,
+        _config_writer=ConfigWriter(),
         _last_config_check=0.0,
         _config_mtime=100.0,
         # recorders
@@ -477,6 +479,7 @@ class TestCheckConfigReload:
     def _app(self, config_path: str) -> SimpleNamespace:
         return SimpleNamespace(
             _config_path=config_path,
+            _config_writer=ConfigWriter(),
             _config_mtime=100.0,
             _last_config_check=0.0,
             _get_config_mtime=lambda: 200.0,
@@ -1176,6 +1179,7 @@ class TestCheckMarkerSpeedsPersist:
         )
         return SimpleNamespace(
             _config_path=str(config_path),
+            _config_writer=ConfigWriter(),
             _config=cfg,
             _marker_speeds_dirty=dirty,
             _marker_speeds_dirty_since=dirty_since,
@@ -1309,6 +1313,7 @@ class TestCheckMarkerSpeedsPersist:
         live.grid.width = 10.0  # stale in-memory value
         app = SimpleNamespace(
             _config_path=str(config_path),
+            _config_writer=ConfigWriter(),
             _config=live,
             _marker_speeds_dirty=True,
             _marker_speeds_dirty_since=90.0,
@@ -1332,6 +1337,7 @@ class TestCheckMarkerSpeedsPersist:
         cfg = AppConfig(controlled_marker_ids=[1], marker_move_speeds={1: 1.0})
         app = SimpleNamespace(
             _config_path=str(config_path),
+            _config_writer=ConfigWriter(),
             _config=cfg,
             _selected_id=1,
             _speed_key_streak={},

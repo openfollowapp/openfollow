@@ -23,6 +23,7 @@ from openfollow.operator_messages import OperatorMessageStore
 from openfollow.osc.input import _SPLITS_TO_HOLD, OscMarkerAdapter
 from openfollow.osc.service import OscService
 from openfollow.psn.marker import Marker
+from openfollow.runtime.config_writer import ConfigWriter
 from openfollow.scene.solver import camera_params, project_points
 
 pytestmark = pytest.mark.integration
@@ -1146,6 +1147,7 @@ def test_a_station_controlling_no_marker_still_switches_paths(path_app, tmp_path
         paths=[PathConfig(name="cross", active=True, points=[PathPointConfig(-5, 0, 0), PathPointConfig(5, 0, 0)])],
     )
     app._config_path = str(tmp_path / "config.toml")
+    app._config_writer = ConfigWriter()
     app._get_config_mtime = lambda: 1.0
     manager = InputManager(app)
     manager.path_osc_handler = SimpleNamespace(take=lambda: [PathActive("cross", False)])

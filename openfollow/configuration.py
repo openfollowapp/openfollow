@@ -4217,20 +4217,20 @@ def stage_config(config: AppConfig, path: str, staged: Path, *, replace_unreadab
             os.fsync(fh.fileno())
 
 
-def save_config_change(path: str, running: AppConfig, change: Callable[[AppConfig], None]) -> None:
-    """Make ``change`` in ``running`` and in the config file as it is on disk now.
+def save_config_changes(path: str, running: AppConfig, changes: Iterable[Callable[[AppConfig], None]]) -> None:
+    """Make *changes*, which ``running`` has already, in the config file as it is on disk now.
 
-    For a writer whose running config may lag the file: only what ``change`` sets is written, under
+    For a writer whose running config may lag the file: only what the changes set is written, under
     ``config_write_lock``, so a save another thread made in the meantime survives. With no file yet,
     ``running`` is written whole.
     """
-    change(running)
     with config_write_lock:
         current = read_config_whole(path)
         if current is None:
             save_config(running, path)
             return
-        change(current)
+        for change in changes:
+            change(current)
         save_config(current, path)
 
 

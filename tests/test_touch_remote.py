@@ -38,6 +38,7 @@ from openfollow.marker_limits import MAX_REACH_M
 from openfollow.operator_messages import OperatorMessageStore
 from openfollow.paths.engine import PathEngine
 from openfollow.psn.marker import Marker
+from openfollow.runtime.config_writer import ConfigWriter
 
 pytestmark = pytest.mark.usefixtures("every_feature_on")
 
@@ -369,6 +370,7 @@ class _App:
         self._config.marker.default_pos_y = 6.0
         self._config.marker.default_pos_z = 7.0
         self._config_path = config_path
+        self._config_writer = ConfigWriter()
         self._controlled_ids = [10, 11]
         self._selected_id = 10
         self._server = _Server()

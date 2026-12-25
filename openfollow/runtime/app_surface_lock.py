@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING
 
 from openfollow.runtime.app_modes import (
     _exclusive_mode_active,
-    _persist_config,
     close_all_screens,
     exit_slot_pin_capture,
 )
@@ -44,7 +43,7 @@ def set_surface_lock(app: OpenFollowApp, locked: bool, source: str) -> None:
     else:
         _on_unlock(app)
     app._config.surface_locked = locked
-    _persist_config(app, "surface_locked")
+    app._config_writer.put_fields(app, "surface_locked")
 
 
 def _on_lock(app: OpenFollowApp) -> None:

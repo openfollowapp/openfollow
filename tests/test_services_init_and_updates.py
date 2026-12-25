@@ -47,6 +47,7 @@ from openfollow.net_egress import Egress
 from openfollow.net_utils import resolve_plane_source_ip as _REAL_RESOLVE_PLANE_SOURCE_IP
 from openfollow.psn.server import _UNCHANGED as _UNCHANGED_SENTINEL
 from openfollow.recording.service import RecordingRefused
+from openfollow.runtime.config_writer import ConfigWriter
 from openfollow.runtime.services_marker_visuals import _resolve_marker_color
 from openfollow.services import AppRuntimeServices
 from openfollow.surface_lock import SurfaceLock
@@ -347,6 +348,7 @@ def _dummy_app(cfg: AppConfig | None = None) -> SimpleNamespace:
     return SimpleNamespace(
         _config=cfg,
         _config_path="/tmp/openfollow-test.toml",
+        _config_writer=ConfigWriter(),
         _canvas=None,
         _camera=None,
         _server=None,
@@ -2251,6 +2253,18 @@ class TestShutdown:
         services._app._server = _FakePsnServer()
         services.shutdown()
         assert services._app._server.stop_called is True
+
+    def test_a_change_made_just_before_the_stop_is_saved(self, services: AppRuntimeServices) -> None:
+        saved: list[threading.Thread] = []
+        writer = services._app._config_writer
+        writer.start()
+        # OSC still applies until its service is stopped.
+        services._osc_service.shutdown = lambda: writer.put(  # type: ignore[method-assign]
+            "a", {}, lambda _changes: saved.append(threading.current_thread()), what="a"
+        )
+        services.shutdown()
+        assert len(saved) == 1
+        assert saved[0] is not threading.current_thread()
 
     def test_none_subsystems_are_skipped_cleanly(self, services: AppRuntimeServices) -> None:
         # All subsystems start as None – shutdown must not raise.

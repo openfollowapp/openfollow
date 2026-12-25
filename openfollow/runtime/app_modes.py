@@ -15,6 +15,7 @@ import logging
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
@@ -280,11 +281,14 @@ def _toggle_zone_overlay(app: OpenFollowApp) -> None:
     """Flip trigger_zones.show_overlay and persist the change."""
     cfg = app._config.trigger_zones
     cfg.show_overlay = not cfg.show_overlay
-    _persist_config(app, "trigger_zones.show_overlay")
+    app._config_writer.put_fields(app, "trigger_zones.show_overlay")
 
 
 def _persist_config(app: OpenFollowApp, *names: str, replace_unreadable: bool = False) -> bool:
     """Write the named fields into config.toml as it is on disk; log and return False on failure (no raise).
+
+    Waits for the card, so every marker does: only for a step that depends on the save. Anything else is
+    handed to ``app._config_writer``.
 
     The mtime is left alone: the reload that follows finds these fields unchanged
     and applies whatever else the file holds.
@@ -1233,15 +1237,12 @@ def confirm_source_type_selection(app: OpenFollowApp) -> None:
             )
             return
         app._config.video_source_type = new_type
-        saved = _persist_config(app, "video_source_type")
         logger.info("Video source type set to: %s (live)", new_type)
-        if not saved:
-            exit_source_type_selection(app)
-            _report_unsaved(app, display, "switch again")
-            return
 
     exit_source_type_selection(app)
     _route_after_video_source_change(app, new_type)
+    if new_type != old_type:
+        _save_picked(app, "video_source_type", unsaved=lambda: _report_unsaved(app, display, "switch again"))
 
 
 def _unsaved_reason(app: OpenFollowApp, again: str) -> tuple[str, str]:
@@ -1271,12 +1272,28 @@ def _report_unsaved(app: OpenFollowApp, what: str, again: str) -> None:
     _enter_unsaved_menu(app, f"{what} is live but could not be saved.", again)
 
 
+def _save_picked(app: OpenFollowApp, *names: str, unsaved: Callable[[], None]) -> None:
+    """Save what was picked on screen; *unsaved* opens Settings on a failure, from whichever screen is open then."""
+
+    def _failed() -> None:
+        # A locked surface takes no menu; the log has the failure.
+        if is_surface_locked(app):
+            return
+        close_all_screens(app)
+        unsaved()
+
+    app._config_writer.put_fields(app, *names, on_failure=_failed)
+
+
 def save_source_pick(app: OpenFollowApp, field: str, value: str) -> None:
     """Save a source picked on screen; its input is connecting to it already, so the reload swaps nothing."""
     setattr(app._config, field, value)
-    if not _persist_config(app, field):
-        what = f"The {_input_display_name(app._config.video_source_type)} source"
-        _report_unsaved(app, what, "pick it again")
+    source_type = app._config.video_source_type
+
+    def _unsaved() -> None:
+        _report_unsaved(app, f"The {_input_display_name(source_type)} source", "pick it again")
+
+    _save_picked(app, field, unsaved=_unsaved)
 
 
 def _input_display_name(source_type: str) -> str:
@@ -1296,10 +1313,8 @@ def _input_declares(source_type: str, field: str) -> bool:
 def _save_for_input_not_running(app: OpenFollowApp, field: str, value: str, label: str, again: str) -> None:
     """Save a plain edit whose input a reload replaced while the editor was open; nothing is swapped."""
     setattr(app._config, field, value)
-    if _persist_config(app, field):
-        logger.info("Set %s to %r; its input is not running.", field, value)
-        return
-    _enter_unsaved_menu(app, f"{label} could not be saved.", again)
+    logger.info("Set %s to %r; its input is not running.", field, value)
+    _save_picked(app, field, unsaved=lambda: _enter_unsaved_menu(app, f"{label} could not be saved.", again))
 
 
 # ---------------------------------------------------------------------------
@@ -1384,7 +1399,7 @@ def confirm_url_editor(app: OpenFollowApp) -> None:
     except Exception as error:  # noqa: BLE001
         if switching:
             setattr(app._config, field, new_value)
-            _persist_config(app, field)
+            app._config_writer.put_fields(app, field)
         logger.warning(
             "URL editor: swap to %r with %s=%r failed: %s – keeping %r.",
             source_type,
@@ -1402,12 +1417,11 @@ def confirm_url_editor(app: OpenFollowApp) -> None:
         return
     setattr(app._config, field, new_value)
     app._config.video_source_type = source_type
-    saved = _persist_config(app, field, *(("video_source_type",) if switching else ()))
     logger.info("Set %s to %r", field, new_value)
     exit_url_editor(app)
-    if not saved:
-        what, again = (_input_display_name(source_type), "switch again") if switching else (label, "enter it again")
-        _report_unsaved(app, what, again)
+    what, again = (_input_display_name(source_type), "switch again") if switching else (label, "enter it again")
+    names = (field, "video_source_type") if switching else (field,)
+    _save_picked(app, *names, unsaved=lambda: _report_unsaved(app, what, again))
 
 
 def process_url_editor_input(app: OpenFollowApp) -> None:
@@ -1530,7 +1544,7 @@ def confirm_field_choice_picker(app: OpenFollowApp) -> None:
     except Exception as error:  # noqa: BLE001
         if switching:
             setattr(app._config, field_name, value)
-            _persist_config(app, field_name)
+            app._config_writer.put_fields(app, field_name)
             logger.warning(
                 "Field-choice picker: swap to %r still failed: %s – keeping %r.",
                 source_type,
@@ -1559,12 +1573,11 @@ def confirm_field_choice_picker(app: OpenFollowApp) -> None:
         return
     setattr(app._config, field_name, value)
     app._config.video_source_type = source_type
-    saved = _persist_config(app, field_name, *(("video_source_type",) if switching else ()))
     logger.info("Set %s to %r", field_name, value)
     exit_field_choice_picker(app)
-    if not saved:
-        what, again = (_input_display_name(source_type), "switch again") if switching else (label, "pick it again")
-        _report_unsaved(app, what, again)
+    what, again = (_input_display_name(source_type), "switch again") if switching else (label, "pick it again")
+    names = (field_name, "video_source_type") if switching else (field_name,)
+    _save_picked(app, *names, unsaved=lambda: _report_unsaved(app, what, again))
 
 
 def process_field_choice_picker_input(app: OpenFollowApp) -> None:
@@ -1897,6 +1910,13 @@ def enter_button_detection(app: OpenFollowApp) -> None:
         app._web_server.set_button_detection_active(True)
 
 
+def _report_detection_ended(app: OpenFollowApp) -> None:
+    """Let the web page show the mapping again: it reads the file, so not before the detected one is saved."""
+    if app._web_server is not None:
+        # A detection started since the save keeps the page waiting.
+        app._web_server.set_button_detection_active(app._button_detection is not None)
+
+
 def process_button_detection(app: OpenFollowApp) -> None:
     """Poll the wizard each frame; apply results when done."""
     wizard = app._button_detection
@@ -1935,23 +1955,19 @@ def process_button_detection(app: OpenFollowApp) -> None:
         app._config.controller.mapped_controller_name = wizard.controller_name
         app._config.controller.mapped_controller_guid = wizard.controller_guid
         app._config.controller.__post_init__()
-        # Non-raising: tear-down below must run so a disk error can't loop the tick.
-        _persist_config(
+        app._button_detection = None
+        app._config_writer.put_fields(
             app,
             *(f"controller.{name}" for name in detect_map),
             "controller.button_raw_indices",
             "controller.swap_triggers",
             "controller.mapped_controller_name",
             "controller.mapped_controller_guid",
+            what="the detected buttons",
+            on_end=lambda: _report_detection_ended(app),
         )
         input_manager.gamepad_handler.apply_config()
         logger.info("Button detection map applied: %s", detect_map)
-        app._button_detection = None
-        # pragma: no branch – button-detection wizard is only entered
-        # via the web server's button-detection action, so ``_web_server``
-        # is always non-None at the call site.
-        if app._web_server is not None:  # pragma: no branch
-            app._web_server.set_button_detection_active(False)
     # pragma: no branch – wizard is_done is the exhaustive elif over
     # the wizard-completion state; the False arm only fires while the
     # wizard is mid-poll, which is guarded by the early-return above.
@@ -2010,18 +2026,18 @@ def exit_slot_pin_capture(app: OpenFollowApp) -> None:
         _end_slot_pin_capture(app, False)
 
 
-def save_slot_pins(app: OpenFollowApp) -> bool:
+def save_slot_pins(app: OpenFollowApp) -> None:
     """Write the slot table's pins to config.toml, and to the running config so the reload sees no change."""
     manager = app._input_manager
     if manager is None:
-        return False
+        return
     app._config.controller.slot_pins = manager.slot_pins()
-    return _persist_config(app, "controller.slot_pins")
+    app._config_writer.put_fields(app, "controller.slot_pins")
 
 
-def save_slot_markers(app: OpenFollowApp) -> bool:
+def save_slot_markers(app: OpenFollowApp) -> None:
     """Write the running config's marker picks to config.toml."""
-    return _persist_config(app, "controller.slot_markers")
+    app._config_writer.put_fields(app, "controller.slot_markers")
 
 
 def _end_slot_pin_capture(app: OpenFollowApp, pinned: bool) -> None:

@@ -52,6 +52,7 @@ from openfollow.configuration import (
     viewed_with_controlled,
 )
 from openfollow.lens_model import C_BOUND, lens_warp_is_valid
+from openfollow.runtime.config_writer import ConfigWriter
 
 _NEW_BUTTON_FIELDS = (
     "btn_next_marker",
@@ -1231,16 +1232,16 @@ def test_the_backup_holds_the_bytes_the_save_checked(temp_config_path, monkeypat
     assert _bak_of(temp_config_path).read_bytes() == checked
 
 
-def test_save_config_change_writes_the_running_config_when_the_file_vanished_after_the_check(
+def test_save_config_changes_writes_the_running_config_when_the_file_vanished_after_the_check(
     temp_config_path, monkeypatch
 ) -> None:
     import openfollow.configuration as cfg_mod
-    from openfollow.configuration import save_config_change
+    from openfollow.configuration import save_config_changes
 
     monkeypatch.setattr(cfg_mod.os.path, "exists", lambda _p: True)
-    running = AppConfig(web_port=8080, psn_system_name="Stage Left")
+    running = AppConfig(web_port=9090, psn_system_name="Stage Left")
 
-    save_config_change(str(temp_config_path), running, lambda cfg: setattr(cfg, "web_port", 9090))
+    save_config_changes(str(temp_config_path), running, [lambda cfg: setattr(cfg, "web_port", 9090)])
 
     monkeypatch.undo()
     saved = load_config(str(temp_config_path), strict=True)
@@ -1248,14 +1249,14 @@ def test_save_config_change_writes_the_running_config_when_the_file_vanished_aft
 
 
 @_UNREADABLE
-def test_save_config_change_refuses_an_empty_or_unreadable_file(temp_config_path, content) -> None:
-    from openfollow.configuration import save_config_change
+def test_save_config_changes_refuses_an_empty_or_unreadable_file(temp_config_path, content) -> None:
+    from openfollow.configuration import save_config_changes
 
     temp_config_path.write_bytes(content)
     running = AppConfig(psn_system_name="Running")
 
     with pytest.raises(ConfigFileUnreadableError):
-        save_config_change(str(temp_config_path), running, lambda cfg: setattr(cfg, "web_port", 9090))
+        save_config_changes(str(temp_config_path), running, [lambda cfg: setattr(cfg, "web_port", 9090)])
 
     assert temp_config_path.read_bytes() == content
 
@@ -3392,6 +3393,8 @@ def test_apply_runtime_mirrors_no_plugin_field_that_is_not_stored(monkeypatch) -
 def _app_on_file(path: str) -> _DummyApp:
     app = _DummyApp(load_config(path))
     app._config_path = path
+    app._config_writer = ConfigWriter()
+    app._button_detection = None
     return app
 
 

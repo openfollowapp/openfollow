@@ -45,6 +45,7 @@ from openfollow.osc.service import _PYTHONOSC_AVAILABLE, OscService
 from openfollow.paths.engine import PathEngine
 from openfollow.psn.marker import Marker
 from openfollow.runtime import paths_runtime
+from openfollow.runtime.config_writer import ConfigWriter
 
 pytestmark = pytest.mark.unit
 
@@ -267,6 +268,7 @@ class _DummyApp:
         self._controlled_ids = [10, 11]
         self._selected_id = 10
         self._config_path = "config.toml"
+        self._config_writer = ConfigWriter()
 
         self._server = _DummyServer()
         self._server.add_marker(10).set_pos(0.0, 0.0, 0.0)
@@ -414,6 +416,7 @@ class TestOscPark:
         app = _DummyApp(osc_enabled=True)
         app._config.controlled_marker_ids = [10, 11]
         app._config_path = str(tmp_path / "config.toml")
+        app._config_writer = ConfigWriter()
         save_config(app._config, app._config_path)
         return app
 
@@ -560,6 +563,7 @@ class TestOscPredictionProfile:
         app = _DummyApp(osc_enabled=True)
         app._config.controlled_marker_ids = [10, 11]
         app._config_path = str(tmp_path / "config.toml")
+        app._config_writer = ConfigWriter()
         save_config(app._config, app._config_path)
         return app
 
@@ -644,6 +648,7 @@ class TestStepPredictionProfile:
         app = _DummyApp()
         app._config.controlled_marker_ids = [10, 11]
         app._config_path = str(tmp_path / "config.toml")
+        app._config_writer = ConfigWriter()
         save_config(app._config, app._config_path)
         return app
 
@@ -1241,6 +1246,7 @@ def _every_marker_app(tmp_path: Path) -> _DummyApp:
     app._config.parked_marker_ids = [10]
     app._config.marker_prediction_profiles = {11: "slow"}
     app._config_path = str(tmp_path / "config.toml")
+    app._config_writer = ConfigWriter()
     save_config(app._config, app._config_path)
     set_parked(app, [10])
     app._server.get_marker(10).set_pos(1.0, 0.0, 0.0)

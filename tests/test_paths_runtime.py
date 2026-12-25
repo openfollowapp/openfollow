@@ -24,6 +24,7 @@ from openfollow.configuration import (
 from openfollow.osc.paths import MarkerPath, PathActive, PathCommand
 from openfollow.paths.engine import PathEngine
 from openfollow.runtime import paths_runtime
+from openfollow.runtime.config_writer import ConfigWriter
 
 pytestmark = pytest.mark.unit
 
@@ -38,6 +39,7 @@ class _App:
         self._config = AppConfig(paths=PathsConfig(slide_time=0.0, paths=list(paths)))
         self._config.ui.shown_features = ["paths"] if experimental else []
         self._config_path = str(tmp_path / "config.toml")
+        self._config_writer = ConfigWriter()
         self._config_mtime = 0.0
         self._paths = PathEngine()
         paths_runtime.reload_paths(self)
@@ -85,6 +87,7 @@ class TestPathfinder:
     def test_a_full_path_takes_no_more_points(self, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
         full = PathConfig(name="full", points=[PathPointConfig(x=i) for i in range(MAX_PATH_POINTS)])
         app = _App(tmp_path, full)
+        save_config(app._config, app._config_path)
         app._paths.record("full", app._config.paths)
         with caplog.at_level(logging.WARNING):
             paths_runtime.pathfinder(app, 3, _Marker(9, 9, 0))
@@ -284,7 +287,7 @@ class TestOneFrameOfCommands:
     def counted(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[_App, dict[str, int]]:
         app = _App(tmp_path, _cross(), _side())
         calls = {"save": 0, "reload": 0}
-        save, reload = paths_runtime.save_config_change, app._paths.reload
+        save, reload = paths_runtime.save_config_changes, app._paths.reload
 
         def counted_save(*args: Any) -> None:
             calls["save"] += 1
@@ -294,7 +297,7 @@ class TestOneFrameOfCommands:
             calls["reload"] += 1
             reload(*args, **kwargs)
 
-        monkeypatch.setattr(paths_runtime, "save_config_change", counted_save)
+        monkeypatch.setattr(paths_runtime, "save_config_changes", counted_save)
         monkeypatch.setattr(app._paths, "reload", counted_reload)
         return app, calls
 

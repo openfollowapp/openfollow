@@ -22,6 +22,7 @@ from openfollow.input.slot_pin_capture import CAPTURE_TIMEOUT_S, RELEASE_TIMEOUT
 from openfollow.operator_messages import OperatorMessageStore
 from openfollow.psn import Marker
 from openfollow.runtime import app_commands, app_modes
+from openfollow.runtime.config_writer import ConfigWriter
 from openfollow.services import WebCommandQueue
 
 pytestmark = pytest.mark.unit
@@ -720,6 +721,7 @@ def running(station, tmp_path):
         app._input_manager = manager
         app._web_commands = WebCommandQueue()
         app._config_path = str(tmp_path / "config.toml")
+        app._config_writer = ConfigWriter()
         app._slot_pin_prompt = None
         return manager, app, clock
 
@@ -854,8 +856,10 @@ def test_web_cancel_with_nothing_armed_does_nothing(running) -> None:
 
 
 def test_pins_are_not_saved_without_an_input_manager() -> None:
-    app = SimpleNamespace(_input_manager=None)
-    assert app_modes.save_slot_pins(app) is False
+    saves: list[Any] = []
+    app = SimpleNamespace(_input_manager=None, _config_writer=SimpleNamespace(put_fields=lambda *a: saves.append(a)))
+    app_modes.save_slot_pins(app)
+    assert saves == []
 
 
 def test_a_capture_armed_without_a_prompt_ends_cleanly(running) -> None:

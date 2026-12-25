@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from openfollow.runtime import config_writer as config_writer_module
 from openfollow.runtime.app_modes import (
     adjust_move_speed,
     build_settings_menu_items,
@@ -25,6 +26,7 @@ from openfollow.runtime.app_modes import (
     on_screen_mode_active,
     process_input,
 )
+from openfollow.runtime.config_writer import ConfigWriter
 
 pytestmark = pytest.mark.unit
 
@@ -864,6 +866,7 @@ class TestSourceTypeSelection:
             def __init__(self) -> None:
                 self._config = cfg
                 self._config_path = "/dev/null"
+                self._config_writer = ConfigWriter()
                 self._config_mtime = 0.0
                 self._runtime_services = _Services()
                 self._input_manager = _IM()
@@ -1030,7 +1033,7 @@ class TestSourceTypeSelection:
             "openfollow.video.inputs.get_input_class",
             lambda iid: _BlankPlugin if iid == "blank" else None,
         )
-        monkeypatch.setattr(app_modes, "save_config_fields", lambda *a, **kw: None)
+        monkeypatch.setattr(config_writer_module, "save_config_fields", lambda *a, **kw: None)
         app = self._make_app(current_type="ndi")
         app._source_type_selection_active = True
         app._available_source_types = [("ndi", "NDI"), ("blank", "Blank")]
@@ -1047,7 +1050,7 @@ class TestSourceTypeSelection:
     ) -> None:
         from openfollow.runtime import app_modes
 
-        monkeypatch.setattr(app_modes, "save_config_fields", lambda *a, **kw: None)
+        monkeypatch.setattr(config_writer_module, "save_config_fields", lambda *a, **kw: None)
         app = self._make_app(current_type="ndi")
         app._source_type_selection_active = True
         app._available_source_types = [("ndi", "NDI"), ("rtsp", "RTSP")]
@@ -1078,7 +1081,7 @@ class TestSourceTypeSelection:
         editor, even though NDI also has a string field)."""
         from openfollow.runtime import app_modes
 
-        monkeypatch.setattr(app_modes, "save_config_fields", lambda *a, **kw: None)
+        monkeypatch.setattr(config_writer_module, "save_config_fields", lambda *a, **kw: None)
         app = self._make_app(current_type="rtsp", rtsp_url="rtsp://x")
         app._source_type_selection_active = True
         app._available_source_types = [("rtsp", "RTSP"), ("ndi", "NDI")]
@@ -1097,11 +1100,18 @@ class TestSourceTypeSelection:
         def _boom(*_a: object, **_k: object) -> None:
             raise OSError("read-only file system")
 
-        monkeypatch.setattr(app_modes, "save_config_fields", _boom)
+        monkeypatch.setattr(config_writer_module, "save_config_fields", _boom)
         app = self._make_app(current_type="ndi", rtsp_url="rtsp://192.0.2.20/stream")
         app._source_type_selection_active = True
         app._available_source_types = [("ndi", "NDI"), ("rtsp", "RTSP")]
         app._selected_source_type_index = 1
+        opened = app._enter_url_editor
+
+        def _open(**kwargs: Any) -> None:
+            opened(**kwargs)
+            app._url_editor_active = True
+
+        app._enter_url_editor = _open
         app_modes.confirm_source_type_selection(app)
         assert app._swap_calls == ["rtsp"]
         assert app._config.video_source_type == "rtsp"  # it runs
@@ -1111,7 +1121,8 @@ class TestSourceTypeSelection:
             app._settings_menu_banner_action
             == "Restart OpenFollow to start again with default settings, then switch again."
         )
-        assert app._url_editor_calls == []
+        assert app._url_editor_calls == [True]
+        assert app._url_editor_active is False  # closed again for the banner
 
     def test_confirm_live_swaps_and_persists(
         self,
@@ -1121,7 +1132,7 @@ class TestSourceTypeSelection:
 
         saves: list = []
         monkeypatch.setattr(
-            app_modes,
+            config_writer_module,
             "save_config_fields",
             lambda cfg, path, names, **_kw: saves.append((tuple(names), cfg.video_source_type, path)),
         )
@@ -1151,7 +1162,7 @@ class TestSourceTypeSelection:
         from openfollow.runtime import app_modes
 
         monkeypatch.setattr(
-            app_modes,
+            config_writer_module,
             "save_config_fields",
             lambda *a, **kw: pytest.fail("must not save on apply failure"),
         )
@@ -1207,7 +1218,7 @@ class TestSourceTypeSelection:
     ) -> None:
         from openfollow.runtime import app_modes
 
-        monkeypatch.setattr(app_modes, "save_config_fields", lambda *a, **kw: None)
+        monkeypatch.setattr(config_writer_module, "save_config_fields", lambda *a, **kw: None)
         app = self._make_app(current_type="ndi")
         app._source_type_selection_active = True
         app._available_source_types = [("ndi", "NDI"), ("rtsp", "RTSP")]
@@ -1234,7 +1245,7 @@ class TestSourceTypeSelection:
         source-type picker just like it does for the iface picker."""
         from openfollow.runtime import app_modes
 
-        monkeypatch.setattr(app_modes, "save_config_fields", lambda *a, **kw: None)
+        monkeypatch.setattr(config_writer_module, "save_config_fields", lambda *a, **kw: None)
 
         class _Inp:
             def __init__(self, *, up=False, down=False, confirm=False, cancel=False) -> None:
@@ -1392,7 +1403,7 @@ class TestSourceTypeSelection:
     ) -> None:
         from openfollow.runtime import app_modes
 
-        monkeypatch.setattr(app_modes, "save_config_fields", lambda *a, **kw: None)
+        monkeypatch.setattr(config_writer_module, "save_config_fields", lambda *a, **kw: None)
 
         class _Inp:
             up_pressed = False
@@ -1451,6 +1462,7 @@ class TestUrlEditor:
             def __init__(self) -> None:
                 self._config = cfg
                 self._config_path = "/dev/null"
+                self._config_writer = ConfigWriter()
                 self._config_mtime = 0.0
                 self._runtime_services = _Services()
                 self._canvas = _Canvas()
@@ -1595,7 +1607,7 @@ class TestUrlEditor:
         from openfollow.runtime import app_modes
 
         monkeypatch.setattr(
-            app_modes,
+            config_writer_module,
             "save_config_fields",
             lambda *a, **kw: pytest.fail("must not save on cancel"),
         )
@@ -1617,7 +1629,7 @@ class TestUrlEditor:
         def _boom(*_a: object, **_k: object) -> None:
             raise OSError("read-only file system")
 
-        monkeypatch.setattr(app_modes, "save_config_fields", _boom)
+        monkeypatch.setattr(config_writer_module, "save_config_fields", _boom)
         app = self._make_app(video_source_type="rtsp")
         app_modes.enter_url_editor(app)
         for ch in "rtsp://192.0.2.20/stream":
@@ -1641,7 +1653,7 @@ class TestUrlEditor:
         def _boom(*_a: object, **_k: object) -> None:
             raise OSError("read-only file system")
 
-        monkeypatch.setattr(app_modes, "save_config_fields", _boom)
+        monkeypatch.setattr(config_writer_module, "save_config_fields", _boom)
         app = self._make_app(video_source_type="ndi")
         app_modes.enter_url_editor(app, source_type="rtsp")
         for ch in "rtsp://192.0.2.20/stream":
@@ -1663,7 +1675,7 @@ class TestUrlEditor:
 
         saves: list[dict[str, object]] = []
         monkeypatch.setattr(
-            app_modes,
+            config_writer_module,
             "save_config_fields",
             lambda cfg, _path, names, **_kw: saves.append({n: getattr(cfg, n) for n in names}),
         )
@@ -1688,7 +1700,7 @@ class TestUrlEditor:
         def _boom(*_a: object, **_k: object) -> None:
             raise OSError("read-only file system")
 
-        monkeypatch.setattr(app_modes, "save_config_fields", _boom)
+        monkeypatch.setattr(config_writer_module, "save_config_fields", _boom)
         app = self._make_app(video_source_type="rtsp")
         app_modes.enter_url_editor(app)
         app._config.video_source_type = "srt"
@@ -1709,7 +1721,7 @@ class TestUrlEditor:
 
         saves: list = []
         monkeypatch.setattr(
-            app_modes,
+            config_writer_module,
             "save_config_fields",
             lambda cfg, path, names, **_kw: saves.append((tuple(names), cfg.rtsp_url, path)),
         )
@@ -1729,7 +1741,7 @@ class TestUrlEditor:
         from openfollow.runtime import app_modes
 
         monkeypatch.setattr(
-            app_modes,
+            config_writer_module,
             "save_config_fields",
             lambda *a, **kw: pytest.fail("must not save without field"),
         )
@@ -1747,7 +1759,7 @@ class TestUrlEditor:
 
         saves: list[dict[str, object]] = []
         monkeypatch.setattr(
-            app_modes,
+            config_writer_module,
             "save_config_fields",
             lambda cfg, _path, names, **_kw: saves.append({n: getattr(cfg, n) for n in names}),
         )
@@ -1772,7 +1784,7 @@ class TestUrlEditor:
 
         saves: list[dict[str, object]] = []
         monkeypatch.setattr(
-            app_modes,
+            config_writer_module,
             "save_config_fields",
             lambda cfg, _path, names, **_kw: saves.append({n: getattr(cfg, n) for n in names}),
         )
@@ -1800,7 +1812,7 @@ class TestUrlEditor:
 
         saves: list[dict[str, object]] = []
         monkeypatch.setattr(
-            app_modes,
+            config_writer_module,
             "save_config_fields",
             lambda cfg, _path, names, **_kw: saves.append({n: getattr(cfg, n) for n in names}),
         )
@@ -1824,7 +1836,7 @@ class TestUrlEditor:
 
         saves: list[dict[str, object]] = []
         monkeypatch.setattr(
-            app_modes,
+            config_writer_module,
             "save_config_fields",
             lambda cfg, _path, names, **_kw: saves.append({n: getattr(cfg, n) for n in names}),
         )
@@ -2050,6 +2062,7 @@ class TestSourceTypeAutoChainEditor:
             def __init__(self) -> None:
                 self._config = cfg
                 self._config_path = "/dev/null"
+                self._config_writer = ConfigWriter()
                 self._config_mtime = 0.0
                 self._runtime_services = _Services()
                 self._canvas = _Canvas()
@@ -2162,6 +2175,7 @@ class TestFieldChoicePicker:
             def __init__(self) -> None:
                 self._config = cfg
                 self._config_path = "/dev/null"
+                self._config_writer = ConfigWriter()
                 self._config_mtime = 0.0
                 self._runtime_services = _Services()
                 self._canvas = _Canvas()
@@ -2296,7 +2310,7 @@ class TestFieldChoicePicker:
         def _boom(*_a: object, **_k: object) -> None:
             raise OSError("read-only file system")
 
-        monkeypatch.setattr(app_modes, "save_config_fields", _boom)
+        monkeypatch.setattr(config_writer_module, "save_config_fields", _boom)
         app = self._make_app(v4l2_render="native")
         app_modes.enter_field_choice_picker(app)
         app._field_choice_selected_index = 1
@@ -2321,7 +2335,7 @@ class TestFieldChoicePicker:
         def _boom(*_a: object, **_k: object) -> None:
             raise OSError("read-only file system")
 
-        monkeypatch.setattr(app_modes, "save_config_fields", _boom)
+        monkeypatch.setattr(config_writer_module, "save_config_fields", _boom)
         app = self._make_app(video_source_type="ndi")
         app_modes.enter_field_choice_picker(app, source_type="v4l2")
         app._field_choice_selected_index = 1
@@ -2343,7 +2357,7 @@ class TestFieldChoicePicker:
         def _boom(*_a: object, **_k: object) -> None:
             raise OSError("read-only file system")
 
-        monkeypatch.setattr(app_modes, "save_config_fields", _boom)
+        monkeypatch.setattr(config_writer_module, "save_config_fields", _boom)
         app = self._make_app(v4l2_render="native")
         app_modes.enter_field_choice_picker(app)
         app._config.video_source_type = "rtsp"  # a reload brought up RTSP meanwhile
@@ -2365,7 +2379,7 @@ class TestFieldChoicePicker:
 
         saves: list[dict[str, object]] = []
         monkeypatch.setattr(
-            "openfollow.runtime.app_modes.save_config_fields",
+            "openfollow.runtime.config_writer.save_config_fields",
             lambda cfg, _path, names, **_kw: saves.append({n: getattr(cfg, n) for n in names}),
         )
         app = self._make_app(v4l2_render="native")
@@ -2386,7 +2400,7 @@ class TestFieldChoicePicker:
 
         saves: list[dict[str, object]] = []
         monkeypatch.setattr(
-            "openfollow.runtime.app_modes.save_config_fields",
+            "openfollow.runtime.config_writer.save_config_fields",
             lambda cfg, _path, names, **_kw: saves.append({n: getattr(cfg, n) for n in names}),
         )
         app = self._make_app(v4l2_render="native")
@@ -2407,7 +2421,7 @@ class TestFieldChoicePicker:
         from openfollow.runtime import app_modes
 
         monkeypatch.setattr(
-            "openfollow.runtime.app_modes.save_config_fields",
+            "openfollow.runtime.config_writer.save_config_fields",
             lambda *_a, **_k: None,
         )
         app = self._make_app(v4l2_render="native")
@@ -2429,7 +2443,7 @@ class TestFieldChoicePicker:
 
         saves: list[dict[str, object]] = []
         monkeypatch.setattr(
-            "openfollow.runtime.app_modes.save_config_fields",
+            "openfollow.runtime.config_writer.save_config_fields",
             lambda cfg, _path, names, **_kw: saves.append({n: getattr(cfg, n) for n in names}),
         )
         app = self._make_app(
@@ -2455,7 +2469,7 @@ class TestFieldChoicePicker:
         from openfollow.runtime import app_modes
 
         monkeypatch.setattr(
-            "openfollow.runtime.app_modes.save_config_fields",
+            "openfollow.runtime.config_writer.save_config_fields",
             lambda *_a, **_k: None,
         )
         app = self._make_app(v4l2_render="native")
@@ -2475,7 +2489,7 @@ class TestFieldChoicePicker:
         from openfollow.runtime import app_modes
 
         monkeypatch.setattr(
-            "openfollow.runtime.app_modes.save_config_fields",
+            "openfollow.runtime.config_writer.save_config_fields",
             lambda *_a, **_k: None,
         )
         app = self._make_app(video_source_type="ndi", v4l2_render="native")
@@ -2491,7 +2505,7 @@ class TestFieldChoicePicker:
 
         saves: list[dict[str, object]] = []
         monkeypatch.setattr(
-            "openfollow.runtime.app_modes.save_config_fields",
+            "openfollow.runtime.config_writer.save_config_fields",
             lambda cfg, _path, names, **_kw: saves.append({n: getattr(cfg, n) for n in names}),
         )
         app = self._make_app(video_source_type="ndi")
@@ -2530,7 +2544,7 @@ class TestFieldChoicePicker:
 
         saved: list[object] = []
         monkeypatch.setattr(
-            "openfollow.runtime.app_modes.save_config_fields",
+            "openfollow.runtime.config_writer.save_config_fields",
             lambda cfg, _path, _names, **_kw: saved.append(cfg),
         )
         app = self._make_app(v4l2_render="native")
@@ -2564,7 +2578,7 @@ class TestFieldChoicePicker:
 
         saved: list[object] = []
         monkeypatch.setattr(
-            "openfollow.runtime.app_modes.save_config_fields",
+            "openfollow.runtime.config_writer.save_config_fields",
             lambda cfg, _path, _names, **_kw: saved.append(cfg),
         )
         app = self._make_app(v4l2_render="native")
@@ -2586,7 +2600,7 @@ class TestFieldChoicePicker:
         from openfollow.runtime import app_modes
 
         monkeypatch.setattr(
-            "openfollow.runtime.app_modes.save_config_fields",
+            "openfollow.runtime.config_writer.save_config_fields",
             lambda *_a, **_k: None,
         )
         app = self._make_app(video_source_type="ndi")
@@ -2602,7 +2616,7 @@ class TestFieldChoicePicker:
         from openfollow.runtime import app_modes
 
         monkeypatch.setattr(
-            "openfollow.runtime.app_modes.save_config_fields",
+            "openfollow.runtime.config_writer.save_config_fields",
             lambda *_a, **_k: None,
         )
         app = self._make_app()
@@ -2625,7 +2639,7 @@ class TestFieldChoicePicker:
 
         saves: list[dict[str, object]] = []
         monkeypatch.setattr(
-            "openfollow.runtime.app_modes.save_config_fields",
+            "openfollow.runtime.config_writer.save_config_fields",
             lambda cfg, _path, names, **_kw: saves.append({n: getattr(cfg, n) for n in names}),
         )
 
@@ -2653,7 +2667,7 @@ class TestFieldChoicePicker:
         from openfollow.runtime import app_modes
 
         monkeypatch.setattr(
-            "openfollow.runtime.app_modes.save_config_fields",
+            "openfollow.runtime.config_writer.save_config_fields",
             lambda *_a, **_k: None,
         )
         app = self._make_app()
@@ -2670,7 +2684,7 @@ class TestFieldChoicePicker:
         from openfollow.runtime import app_modes
 
         monkeypatch.setattr(
-            "openfollow.runtime.app_modes.save_config_fields",
+            "openfollow.runtime.config_writer.save_config_fields",
             lambda *_a, **_k: None,
         )
         app = self._make_app()
@@ -2691,7 +2705,7 @@ class TestFieldChoicePicker:
         from openfollow.runtime import app_modes
 
         monkeypatch.setattr(
-            "openfollow.runtime.app_modes.save_config_fields",
+            "openfollow.runtime.config_writer.save_config_fields",
             lambda *_a, **_k: None,
         )
         app = self._make_app()
@@ -2727,7 +2741,7 @@ class TestFieldChoicePicker:
         from openfollow.runtime import app_modes
 
         monkeypatch.setattr(
-            "openfollow.runtime.app_modes.save_config_fields",
+            "openfollow.runtime.config_writer.save_config_fields",
             lambda *_a, **_k: None,
         )
         app = self._make_app(v4l2_render="2160p")
@@ -2753,7 +2767,7 @@ class TestFieldChoicePicker:
         from openfollow.runtime import app_modes
 
         monkeypatch.setattr(
-            "openfollow.runtime.app_modes.save_config_fields",
+            "openfollow.runtime.config_writer.save_config_fields",
             lambda *_a, **_k: None,
         )
         app = self._make_app()
@@ -2775,7 +2789,7 @@ class TestFieldChoicePicker:
         from openfollow.runtime import app_modes
 
         monkeypatch.setattr(
-            "openfollow.runtime.app_modes.save_config_fields",
+            "openfollow.runtime.config_writer.save_config_fields",
             lambda *_a, **_k: None,
         )
         app = self._make_app()
@@ -2796,7 +2810,7 @@ class TestFieldChoicePicker:
         from openfollow.runtime import app_modes
 
         monkeypatch.setattr(
-            "openfollow.runtime.app_modes.save_config_fields",
+            "openfollow.runtime.config_writer.save_config_fields",
             lambda *_a, **_k: None,
         )
         app = self._make_app(v4l2_render="native")
@@ -2816,7 +2830,7 @@ class TestFieldChoicePicker:
         from openfollow.runtime import app_modes
 
         monkeypatch.setattr(
-            "openfollow.runtime.app_modes.save_config_fields",
+            "openfollow.runtime.config_writer.save_config_fields",
             lambda *_a, **_k: None,
         )
         app = self._make_app()
@@ -2887,6 +2901,7 @@ class TestSourceTypeConfirmAutoChainIntoPicker:
         app = SimpleNamespace(
             _config=cfg,
             _config_path="/dev/null",
+            _config_writer=ConfigWriter(),
             _config_mtime=0.0,
             _runtime_services=_Services(),
             _available_source_types=[("v4l2", "USB Camera")],
@@ -2905,7 +2920,7 @@ class TestSourceTypeConfirmAutoChainIntoPicker:
         from openfollow.runtime import app_modes
 
         monkeypatch.setattr(
-            "openfollow.runtime.app_modes.save_config_fields",
+            "openfollow.runtime.config_writer.save_config_fields",
             lambda *_a, **_k: None,
         )
         app = self._make_app()
@@ -3022,6 +3037,7 @@ class TestNormalModeKeyDispatch:
                 self._selected_id = None
                 self._show_hud_help = False
                 self._config_path = str(tmp_path / "config.toml")
+                self._config_writer = ConfigWriter()
 
         return FakeApp()
 
@@ -3086,7 +3102,7 @@ class TestPersistConfigHelper:
         def _boom(*_a: object, **_k: object) -> None:
             raise RuntimeError("disk full")
 
-        monkeypatch.setattr(app_modes, "save_config_fields", _boom)
+        monkeypatch.setattr(config_writer_module, "save_config_fields", _boom)
         app = SimpleNamespace(_config=object(), _config_path="x")
         assert app_modes._persist_config(app, "camera") is False
 
@@ -3353,6 +3369,7 @@ class TestPathKeys:
         app = SimpleNamespace(
             _config=cfg,
             _config_path=str(tmp_path / "config.toml"),
+            _config_writer=ConfigWriter(),
             _config_mtime=0.0,
             _get_config_mtime=lambda: 1.0,
             _paths=engine,
@@ -3450,6 +3467,8 @@ class TestSourcePickSave:
         app = SimpleNamespace(
             _config=load_config(str(path), strict=True),
             _config_path=str(path),
+            _config_writer=ConfigWriter(),
+            _button_detection=None,
             _enter_settings_menu=lambda banner="", action="": banners.append((banner, action)),
         )
         return app, path, banners
@@ -3531,3 +3550,14 @@ class TestSourcePickSave:
         assert banners == [
             ("The NDI® source is live but could not be saved.", "Check the station's storage, then pick it again.")
         ]
+
+    def test_a_save_that_fails_once_the_surface_is_locked_opens_no_menu(self, tmp_path) -> None:  # noqa: ANN001
+        from openfollow.runtime.app_modes import save_source_pick
+
+        app, _path, banners = self._station(tmp_path)
+        app._config_path = str(tmp_path / "gone" / "config.toml")
+        app._surface_lock = SimpleNamespace(locked=True)
+
+        save_source_pick(app, "ndi_source_name", "NEW (B)")
+
+        assert banners == []

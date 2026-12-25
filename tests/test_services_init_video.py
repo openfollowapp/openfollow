@@ -35,6 +35,7 @@ import pytest
 import openfollow.services as services_module
 from openfollow.configuration import AppConfig, DetectionConfig
 from openfollow.power_health import PowerMonitor
+from openfollow.runtime.config_writer import ConfigWriter
 from openfollow.runtime.overlay_layers import LayerContext
 from openfollow.runtime.overlay_state import OverlayState
 from openfollow.services import AppRuntimeServices
@@ -447,6 +448,7 @@ class TestInitVideoDetectionDisabled:
         path = tmp_path / "config.toml"
         save_config(AppConfig(psn_system_name="On Disk", ndi_source_name="OLD (A)"), str(path))
         services._app._config_path = str(path)
+        services._app._config_writer = ConfigWriter()
         services.init_video()
 
         recv_factory.last.on_source_picked("ndi_source_name", "NEW (B)")

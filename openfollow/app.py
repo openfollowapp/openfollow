@@ -208,6 +208,7 @@ from openfollow.runtime.app_orchestration import (
 from openfollow.runtime.app_orchestration import (
     web_listener_tick as runtime_web_listener_tick,
 )
+from openfollow.runtime.config_writer import ConfigWriter
 from openfollow.runtime.deb_update import (
     run_deb_update as runtime_run_deb_update,
 )
@@ -284,6 +285,8 @@ class OpenFollowApp:
         self._marker_catalog: MarkerCatalog = self._load_or_seed_marker_catalog()
         self._marker_catalog_sync: Any = None
         self._config_mtime: float = self._get_config_mtime()
+        # Saves what the frame loop changes, so no save holds up the markers.
+        self._config_writer: ConfigWriter = ConfigWriter()
         self._last_config_check: float = 0.0
         self._config_blank_warned_mtime: float | None = None
         self._config_error_warned_mtime: float | None = None
@@ -514,6 +517,7 @@ class OpenFollowApp:
             web_bind_iface=cfg.web_bind_iface,
         )
         svc._status_flags[NETWORK_WAIT_FLAG] = ("info", "Waiting for network…")
+        self._config_writer.start()
         self._run_native_loop()
         if self._startup_failure is not None:
             raise self._startup_failure

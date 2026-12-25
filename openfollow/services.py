@@ -832,6 +832,8 @@ def _start_daemon(work: Callable[[], None]) -> None:
 _RECORDING_ANSWER_S = 5.0
 # How long an Apply waits for the web UI to serve at its new address before it answers.
 _WEB_REBIND_WAIT_S = 3.0
+# How long a stop waits for a change that is still being saved; inside the unit's ``TimeoutStopSec``.
+_SAVE_WAIT_S = 20.0
 # How often the same refusal of an OSC start is logged while a sender repeats it.
 _OSC_REFUSAL_REPEAT_S = 5.0
 
@@ -5284,5 +5286,6 @@ class AppRuntimeServices:
         # dispatcher's own state honest.
         self._safe_stop("MIDI fader dispatcher", self._midi_fader_dispatcher.detach)
         self._safe_stop("MIDI", self._midi.shutdown)
+        self._safe_stop("settings writer", lambda: app._config_writer.stop(_SAVE_WAIT_S))
         if stop_bundle is not None:
             self._safe_stop("diagnostics bundle", stop_bundle.finish)

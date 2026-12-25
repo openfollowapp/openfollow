@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -618,6 +619,24 @@ class TestRun:
         started = list(svc.calls)
         assert app._poll_network_wait() is False
         assert svc.calls == started
+
+    def test_saves_leave_the_main_loop_before_it_runs(
+        self,
+        patched_ctor,
+        monkeypatch: pytest.MonkeyPatch,  # noqa: ANN001
+    ) -> None:
+        _network_answers(monkeypatch, "10.0.0.1")
+        savers: list[threading.Thread] = []
+
+        def _loop(app: OpenFollowApp) -> None:
+            app._config_writer.put("a", {}, lambda _changes: savers.append(threading.current_thread()), what="a")
+
+        monkeypatch.setattr(app_module, "runtime_run_native_loop", _loop)
+        app = OpenFollowApp(config_path=patched_ctor.cfg_path)
+        app.run()
+        app._config_writer.stop(5.0)
+        assert len(savers) == 1
+        assert savers[0] is not threading.current_thread()
 
     def test_the_main_loop_tick_starts_housekeeping_once_the_network_is_up(
         self,

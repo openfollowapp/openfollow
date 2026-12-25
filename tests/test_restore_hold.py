@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 
 import pytest
@@ -44,3 +45,23 @@ def test_releasing_everything_lets_every_write_through(tmp_path: Path) -> None:
     release_all()
     assert not is_held(tmp_path / "config.toml")
     assert not is_held(tmp_path / "lens-calibrations" / "a.json")
+
+
+def test_asking_whether_a_file_is_held_never_waits_for_a_write(tmp_path: Path) -> None:
+    writing, written = threading.Event(), threading.Event()
+
+    def write() -> None:
+        with unless_held(tmp_path / "config.toml"):
+            writing.set()
+            written.wait(5.0)
+
+    writer = threading.Thread(target=write, daemon=True)
+    writer.start()
+    assert writing.wait(5.0)
+    answers: list[bool] = []
+    asker = threading.Thread(target=lambda: answers.append(is_held(tmp_path / "config.toml")), daemon=True)
+    asker.start()
+    asker.join(2.0)
+    written.set()
+    writer.join(5.0)
+    assert answers == [False]

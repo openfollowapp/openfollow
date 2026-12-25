@@ -20,7 +20,8 @@ from collections.abc import Iterator
 __all__ = ["GATE", "HeldForRestartError", "hold", "is_held", "release_all", "unless_held"]
 
 GATE = threading.RLock()
-_HELD: set[str] = set()
+# Swapped whole under GATE, so a reader needs no lock.
+_held: frozenset[str] = frozenset()
 
 
 class HeldForRestartError(OSError):
@@ -29,21 +30,22 @@ class HeldForRestartError(OSError):
 
 def hold(*paths: str | os.PathLike[str]) -> None:
     """Refuse every later write to *paths*, and to anything inside one, in this process."""
+    global _held
     with GATE:
-        _HELD.update(os.path.realpath(path) for path in paths)
+        _held |= {os.path.realpath(path) for path in paths}
 
 
 def release_all() -> None:
     """Hold nothing: a new app instance starts on what the restore wrote, the restart it was held for."""
+    global _held
     with GATE:
-        _HELD.clear()
+        _held = frozenset()
 
 
 def is_held(path: str | os.PathLike[str]) -> bool:
-    """Whether *path*, or a folder above it, is held."""
+    """Whether *path*, or a folder above it, is held. Never waits: a writer holds GATE until the card has the data."""
     real = os.path.realpath(path)
-    with GATE:
-        return any(real == held or real.startswith(held + os.sep) for held in _HELD)
+    return any(real == held or real.startswith(held + os.sep) for held in _held)
 
 
 @contextlib.contextmanager

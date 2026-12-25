@@ -227,6 +227,22 @@ def name_the_api_in_gtks_config_request() -> None:
     pointer.value = ctypes.cast(_epoxy_choose_config, ctypes.c_void_p).value
 
 
+def load_gl_bindings() -> Any:
+    """PyOpenGL's ``GL`` module, set up for the station."""
+    if sys.platform.startswith("linux"):
+        os.environ.setdefault("PYOPENGL_PLATFORM", "egl")
+    # In a Wayland session PyOpenGL points an unset SDL driver at Wayland, which
+    # has no display to open without a screen: pygame then fails, and all input with it.
+    os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+    import OpenGL
+
+    # A glGetError after every call costs more than the calls on a Pi.
+    OpenGL.ERROR_CHECKING = False
+    from OpenGL import GL
+
+    return GL
+
+
 def probe_gl_context(gdk_window: Any) -> str | None:  # pragma: no cover - needs a display and a GPU
     """Why ``gdk_window`` cannot give the GL display a hardware context and its shaders, or None when it can."""
     if gdk_window is None:
@@ -240,12 +256,7 @@ def probe_gl_context(gdk_window: Any) -> str | None:  # pragma: no cover - needs
         context.set_required_version(3, 0)
         context.realize()
         context.make_current()
-        os.environ.setdefault("PYOPENGL_PLATFORM", "egl")
-        import OpenGL
-
-        OpenGL.ERROR_CHECKING = False
-        from OpenGL import GL
-
+        GL = load_gl_bindings()
         renderer = (GL.glGetString(GL.GL_RENDERER) or b"").decode(errors="replace")
         if software_renderer(renderer):
             return f"software GL renderer {renderer}"
@@ -553,14 +564,7 @@ class GlDisplay:  # pragma: no cover - GTK GL area and GL calls, verified on the
         area.make_current()
         if area.get_error() is not None:
             raise RuntimeError(area.get_error())
-        if sys.platform.startswith("linux"):
-            os.environ.setdefault("PYOPENGL_PLATFORM", "egl")
-        import OpenGL
-
-        # A glGetError after every call costs more than the calls on a Pi.
-        OpenGL.ERROR_CHECKING = False
-        from OpenGL import GL
-
+        GL = load_gl_bindings()
         self._gl = GL
         logger.info("GL display: %s on %s", GL.glGetString(GL.GL_VERSION), GL.glGetString(GL.GL_RENDERER))
         self._p_yuv = self._program(_VS, _FS_YUV)

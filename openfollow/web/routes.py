@@ -6902,7 +6902,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
     def controller_slot_marker(index: int) -> Any:
         """Queue the marker picked for one slot; the main loop checks it is one this station controls."""
         raw = request.forms.get("marker_id", "")
-        if not raw.isdigit():
+        if not (raw.isascii() and raw.isdigit() and len(raw) <= 32):
             return _save_failed(400, "The station received no marker.", "Pick one of the controlled markers.")
         server.request_slot_marker(index, request.forms.get("ref", ""), int(raw))
         return template("partials/controller_slots_table", controllers=_controller_slots_view(server))

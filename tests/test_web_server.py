@@ -573,7 +573,7 @@ def test_a_picked_marker_is_queued_with_the_slot_the_row_showed(slots_server) ->
     assert server._command_queue.consume_slot_marker_picks() == [(1, ref, 10)]
 
 
-@pytest.mark.parametrize("value", ["", "abc", "-3", "1.5"])
+@pytest.mark.parametrize("value", ["", "abc", "-3", "1.5", "9" * 5000])
 def test_a_pick_that_names_no_marker_is_refused(slots_server, value: str) -> None:
     server, base, _ = slots_server
     status, body = _post_form(base, "/section/controller_slots/marker/1", {"ref": "r", "marker_id": value})
@@ -1085,6 +1085,19 @@ def test_detection_box_color_round_trips(live_server) -> None:
     # The swap response the browser renders must show the new colour, not the old.
     assert 'name="box_color" value="#ff00aa"' in body
     assert 'data-value="#ff00aa"' in body
+
+
+@pytest.mark.parametrize(("interval_ms", "label"), [(100, "10 FPS"), (50, "20 FPS"), (3000, "0.333 FPS")])
+def test_the_detection_rate_list_shows_the_saved_rate(live_server, interval_ms: int, label: str) -> None:
+    """A rate set in the file and missing in the list would be shown, and saved, as the first one."""
+    server, base = live_server
+    cfg = load_config(server.config_path)
+    cfg.detection.interval_ms = interval_ms
+    save_config(cfg, server.config_path)
+    _, body = _get(base, "/section/detection")
+    rates = body.split('name="interval_ms"')[1].split("</select>")[0]
+    assert rates.count("selected") == 1
+    assert f'value="{interval_ms}" selected>{label}<' in rates
 
 
 def test_asset_version_changes_when_an_asset_changes(tmp_path, monkeypatch) -> None:

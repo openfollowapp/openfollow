@@ -611,6 +611,17 @@ class TestHandleListDevices:
         html = AvfInput().handle_list_devices({"avf_unique_id": ""})
         assert "-- No devices found --" in html
 
+    @pytest.mark.parametrize("found", [[], [{"unique_id": "FT", "name": "FaceTime", "index": "0"}]])
+    def test_a_saved_camera_that_is_unplugged_stays_selected(
+        self, found: list[dict[str, str]], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Else the list shows another camera, and saving any field of the form stores it."""
+        monkeypatch.setattr(avf_module, "_discover_avf_devices", lambda: found)
+        html = AvfInput().handle_list_devices({"avf_unique_id": "FX<30>"})
+        assert html.startswith('<option value="FX&lt;30&gt;" selected>FX&lt;30&gt; (unavailable)</option>')
+        assert html.count(" selected") == 1
+        assert html.count("<option") == 1 + len(found)
+
     def test_current_device_is_selected(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(
             avf_module,

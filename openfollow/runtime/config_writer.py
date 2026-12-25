@@ -39,6 +39,7 @@ class _Save:
     changes: dict[Any, Any] = field(default_factory=dict)
     whats: dict[str, None] = field(default_factory=dict)
     on_failure: list[Callable[[], None]] = field(default_factory=list)
+    on_end: list[Callable[[], None]] = field(default_factory=list)
 
 
 class ConfigWriter:
@@ -53,15 +54,15 @@ class ConfigWriter:
         self._changed = threading.Condition()
         self._waiting: dict[Hashable, _Save] = {}
         self._writing = False
-        self._failed: list[Callable[[], None]] = []
+        self._reports: list[Callable[[], None]] = []
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
 
     @property
     def busy(self) -> bool:
-        """Whether a change is not in the file yet, or a failure not reported."""
+        """Whether a change is not in the file yet, or its end not reported."""
         with self._changed:
-            return bool(self._waiting or self._writing or self._failed)
+            return bool(self._waiting or self._writing or self._reports)
 
     def start(self) -> None:
         with self._changed:
@@ -91,11 +92,12 @@ class ConfigWriter:
         *,
         what: str,
         on_failure: Callable[[], None] | None = None,
+        on_end: Callable[[], None] | None = None,
     ) -> None:
         """Have ``write(changes)`` save *what*; one still waiting under *key* takes the changes in, newer over older.
 
         *write* runs on the writer's thread, so it holds copies of what the frame loop goes on changing.
-        *on_failure* runs on the caller's thread, from :meth:`report_failures`.
+        *on_failure*, and *on_end* whether the save worked or not, run on the caller's thread, from :meth:`report`.
         """
         with self._changed:
             save = self._waiting.setdefault(key, _Save(write)) if self._thread is not None else _Save(write)
@@ -104,15 +106,21 @@ class ConfigWriter:
             save.whats[what] = None
             if on_failure is not None:
                 save.on_failure.append(on_failure)
+            if on_end is not None:
+                save.on_end.append(on_end)
             if self._thread is not None:
                 self._changed.notify_all()
                 return
-        if not self._save(save):
-            for failed in save.on_failure:
-                failed()
+        for ended in self._save(save):
+            ended()
 
     def put_fields(
-        self, app: OpenFollowApp, *names: str, what: str = "", on_failure: Callable[[], None] | None = None
+        self,
+        app: OpenFollowApp,
+        *names: str,
+        what: str = "",
+        on_failure: Callable[[], None] | None = None,
+        on_end: Callable[[], None] | None = None,
     ) -> None:
         """Save the named fields of the running config as they are now; see :func:`save_config_fields`."""
         config, path = copy.deepcopy(app._config), app._config_path
@@ -122,13 +130,14 @@ class ConfigWriter:
             lambda fields: save_config_fields(config, path, tuple(fields)),
             what=what or ", ".join(names),
             on_failure=on_failure,
+            on_end=on_end,
         )
 
-    def report_failures(self) -> None:
-        """Run what the failed saves asked for. Main loop only."""
+    def report(self) -> None:
+        """Run what the saves that ended asked for. Main loop only."""
         with self._changed:
-            failed, self._failed = self._failed, []
-        for report in failed:
+            reports, self._reports = self._reports, []
+        for report in reports:
             report()
 
     def _run(self, stop: threading.Event) -> None:
@@ -140,24 +149,24 @@ class ConfigWriter:
                     return
                 save = self._waiting.pop(next(iter(self._waiting)))
                 self._writing = True
-            saved = self._save(save)
+            reports = self._save(save)
             with self._changed:
                 self._writing = False
-                if not saved:
-                    self._failed.extend(save.on_failure)
+                self._reports.extend(reports)
 
-    def _save(self, save: _Save) -> bool:
+    def _save(self, save: _Save) -> list[Callable[[], None]]:
+        """Write *save* and return what to run on the main loop now that it ended."""
         what = ", ".join(save.whats)
         began = time.monotonic()
         try:
             save.write(save.changes)
         except HeldForRestartError:
             logger.info("Not saved, OpenFollow is restarting after a restore: %s.", what)
-            return False
+            return save.on_failure + save.on_end
         except Exception:
             logger.exception("Failed to save %s.", what)
-            return False
+            return save.on_failure + save.on_end
         took = time.monotonic() - began
         if took >= SLOW_SAVE_S:
             logger.warning("Saving %s took %.1f s: the storage is slow or busy.", what, took)
-        return True
+        return save.on_end

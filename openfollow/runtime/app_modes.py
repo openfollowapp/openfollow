@@ -1910,6 +1910,13 @@ def enter_button_detection(app: OpenFollowApp) -> None:
         app._web_server.set_button_detection_active(True)
 
 
+def _report_detection_ended(app: OpenFollowApp) -> None:
+    """Let the web page show the mapping again: it reads the file, so not before the detected one is saved."""
+    if app._web_server is not None:
+        # A detection started since the save keeps the page waiting.
+        app._web_server.set_button_detection_active(app._button_detection is not None)
+
+
 def process_button_detection(app: OpenFollowApp) -> None:
     """Poll the wizard each frame; apply results when done."""
     wizard = app._button_detection
@@ -1948,6 +1955,7 @@ def process_button_detection(app: OpenFollowApp) -> None:
         app._config.controller.mapped_controller_name = wizard.controller_name
         app._config.controller.mapped_controller_guid = wizard.controller_guid
         app._config.controller.__post_init__()
+        app._button_detection = None
         app._config_writer.put_fields(
             app,
             *(f"controller.{name}" for name in detect_map),
@@ -1956,15 +1964,10 @@ def process_button_detection(app: OpenFollowApp) -> None:
             "controller.mapped_controller_name",
             "controller.mapped_controller_guid",
             what="the detected buttons",
+            on_end=lambda: _report_detection_ended(app),
         )
         input_manager.gamepad_handler.apply_config()
         logger.info("Button detection map applied: %s", detect_map)
-        app._button_detection = None
-        # pragma: no branch – button-detection wizard is only entered
-        # via the web server's button-detection action, so ``_web_server``
-        # is always non-None at the call site.
-        if app._web_server is not None:  # pragma: no branch
-            app._web_server.set_button_detection_active(False)
     # pragma: no branch – wizard is_done is the exhaustive elif over
     # the wizard-completion state; the False arm only fires while the
     # wizard is mid-poll, which is guarded by the early-return above.

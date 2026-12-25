@@ -160,7 +160,7 @@ def housekeeping(app: OpenFollowApp) -> bool:
     # callback raised) AND can't starve the checks after it – a broken restart
     # check must not block Pi-network draining / button-detection forever.
     for check in (
-        app._config_writer.report_failures,
+        app._config_writer.report,
         app._check_config_reload,
         app._check_update_request,
         app._check_restart_request,

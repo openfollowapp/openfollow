@@ -133,8 +133,8 @@ def test_a_failure_is_logged_and_told_on_the_main_loop_and_the_next_save_goes_on
     assert "Failed to save the test field." in caplog.messages
     assert told == []
     assert writer.busy is True  # nothing is reloaded before the failure is dealt with
-    writer.report_failures()
-    writer.report_failures()
+    writer.report()
+    writer.report()
     assert told == [_me()]
     assert writer.busy is False
 
@@ -248,3 +248,71 @@ def test_no_reload_takes_back_a_change_that_is_not_saved_yet(
     writer.stop(_WAIT_S)
     orch.check_config_reload(app)
     assert [cfg.surface_locked for cfg in reloaded] == [True]
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_the_end_of_a_save_is_told_on_the_main_loop_whether_it_worked_or_not(
+    writer: ConfigWriter, card: _SlowCard, fails: bool
+):
+    told: list[threading.Thread] = []
+    card.free()
+    write = _raise(OSError("disk full")) if fails else card.write
+    writer.put("a", {1: True}, write, what="a", on_end=lambda: told.append(_me()))
+    writer.stop(_WAIT_S)
+    assert told == []
+    assert writer.busy is True
+    writer.report()
+    assert told == [_me()]
+    assert writer.busy is False
+
+
+def _done_detection() -> SimpleNamespace:
+    return SimpleNamespace(
+        poll=lambda: None,
+        is_done=True,
+        results={"A": 1},
+        build_detection_map=lambda: {"map_a": "B"},
+        build_raw_index_map=lambda: {"A": 1},
+        should_swap_triggers=lambda: False,
+        controller_name="Pad",
+        controller_guid="guid",
+    )
+
+
+@pytest.mark.parametrize("started_again", [False, True])
+def test_the_web_page_waits_for_the_detected_buttons_until_they_are_in_the_file(
+    tmp_path: Path, writer: ConfigWriter, slow_save: SimpleNamespace, started_again: bool
+):
+    """The page renders the mapping from the file, so a Save on it would otherwise bring the old one back."""
+    slow_save.free.set()
+    app = _station(tmp_path, writer)
+    slow_save.free.clear()
+    active: list[bool] = []
+    app._web_server = SimpleNamespace(set_button_detection_active=active.append)
+    app._input_manager = SimpleNamespace(
+        keyboard_handler=SimpleNamespace(keys=set()), gamepad_handler=SimpleNamespace(apply_config=lambda: None)
+    )
+    app._button_detection = _done_detection()
+    app_modes.process_button_detection(app)
+    assert app._button_detection is None
+    assert slow_save.reached.wait(_WAIT_S)
+    writer.report()
+    assert active == []
+    if started_again:
+        app._button_detection = object()
+    slow_save.free.set()
+    writer.stop(_WAIT_S)
+    writer.report()
+    assert active == [started_again]
+    assert load_config(app._config_path, strict=True).controller.map_a == "B"
+
+
+def test_a_detection_without_a_web_server_is_saved_too(tmp_path: Path):
+    app = _station(tmp_path, ConfigWriter())
+    app._web_server = None
+    app._input_manager = SimpleNamespace(
+        keyboard_handler=SimpleNamespace(keys=set()), gamepad_handler=SimpleNamespace(apply_config=lambda: None)
+    )
+    app._button_detection = _done_detection()
+    app_modes.process_button_detection(app)
+    assert load_config(app._config_path, strict=True).controller.map_a == "B"

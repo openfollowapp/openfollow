@@ -6,6 +6,9 @@
 from __future__ import annotations
 
 import ctypes
+import os
+import sys
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -637,3 +640,46 @@ def test_a_system_without_the_libraries_keeps_gtks_request(monkeypatch: pytest.M
     gl_display.name_the_api_in_gtks_config_request()
 
     assert gl_display._epoxy_choose_config is None
+
+
+@pytest.fixture
+def fake_pyopengl(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
+    """A PyOpenGL that, like the real one, claims an unset SDL driver for Wayland when its platform loads."""
+    package = tmp_path / "OpenGL"
+    package.mkdir()
+    (package / "__init__.py").write_text("ERROR_CHECKING = True\n")
+    (package / "GL.py").write_text(
+        "import os\nplatform = os.environ.get('PYOPENGL_PLATFORM')\n"
+        "if not os.environ.get('SDL_VIDEODRIVER'):\n    os.environ['SDL_VIDEODRIVER'] = 'wayland'\n"
+    )
+    for name in [n for n in sys.modules if n.split(".")[0] == "OpenGL"]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    # setenv first, so the teardown also undoes what the code under test sets.
+    for name in ("SDL_VIDEODRIVER", "PYOPENGL_PLATFORM"):
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
+    yield
+    for name in [n for n in sys.modules if n.split(".")[0] == "OpenGL"]:
+        del sys.modules[name]
+
+
+@pytest.mark.parametrize(("platform", "expected"), [("linux", "egl"), ("darwin", None)])
+def test_loading_gl_leaves_sdl_on_its_dummy_driver(
+    monkeypatch: pytest.MonkeyPatch, fake_pyopengl: None, platform: str, expected: str | None
+) -> None:
+    monkeypatch.setattr(gl_display.sys, "platform", platform)
+
+    gl = gl_display.load_gl_bindings()
+
+    assert os.environ["SDL_VIDEODRIVER"] == "dummy"
+    assert gl.platform == expected
+    assert sys.modules["OpenGL"].ERROR_CHECKING is False
+
+
+def test_loading_gl_keeps_an_explicit_sdl_driver(monkeypatch: pytest.MonkeyPatch, fake_pyopengl: None) -> None:
+    monkeypatch.setenv("SDL_VIDEODRIVER", "x11")
+
+    gl_display.load_gl_bindings()
+
+    assert os.environ["SDL_VIDEODRIVER"] == "x11"

@@ -472,7 +472,7 @@ manual, so it must keep resolving.
   `splash.sh` plays `splash-first-start-NN.png` instead of `splash.png`.
 - `openfollow-first-start.service` (`layer/openfollow.yaml` hook 2f) runs
   `python -m openfollow.first_start` between the splash and the session: it loads
-  the graphics driver and the app's modules, has GStreamer write its plugin registry, and copies the
+  the graphics driver, GTK and the app's modules, has GStreamer write its plugin registry, and copies the
   detection models to an NVMe drive. The Operator Screen then follows the splash
   within seconds. Whatever fails or takes more than ten minutes is left to the app,
   and the marker goes either way.

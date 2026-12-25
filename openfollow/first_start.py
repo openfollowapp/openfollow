@@ -14,6 +14,7 @@ from __future__ import annotations
 import ctypes
 import importlib
 import logging
+import os
 from collections.abc import Callable
 from pathlib import Path
 
@@ -38,6 +39,15 @@ def load_the_graphics_driver() -> None:
         raise RuntimeError("EGL did not start")
 
 
+def load_the_toolkit() -> None:
+    """Read GTK and the picture library, which open no window by being imported."""
+    import gi
+
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("Rsvg", "2.0")
+    from gi.repository import Gtk, Rsvg  # noqa: F401
+
+
 def scan_the_plugins() -> None:
     """Have GStreamer look through its plugins and write its registry."""
     import gi
@@ -59,11 +69,18 @@ def copy_the_models() -> None:
         seed_bundled_models(source, Path(resolve_detection_storage_path(DetectionConfig().storage_path)) / "models")
 
 
+def write_it_out() -> None:
+    """Put everything written so far on the card, which the app's first saved file would wait for otherwise."""
+    os.sync()
+
+
 STEPS: tuple[Callable[[], None], ...] = (
     load_the_graphics_driver,
     load_the_app,
+    load_the_toolkit,
     scan_the_plugins,
     copy_the_models,
+    write_it_out,
 )
 
 

@@ -62,14 +62,29 @@ def test_a_graphics_driver_that_does_not_start_is_reported(monkeypatch: pytest.M
         first_start.load_the_graphics_driver()
 
 
-def test_gstreamer_writes_its_plugin_registry(monkeypatch: pytest.MonkeyPatch) -> None:
-    started: list[Any] = []
+def _gi(monkeypatch: pytest.MonkeyPatch, **libraries: Any) -> list[tuple[str, str]]:
+    """Stand in for PyGObject with *libraries* only; returns the versions asked for."""
+    asked: list[tuple[str, str]] = []
     repository = ModuleType("gi.repository")
-    repository.Gst = SimpleNamespace(init=started.append)  # type: ignore[attr-defined]
+    vars(repository).update(libraries)
     gi = ModuleType("gi")
-    gi.require_version = lambda *_a: None  # type: ignore[attr-defined]
+    gi.require_version = lambda *args: asked.append(args)  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "gi", gi)
     monkeypatch.setitem(sys.modules, "gi.repository", repository)
+    return asked
+
+
+def test_the_toolkit_is_the_one_the_app_uses(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked = _gi(monkeypatch, Gtk=object(), Rsvg=object())
+
+    first_start.load_the_toolkit()
+
+    assert asked == [("Gtk", "3.0"), ("Rsvg", "2.0")]
+
+
+def test_gstreamer_writes_its_plugin_registry(monkeypatch: pytest.MonkeyPatch) -> None:
+    started: list[Any] = []
+    _gi(monkeypatch, Gst=SimpleNamespace(init=started.append))
 
     first_start.scan_the_plugins()
 
@@ -99,6 +114,15 @@ def test_an_install_without_bundled_models_copies_none(monkeypatch: pytest.Monke
     monkeypatch.setattr(model_seed, "seed_bundled_models", lambda *_a: pytest.fail("copied"))
 
     first_start.copy_the_models()
+
+
+def test_the_card_is_written_after_every_other_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    done: list[str] = []
+    monkeypatch.setattr(first_start.os, "sync", lambda: done.append("sync"))
+
+    first_start.STEPS[-1]()
+
+    assert done == ["sync"]
 
 
 def test_a_step_that_fails_does_not_stop_the_next(

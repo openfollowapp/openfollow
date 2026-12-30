@@ -1,0 +1,103 @@
+# The settings the checks expect, laid over the station's own. What is not listed here stays as it
+# is on the station: its PIN, network, name and marker catalog. A list replaces the station's list.
+
+video_source_type = "testpattern"
+testpattern_selected_media = "default:concert"
+controlled_marker_ids = [1, 2]
+viewer_marker_ids = [1, 2]
+parked_marker_ids = []
+marker_move_speeds = { 1 = 2.0, 2 = 2.0 }
+marker_prediction_profiles = {}
+surface_locked = false
+
+[camera]
+pos_x = 0.0
+pos_y = 14.0
+pos_z = 8.0
+pitch = -30.0
+yaw = 180.0
+roll = 0.0
+fov = 70.0
+lens_k1 = 0.0
+lens_k2 = 0.0
+lens_cx = 0.0
+lens_cy = 0.0
+
+[grid]
+width = 12.0
+depth = 6.0
+x_offset = 0.0
+y_offset = 3.0
+z_offset = 0.0
+max_height = 0.0
+
+[marker]
+default_pos_x = 0.0
+default_pos_y = 0.0
+default_pos_z = 1.6
+control_frame = "stage"
+min_speed = 0.1
+max_speed = 5.0
+move_speed = 2.0
+
+[controller]
+enabled = true
+keyboard_enabled = true
+mouse_enabled = true
+curve = "linear"
+deadzone = 0.0
+slot_pins = []
+slot_markers = [{ slot = 1, marker = 1 }, { slot = 2, marker = 2 }]
+
+[mouse3d]
+enabled = true
+curve = "linear"
+map_pan_x = "x"
+sens_pan_x = 1.0
+deadzone_pan_x = 0.0
+invert_pan_x = false
+map_pan_y = "y"
+sens_pan_y = 1.0
+deadzone_pan_y = 0.0
+invert_pan_y = false
+map_lift = "z"
+sens_lift = 1.0
+deadzone_lift = 0.0
+invert_lift = false
+map_pitch = "none"
+map_yaw = "none"
+map_roll = "none"
+btn_reset = 0
+btn_next_marker = -1
+btn_prev_marker = -1
+btn_speed_up = -1
+btn_speed_down = -1
+btn_toggle_help = 1
+btn_toggle_zones = -1
+btn_pathfinder = -1
+btn_toggle_paths = -1
+
+# Nothing but the simulated devices moves a marker, and nothing but PSN leaves the station.
+[osc]
+enabled = false
+
+[touch_remote]
+enabled = false
+
+[detection]
+enabled = false
+
+[trigger_zones]
+enabled = false
+
+[paths]
+paths = []
+
+[otp_output]
+enabled = false
+
+[rttrpm_output]
+enabled = false
+
+[osc_transmitters]
+transmitters = []

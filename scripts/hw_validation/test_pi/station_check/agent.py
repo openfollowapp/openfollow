@@ -1,0 +1,282 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 OpenFollow Project
+# Copyright (C) 2026 Paul Hermann and Michel Honold
+"""The station's side of a run. ``station.py`` sends this file over ssh, so nothing is installed there.
+
+One JSON request per line on stdin, ``{"id": <number>, "op": <name>, ...}``, and one answer per line on stdout, the
+``id`` with ``ok`` or ``error``. The web interface is called over the loopback and its PIN read from the station's own
+settings, so the PIN never leaves the station.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import hashlib
+import http.cookiejar
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import tomllib
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import tomli_w
+
+BACKUP = "station-check-backup"
+MANIFEST = "manifest.json"
+HTTP_TIMEOUT_S = 5
+
+
+def merged(own: dict[str, Any], profile: dict[str, Any]) -> dict[str, Any]:
+    """``own`` with the entries of ``profile`` laid over it, table by table."""
+    result = dict(own)
+    for key, value in profile.items():
+        current = result.get(key)
+        result[key] = (
+            merged(current, value) if isinstance(value, dict) and value and isinstance(current, dict) else value
+        )
+    return result
+
+
+def _digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _write(path: Path, data: bytes) -> None:
+    """Replace ``path`` so that a power cut leaves the old or the new file, never half of one."""
+    part = path.with_name(path.name + ".part")
+    fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as file:
+        file.write(data)
+        file.flush()
+        os.fsync(file.fileno())
+    os.replace(part, path)
+
+
+def _sync_dir(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+class Agent:
+    def __init__(self, data_dir: Path) -> None:
+        self.data_dir = data_dir
+        self.config = data_dir / "config.toml"
+        self.files = (self.config, data_dir / "config.toml.bak")
+        self.backup = data_dir / BACKUP
+        self._web: urllib.request.OpenerDirector | None = None
+        self._tracking: tuple[threading.Thread, threading.Event, list[Any]] | None = None
+
+    # -- the web interface ---------------------------------------------------
+
+    def _base(self) -> tuple[str, str]:
+        settings = tomllib.loads(self.config.read_text(encoding="utf-8"))
+        return f"http://127.0.0.1:{settings.get('web_port', 80)}", settings.get("web_pin", "")
+
+    def _log_in(self) -> urllib.request.OpenerDirector:
+        base, pin = self._base()
+        web = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        if pin:
+            form = urllib.parse.urlencode({"pin": pin}).encode()
+            web.open(urllib.request.Request(f"{base}/login", form, {"Origin": base}), timeout=HTTP_TIMEOUT_S).read()
+        self._web = web
+        return web
+
+    def op_http(self, path: str, body: Any = None) -> Any:
+        """GET ``path``, or POST ``body`` to it as JSON."""
+        base, _ = self._base()
+        headers = {} if body is None else {"Origin": base, "Content-Type": "application/json"}
+        data = None if body is None else json.dumps(body).encode()
+        request = urllib.request.Request(base + path, data, headers)
+        try:
+            answer = (self._web or self._log_in()).open(request, timeout=HTTP_TIMEOUT_S)
+        except urllib.error.HTTPError as exc:
+            if exc.code != 401:
+                raise
+            answer = self._log_in().open(request, timeout=HTTP_TIMEOUT_S)
+        return json.loads(answer.read())
+
+    # -- where the markers are ------------------------------------------------
+
+    def op_track(self, markers: list[int], every: float = 0.02) -> None:
+        """Record the markers' positions until ``track_stop``."""
+        if self._tracking is not None:
+            self.op_track_stop()
+        samples: list[Any] = []
+        stop = threading.Event()
+
+        def record() -> None:
+            while not stop.is_set():
+                for marker in markers:
+                    try:
+                        place = self.op_http(f"/api/paths/marker/{marker}")
+                        samples.append([marker, time.monotonic(), place["x"], place["y"], place["z"]])
+                    except (OSError, ValueError, KeyError, TypeError):
+                        pass  # a gap in the samples, which the check sees
+                stop.wait(every)
+
+        thread = threading.Thread(target=record, daemon=True)
+        self._tracking = thread, stop, samples
+        thread.start()
+
+    def op_track_stop(self) -> list[Any]:
+        if self._tracking is None:
+            raise RuntimeError("nothing is recorded")
+        thread, stop, samples = self._tracking
+        self._tracking = None
+        stop.set()
+        thread.join()
+        return samples
+
+    # -- the station ----------------------------------------------------------
+
+    def op_about(self) -> dict[str, str]:
+        def ask(*command: str) -> str:
+            try:
+                return subprocess.run(command, capture_output=True, text=True, timeout=10).stdout.strip()
+            except OSError:
+                return ""
+
+        overlay = [
+            path.read_text(encoding="utf-8").strip() for path in Path(sys.prefix).rglob("openfollow/.overlay-ref")
+        ]
+        return {
+            "openfollow": ask("dpkg-query", "-W", "-f", "${Version}", "openfollow"),
+            "overlay": " ".join(overlay),
+            "kernel": ask("uname", "-r"),
+        }
+
+    def op_failed_services(self) -> list[str]:
+        listed = subprocess.run(
+            ["systemctl", "--failed", "--no-legend", "--plain"], capture_output=True, text=True, timeout=10, check=True
+        )
+        return [line.split()[0] for line in listed.stdout.splitlines() if line.strip()]
+
+    def op_log(self, since: float) -> str:
+        """What OpenFollow logged from the time ``since`` on, in the station's clock."""
+        command = ["journalctl", "-u", "openfollow", "--since", f"@{int(since)}", "--no-pager", "-o", "short-iso"]
+        return subprocess.run(command, capture_output=True, text=True, timeout=30).stdout
+
+    def op_time(self) -> float:
+        return time.time()
+
+    def op_occupied(self) -> str:
+        """What a run would disturb: a recording, or a gate that set no busy entry; empty with neither."""
+        try:
+            group = int((Path.home() / "openfollow/.git/ci-remote.pid").read_text(encoding="utf-8"))
+            if group > 1:
+                os.killpg(group, 0)
+                return "a gate"
+        except (OSError, ValueError):
+            pass
+        try:
+            state = self.op_http("/api/recording")["state"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return ""  # OpenFollow is not running or has no recorder
+        return "" if state == "idle" else "a recording"
+
+    # -- the settings ----------------------------------------------------------
+
+    def _service(self, action: str) -> None:
+        done = subprocess.run(
+            ["sudo", "-n", "systemctl", action, "openfollow"], capture_output=True, text=True, timeout=90
+        )
+        if done.returncode:
+            raise RuntimeError(f"systemctl {action} openfollow failed: {done.stderr.strip()}")
+
+    @contextlib.contextmanager
+    def _alone(self) -> Iterator[None]:
+        """Wait for an agent whose connection ended while it was still changing the settings."""
+        with (self.data_dir / ".station-check.lock").open("a") as file:
+            fcntl.flock(file, fcntl.LOCK_EX)
+            yield
+
+    def op_pending(self) -> bool:
+        """Whether the settings of an earlier run still wait to be restored."""
+        return self.backup.is_dir()
+
+    def op_load(self, profile: dict[str, Any]) -> None:
+        """Save the station's settings and start OpenFollow with ``profile`` laid over them."""
+        with self._alone():
+            if self.op_pending():
+                raise RuntimeError("the settings of an earlier run are not restored yet")
+            self._service("stop")
+            try:
+                self._save()
+                own = tomllib.loads(self.config.read_text(encoding="utf-8"))
+                _write(self.config, tomli_w.dumps(merged(own, profile)).encode())
+            finally:
+                self._service("start")
+
+    def _save(self) -> None:
+        part = self.backup.with_name(BACKUP + ".part")
+        shutil.rmtree(part, ignore_errors=True)
+        part.mkdir(mode=0o700)
+        digests = {}
+        for path in self.files:
+            if path.exists():
+                data = path.read_bytes()
+                _write(part / path.name, data)
+                digests[path.name] = _digest(data)
+        _write(part / MANIFEST, json.dumps(digests).encode())
+        _sync_dir(part)
+        os.rename(part, self.backup)
+        _sync_dir(self.data_dir)
+
+    def op_restore(self) -> bool:
+        """Put the saved settings back and compare them; ``False`` when none are saved."""
+        with self._alone():
+            return self.op_pending() and self._restore()
+
+    def _restore(self) -> bool:
+        digests = json.loads((self.backup / MANIFEST).read_text(encoding="utf-8"))
+        saved = {name: (self.backup / name).read_bytes() for name in digests}
+        damaged = [name for name, data in saved.items() if _digest(data) != digests[name]]
+        if damaged:
+            raise RuntimeError(f"the saved {', '.join(damaged)} is damaged, nothing was restored; see {self.backup}")
+        self._service("stop")
+        try:
+            # An earlier run may have ended long ago: what was set since is kept beside the settings.
+            _write(self.data_dir / "config.toml.station-check-replaced", self.config.read_bytes())
+            for path in self.files:
+                if path.name in saved:
+                    _write(path, saved[path.name])
+                else:
+                    path.unlink(missing_ok=True)
+            _sync_dir(self.data_dir)
+            if any(_digest(path.read_bytes()) != digests[path.name] for path in self.files if path.name in saved):
+                raise RuntimeError(f"the restored settings differ from the saved ones in {self.backup}")
+            done = self.backup.with_name(BACKUP + ".part")
+            shutil.rmtree(done, ignore_errors=True)
+            os.rename(self.backup, done)
+            shutil.rmtree(done)
+        finally:
+            self._service("start")
+        return True
+
+
+def serve(agent: Agent) -> None:
+    for line in sys.stdin:
+        request = json.loads(line)
+        answer = {"id": request.pop("id")}
+        try:
+            answer["ok"] = getattr(agent, f"op_{request.pop('op')}")(**request)
+        except Exception as exc:
+            answer["error"] = f"{type(exc).__name__}: {exc}"
+        print(json.dumps(answer), flush=True)
+
+
+if __name__ == "__main__":
+    serve(Agent(Path(sys.argv[1])))

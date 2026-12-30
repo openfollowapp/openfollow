@@ -1,0 +1,10 @@
+# Which checks run how often: a check's name, an area or "*" for all, with the number of runs.
+# A name outranks its area, an area outranks "*"; 0 leaves it out.
+
+# While working on a feature, together with --scope for its area.
+[short]
+base = 1
+
+# Before a release.
+[full]
+"*" = 1

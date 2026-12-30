@@ -5,7 +5,7 @@
 # Local CI gate and developer task runner: mirrors the CI workflow's
 # lint / typecheck / security / test / build steps plus coverage and mutation.
 
-.PHONY: ci ci-remote check perf-ab lint format typecheck security audit test test-unit test-integration test-smoke-e2e build dmg coverage coverage-html coverage-xml install-hooks \
+.PHONY: ci ci-remote check station-check perf-ab lint format typecheck security audit test test-unit test-integration test-smoke-e2e build dmg coverage coverage-html coverage-xml install-hooks \
         mutation mutation-deps mutation-module mutation-results mutation-show mutation-clean
 
 # Combined line + branch coverage floor – ratchet up with every PR.
@@ -79,6 +79,13 @@ check: lint typecheck security
 # names as one that behaves differently on a Pi.
 ci-remote:
 	@bash scripts/ci-remote.sh
+
+# The OpenFollow version installed on a station, checked by the test Pi that simulates its
+# USB devices. Runs this checkout's checks; see scripts/station-check.sh.
+#   make station-check ARGS="run --scope mouse3d"
+ARGS ?=
+station-check:
+	@bash scripts/station-check.sh $(ARGS)
 
 # Operator Screen drawing against the renderer in PERF_BASE (a directory holding
 # openfollow/); fails when a bench scene is more than 15 % slower.

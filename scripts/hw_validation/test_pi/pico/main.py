@@ -88,12 +88,6 @@ class XboxPort(Interface):
         if self.is_open():
             self.submit_xfer(self.ep_out, self._rx, self._received)
 
-    def on_interface_control_xfer(self, stage, request):
-        # xpad asks for one 20 byte vendor report before it starts.
-        if stage == 1 and request[0] == 0xC1 and request[1] == 0x01:
-            return bytes(20)
-        return stage != 1
-
     def send(self, report):
         if self.xfer_pending(self.ep_in):
             return False

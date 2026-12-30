@@ -136,9 +136,13 @@ def test_xbox_reports(lines: tuple[str, ...], start: str) -> None:
     assert report == bytes.fromhex(start).ljust(20, b"\0")
 
 
-@pytest.mark.parametrize("cls", [roles.Gamepad, roles.Xbox])
-def test_pads_report_changes_only(cls: Any) -> None:
-    role = cls()
+def test_gamepad_repeats_its_report() -> None:
+    role = roles.Gamepad()
+    assert role.due() == role.due() == [bytes.fromhex("8080808008000000")]
+
+
+def test_xbox_reports_changes_only() -> None:
+    role = roles.Xbox()
     assert len(role.due()) == 1
     assert role.due() == []
     assert len(_run(role, "button b 1")) == 1
@@ -382,6 +386,15 @@ def test_station_starts_a_demo_through_the_led_report(monkeypatch: pytest.Monkey
     demoed = roles.ROLES[index].PRODUCT
     assert names == (["SpaceNavigator"] if index == 0 else ["SpaceNavigator", demoed, "SpaceNavigator"])
     assert len(bench.sent) > 10
+
+
+@pytest.mark.parametrize("cls", [roles.Gamepad, roles.Xbox])
+def test_pad_demo_closes_the_menu_it_opens(cls: Any) -> None:
+    pressed = [
+        words[1] for _ms, commands in cls().demo() for words in commands if words[0] == "button" and words[2] == "1"
+    ]
+    assert pressed[-2:] == ["back", "b"]
+    assert sorted(pressed) == sorted(cls.BUTTONS)
 
 
 def test_restart_command(monkeypatch: pytest.MonkeyPatch) -> None:

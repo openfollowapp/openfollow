@@ -104,12 +104,16 @@ class Role:
             raise ValueError("unknown command")
 
     def demo(self):
-        """``(ms, commands)`` steps: each axis to half deflection both ways, then each button."""
+        """``(ms, commands)`` steps: each axis to half deflection both ways, then each button.
+
+        ``back`` opens a menu on the station, so it comes last and ``b`` closes it before ``a`` could confirm.
+        """
         for name in self.AXES:
             for value in (FULL // 2,) if name in self.ONE_SIDED else (FULL // 2, -FULL // 2):
                 yield 700, (("axis", name, str(value)),)
                 yield 300, (("axis", name, "0"),)
-        for name in self.BUTTONS:
+        last = tuple(name for name in ("back", "b") if name in self.BUTTONS)
+        for name in tuple(name for name in self.BUTTONS if name not in last) + last:
             yield 300, (("button", name, "1"),)
             yield 300, (("button", name, "0"),)
 
@@ -173,7 +177,7 @@ class Gamepad(Role):
     MANUFACTURER = "Logitech"
     PRODUCT = "Logitech Dual Action"
     AXES = ("lx", "ly", "rx", "ry")
-    BUTTONS = ("x", "a", "b", "y", "lb", "rb", "lt", "rt", "back", "start", "ls", "rs", "up", "right", "down", "left")
+    BUTTONS = ("x", "a", "b", "y", "lb", "rb", "lt", "rt", "back", "start", "ls", "rs", "up", "down", "left", "right")
     # Hat value by (right - left, up - down), clockwise from up; 8 is centred.
     HAT = {(0, 1): 0, (1, 1): 1, (1, 0): 2, (1, -1): 3, (0, -1): 4, (-1, -1): 5, (-1, 0): 6, (-1, 1): 7}
 
@@ -190,6 +194,10 @@ class Gamepad(Role):
             0xC0,
         )
     )  # fmt: skip
+
+    def due(self):
+        """Repeats at rest too: Linux reads a silent pad's sticks as fully deflected until its first report."""
+        return [self.report()]
 
     def report(self):
         # The wire counts up as smaller, the commands as positive.

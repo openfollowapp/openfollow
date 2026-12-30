@@ -350,6 +350,11 @@ class Mouse(Role):
         if len(self._events) + count > self.MAX_WAITING:
             raise ValueError("too many events waiting")
 
+    def release(self):
+        super().release()
+        if self._last:
+            self._add()
+
     def set_button(self, name, down):
         self._check_room(1)
         super().set_button(name, down)

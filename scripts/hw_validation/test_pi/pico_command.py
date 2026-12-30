@@ -18,7 +18,7 @@ import tty
 
 # Pico 1 on GPIO 14/15, Pico 2 on GPIO 4/5 (overlays uart0-pi5 and uart2-pi5).
 PORTS = {"1": "/dev/ttyAMA0", "2": "/dev/ttyAMA2"}
-TIMEOUT_S = 6.0  # plug stays off the bus for two seconds before it answers
+TIMEOUT_S = 8.0  # plug answers once the host has set the device up, after five seconds at the latest
 
 
 class Pico:
@@ -37,6 +37,7 @@ class Pico:
 
     def send(self, command: str, timeout: float = TIMEOUT_S) -> str:
         """The Pico's reply line; raises ``TimeoutError`` without one."""
+        termios.tcflush(self.fd, termios.TCIFLUSH)  # a late reply to an earlier command
         os.write(self.fd, command.encode() + b"\n")
         reply = b""
         deadline = time.monotonic() + timeout

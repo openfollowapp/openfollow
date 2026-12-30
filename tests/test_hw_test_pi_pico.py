@@ -221,6 +221,11 @@ def test_mouse_reports_a_held_button_again_after_replug(cls: Any) -> None:
     assert role.due() == [b"\x02" + bytes(5)]
 
 
+def test_mouse_release_between_waiting_reports_is_kept() -> None:
+    reports = _run(roles.Mouse(), "button left 1", "wheel 2", "release", "button left 1")
+    assert [report[0] for report in reports] == [1, 1, 1, 0, 1]
+
+
 def test_pointer_stays_where_it_was_sent() -> None:
     assert _run(roles.Pointer(), "at 32767 256", "button left 1", "wheel -1") == [
         bytes.fromhex(report) for report in ("00ff7f000100", "01ff7f000100", "01ff7f0001ff")
@@ -305,9 +310,14 @@ class _Bench:
         self.sent: list[Any] = []
         self.port: Any = None
         self.resets = 0
+        self.opens_after = 0  # ms the host takes to set a device up
+        self.open_at: int | None = None
 
     def sleep_ms(self, ms: int) -> None:
         self.now += max(ms, 1)
+        if self.open_at is not None and self.now >= self.open_at:
+            self.open_at = None
+            self.port.on_open()
         for at in [t for t in self.script if t <= self.now]:
             self.rx += self.script.pop(at).encode() + b"\n"
         if self.now > self.until:
@@ -350,9 +360,10 @@ class _Bench:
                 bench.plugged.append(identity)
                 if hasattr(port, "ep_in"):
                     port.ep_in, port.ep_out = 0x81, 0x01
-                port.on_open()
+                bench.open_at = bench.now + bench.opens_after
 
             def active(self, on: bool) -> None:
+                bench.open_at = None
                 if bench.port is not None:
                     bench.port._open = False
 
@@ -368,7 +379,11 @@ class _Bench:
                 return out
 
             def write(self, text: str) -> None:
+                assert not bench.resets
                 bench.replies.append(text.strip())
+
+            def flush(self) -> None:
+                pass
 
         class Pin:
             OUT = 1
@@ -483,8 +498,21 @@ def test_pad_demo_closes_the_menu_it_opens(cls: Any) -> None:
 def test_restart_command(monkeypatch: pytest.MonkeyPatch) -> None:
     bench = _Bench()
     bench.script = {8000: "restart"}
-    bench.run(monkeypatch, 9000)
+    bench.run(monkeypatch, 8010)
     assert bench.resets == 1
+    assert [reply.split()[0] for reply in bench.replies] == ["ok"]
+
+
+@pytest.mark.parametrize(("opens_after", "opened", "sent"), [(1000, "open=1", 3), (60_000, "open=0", 0)])
+def test_plug_answers_once_the_host_has_set_the_device_up(
+    monkeypatch: pytest.MonkeyPatch, opens_after: int, opened: str, sent: int
+) -> None:
+    bench = _Bench()
+    bench.opens_after = opens_after
+    bench.script = {11_000: "plug pointer\nat 100 100\nbutton left 1\nbutton left 0"}
+    bench.run(monkeypatch, 20_000)
+    assert opened in bench.replies[0]
+    assert len(bench.sent) == sent
 
 
 @pytest.mark.parametrize(("code", "resets"), [(roles.RESTART_CODE, 1), (0xAE, 0), (0x01, 0)])

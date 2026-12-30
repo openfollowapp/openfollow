@@ -6,7 +6,8 @@
 Commands come in on UART0 (GP0 TX, GP1 RX, 115200 baud), one per line, each answered with a line
 starting ``ok`` or ``error``:
 
-    plug [<device> [<serial>]]   leave the bus and join it as that device, a NAME in roles.py
+    plug [<device> [<serial>]]   leave the bus and join it as that device, a NAME in roles.py; answers
+                                 once the host has set it up, or with open=0 after OPEN_WAIT_MS
     unplug                       leave the bus
     demo                         show the device at work: axes and buttons, keys, movement or MIDI events
     restart                      back to the USB console for GRACE_MS
@@ -31,6 +32,7 @@ from usb.device.midi import MIDIInterface
 GRACE_MS = 5000
 TICK_MS = 8
 OFF_BUS_MS = 2000  # longer than the station's 1.5 s device scan
+OPEN_WAIT_MS = 3000
 DEMO_WAIT_MS = 6000
 
 led = Pin("LED", Pin.OUT)
@@ -118,6 +120,7 @@ class Station:
         self.serial = None
         self.port = None
         self.sent = 0
+        self.restart = False
         self._queue = []
         self._demo = None
         self._demo_at = 0
@@ -141,6 +144,11 @@ class Station:
             max_power_ma=100,
             **identity,
         )
+        # Reports sent before the host has set the device up would be lost.
+        for _ in range(OPEN_WAIT_MS // 50):
+            if self.is_open():
+                break
+            time.sleep_ms(50)
 
     def unplug(self):
         usb.device.get().active(False)
@@ -179,7 +187,7 @@ class Station:
                 self.stop_demo()
                 self.start_demo()
             elif verb == "restart":
-                machine.reset()
+                self.restart = True  # once the reply is out
         else:
             if self._demo is not None:
                 self.stop_demo()
@@ -257,6 +265,9 @@ def run():
                     reply = f"error {exc}"
                 uart.write(reply + "\n")
                 line = b""
+                if station.restart:
+                    uart.flush()
+                    machine.reset()
         station.tick()
         time.sleep_ms(max(0, TICK_MS - time.ticks_diff(time.ticks_ms(), started)))
 

@@ -117,11 +117,13 @@ spec, not the implementation you just wrote.
 
 ## 7. Verify
 
-Run `make ci` (lint + tests + build; the authoritative pre-push gate).
+Run `make check` with the test files that cover the field, for example
+`make check TESTS="tests/test_configuration.py tests/test_web_helpers.py tests/test_template_validation_consistency.py"`
+(see the `pre-push-ci` skill).
 [`tests/test_template_validation_consistency.py`](../../../tests/test_template_validation_consistency.py)
 walks every partial and fails CI if an `<input>` whose `name` is in `FIELD_RULES`
 lacks the standard markup, or a field ships without a rule.
 
 **Done when:** dataclass + routes dispatch + template + `FieldRule` + tests are
 all touched, the help `.md` (and any `docs/architecture/` guide / `COVERAGE.md`) is updated, and
-`make ci` is green.
+`make check` is green.

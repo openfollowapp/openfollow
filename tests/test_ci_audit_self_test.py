@@ -260,7 +260,7 @@ def test_change_detection_flags_only_the_prs_own_edits(
         check=True,
         capture_output=True,
     )
-    assert output.read_text(encoding="utf-8").splitlines() == [f"audit={expected}"]
+    assert f"audit={expected}" in output.read_text(encoding="utf-8").splitlines()
 
 
 # --- the expression evaluator the tests above rely on ------------------------

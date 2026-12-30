@@ -269,7 +269,160 @@ class Midi(Role):
             yield 300, (("note", "1", str(number), "0"),)
 
 
-ROLES = (Mouse3D, Gamepad, Xbox, Midi)
+class Keyboard(Role):
+    """Plain USB keyboard, six keys at once besides the modifiers. Keys are named by their US position."""
+
+    NAME = "keyboard"
+    PRODUCT = "OpenFollow Test Keyboard"
+    # In the order of the HID usages, from FIRST_KEY on.
+    KEYS = tuple("abcdefghijklmnopqrstuvwxyz1234567890") + (
+        "enter", "esc", "backspace", "tab", "space", "minus", "equal", "leftbrace", "rightbrace", "backslash", "hash",
+        "semicolon", "apostrophe", "grave", "comma", "dot", "slash", "capslock",
+        "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12", "print", "scrolllock", "pause",
+        "insert", "home", "pageup", "delete", "end", "pagedown", "right", "left", "down", "up",
+    )  # fmt: skip
+    MODIFIERS = ("leftctrl", "leftshift", "leftalt", "leftmeta", "rightctrl", "rightshift", "rightalt", "rightmeta")
+    BUTTONS = KEYS + MODIFIERS
+    FIRST_KEY = 0x04
+    ROLLOVER = 6
+
+    REPORT_DESCRIPTOR = bytes(
+        (
+            0x05, 0x01, 0x09, 0x06, 0xA1, 0x01,  # Generic Desktop, Keyboard, Application
+            0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0x00, 0x25, 0x01,
+            0x75, 0x01, 0x95, 0x08, 0x81, 0x02,  # modifiers
+            0x75, 0x08, 0x95, 0x01, 0x81, 0x03,  # reserved
+            0x05, 0x08, 0x19, 0x01, 0x29, 0x05, 0x75, 0x01, 0x95, 0x05, 0x91, 0x02,  # LEDs (output)
+            0x75, 0x03, 0x95, 0x01, 0x91, 0x03,
+            0x05, 0x07, 0x19, 0x00, 0x29, 0x65, 0x15, 0x00, 0x25, 0x65,
+            0x75, 0x08, 0x95, 0x06, 0x81, 0x00,  # six held keys
+            0xC0,
+        )
+    )  # fmt: skip
+
+    def _held(self):
+        return [self.FIRST_KEY + i for i, name in enumerate(self.KEYS) if self.pressed >> i & 1]
+
+    def set_button(self, name, down):
+        before = self.pressed
+        super().set_button(name, down)
+        if len(self._held()) > self.ROLLOVER:
+            self.pressed = before
+            raise ValueError("six keys at most")
+
+    def report(self):
+        held = bytes(self._held())
+        return bytes((self.pressed >> len(self.KEYS), 0)) + held + bytes(self.ROLLOVER - len(held))
+
+    def demo(self):
+        """The keys that move a marker by default; the others open menus or switch things."""
+        for name in ("w", "s", "a", "d", "q", "e"):
+            yield 700, (("button", name, "1"),)
+            yield 300, (("button", name, "0"),)
+
+
+class Mouse(Role):
+    """Plain USB mouse. The station accelerates its movement, so it does not land on a known pixel."""
+
+    NAME = "mouse"
+    PRODUCT = "OpenFollow Test Mouse"
+    BUTTONS = ("left", "right", "middle")
+    MAX_WAITING = 64
+
+    HEAD = (
+        0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x09, 0x01, 0xA1, 0x00,  # Generic Desktop, Mouse, Application, Physical
+        0x05, 0x09, 0x19, 0x01, 0x29, 0x03, 0x15, 0x00, 0x25, 0x01,
+        0x75, 0x01, 0x95, 0x03, 0x81, 0x02, 0x75, 0x05, 0x95, 0x01, 0x81, 0x03,  # three buttons
+        0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x75, 0x10, 0x95, 0x02,  # X, Y
+    )  # fmt: skip
+    TAIL = (0x09, 0x38, 0x15, 0x81, 0x25, 0x7F, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06, 0xC0, 0xC0)  # wheel
+    REPORT_DESCRIPTOR = bytes(HEAD + (0x16, 0x01, 0x80, 0x26, 0xFF, 0x7F, 0x81, 0x06) + TAIL)  # -32767..32767, relative
+
+    def reopened(self):
+        self._events = []
+        self._last = 0
+
+    def _add(self, x=0, y=0, wheel=0):
+        self._events.append(bytes((self.pressed,)) + _le16(x) + _le16(y) + bytes((wheel & 0xFF,)))
+        self._last = self.pressed
+
+    def _check_room(self, count):
+        if len(self._events) + count > self.MAX_WAITING:
+            raise ValueError("too many events waiting")
+
+    def set_button(self, name, down):
+        self._check_room(1)
+        super().set_button(name, down)
+        self._add()
+
+    def due(self):
+        if self.pressed != self._last:
+            self._add()
+        events, self._events = self._events, []
+        return events
+
+    def command(self, words):
+        """move <right> <down>, in counts / wheel <steps>, up is positive"""
+        values = words[1:]
+        if words[0] == "move" and len(values) == 2:
+            x, y = (int(v) for v in values)
+            if not (-32767 <= x <= 32767 and -32767 <= y <= 32767):
+                raise ValueError("value out of range")
+            self._check_room(1)
+            self._add(x, y)
+        elif words[0] == "wheel" and len(values) == 1:
+            steps = int(values[0])
+            if not -20 <= steps <= 20:
+                raise ValueError("value out of range")
+            self._check_room(abs(steps))
+            for _ in range(abs(steps)):
+                self._add(wheel=1 if steps > 0 else -1)
+        else:
+            super().command(words)
+
+    def demo(self):
+        for x, y in ((20, 0), (0, 20), (-20, 0), (0, -20)):
+            for _ in range(10):
+                yield 50, (("move", str(x), str(y)),)
+
+
+class Pointer(Mouse):
+    """A mouse that names the place on the screen, like a touch panel: a click lands where it is meant to."""
+
+    NAME = "pointer"
+    PRODUCT = "OpenFollow Test Pointer"
+    RANGE = 32767
+    REPORT_DESCRIPTOR = bytes(Mouse.HEAD + (0x15, 0x00, 0x26, 0xFF, 0x7F, 0x81, 0x02) + Mouse.TAIL)  # absolute
+
+    def __init__(self):
+        self._at = (0, 0)
+        super().__init__()
+
+    def _add(self, x=0, y=0, wheel=0):
+        super()._add(self._at[0], self._at[1], wheel)
+
+    def command(self, words):
+        """at <x> <y>, 0 to 32767 from the left and the top edge / wheel <steps>"""
+        if words[0] == "move":
+            raise ValueError("unknown command")
+        if words[0] != "at":
+            return super().command(words)
+        if len(words) != 3:
+            raise ValueError("at takes x and y")
+        x, y = int(words[1]), int(words[2])
+        if not (0 <= x <= self.RANGE and 0 <= y <= self.RANGE):
+            raise ValueError("value out of range")
+        self._check_room(1)
+        self._at = (x, y)
+        self._add()
+
+    def demo(self):
+        for i in range(21):
+            place = str(8000 + 800 * i)
+            yield 50, (("at", place, place),)
+
+
+ROLES = (Mouse3D, Gamepad, Xbox, Midi, Keyboard, Mouse, Pointer)
 
 
 def role_named(name):

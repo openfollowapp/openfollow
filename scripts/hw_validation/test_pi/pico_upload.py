@@ -3,9 +3,9 @@
 # Copyright (C) 2026 Paul Hermann and Michel Honold
 """Copy files to a MicroPython board over its USB console, standard library only.
 
-    python3 pico_upload.py /dev/cu.usbmodem1101 pico/puck.py:puck.py pico/main.py:main.py
+    python3 pico_upload.py /dev/ttyACM0 pico/roles.py:roles.py pico/main.py:main.py
 
-Within the first seconds after power-on, before main.py turns the board into a 3D Mouse.
+Within the first seconds after power-on, before main.py makes the board a simulated device.
 """
 
 import os
@@ -80,7 +80,7 @@ def main() -> int:
         if (int(size), digest) != (len(data), hashlib.sha256(data).hexdigest()):
             raise RuntimeError(f"{target}: the copy differs")
         print(f"{target}: {size} bytes, checked")
-    board.write(b"\x02")
+    board.write(b"import machine\nmachine.reset()\x04")  # starts the new program
     return 0
 
 

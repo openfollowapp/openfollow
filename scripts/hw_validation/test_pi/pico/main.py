@@ -6,12 +6,13 @@
 Commands come in on UART0 (GP0 TX, GP1 RX, 115200 baud), one per line, each answered with a line
 starting ``ok`` or ``error``:
 
-    plug [mouse3d|gamepad|xbox|midi [<serial>]]   leave the bus and join it as that device
-    unplug                                        leave the bus
-    demo                                          move every axis and press every button once
-    restart                                       back to the USB console for GRACE_MS
+    plug [<device> [<serial>]]   leave the bus and join it as that device, a NAME in roles.py
+    unplug                       leave the bus
+    demo                         show the device at work: axes and buttons, keys, movement or MIDI events
+    restart                      back to the USB console for GRACE_MS
     status
-    axis / button / release / note / cc           see roles.Role.command and roles.Midi.command
+
+and the device's own, listed at its ``command`` in roles.py: axis, button, release, note, cc, move, wheel, at.
 
 After power-on the normal USB console stays for GRACE_MS, so the files can still be replaced over USB;
 then the Pico becomes the first device in roles.ROLES.

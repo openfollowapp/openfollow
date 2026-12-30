@@ -67,6 +67,11 @@ def _report_bits(descriptor: bytes) -> dict[tuple[int, str], int]:
 def test_descriptors_declare_the_reports_that_are_sent() -> None:
     assert _report_bits(roles.Mouse3D.REPORT_DESCRIPTOR) == {(1, "in"): 48, (2, "in"): 48, (3, "in"): 16, (4, "out"): 8}
     assert _report_bits(roles.Gamepad.REPORT_DESCRIPTOR) == {(0, "in"): 64}
+    assert _report_bits(roles.Keyboard.REPORT_DESCRIPTOR) == {(0, "in"): 64, (0, "out"): 8}
+    assert _report_bits(roles.Mouse.REPORT_DESCRIPTOR) == {(0, "in"): 48}
+    assert _report_bits(roles.Pointer.REPORT_DESCRIPTOR) == {(0, "in"): 48}
+    assert len(roles.Keyboard().due()[0]) == 8
+    assert len(_run(roles.Mouse(), "move 1 1")[0]) == len(_run(roles.Pointer(), "at 1 1")[0]) == 6
     assert len(roles.Gamepad().due()[0]) == 8
 
 
@@ -160,6 +165,69 @@ def test_midi_events() -> None:
 
 
 @pytest.mark.parametrize(
+    ("lines", "report"),
+    [
+        ((), "0000000000000000"),
+        (("button a 1",), "0000040000000000"),
+        (("button z 1", "button 1 1", "button 0 1"), "00001d1e27000000"),
+        (("button enter 1", "button f1 1", "button up 1"), "0000283a52000000"),
+        (("button leftshift 1", "button w 1"), "02001a0000000000"),
+        (("button rightmeta 1",), "8000000000000000"),
+        (("button w 1", "button d 1", "button w 0"), "0000070000000000"),
+        (("button w 1", "release"), "0000000000000000"),
+    ],
+)
+def test_keyboard_reports(lines: tuple[str, ...], report: str) -> None:
+    assert _run(roles.Keyboard(), *lines) == [bytes.fromhex(report)]
+
+
+def test_keyboard_holds_six_keys_and_every_modifier() -> None:
+    role = roles.Keyboard()
+    (report,) = _run(role, *(f"button {key} 1" for key in (*"abcdef", *roles.Keyboard.MODIFIERS)))
+    assert report == bytes.fromhex("ff00040506070809")
+    with pytest.raises(ValueError, match="six keys"):
+        role.command(["button", "g", "1"])
+    assert role.due() == []
+
+
+def test_mouse_keeps_the_order_of_clicks_and_movement() -> None:
+    role = roles.Mouse()
+    assert _run(role, "button left 1", "move 300 -2", "button left 0", "button right 1") == [
+        bytes.fromhex(report) for report in ("010000000000", "012c01feff00", "000000000000", "020000000000")
+    ]
+    assert role.due() == []
+    assert _run(role, "release") == [bytes(6)]
+
+
+@pytest.mark.parametrize(("steps", "report"), [(3, "000000000001"), (-3, "0000000000ff")])
+def test_mouse_wheel_turns_one_step_per_report(steps: int, report: str) -> None:
+    assert _run(roles.Mouse(), f"wheel {steps}") == [bytes.fromhex(report)] * 3
+
+
+def test_mouse_refuses_more_than_it_can_hold() -> None:
+    role = roles.Mouse()
+    for _ in range(3):
+        role.command(["wheel", "20"])
+    with pytest.raises(ValueError, match="too many"):
+        role.command(["wheel", "20"])
+    assert len(role.due()) == 60
+
+
+@pytest.mark.parametrize("cls", [roles.Mouse, roles.Pointer])
+def test_mouse_reports_a_held_button_again_after_replug(cls: Any) -> None:
+    role = cls()
+    assert _run(role, "button right 1") == [b"\x02" + bytes(5)]
+    role.reopened()
+    assert role.due() == [b"\x02" + bytes(5)]
+
+
+def test_pointer_stays_where_it_was_sent() -> None:
+    assert _run(roles.Pointer(), "at 32767 256", "button left 1", "wheel -1") == [
+        bytes.fromhex(report) for report in ("00ff7f000100", "01ff7f000100", "01ff7f0001ff")
+    ]
+
+
+@pytest.mark.parametrize(
     ("cls", "line"),
     [
         (roles.Mouse3D, "axis x 1001"),
@@ -183,6 +251,21 @@ def test_midi_events() -> None:
         (roles.Midi, "cc 1 1 abc"),
         (roles.Midi, "cc 1 1"),
         (roles.Midi, "axis x 1"),
+        (roles.Keyboard, "button ctrl 1"),
+        (roles.Keyboard, "button a True"),
+        (roles.Keyboard, "axis x 1"),
+        (roles.Mouse, "move 1"),
+        (roles.Mouse, "move 1 abc"),
+        (roles.Mouse, "move 32768 0"),
+        (roles.Mouse, "move 0 -32768"),
+        (roles.Mouse, "wheel 21"),
+        (roles.Mouse, "wheel None"),
+        (roles.Mouse, "at 1 1"),
+        (roles.Pointer, "at 1"),
+        (roles.Pointer, "at -1 0"),
+        (roles.Pointer, "at 0 32768"),
+        (roles.Pointer, "at 0 True"),
+        (roles.Pointer, "move 1 1"),
     ],
 )
 def test_a_refused_command_changes_nothing(cls: Any, line: str) -> None:
@@ -193,7 +276,7 @@ def test_a_refused_command_changes_nothing(cls: Any, line: str) -> None:
     assert role.due() == []
 
 
-@pytest.mark.parametrize("args", [["mouse"], ["midi", "a-b"], ["midi", "x" * 33], ["midi", "A", "B"]])
+@pytest.mark.parametrize("args", [["joystick"], ["midi", "a-b"], ["midi", "x" * 33], ["midi", "A", "B"]])
 def test_plug_refuses(args: list[str]) -> None:
     with pytest.raises(ValueError):
         roles.parse_plug(args)

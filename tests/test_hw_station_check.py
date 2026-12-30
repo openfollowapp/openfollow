@@ -213,6 +213,80 @@ def _pass(_ctx: Any) -> None:
 
 
 @pytest.mark.integration
+def test_no_failing_cleanup_step_keeps_the_settings_from_being_restored(station: _Station) -> None:
+    before = station.files()
+
+    def break_everything(ctx: Any) -> None:
+        for port in station.ports.values():
+            port.send = lambda _command: "ok"  # type: ignore[method-assign]
+        station.runs.rename(station.runs.with_name("gone"))
+        ctx.expect(False, "no place for its picture")
+
+    with pytest.raises(FileNotFoundError):
+        station.run(break_everything)
+
+    assert station.files() == before
+    assert (station.home / ".openfollow-busy").read_text(encoding="utf-8") == ""
+
+
+@pytest.mark.integration
+def test_a_run_ends_when_stopped_while_the_station_does_not_answer(station: _Station) -> None:
+    before = station.files()
+
+    def stop(ctx: Any) -> None:
+        with ctx.station.track(1):
+            ctx.station._agent.kill()
+            ctx.station._agent.wait()
+            signal.raise_signal(signal.SIGTERM)
+
+    run = station.run(stop, _pass)
+
+    assert (run.trouble, run.results) == (["stopped by SIGTERM"], [])
+    assert station.files() == before
+
+
+@pytest.mark.integration
+def test_an_openfollow_that_stays_down_after_the_restore_is_reported(
+    station: _Station, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def stall(_ctx: Any) -> None:
+        station.web.stalled = True
+        monkeypatch.setattr(station.tool.station, "READY_S", 0.0)
+
+    run = station.run(stall)
+
+    assert "the start of OpenFollow did not happen" in run.trouble[0]
+    assert not run.clean()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("op", ["load", "restore"])
+def test_a_stop_that_fails_leaves_openfollow_running(station: _Station, op: str) -> None:
+    link = station.link()
+    link.connect()
+    if op == "restore":
+        link.load({})
+    (station.home / "refuse-stop").touch()
+    with pytest.raises(station.tool.station.StationError, match="systemctl stop"):
+        link.call(op, **({"profile": {}} if op == "load" else {}))
+    link.close()
+    assert station.services()[-1] == "start"
+
+
+@pytest.mark.integration
+def test_a_run_keeps_to_the_files_it_began_with(station: _Station, monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_reading(path: Path, **_kwargs: Any) -> str:
+        raise AssertionError(f"{path} was read")
+
+    link = station.link()
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_text", no_reading)
+        link.connect()
+        assert link.busy("show") == (0, "")
+        link.close()
+
+
+@pytest.mark.integration
 def test_a_run_uses_the_test_settings_and_puts_the_stations_own_back(station: _Station) -> None:
     before = station.files()
 

@@ -213,8 +213,8 @@ class Agent:
         with self._alone():
             if self.op_pending():
                 raise RuntimeError("the settings of an earlier run are not restored yet")
-            self._service("stop")
             try:
+                self._service("stop")
                 self._save()
                 own = tomllib.loads(self.config.read_text(encoding="utf-8"))
                 _write(self.config, tomli_w.dumps(merged(own, profile)).encode())
@@ -247,8 +247,8 @@ class Agent:
         damaged = [name for name, data in saved.items() if _digest(data) != digests[name]]
         if damaged:
             raise RuntimeError(f"the saved {', '.join(damaged)} is damaged, nothing was restored; see {self.backup}")
-        self._service("stop")
         try:
+            self._service("stop")
             # An earlier run may have ended long ago: what was set since is kept beside the settings.
             _write(self.data_dir / "config.toml.station-check-replaced", self.config.read_bytes())
             for path in self.files:

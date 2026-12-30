@@ -138,8 +138,8 @@ def _restore(options: argparse.Namespace) -> int:
     if _running() is not None:
         raise ValueError("a run is going on; end it with stop, it restores the settings")
     station = Station(options.station, options.data_dir, options.python)
-    with stop_on_signals() as shield:
-        shield()
+    with stop_on_signals() as signals:
+        signals.shield()
         station.connect()
         restored = station.restore()
         station.close()

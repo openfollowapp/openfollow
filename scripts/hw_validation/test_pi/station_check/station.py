@@ -16,9 +16,14 @@ from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
-AGENT = Path(__file__).with_name("agent.py")
-# Beside test_pi/ on the test Pi, in scripts/ in a checkout.
-BUSY_SCRIPTS = (Path(__file__).parents[1] / "station_busy.py", Path(__file__).parents[3] / "station_busy.py")
+# Read once: station-check.sh replaces the files, also for a command given while a run is going on.
+AGENT = Path(__file__).with_name("agent.py").read_text(encoding="utf-8")
+# Beside station_check/ on the test Pi, in scripts/ in a checkout.
+BUSY = next(
+    path.read_text(encoding="utf-8")
+    for path in (Path(__file__).parents[1] / "station_busy.py", Path(__file__).parents[3] / "station_busy.py")
+    if path.exists()
+)
 SSH = (
     "ssh",
     "-o",
@@ -30,7 +35,7 @@ SSH = (
     "-o",
     "ServerAliveCountMax=3",
 )
-BUSY = 3
+HELD = 3  # station_busy.py: someone else holds the station
 READY_S = 90.0
 # Without a gamepad OpenFollow looks for one every 2 s in its first 16 s, and each look halts the markers.
 SETTLE_S = 20.0
@@ -94,8 +99,7 @@ class Station:
 
     def connect(self) -> None:
         self.close()
-        source = AGENT.read_text(encoding="utf-8")
-        load = f"import sys; exec(compile(sys.stdin.read({len(source)}), 'agent.py', 'exec'))"
+        load = f"import sys; exec(compile(sys.stdin.read({len(AGENT)}), 'agent.py', 'exec'))"
         command = shlex.join([self.python, "-I", "-u", "-c", load, self.data_dir])
         agent = subprocess.Popen(
             [*SSH, self.host, command], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8",
@@ -113,7 +117,7 @@ class Station:
         self._agent, self._answers = agent, answers
         assert agent.stdin is not None
         with contextlib.suppress(OSError):
-            agent.stdin.write(source)
+            agent.stdin.write(AGENT)
             agent.stdin.flush()
         self.call("time")
 
@@ -219,19 +223,17 @@ class Station:
         time.sleep(SETTLE_S)
 
     def restore(self) -> bool:
-        """Put the station's own settings back; ``False`` when none were saved."""
-        if not self.call("restore", timeout=200):
-            return False
+        """Put the station's own settings back and wait for OpenFollow; ``False`` when none were saved."""
+        restored: bool = self.call("restore", timeout=200)
         self.wait_ready()
-        return True
+        return restored
 
     # -- its busy entry --------------------------------------------------------------
 
     def busy(self, *words: str) -> tuple[int, str]:
-        script = next(path for path in BUSY_SCRIPTS if path.exists()).read_text(encoding="utf-8")
         command = shlex.join(["python3", "-I", "-", *words])
-        done = run_ssh([*SSH, self.host, command], script)
-        if done.returncode not in (0, BUSY):
+        done = run_ssh([*SSH, self.host, command], BUSY)
+        if done.returncode not in (0, HELD):
             raise StationLost(f"the station's busy entry could not be used: {done.stderr.strip()}")
         return done.returncode, done.stdout.strip()
 

@@ -58,9 +58,9 @@ class Pico:
     def plug(self, device: str) -> None:
         """Become ``device`` with nothing pressed, leaving the bus only when it is another one."""
         status = self.do("status")
-        if status["device"] == device and status["open"] == "1":
+        if status.get("device") == device and status.get("open") == "1":
             self.do("release")
-        elif self.do(f"plug {device}")["open"] != "1":
+        elif self.do(f"plug {device}").get("open") != "1":
             raise RigError(f"Pico {self.number}: the station did not open the {device}")
 
     def press(self, button: str, seconds: float = 0.1) -> None:
@@ -124,23 +124,37 @@ class Stopped(BaseException):
     """The run was asked to end; no check may take it for a failure."""
 
 
-@contextlib.contextmanager
-def stop_on_signals() -> Iterator[Callable[[], None]]:
-    """Turn the first Ctrl-C, ``stop`` or hangup into ``Stopped``; the function given shields what follows."""
+class Signals:
+    """The first Ctrl-C, ``stop`` or hangup raises ``Stopped``; later ones, and all once shielded, do nothing."""
 
-    def stop(number: int, _frame: Any) -> None:
-        shield()
-        raise Stopped(f"stopped by {signal.Signals(number).name}")
+    NUMBERS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
-    def shield() -> None:
-        for number in previous:
+    def __init__(self) -> None:
+        self._reason = ""
+
+    def shield(self) -> None:
+        for number in self.NUMBERS:
             signal.signal(number, signal.SIG_IGN)
 
-    previous = {number: signal.getsignal(number) for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+    def stop(self, number: int, _frame: Any) -> None:
+        self.shield()
+        self._reason = f"stopped by {signal.Signals(number).name}"
+        self.check()
+
+    def check(self) -> None:
+        """Raise again: an error during the cleanup of a check may have taken the place of ``Stopped``."""
+        if self._reason:
+            raise Stopped(self._reason)
+
+
+@contextlib.contextmanager
+def stop_on_signals() -> Iterator[Signals]:
+    signals = Signals()
+    previous = {number: signal.getsignal(number) for number in Signals.NUMBERS}
     for number in previous:
-        signal.signal(number, stop)
+        signal.signal(number, signals.stop)
     try:
-        yield shield
+        yield signals
     finally:
         for number, handler in previous.items():
             signal.signal(number, handler)
@@ -184,21 +198,20 @@ class Runner:
 
     def execute(self, picked: Sequence[tuple[Check, int]], *, wait_s: float = 0.0) -> None:
         """Run the checks. Whatever happens, the station's settings are put back at the end."""
-        with stop_on_signals() as shield:
+        with stop_on_signals() as signals:
             try:
                 self.station.connect()
                 self.hold(wait_s)
                 self._begin()
                 for check, count in picked:
                     for _ in range(count):
-                        self._one(check)
+                        self._one(check, signals)
             except Stopped as exc:
                 self.run.trouble.append(str(exc))
             except (CheckFailed, RigError) as exc:
                 self.run.trouble.append(str(exc))
             finally:
-                shield()
-                self.picture(self.run.directory / "last.jpg")
+                signals.shield()
                 self._end()
 
     def _begin(self) -> None:
@@ -212,41 +225,46 @@ class Runner:
         self.station.load(tomllib.loads(PROFILE.read_text(encoding="utf-8")))
 
     def _end(self) -> None:
-        for pico in self.picos.values():
-            with contextlib.suppress(RigError):
-                pico.plug(DEVICE)
+        with contextlib.suppress(OSError):
+            self.picture(self.run.directory / "last.jpg")
         if self.run.settings == "not restored":
             self.log("Restoring the station's settings.")
             self._restore()
         with contextlib.suppress(RigError):
             self.station.busy("release", self._busy_id)
         self.station.close()
+        for pico in self.picos.values():
+            with contextlib.suppress(RigError):
+                pico.plug(DEVICE)
         self.run.ended = time.time()
 
     def _restore(self) -> None:
         for left in reversed(range(RESTORE_TRIES)):
             try:
                 self.station.connect()
-                self.run.settings = "restored" if self.station.restore() else "not changed"
+                self.station.restore()
+                self.run.settings = "restored"
                 return
             except (CheckFailed, RigError) as exc:
                 reason = str(exc)
             if left:
                 time.sleep(RESTORE_PAUSE_S)
-        self.run.trouble.append(f"The station still has the test settings, run the restore command: {reason}")
+        self.run.trouble.append(f"The station may still have the test settings, run the restore command: {reason}")
         self.log(self.run.trouble[-1])
 
     # -- one check --------------------------------------------------------------------
 
-    def _one(self, check: Check) -> None:
+    def _one(self, check: Check, signals: Signals) -> None:
         result = Result(check.name, check.area, check.title, SKIPPED)
         missing = [number for number in check.picos if number not in self.picos]
         if missing:
             result.attempts.append(Attempt(SKIPPED, f"needs Pico {' and '.join(map(str, missing))}", 0.0, {}))
         else:
             self._attempt(check, result)
+            signals.check()
             if result.attempts[0].outcome != PASSED:
                 self._attempt(check, result)
+                signals.check()
             last = result.attempts[-1].outcome
             result.outcome = UNSTABLE if len(result.attempts) > 1 and last == PASSED else last
         reason = "" if result.outcome == PASSED else f": {result.attempts[0].reason}"

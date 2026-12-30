@@ -8,6 +8,7 @@ sync, guard and restore are exercised with real ``rsync`` and ``git``."""
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import shlex
 import shutil
@@ -25,20 +26,27 @@ import openfollow
 
 pytestmark = pytest.mark.integration
 
-_SCRIPT = Path(openfollow.__file__).resolve().parent.parent / "scripts" / "ci-remote.sh"
+_SCRIPTS = Path(openfollow.__file__).resolve().parent.parent / "scripts"
 
 # Drops ssh's options and destination, then runs the command the way sshd would: in a
 # session of its own, so a signal to the caller's process group stops this "ssh" and not
-# the "remote" command, and the command outlives a connection that goes away.
+# the "remote" command, and the command outlives a connection that goes away. A host in
+# FAKE_SSH_DOWN is not reachable; one with a directory beside HOME has that as its home.
 _FAKE_SSH = f"""#!{sys.executable} -I
 import os, signal, sys
 signal.signal(signal.SIGINT, signal.SIG_DFL)
 args = sys.argv[1:]
 while args and args[0].startswith("-"):
     args = args[2:] if args[0] in ("-o", "-l", "-p", "-i", "-F") else args[1:]
+host = args[0].split("@")[-1]
+if host in os.environ.get("FAKE_SSH_DOWN", "").split():
+    sys.exit(255)
 child = os.fork()
 if child == 0:
     os.setsid()
+    home = os.path.join(os.path.dirname(os.environ["HOME"]), host)
+    if os.path.isdir(home):
+        os.environ["HOME"] = home
     os.environ["FAKE_SSH_PID"] = str(os.getppid())
     os.execvp("bash", ["bash", "-c", " ".join(args[1:])])
 code = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
@@ -134,6 +142,9 @@ class _Station:
     def perf_base(self) -> Path:
         return Path(Path(f"{self.make_log}.base").read_text(encoding="utf-8").strip())
 
+    def busy_file(self) -> Path:
+        return self.pi.parent / ".openfollow-busy"
+
     def commit(self, path: str, text: str) -> None:
         """Commit ``text`` to ``path`` on the local branch."""
         (self.local / path).parent.mkdir(parents=True, exist_ok=True)
@@ -176,7 +187,8 @@ def _station(tmp_path: Path, *, local_git: str = "directory") -> _Station:
 
     local = tmp_path / "local"
     (local / "scripts").mkdir(parents=True)
-    shutil.copy(_SCRIPT, local / "scripts" / "ci-remote.sh")
+    for name in ("ci-remote.sh", "station_busy.py"):
+        shutil.copy(_SCRIPTS / name, local / "scripts" / name)
     (local / "branch_only.txt").write_text("branch\n", encoding="utf-8")
     (local / "lock.txt").write_text("the branch's lock\n", encoding="utf-8")
     if local_git == "repo":
@@ -417,6 +429,8 @@ def test_a_gate_left_running_on_the_pi_holds_off_the_next_until_it_ends(tmp_path
         # The workstation went away mid-gate: no trap ran, the Pi run carries on.
         os.killpg(first.pid, signal.SIGKILL)
         first.wait()
+        held = station.run(OPENFOLLOW_CI_FORCE="1")
+        station.busy_file().unlink()  # as after its 90 minutes
         refused = station.run(OPENFOLLOW_CI_FORCE="1")
         survived = not _gone(pid)
         # The run ends on its own: TERM lets the long step say it was stopped.
@@ -431,6 +445,8 @@ def test_a_gate_left_running_on_the_pi_holds_off_the_next_until_it_ends(tmp_path
         if first.stderr is not None:
             first.stderr.close()
 
+    assert held.returncode == 2
+    assert "pi.invalid is busy: a gate of" in held.stderr
     assert refused.returncode == 2
     assert "an earlier gate is still running" in refused.stderr
     assert survived
@@ -450,6 +466,106 @@ def test_a_run_record_naming_no_gate_neither_blocks_nor_stops_anything(tmp_path:
 
     assert result.returncode == 0, result.stderr
     assert station.made() == ["make ci"]
+
+
+# --------------------------------------------------------------------------- #
+# A Pi another gate or a station check holds
+# --------------------------------------------------------------------------- #
+
+
+def _hold(home: Path, who: str = "a station check") -> str:
+    now = time.time()
+    entry = json.dumps({"id": "other", "who": who, "since": now - 300, "until": now + 600})
+    (home / ".openfollow-busy").write_text(entry, encoding="utf-8")
+    return entry
+
+
+def test_a_gate_marks_its_pi_as_busy_while_it_runs(tmp_path: Path) -> None:
+    station = _station(tmp_path, local_git="repo")
+
+    result = station.run(FAKE_MAKE_HOOK='cat "$HOME/.openfollow-busy" >> "$FAKE_MAKE_LOG"')
+
+    assert result.returncode == 0, result.stderr
+    entry = json.loads(station.made()[1])
+    branch = subprocess.run(
+        ["git", "-C", str(station.local), "branch", "--show-current"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+    assert entry["who"] == f"a gate of {branch}"
+    assert entry["until"] - entry["since"] == pytest.approx(90 * 60)
+    assert station.busy_file().read_text(encoding="utf-8") == ""
+
+
+def test_a_busy_pi_is_skipped_for_a_free_one(tmp_path: Path) -> None:
+    station = _station(tmp_path)
+    for name in ("held.invalid", "free.invalid"):
+        (tmp_path / name).mkdir()
+    entry = _hold(tmp_path / "held.invalid")
+
+    result = station.run(OPENFOLLOW_CI_HOSTS="held.invalid free.invalid")
+
+    assert result.returncode == 0, result.stderr
+    assert "held.invalid is busy: a station check, since 5 min, for 10 min at most." in result.stderr
+    assert "CI PASSED on free.invalid" in result.stderr
+    assert (tmp_path / "held.invalid" / ".openfollow-busy").read_text(encoding="utf-8") == entry
+
+
+def test_with_no_pi_free_the_gate_says_who_holds_them_and_runs_nowhere(tmp_path: Path) -> None:
+    station = _station(tmp_path)
+    entry = _hold(station.pi.parent)
+
+    result = station.run(OPENFOLLOW_CI_HOSTS="pi.invalid down.invalid", FAKE_SSH_DOWN="down.invalid")
+
+    assert result.returncode == 2
+    assert "pi.invalid is busy: a station check" in result.stderr
+    assert "no testing Pi is free" in result.stderr
+    assert not station.make_ran()
+    assert station.busy_file().read_text(encoding="utf-8") == entry
+
+
+def test_a_pi_that_cannot_be_marked_is_not_used(tmp_path: Path) -> None:
+    station = _station(tmp_path)
+    station.busy_file().mkdir()
+
+    result = station.run()
+
+    assert result.returncode == 2
+    assert "pi.invalid could not be marked as busy" in result.stderr
+    assert not station.make_ran()
+
+
+def test_with_no_pi_reachable_the_gate_runs_here(tmp_path: Path) -> None:
+    station = _station(tmp_path)
+
+    result = station.run(FAKE_SSH_DOWN="pi.invalid")
+
+    assert result.returncode == 0, result.stderr
+    assert "No testing Pi reachable" in result.stderr
+    assert station.made() == [f"make -C {station.local} ci"]
+
+
+@pytest.mark.parametrize("case", ["dirty checkout", "red gate", "failed restore", "interrupted"])
+def test_the_pi_is_free_again_however_the_gate_ends(tmp_path: Path, case: str) -> None:
+    station = _station(tmp_path)
+    if case == "interrupted":
+        running, stopped = tmp_path / "step.running", tmp_path / "step.stopped"
+        proc = station.start(FAKE_MAKE_HOOK=_long_step(running, stopped))
+        pid = 0
+        try:
+            pid = _await(running, proc)
+            assert station.busy_file().read_text(encoding="utf-8")
+            os.killpg(proc.pid, signal.SIGTERM)
+            proc.communicate(timeout=30)
+        finally:
+            _end(proc, pid, stopped)
+        code = proc.returncode
+    else:
+        if case == "dirty checkout":
+            (station.pi / "tracked.txt").write_text("edited on the pi\n", encoding="utf-8")
+        hook = "rm -rf .git" if case == "failed restore" else ""
+        code = station.run(FAKE_MAKE_STATUS="2", FAKE_MAKE_HOOK=hook).returncode
+
+    assert code != 0
+    assert station.busy_file().read_text(encoding="utf-8") == ""
 
 
 # --------------------------------------------------------------------------- #

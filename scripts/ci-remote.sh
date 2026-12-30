@@ -20,8 +20,11 @@
 # are excluded from the sync, so they are neither overwritten nor deleted. An
 # interrupted gate stops its own run on the Pi before that restore.
 #
+# A gate marks its Pi as busy (scripts/station_busy.py), and skips a Pi that another
+# gate or a station check holds.
+#
 # Env overrides:
-#   OPENFOLLOW_CI_HOSTS  space-separated candidate hosts, first reachable wins
+#   OPENFOLLOW_CI_HOSTS  space-separated candidate hosts, first reachable and free one wins
 #                        (default: "192.168.178.66 192.168.178.59")
 #   OPENFOLLOW_CI_USER   ssh user on the Pi          (default: openfollow)
 #   OPENFOLLOW_CI_DIR    repo path on the Pi         (default: /home/openfollow/openfollow)
@@ -99,20 +102,47 @@ run_local() {
 
 [ "${OPENFOLLOW_CI_LOCAL:-0}" = "1" ] && run_local
 
-pick_host() {
-  for h in $HOSTS; do
-    if ssh "${SSH_OPTS[@]}" "${SSH_USER}@${h}" 'exit 0' 2>/dev/null; then
-      printf '%s' "$h"
-      return 0
-    fi
-  done
-  return 1
+# Longer than any gate takes: an entry whose gate died ends by itself.
+BUSY_MINUTES=90
+BUSY_ID="gate-$(date +%s)-$$-$RANDOM"
+BUSY_WHO="a gate of $(git -C "$REPO_ROOT" symbolic-ref -q --short HEAD 2>/dev/null || echo 'a detached checkout')"
+
+busy() {
+  local host="$1" words
+  shift
+  printf -v words ' %q' "$@"
+  ssh "${SSH_OPTS[@]}" "${SSH_USER}@${host}" "python3 -I -${words}" <"$REPO_ROOT/scripts/station_busy.py"
 }
 
-if ! HOST="$(pick_host)"; then
+# Sets HOST to the first Pi it could take: 1 with none reachable, 2 with none free.
+pick_host() {
+  local h holder status none=1
+  for h in $HOSTS; do
+    status=0
+    holder="$(busy "$h" take "$BUSY_ID" "$BUSY_MINUTES" "$BUSY_WHO" 2>/dev/null)" || status=$?
+    case "$status" in
+      0) HOST="$h"; return 0 ;;
+      255) ;;  # ssh's own: not reachable
+      3) log "${h} is busy: ${holder}."; none=2 ;;
+      *) log "${h} could not be marked as busy (exit ${status})."; none=2 ;;
+    esac
+  done
+  return "$none"
+}
+
+HOST=""
+picked=0
+pick_host || picked=$?
+if [ "$picked" = 2 ]; then
+  log "ERROR: no testing Pi is free ($HOSTS). Wait, or set OPENFOLLOW_CI_LOCAL=1 to run here."
+  exit 2
+fi
+if [ "$picked" != 0 ]; then
   log "No testing Pi reachable ($HOSTS) – falling back to local."
   run_local
 fi
+free_host() { busy "$HOST" release "$BUSY_ID" || log "${HOST} stays marked as busy for up to ${BUSY_MINUTES} min."; }
+trap free_host EXIT
 log "Testing Pi reachable at ${HOST}."
 
 remote() { ssh "${SSH_OPTS[@]}" "${SSH_USER}@${HOST}" "$@"; }
@@ -215,8 +245,10 @@ restore() {
   # the repo dir yet must survive.
   if ! remote "cd '$REMOTE_DIR' && git reset --hard '$orig_ref' >/dev/null 2>&1 && git clean -fd -e models -e config.toml >/dev/null 2>&1"; then
     log "ERROR: ${HOST}:${REMOTE_DIR} could not be restored to ${orig_ref:0:9} – check it by hand."
+    free_host
     return 1
   fi
+  free_host
 }
 # Covers an interrupted run; the normal path restores before the verdict.
 trap 'restore || exit 3' EXIT

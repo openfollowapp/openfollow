@@ -15,6 +15,7 @@ import json
 import os
 import shlex
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -191,6 +192,7 @@ def station(tool: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPat
     _script(commands / "systemctl", '#!/bin/bash\necho "some.service loaded failed failed"\n')
     monkeypatch.setenv("PATH", f"{commands}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setattr(tool.runner, "RESTORE_PAUSE_S", 0.01)
+    monkeypatch.setattr(tool.station, "SETTLE_S", 0.0)
     monkeypatch.setattr(tool.runner.Pico.press, "__defaults__", (0.0,))
 
     web = _Web(("127.0.0.1", 0), _OpenFollow)
@@ -248,6 +250,9 @@ def test_a_failed_check_runs_again_and_leaves_its_evidence(station: _Station) ->
 
     def fail_once(ctx: Any) -> None:
         seen.append(1)
+        with ctx.station.track(2):
+            ctx.picos[1].do("axis x 1000")
+            time.sleep(0.1)
         ctx.expect(len(seen) > 1, "it did not move")
 
     def fail(ctx: Any) -> None:
@@ -260,7 +265,11 @@ def test_a_failed_check_runs_again_and_leaves_its_evidence(station: _Station) ->
 
     assert [result.outcome for result in run.results] == ["unstable", "failed", "error", "passed"]
     assert [len(result.attempts) for result in run.results] == [2, 2, 2, 1]
-    assert run.results[0].attempts[0].files == ["001-test.0-1.jpg", "001-test.0-1.log"]
+    assert run.results[0].attempts[0].files == [f"001-test.0-1.{kind}" for kind in ("jpg", "json", "log")]
+    (motion,) = json.loads((station.runs / "001-test.0-1.json").read_text(encoding="utf-8"))
+    assert all(sample[1:] == [2.0, 0.0, 1.6] and 0 <= sample[0] < 5 for sample in motion["markers"]["2"])
+    at, command = motion["picos"]["1"][-1]
+    assert command == "axis x 1000" and 0 <= at < 5
     assert (station.runs / "001-test.0-1.log").read_text(encoding="utf-8") == "the log\n"
     assert not run.clean()
     report = (station.runs / "report.md").read_text(encoding="utf-8")
@@ -347,7 +356,8 @@ def test_the_settings_of_a_run_that_died_are_restored_first(station: _Station) -
     link.connect()
     link.load({"grid": {"width": 3.0}})
     link.close()
-    station.config.write_text(station.config.read_text(encoding="utf-8") + "# set since\n", encoding="utf-8")
+    died = {"id": f"check-{socket.gethostname()}", "who": "a station check", "since": 0, "until": time.time() + 600}
+    (station.home / ".openfollow-busy").write_text(json.dumps(died), encoding="utf-8")
 
     run = station.run(_pass)
 

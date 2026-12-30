@@ -111,18 +111,19 @@ class Agent:
     # -- where the markers are ------------------------------------------------
 
     def op_track(self, markers: list[int], every: float = 0.02) -> None:
-        """Record the markers' positions until ``track_stop``."""
+        """Record the markers' positions until ``track_stop``, in seconds from now."""
         if self._tracking is not None:
             self.op_track_stop()
         samples: list[Any] = []
         stop = threading.Event()
+        begun = time.monotonic()
 
         def record() -> None:
             while not stop.is_set():
                 for marker in markers:
                     try:
                         place = self.op_http(f"/api/paths/marker/{marker}")
-                        samples.append([marker, time.monotonic(), place["x"], place["y"], place["z"]])
+                        samples.append([marker, time.monotonic() - begun, place["x"], place["y"], place["z"]])
                     except (OSError, ValueError, KeyError, TypeError):
                         pass  # a gap in the samples, which the check sees
                 stop.wait(every)

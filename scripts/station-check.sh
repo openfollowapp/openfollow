@@ -39,7 +39,7 @@ status="$("${SSH[@]}" "bash -s --$arguments" <<'REMOTE' | tee /dev/stderr | sed 
   setsid -f bash -c 'python3 -u -m station_check "$@"; echo "exit $?"' run "$@" >"$output" 2>&1 </dev/null
   mkfifo "$output.follow"
   tail -n +1 -f "$output" >"$output.follow" &
-  sed '/^exit [0-9]*$/q' <"$output.follow"
+  sed -u '/^exit [0-9]*$/q' <"$output.follow"
   kill $!
   rm "$output.follow"
 REMOTE

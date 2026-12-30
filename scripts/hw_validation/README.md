@@ -183,6 +183,39 @@ python3 scripts/hw_validation/marker_catalog_two_station.py \
     --ssh-user openfollow --ssh-key ~/.ssh/openfollow_pi
 ```
 
+## Station checks
+
+[`test_pi/station_check/`](test_pi/station_check/) runs on the test Pi, the Raspberry Pi
+wired to the simulating Picos below, and checks the OpenFollow version installed on a
+station: it moves the simulated devices and reads what the station makes of them.
+
+```sh
+make station-check                              # the short profile
+make station-check ARGS="run --scope mouse3d"   # and every check of one area
+make station-check ARGS="run --profile full"    # before a release
+make station-check ARGS="run --test base.mouse3d --repeat 20"
+make station-check ARGS=list
+```
+
+The run belongs to the test Pi and goes on when the workstation sleeps; `ARGS=stop` ends
+it. Meanwhile the station is marked as busy (`scripts/station_busy.py`), so no gate starts
+there, and a run waits for a gate or a recording that is going on.
+
+- **Settings**: a run lays `station_profile.toml` over the station's own settings and puts
+  those back at the end, compared byte by byte, also after Ctrl-C or an error. A run that died leaves them in
+  `station-check-backup` beside the station's `config.toml`; the next run restores them
+  first, `ARGS=restore` does it by hand. OpenFollow restarts for both.
+- **Result**: `report.md`, `report.json` and `summary.md` in `~/station-checks/<time>/` on
+  the test Pi. A check that fails runs once more and counts as `unstable` when it passes
+  then; its picture from the capture card, OpenFollow's log and the course of the markers
+  are kept beside the report. Only `summary.md` is free of addresses and names.
+- **A new check** is a function in `station_check/checks/<area>.py` with `@check`, its area
+  a commit scope. `profiles.toml` says which checks run how often.
+
+The test Pi needs Python 3.11, `v4l2-ctl` for the pictures, and an ssh host `station`
+whose key logs in as the user OpenFollow runs as, with `sudo` for `systemctl` without a
+password. The PIN of the web interface is read on the station and never leaves it.
+
 ## Simulated USB devices (Raspberry Pi Pico 2)
 
 [`test_pi/`](test_pi/) makes a Pico 2 a USB device a script can move: 3D Mouse,

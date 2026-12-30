@@ -32,6 +32,8 @@ SSH = (
 )
 BUSY = 3
 READY_S = 90.0
+# Without a gamepad OpenFollow looks for one every 2 s in its first 16 s, and each look halts the markers.
+SETTLE_S = 20.0
 CLOSE_S = 120.0  # the station may be in the middle of changing its settings
 
 
@@ -56,6 +58,7 @@ class Motion:
 
     def __init__(self) -> None:
         self.samples: dict[int, list[tuple[float, float, float, float]]] = {}
+        self.begun = time.monotonic()  # here, while the samples count on the station
 
     def of(self, marker: int) -> list[tuple[float, float, float, float]]:
         samples = self.samples.get(marker, [])
@@ -84,6 +87,7 @@ class Station:
         self.host, self.data_dir, self.python = host, data_dir, python
         self._agent: subprocess.Popen[str] | None = None
         self._asked = 0
+        self.motions: list[Motion] = []
         self._answers: queue.SimpleQueue[str | None] = queue.SimpleQueue()
 
     # -- the connection --------------------------------------------------------
@@ -173,8 +177,9 @@ class Station:
     @contextlib.contextmanager
     def track(self, *markers: int) -> Iterator[Motion]:
         """Record the markers inside the block; the motion can be read after it."""
-        motion = Motion()
         self.call("track", markers=list(markers))
+        motion = Motion()
+        self.motions.append(motion)
         try:
             yield motion
         finally:
@@ -208,8 +213,10 @@ class Station:
     # -- its settings --------------------------------------------------------------
 
     def load(self, profile: dict[str, Any]) -> None:
+        """Lay ``profile`` over the station's settings and wait until OpenFollow runs evenly with them."""
         self.call("load", profile=profile, timeout=200)
         self.wait_ready()
+        time.sleep(SETTLE_S)
 
     def restore(self) -> bool:
         """Put the station's own settings back; ``False`` when none were saved."""

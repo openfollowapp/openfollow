@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import signal
 import socket
 import time
@@ -39,11 +40,13 @@ class Pico:
 
     def __init__(self, number: int, port: Port) -> None:
         self.number, self._port = number, port
+        self.sent: list[tuple[float, str]] = []
 
     def do(self, *commands: str) -> dict[str, str]:
         """Send the commands; the values of the last reply."""
         reply = ""
         for command in commands:
+            self.sent.append((time.monotonic(), command))
             try:
                 reply = self._port.send(command)
             except (OSError, TimeoutError) as exc:
@@ -155,7 +158,8 @@ class Runner:
     ) -> None:
         self.station, self.picos, self.run = station, picos, run
         self.picture, self.log = picture, log
-        self._busy_id = f"check-{socket.gethostname()}-{run.started:.0f}"
+        # The same for every run from here: only one goes on at a time, and it follows one that died.
+        self._busy_id = f"check-{socket.gethostname()}"
 
     # -- holding the station ------------------------------------------------------
 
@@ -194,6 +198,7 @@ class Runner:
                 self.run.trouble.append(str(exc))
             finally:
                 shield()
+                self.picture(self.run.directory / "last.jpg")
                 self._end()
 
     def _begin(self) -> None:
@@ -205,7 +210,6 @@ class Runner:
         self.log("Loading the test settings.")
         self.run.settings = "not restored"
         self.station.load(tomllib.loads(PROFILE.read_text(encoding="utf-8")))
-        self.picture(self.run.directory / "start.jpg")
 
     def _end(self) -> None:
         for pico in self.picos.values():
@@ -252,6 +256,9 @@ class Runner:
     def _attempt(self, check: Check, result: Result) -> None:
         context = Context(self.station, self.picos)
         begun, clock = time.monotonic(), 0.0
+        self.station.motions.clear()
+        for pico in self.picos.values():
+            pico.sent.clear()
         outcome, reason = PASSED, ""
         try:
             clock = self._baseline()
@@ -291,6 +298,16 @@ class Runner:
     def _keep_evidence(self, name: str, clock: float, attempt: Attempt) -> None:
         if self.picture(self.run.directory / f"{name}.jpg"):
             attempt.files.append(f"{name}.jpg")
+        if self.station.motions:
+            motions = [
+                {
+                    "markers": motion.samples,
+                    "picos": {n: [(at - motion.begun, text) for at, text in p.sent] for n, p in self.picos.items()},
+                }
+                for motion in self.station.motions
+            ]
+            (self.run.directory / f"{name}.json").write_text(json.dumps(motions), encoding="utf-8")
+            attempt.files.append(f"{name}.json")
         for retry in (False, True):
             try:
                 if retry:

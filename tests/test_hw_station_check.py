@@ -279,6 +279,15 @@ def test_a_failed_check_runs_again_and_leaves_its_evidence(station: _Station) ->
     assert json.loads((station.runs / "report.json").read_text(encoding="utf-8"))["about"]["openfollow"] == "1.2.3"
 
 
+@pytest.mark.unit
+def test_repeats_of_a_check_share_a_line_of_the_summary(tool: SimpleNamespace, tmp_path: Path) -> None:
+    run = tool.runner.Run(0.0, tmp_path, ended=60.0)
+    for outcome in ("passed", "failed", "passed"):
+        attempt = tool.runner.Attempt(outcome, "", 2.0, {})
+        run.results.append(tool.runner.Result("midi.fader", "midi", "A fader", outcome, [attempt]))
+    assert "| midi.fader | A fader | 2 passed, 1 failed | 6 s |" in tool.report.summary(run).splitlines()
+
+
 @pytest.mark.integration
 def test_a_check_without_its_pico_is_skipped(station: _Station) -> None:
     del station.ports[2]

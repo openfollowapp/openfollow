@@ -38,13 +38,16 @@ def _counts(results: list[Result]) -> str:
     return ", ".join(f"{count} {outcome}" for outcome, count in counts if count) or "no check ran"
 
 
-def _seconds(result: Result) -> str:
-    return f"{sum(attempt.seconds for attempt in result.attempts):.0f} s"
+def _seconds(*results: Result) -> str:
+    return f"{sum(attempt.seconds for result in results for attempt in result.attempts):.0f} s"
 
 
 def summary(run: Run) -> str:
     lines = [*_heading(run), "", "| Check | What it checks | Result | Time |", "|---|---|---|---|"]
-    lines += [f"| {r.name} | {r.title} | {r.outcome} | {_seconds(r)} |" for r in run.results]
+    for name in dict.fromkeys(result.name for result in run.results):
+        same = [result for result in run.results if result.name == name]
+        outcome = same[0].outcome if len(same) == 1 else _counts(same)
+        lines.append(f"| {name} | {same[0].title} | {outcome} | {_seconds(*same)} |")
     if run.trouble:
         lines += ["", "The run did not finish as planned."]
     return "\n".join([*lines, "", LEGEND, ""])

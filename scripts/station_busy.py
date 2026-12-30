@@ -34,7 +34,8 @@ def _holder(file: IO[str], now: float) -> dict[str, Any] | None:
     file.seek(0)
     try:
         entry = json.load(file)
-        current = entry["since"] <= entry["until"] and now < entry["until"]
+        # An end no take could have set comes from a clock that was wrong.
+        current = 0 < entry["until"] - now <= MAX_MINUTES * 60 and entry["since"] >= 0
         return entry if current and isinstance(entry["id"], str) and isinstance(entry["who"], str) else None
     except (ValueError, TypeError, KeyError):
         return None
@@ -77,7 +78,7 @@ def main(args: list[str]) -> int:
             print(_describe(entry, now))
             return BUSY
         if args[0] == "take":
-            since = now if entry is None else entry["since"]
+            since = now if entry is None else min(entry["since"], now)
             _write(file, {"id": holder, "who": who, "since": since, "until": now + int(minutes) * 60})
     return 0
 

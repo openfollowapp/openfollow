@@ -119,18 +119,26 @@ pick_host() {
   local h holder status none=1
   for h in $HOSTS; do
     status=0
+    HOST="$h"
     holder="$(busy "$h" take "$BUSY_ID" "$BUSY_MINUTES" "$BUSY_WHO" 2>/dev/null)" || status=$?
     case "$status" in
-      0) HOST="$h"; return 0 ;;
+      0) return 0 ;;
       255) ;;  # ssh's own: not reachable
       3) log "${h} is busy: ${holder}."; none=2 ;;
       *) log "${h} could not be marked as busy (exit ${status})."; none=2 ;;
     esac
   done
+  HOST=""
   return "$none"
 }
 
+free_host() {
+  [ -z "$HOST" ] || busy "$HOST" release "$BUSY_ID" || log "${HOST} stays marked as busy for up to ${BUSY_MINUTES} min."
+}
+
+# Set before a Pi is taken, so an early Ctrl-C frees it too: releasing one this gate does not hold does nothing.
 HOST=""
+trap free_host EXIT
 picked=0
 pick_host || picked=$?
 if [ "$picked" = 2 ]; then
@@ -141,8 +149,6 @@ if [ "$picked" != 0 ]; then
   log "No testing Pi reachable ($HOSTS) – falling back to local."
   run_local
 fi
-free_host() { busy "$HOST" release "$BUSY_ID" || log "${HOST} stays marked as busy for up to ${BUSY_MINUTES} min."; }
-trap free_host EXIT
 log "Testing Pi reachable at ${HOST}."
 
 remote() { ssh "${SSH_OPTS[@]}" "${SSH_USER}@${HOST}" "$@"; }

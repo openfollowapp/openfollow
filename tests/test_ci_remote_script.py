@@ -48,7 +48,10 @@ if child == 0:
     if os.path.isdir(home):
         os.environ["HOME"] = home
     os.environ["FAKE_SSH_PID"] = str(os.getppid())
-    os.execvp("bash", ["bash", "-c", " ".join(args[1:])])
+    command = " ".join(args[1:])
+    if " take " in command:
+        command += "; status=$?; " + os.environ.get("FAKE_TAKEN_HOOK", "") + "\\nexit $status"
+    os.execvp("bash", ["bash", "-c", command])
 code = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
 sys.exit(code if code >= 0 else 128 - code)
 """
@@ -565,6 +568,23 @@ def test_the_pi_is_free_again_however_the_gate_ends(tmp_path: Path, case: str) -
         code = station.run(FAKE_MAKE_STATUS="2", FAKE_MAKE_HOOK=hook).returncode
 
     assert code != 0
+    assert station.busy_file().read_text(encoding="utf-8") == ""
+
+
+def test_a_gate_stopped_while_it_takes_the_pi_frees_it(tmp_path: Path) -> None:
+    station = _station(tmp_path)
+    taken = tmp_path / "taken"
+    proc = station.start(FAKE_TAKEN_HOOK=f"echo 0 > {shlex.quote(str(taken))}; sleep 1")
+    try:
+        _await(taken, proc)
+        assert station.busy_file().read_text(encoding="utf-8")
+        os.killpg(proc.pid, signal.SIGTERM)
+        proc.communicate(timeout=30)
+    finally:
+        _end(proc, 0, taken)
+
+    assert proc.returncode != 0
+    assert not station.make_ran()
     assert station.busy_file().read_text(encoding="utf-8") == ""
 
 

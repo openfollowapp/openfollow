@@ -69,6 +69,20 @@ def test_an_entry_that_ran_out_is_taken_over(pi: _Pi) -> None:
     assert pi.run("show") == (3, "a gate of main, since 0 min, for 5 min at most")
 
 
+def test_an_entry_survives_a_clock_set_back(pi: _Pi) -> None:
+    pi.run("take", "a", "10", "a station check")
+    pi.now -= 3600
+    assert pi.run("take", "a", "10", "a station check") == (0, "")
+    assert pi.run("take", "b", "10", "a gate of main") == (3, "a station check, since 0 min, for 10 min at most")
+
+
+def test_an_entry_from_a_clock_far_ahead_blocks_nothing(pi: _Pi) -> None:
+    pi.now += 365 * 86400
+    pi.run("take", "a", "10", "a station check")
+    pi.now -= 365 * 86400
+    assert pi.run("take", "b", "10", "a gate of main") == (0, "")
+
+
 @pytest.mark.parametrize(
     "content",
     [

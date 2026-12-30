@@ -183,6 +183,36 @@ python3 scripts/hw_validation/marker_catalog_two_station.py \
     --ssh-user openfollow --ssh-key ~/.ssh/openfollow_pi
 ```
 
+## Simulated USB devices (Raspberry Pi Pico 2)
+
+[`test_pi/`](test_pi/) makes a Pico 2 a USB device a script can move: 3D Mouse,
+gamepad (DirectInput), Xbox controller, MIDI controller, keyboard, or mouse. The
+station sees a real device on a real port, so plugging in, unplugging while
+something is held and the way through the kernel are part of the check.
+
+| File | Runs on | Purpose |
+| --- | --- | --- |
+| `pico/roles.py`, `pico/main.py` | Pico 2 | The devices and the loop that puts one of them on the bus. |
+| `pico_upload.py` | the USB host | Copies files to the Pico over its USB console, which is open for five seconds after power-on or `restart`, and starts the new program. |
+| `pico_command.py` | the Pi wired to the Pico | Sends commands over UART, 115200 baud, 3.3 V. Pico 1: GP0/GP1 to GPIO 15/14 (overlay `uart0-pi5`), Pico 2: GP0/GP1 to GPIO 5/4 (`uart2-pi5`), ground to ground. |
+
+The Pico runs MicroPython 1.29 with `usb-device-hid` and `usb-device-midi` from
+[micropython-lib](https://github.com/micropython/micropython-lib) in its `lib` folder.
+A Pico powered by its own supply takes a USB power blocker (data only) in the
+station's port, so the station does not feed it.
+
+```sh
+python3 pico_command.py 1 "plug xbox" "axis lx 500" "release"
+python3 pico_command.py 2 "plug keyboard" "button w 1" "button w 0"
+python3 pico_command.py 2 "plug pointer" "at 16384 16384" "button left 1" "button left 0"
+```
+
+- `mouse` moves like any mouse, and the station accelerates it. `pointer` names a
+  place on the screen (0 to 32767 from the left and the top edge), so a click hits
+  what `/api/scene/project` says is there.
+- Hold a key or a pad button for 100 ms or more. The station reads their state once
+  per frame, so it can miss a shorter press.
+
 ## Running
 
 The receiver imports the installed package, so run it from the repo root on the

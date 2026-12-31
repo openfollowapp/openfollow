@@ -528,6 +528,28 @@ def test_a_station_whose_openfollow_does_not_answer_is_left_alone(
 
 
 @pytest.mark.integration
+def test_a_station_that_starts_late_is_waited_for_and_asked_again(
+    station: _Station, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    own, port = station.config.read_text(encoding="utf-8"), f"web_port = {station.web.server_port}"
+    station.config.write_text(own.replace(port, "web_port = 1"), encoding="utf-8")
+    station.web.recording = "recording"
+    link = station.tool.station.Station
+    ask, asked = link.stats, []
+
+    def stats(self: Any) -> Any:
+        asked.append(1)
+        if len(asked) == 2:
+            station.config.write_text(own, encoding="utf-8")
+        return ask(self)
+
+    monkeypatch.setattr(link, "stats", stats)
+    run = station.run(_pass)
+    assert run.trouble == ["the station is busy: a recording"]
+    assert (len(asked), run.results, station.services()) == (2, [], [])
+
+
+@pytest.mark.integration
 def test_what_was_set_after_a_run_that_died_survives_the_next_run(station: _Station) -> None:
     before = station.files()
     link = station.link()

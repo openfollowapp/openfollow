@@ -9,9 +9,11 @@
     python3 -m station_service key list
     python3 -m station_service key remove "laptop"
     python3 -m station_service allow-cut
+    python3 -m station_service allow-pictures 20300131-020000
 
 ``pin`` asks for the PIN people use. ``key add`` prints a key for an assistant, once. ``allow-cut`` lets an assistant
 take the power from a station that does not say what it is doing, once in the next ten minutes.
+``allow-pictures`` lets assistants see what the camera of the station showed during one run.
 """
 
 from __future__ import annotations
@@ -51,6 +53,9 @@ def _parser() -> argparse.ArgumentParser:
     serve = commands.add_parser("serve", help="take orders until stopped")
     serve.add_argument("--port", type=int, default=PORT)
     commands.add_parser("pin", help="set the PIN")
+    pictures = commands.add_parser("allow-pictures", help="let assistants see the room camera's pictures of a run")
+    pictures.add_argument("report")
+    pictures.add_argument("--no-longer", action="store_true")
     commands.add_parser("allow-cut", help="agree to cut the power of a silent station")
     key = commands.add_parser("key", help="the keys of assistants").add_subparsers(dest="action", required=True)
     key.add_parser("list", help="show their names")
@@ -82,6 +87,12 @@ def _serve(access: Access, port: int) -> None:
     log("The service ends; a run goes on without it.")
 
 
+def _ask_pin(access: Access) -> None:
+    caller = access.caller(f"PIN {getpass.getpass('PIN: ')}", "127.0.0.1")
+    if caller is None or not caller.person:
+        raise ValueError("that is not the PIN")
+
+
 def _key(access: Access, action: str, name: str) -> None:
     if action == "add":
         print(access.add_key(name))
@@ -106,10 +117,14 @@ def main(arguments: Sequence[str] | None = None) -> int:
                 raise ValueError("these were two different ones")
             access.set_pin(pin)
             print("The PIN is set.")
+        elif options.command == "allow-pictures":
+            if Reports(RUNS).load(options.report) is None:
+                raise ValueError(f"no such report: {options.report}")
+            _ask_pin(access)
+            access.allow_pictures(options.report, not options.no_longer)
+            print("No longer." if options.no_longer else "Until it is taken back with --no-longer.")
         elif options.command == "allow-cut":
-            caller = access.caller(f"PIN {getpass.getpass('PIN: ')}", "127.0.0.1")
-            if caller is None or not caller.person:
-                raise ValueError("that is not the PIN")
+            _ask_pin(access)
             access.permit_cut()
             print("Once in the next ten minutes.")
         else:

@@ -810,6 +810,52 @@ def test_a_run_begins_with_the_camera_on(station: _Station) -> None:
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize(
+    ("kind", "media", "wanted"),
+    [
+        *(("testpattern", "default:concert", "released"), ("testpattern", "a-show.mp4", "internal")),
+        *(("rtsp", "default:concert", "room camera"), ("ndi", "", "internal"), ("", "", "internal")),
+    ],
+)
+def test_pictures_have_the_class_of_the_station_s_video(station: _Station, kind: str, media: str, wanted: str) -> None:
+    config = station.data / "config.toml"
+    own = f'video_source_type = "{kind}"\ntestpattern_selected_media = "{media}"\n'
+    config.write_text(own + config.read_text(encoding="utf-8"), encoding="utf-8")
+    run = station.run(_pass, own_video=(0,))
+    assert run.results[0].attempts[0].pictures == wanted
+    assert station.run(_pass).results[0].attempts[0].pictures == "released"  # with the test settings
+
+
+@pytest.mark.integration
+def test_a_check_that_changes_the_video_changes_the_class(station: _Station) -> None:
+    def check(_ctx: Any) -> None:
+        config = station.data / "config.toml"
+        config.write_text(config.read_text(encoding="utf-8").replace('"testpattern"', '"rtsp"'), encoding="utf-8")
+
+    assert station.run(check).results[0].attempts[0].pictures == "room camera"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(("name", "wanted"), [("", "released"), ("show-2h", "released"), ("a-show", "internal")])
+def test_pictures_have_the_class_of_the_test_data(
+    station: _Station, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str, wanted: str
+) -> None:
+    listed = tmp_path / "list.toml"
+    listed.write_text('[show-2h]\nclass = "anonymised"\n"a.csv.gz" = ""\n[a-show]\nclass = "internal"\n', "utf-8")
+    monkeypatch.setattr(station.tool.runner.testdata.class_of, "__defaults__", (listed,))
+    assert station.tool.runner.shown.of_data(name) == wanted
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("entry", ['class = "public"', "", 'class = "anonymised"\n"show.mp4" = ""'])
+def test_a_data_set_without_a_fitting_class(station: _Station, tmp_path: Path, entry: str) -> None:
+    listed = tmp_path / "list.toml"
+    listed.write_text(f"[a-show]\n{entry}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="a-show"):
+        station.tool.runner.testdata.load_list(listed)
+
+
+@pytest.mark.integration
 def test_both_plugs_are_on_at_the_end_even_when_one_does_not_answer(station: _Station) -> None:
     restored = []
 

@@ -23,7 +23,7 @@ PORT = 8863
 MAX_BODY = 64 * 1024
 TIMEOUT_S = 30.0
 
-Handler = Callable[..., dict[str, Any]]
+Handler = Callable[..., dict[str, Any] | bytes]
 
 
 def _routes(service: Service) -> list[tuple[str, re.Pattern[str], Handler]]:
@@ -44,7 +44,21 @@ def _routes(service: Service) -> list[tuple[str, re.Pattern[str], Handler]]:
         ("POST", re.compile(r"/restore"), lambda caller, _q, _b: service.restore(caller)),
         ("GET", re.compile(r"/reports"), lambda _c, _q, _b: service.reports()),
         ("GET", re.compile(r"/reports/([\d-]+)"), lambda _c, query, _b, name: service.report(name, query.get("than"))),
-        ("GET", re.compile(r"/reports/([\d-]+)/([\w.-]+)"), lambda _c, _q, _b, name, file: service.log(name, file)),
+        (
+            "GET",
+            re.compile(r"/reports/([\d-]+)/([\w.-]+\.log)"),
+            lambda _c, _q, _b, name, file: service.log(name, file),
+        ),
+        (
+            "GET",
+            re.compile(r"/reports/([\d-]+)/([\w.-]+\.png)"),
+            lambda caller, _q, _b, name, file: service.picture(caller, name, file),
+        ),
+        (
+            "POST",
+            re.compile(r"/reports/([\d-]+)/pictures"),
+            lambda caller, _q, body, name: service.allow_pictures(caller, name, body),
+        ),
     ]
 
 
@@ -73,8 +87,11 @@ class _Request(BaseHTTPRequestHandler):
 
     def _send(self, status: int, content: dict[str, Any] | None, **headers: str) -> None:
         body = b"" if content is None else json.dumps(content, ensure_ascii=False).encode()
+        self._write(status, "application/json; charset=utf-8", body, **headers)
+
+    def _write(self, status: int, kind: str, body: bytes, **headers: str) -> None:
         self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         for name, value in headers.items():
@@ -151,6 +168,10 @@ class _Request(BaseHTTPRequestHandler):
             self.server.log(f"{self.command} {url.path} failed: {type(exc).__name__}: {exc}")
             self._answer(500, {"error": "the service failed, its log says why"})
         else:
+            if isinstance(answer, bytes):
+                self.server.log(f"{caller.name}: saw {path}")
+                self._write(200, "image/png", answer)
+                return
             if self.command != "GET":
                 self.server.log(f"{caller.name}: {self.command} {path}, {told(answer)}")
             self._answer(202 if self.command == "POST" and "id" in answer else 200, answer)

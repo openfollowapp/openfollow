@@ -1,8 +1,9 @@
 # Data the checks may use besides what is in this repository. Only this list is public: a data set itself lies in
 # ~/test-data/<name>/ on the test Pi, and a check that misses one is skipped.
 #
-# class: "free" may be shown and passed on, "anonymised" says nothing about the show or the people it came from,
-# "internal" never leaves the test Pi, nor does a picture of it.
+# class: "free" may be shown and passed on: made for this, or released by those who may. "anonymised" is for movements
+# (.csv.gz) that say nothing about the show or the people they came from. "internal" never leaves the test Pi, nor does
+# a picture of it; that is the class of show video nobody has released.
 
 [show-2h]
 class = "anonymised"

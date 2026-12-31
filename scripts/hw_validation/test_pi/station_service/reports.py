@@ -12,6 +12,8 @@ from typing import Any
 from .files import read_json
 
 NAME = re.compile(r"\d{8}-\d{6}")
+PNG = b"\x89PNG\r\n\x1a\n"
+RELEASED, ROOM, INTERNAL = CLASSES = ("released", "room camera", "internal")  # as in station_check/shown.py
 MAX_LOG = 200_000  # characters, the end of a longer one
 
 
@@ -33,13 +35,16 @@ class Reports:
             return None
 
     def shown(self, name: str) -> dict[str, Any] | None:
-        """A report for the outside: of the files of an attempt only the logs."""
+        """A report for the outside, with the logs of each attempt apart from its pictures."""
         run = self.load(name)
         if run is None:
             return None
         del run["directory"]
         for result in run["results"]:
             for attempt in result["attempts"]:
+                shows = attempt.get("pictures")
+                pictures = [file for file in attempt["files"] if file.endswith(".png")]
+                attempt["pictures"] = dict.fromkeys(pictures, shows if shows in CLASSES else INTERNAL)
                 attempt["files"] = [file for file in attempt["files"] if file.endswith(".log")]
         return {"name": name} | run
 
@@ -56,6 +61,16 @@ class Reports:
             return None
         # Whole lines only: what is left of a cut one could not be told from harmless text.
         return text if len(text) <= MAX_LOG else text[-MAX_LOG:].partition("\n")[2]
+
+    def picture(self, name: str, file: str) -> bytes | None:
+        """One that ``shown`` lists."""
+        if Path(file).name != file:
+            return None
+        try:
+            data = (self._runs / name / file).read_bytes()
+        except OSError:
+            return None
+        return data if data.startswith(PNG) else None
 
 
 def outcomes(run: dict[str, Any]) -> dict[str, list[str]]:

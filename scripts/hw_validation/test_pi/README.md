@@ -1,12 +1,21 @@
-# The test Pi and its rig
+# OpenFollow Testbench
 
-A Raspberry Pi next to an OpenFollow station that stands in for the person on site: it is the
-station's USB devices, switches its power, films its HDMI output and receives what it sends.
-This page says how to build the rig and how to use it. How the checks work and what they
-leave alone is in [Station checks](../README.md#station-checks), the simulated devices in
-[Simulated USB devices](../README.md#simulated-usb-devices-raspberry-pi-pico-2).
+The OpenFollow Testbench checks a real OpenFollow station end to end, with nobody on site.
+Its names, here and in issues and pull requests:
 
-Addresses, keys and the PIN of a rig belong on its test Pi, never in this repository.
+| | |
+|---|---|
+| **Testbench** | everything on this page together: test Pi, station, camera, simulated devices, plugs, capture card and the programs |
+| **Test Pi** | the Raspberry Pi that runs the checks. It is the station's USB devices, switches its power, films its HDMI output and receives what it sends |
+| **Station** | the Raspberry Pi with the OpenFollow version under test |
+| **Pico** | a Raspberry Pi Pico 2 that simulates one USB device at a time |
+| **Check**, **run**, **report** | one test, several of them in a row, and what they found |
+
+This page says how to build the Testbench and how to use it. How the checks work and what
+they leave alone is in [Station checks](../README.md#station-checks), the simulated devices
+in [Simulated USB devices](../README.md#simulated-usb-devices-raspberry-pi-pico-2).
+
+Addresses, keys and the PIN of a Testbench belong on its test Pi, never in this repository.
 
 ## Parts
 

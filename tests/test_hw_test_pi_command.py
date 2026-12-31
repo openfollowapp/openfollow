@@ -50,7 +50,7 @@ def pico_port() -> Iterator[str]:
             tag, _, command = line.partition(b" ")
             if command in answers:
                 os.write(master, held.pop() if held else b"")
-                os.write(master, tag + b" " + answers[command])
+                os.write(master, b"\0" + tag + b" " + answers[command])
             elif command == b"slow":  # answered only once the next command is in
                 held.append(tag + b" ok slow\n")
             line = b""

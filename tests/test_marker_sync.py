@@ -2101,11 +2101,17 @@ class TestADarkInterfaceStaysQuiet:
         own = [r for r in caplog.records if r.name == marker_sync.logger.name]
         assert len(own) == 1, "every retry reported itself instead of only the first"
 
+    def _pinned_sync(self, monkeypatch) -> MarkerCatalogSync:
+        """A sync pinned to ``eth1``, which is present whether or not it holds the address."""
+        monkeypatch.setattr(_socket, "if_nametoindex", lambda _name: 3)
+        sync = self._sync("192.0.2.10")
+        sync.update_iface_ip("192.0.2.10", iface="eth1")
+        return sync
+
     def _send_loop_records(self, monkeypatch, caplog, bind_error: OSError) -> list[logging.LogRecord]:
         """What three tries of the send loop log while the pinned interface is selected but the bind fails."""
         monkeypatch.setattr(marker_sync, "HEARTBEAT_INTERVAL", 0.0)
-        monkeypatch.setattr(marker_sync, "bind_multicast_send_iface", lambda *_args: None)
-        sync = self._sync("192.0.2.10")
+        sync = self._pinned_sync(monkeypatch)
         sock = MagicMock()
 
         def refuse(_address) -> None:
@@ -2134,6 +2140,29 @@ class TestADarkInterfaceStaysQuiet:
 
         assert [r.levelname for r in own] == ["ERROR"] * 3
         assert all(r.exc_info for r in own)
+
+    @pytest.mark.parametrize("step", ["setsockopt", "bind"])
+    def test_an_open_keeps_to_the_address_it_began_with(self, monkeypatch, step: str) -> None:
+        """The station can drop the address from another thread at any point of the open."""
+        sync = self._pinned_sync(monkeypatch)
+        sock = MagicMock()
+
+        def refuse(address) -> None:
+            if address != ("192.0.2.10", 0):
+                raise TypeError(f"bound to {address}")
+            if step == "bind":
+                sync.update_iface_ip(None)
+            raise OSError(errno.EADDRNOTAVAIL, "cannot assign")
+
+        if step == "setsockopt":
+            sock.setsockopt.side_effect = lambda *_args: (
+                sync.update_iface_ip(None) if sock.setsockopt.call_count == 2 else None
+            )
+        sock.bind.side_effect = refuse
+        with patch.object(_socket, "socket", return_value=sock):
+            with pytest.raises(marker_sync.InterfaceUnavailable, match=r"192\.0\.2\.10"):
+                sync._open_tx_socket()
+        sock.close.assert_called_once()
 
     @pytest.mark.parametrize(
         "refusal",

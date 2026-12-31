@@ -623,19 +623,21 @@ class MarkerCatalogSync:
     # -- Send path ------------------------------------------------------------
 
     def _open_tx_socket(self) -> socket.socket:
+        # Read once: a repoint from another thread can land at any step below.
+        iface_ip, iface = self._iface_ip, self._iface
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
         sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
         try:
-            bind_multicast_send_iface(sock, self._iface_ip, self._iface)
-            if self._iface_ip:
+            bind_multicast_send_iface(sock, iface_ip, iface)
+            if iface_ip:
                 # Bound, so the beacon leaves from the address the PSN viewer stream is bound to and matched by.
-                sock.bind((self._iface_ip, 0))
+                sock.bind((iface_ip, 0))
         except OSError as exc:
             sock.close()
             # A pinned interface is selected by index, so an address that just left it shows only here.
             if exc.errno == errno.EADDRNOTAVAIL:
                 raise InterfaceUnavailable(
-                    f"interface address {self._iface_ip} is unavailable ({exc}); staying silent until it "
+                    f"interface address {iface_ip} is unavailable ({exc}); staying silent until it "
                     f"returns rather than sending on another interface"
                 ) from exc
             raise

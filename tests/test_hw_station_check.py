@@ -1292,6 +1292,27 @@ def test_a_station_that_cannot_write_is_cut_on_purpose_unless_it_is_in_use(
 
 @pytest.mark.integration
 @pytest.mark.parametrize("words", [("plug", "camera", "off"), ("pico", "1", "axis x 1000")])
+def test_a_busy_entry_whose_answer_was_lost_does_not_stay(
+    station: _Station,
+    command: Callable[..., int],
+    sockets: dict[str, _Socket],
+    monkeypatch: pytest.MonkeyPatch,
+    words: tuple[str, ...],
+) -> None:
+    busy = station.tool.station.Station.busy
+
+    def lost(link: Any, *said: str) -> Any:
+        done = busy(link, *said)
+        return _raise(station.tool.station.StationLost("timed out")) if said[0] == "take" else done
+
+    monkeypatch.setattr(station.tool.station.Station, "busy", lost)
+    assert command(*words) == (3 if words[0] == "plug" else 1)
+    assert station.ports[1].sent == [] and sockets["camera"].cuts == []
+    assert (station.home / ".openfollow-busy").read_text(encoding="utf-8") == ""
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("words", [("plug", "camera", "off"), ("pico", "1", "axis x 1000")])
 def test_a_connection_that_ends_leaves_the_station_free(
     station: _Station,
     command: Callable[..., int],

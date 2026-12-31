@@ -27,18 +27,19 @@ class Silent(Exception):
     """The station does not say what it is doing, so a person has to decide."""
 
 
+def _release(station: Station) -> None:
+    with contextlib.suppress(RigError):  # the entry ends by itself too
+        station.busy("release", f"check-{socket.gethostname()}")
+
+
 def _take(station: Station, minutes: int) -> None:
     try:
         held, holder = station.busy("take", f"check-{socket.gethostname()}", str(minutes), "somebody using it by hand")
     except RigError as exc:
+        _release(station)  # it may be written although the answer was lost
         raise Silent(str(exc)) from exc
     if held:
         raise RigError(f"the station is in use: {holder}")
-
-
-def _release(station: Station) -> None:
-    with contextlib.suppress(RigError):  # the entry ends by itself too
-        station.busy("release", f"check-{socket.gethostname()}")
 
 
 def _expect_unused(station: Station, op: str) -> None:

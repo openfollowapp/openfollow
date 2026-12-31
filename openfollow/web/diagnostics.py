@@ -29,7 +29,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial
@@ -2578,12 +2578,19 @@ def _address_origin(address: str, reading: Mapping[str, Any]) -> str:
     return f" ({source})" if source in ("dhcp", "static") else ""
 
 
-def _dns_row(reading: Mapping[str, Any]) -> str:
-    """The DNS servers the backend reports for one interface, or why it cannot say."""
+def _dns_row(reading: Mapping[str, Any], addresses: Sequence[str] | None) -> str:
+    """The DNS servers the backend reports for one interface, or why it cannot say.
+
+    ``addresses`` are the ones on the interface now, ``None`` when they could not be read.
+    """
     servers = reading.get("dns")
     if servers is None:
         return f"dns [unavailable: {reading.get('dns_reason') or 'not reported by the network backend'}]"
-    return f"dns {', '.join(servers) or 'none'}"
+    # dhcpcd still names a stored lease on a network that has no DHCP server.
+    address = reading.get("address")
+    stale = servers and address and addresses is not None and address not in addresses
+    mark = f" (given with {address}, which is not on this interface)" if stale else ""
+    return f"dns {', '.join(servers) or 'none'}{mark}"
 
 
 def _system_resolver(resolv_path: Path) -> str:
@@ -2664,7 +2671,8 @@ def collect_network_interfaces(
             suffix = f"/{prefix}" if prefix is not None else f" netmask={addr.netmask}"
             rows.append(f"  {'':<14}ipv4 {addr.address}{suffix}{_address_origin(addr.address, reading)}")
         if reading:
-            rows.append(f"  {'':<14}{_dns_row(reading)}")
+            current = [a.address for a in addrs[nic]] if nic in addrs else None
+            rows.append(f"  {'':<14}{_dns_row(reading, current)}")
     missing = [f'"{label}" ({name})' for name, label in sorted((labels or {}).items()) if name not in stats]
     if missing:
         rows.append(f"  Labelled, not connected: {', '.join(missing)}")

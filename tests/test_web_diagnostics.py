@@ -4450,6 +4450,26 @@ def test_collect_network_interfaces_lists_the_dns_servers_of_an_interface(
     assert [r.strip() for r in rows if r.strip().startswith("dns ")] == [row]
 
 
+def test_collect_network_interfaces_marks_dns_servers_of_an_address_the_interface_does_not_have(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A stored lease outlives its network; its servers must not read as the ones in use."""
+    import psutil
+
+    _one_nic(monkeypatch, "169.254.7.7")
+    lease = {"name": "eth0", "address": "192.0.2.5", "source": "dhcp", "reason": ""}
+
+    def _dns_rows(**dns: Any) -> list[str]:
+        rows = diag.collect_network_interfaces(_route_file(tmp_path, ""), address_sources=lambda: [lease | dns])
+        return [r.strip() for r in rows if r.strip().startswith("dns ")]
+
+    assert _dns_rows(dns=("192.0.2.1",)) == ["dns 192.0.2.1 (given with 192.0.2.5, which is not on this interface)"]
+    assert _dns_rows(dns=()) == ["dns none"]
+    # Addresses that could not be read contradict nothing.
+    monkeypatch.setattr(psutil, "net_if_addrs", lambda: 1 / 0)
+    assert _dns_rows(dns=("192.0.2.1",)) == ["dns 192.0.2.1"]
+
+
 def test_collect_network_interfaces_claims_no_dns_state_without_a_backend(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

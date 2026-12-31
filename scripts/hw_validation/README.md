@@ -240,9 +240,9 @@ there, and a run waits for a gate or a recording that is going on.
 - **A new check** is a function with `@check` in `station_check/checks/`. The first part of
   its name is its area: a commit scope, `power` or `long`. `profiles.toml` says which checks run how often.
 
-The test Pi needs Python 3.11, `v4l2-ctl` for the pictures, and an ssh host `station`
-whose key logs in as the user OpenFollow runs as, with `sudo` for `systemctl` without a
-password. The PIN of the web interface is read on the station and never leaves it.
+How the test Pi is built and set up is in [The test Pi and its rig](test_pi/README.md).
+It needs Python 3.11, `v4l2-ctl` for the pictures, and an ssh host `station` whose key logs
+in as the user OpenFollow runs as, with `sudo` for `systemctl` without a password. The PIN of the web interface is read on the station and never leaves it.
 
 ### On request: the service
 

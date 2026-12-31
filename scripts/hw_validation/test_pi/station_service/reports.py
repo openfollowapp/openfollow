@@ -51,9 +51,11 @@ class Reports:
         if file not in known:
             return None
         try:
-            return (self._runs / name / file).read_text(encoding="utf-8", errors="replace")[-MAX_LOG:]
+            text = (self._runs / name / file).read_text(encoding="utf-8", errors="replace")
         except OSError:
             return None
+        # Whole lines only: what is left of a cut one could not be told from harmless text.
+        return text if len(text) <= MAX_LOG else text[-MAX_LOG:].partition("\n")[2]
 
 
 def outcomes(run: dict[str, Any]) -> dict[str, list[str]]:

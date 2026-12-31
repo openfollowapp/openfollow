@@ -10,6 +10,7 @@ import hmac
 import ipaddress
 import re
 import secrets
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -55,6 +56,7 @@ def _key_hash(key: str) -> str:
 class Access:
     def __init__(self, path: Path, clock: Callable[[], float] = time.monotonic) -> None:
         self._path, self._clock = path, clock
+        self._lock = threading.Lock()  # one try after the other, or many at once would count as few
         self._wrong: dict[str, tuple[int, float]] = {}  # per address, how many and when the last one came
 
     def _read(self) -> dict[str, Any]:
@@ -94,13 +96,18 @@ class Access:
 
     def caller(self, header: str, address: str) -> Caller | None:
         """Whom an ``Authorization`` header names: ``Bearer <key>`` or ``PIN <pin>``."""
+        with self._lock:
+            return self._try(header, address)
+
+    def _try(self, header: str, address: str) -> Caller | None:
         count, last = self._wrong.get(address, (0, 0.0))
         if count >= TRIES and self._clock() - last < LOCKED_S:
             raise Locked
         kind, _, secret = header.partition(" ")
         found = self._find(kind.lower(), secret.strip())
         if found is not None:
-            self._wrong.pop(address, None)
+            if found.person:  # whoever has a key must not get more tries at the PIN with it
+                self._wrong.pop(address, None)
         elif secret:
             if len(self._wrong) >= MAX_ADDRESSES:
                 self._wrong.clear()

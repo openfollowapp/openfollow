@@ -56,8 +56,9 @@ else:
         whole = directory / "new"
         whole.write_text(json.dumps({
             "started": 1.0, "ended": ended, "directory": str(directory), "about": {"openfollow": "9.8.7"},
-            "by": values["by"], "planned": 2, "now": "" if ended else "base.health", "trouble": [],
-            "settings": "restored", "results": [{"name": "psn.rate", "area": "psn", "title": "Rate",
+            "by": values["by"], "planned": 2, "now": "" if ended else "base.health",
+            "trouble": how.get("trouble", []), "settings": how.get("settings", "restored"),
+            "results": [{"name": "psn.rate", "area": "psn", "title": "Rate",
             "outcome": how.get("outcome", "failed"), "attempts": [attempt]}]}))
         whole.replace(directory / "report.json")
     def stop(*_):
@@ -198,6 +199,28 @@ def test_wrong_tries_lock_for_a_minute(rig: _Rig) -> None:
     assert rig.ask("GET", "/runs", Authorization=f"PIN {_PIN}")[0] == 200
 
 
+@pytest.mark.integration
+def test_a_key_gives_no_more_tries_at_the_pin(rig: _Rig) -> None:
+    given = [rig.ask("GET", "/runs", Authorization="PIN 000000")[0] for _ in range(4)]
+    assert rig.ask("GET", "/runs")[0] == 200
+    given += [rig.ask("GET", "/runs", Authorization="PIN 000000")[0] for _ in range(2)]
+    assert given == [401] * 5 + [429]
+
+
+@pytest.mark.integration
+def test_tries_at_the_same_time_all_count(rig: _Rig) -> None:
+    given: list[int] = []
+    tries = [
+        threading.Thread(target=lambda: given.append(rig.ask("GET", "/runs", Authorization="PIN 000000")[0]))
+        for _ in range(12)
+    ]
+    for each in tries:
+        each.start()
+    for each in tries:
+        each.join()
+    assert sorted(given) == [401] * 5 + [429] * 7
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize(
     ("address", "local"),
@@ -263,7 +286,7 @@ def test_a_run_from_the_order_to_the_report(rig: _Rig) -> None:
 
     job = rig.until(number, "finished")
 
-    assert job["results"] == {"psn.rate": "failed"}
+    assert job["results"] == {"psn.rate": ["failed"]}
     (call,) = rig.calls()
     assert call[:5] == ["run", "--profile=full", "--scope=psn", "--repeat=3", "--by=laptop"]
     status, report = rig.ask("GET", f"/reports/{job['report']}")
@@ -330,7 +353,7 @@ def test_a_run_from_the_command_line_is_waited_for(rig: _Rig) -> None:
     rig.until(number, "waiting")
     rig.how()
     rig.jobs.tick()
-    assert len(rig.calls()) == 1  # not again at once
+    assert rig.ask("GET", f"/runs/{number}")[1]["state"] == "waiting"  # not again at once
     rig.later = 16.0
     rig.until(number, "finished")
 
@@ -348,6 +371,47 @@ def test_the_settings_are_put_back_on_request(rig: _Rig, status: int, state: str
     first = rig.ask("POST", "/restore")[1]["id"]
     assert rig.ask("POST", "/restore")[1]["id"] == first  # one is enough
     rig.until(first, state)
+
+
+def _raise(exc: Exception) -> None:
+    raise exc
+
+
+@pytest.mark.integration
+def test_a_restore_after_a_dead_run_is_tried_until_it_works(rig: _Rig) -> None:
+    rig.how(dies=True, restore=1)
+    rig.until(rig.order(), "broken off")
+    (restore,) = (job["id"] for job in rig.jobs.all() if job["kind"] == "restore")
+    deadline = time.monotonic() + 20
+    while not (rig.jobs.get(restore)["why"] or rig.jobs.get(restore)["not_before"]):
+        rig.jobs.tick()
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    assert rig.ask("GET", f"/runs/{restore}")[1]["state"] == "waiting"
+    rig.how()
+    rig.later = 61.0
+    rig.until(restore, "finished")
+
+
+@pytest.mark.integration
+def test_a_run_that_could_not_put_the_settings_back(rig: _Rig) -> None:
+    rig.how(settings="not restored", trouble=["the station is gone"])
+    assert rig.until(rig.order(), "broken off")["why"] == "the station is gone"
+    assert [job["kind"] for job in rig.jobs.all()] == ["run", "restore"]
+
+
+@pytest.mark.integration
+def test_a_full_disk_does_not_lose_the_restore(rig: _Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    rig.how(dies=True)
+    number = rig.order()
+    rig.jobs.tick()
+    rig.jobs._child.wait(20)
+    with monkeypatch.context() as patch:
+        patch.setattr(rig.tool.jobs, "write_json", lambda *_: _raise(OSError("disk full")))
+        with pytest.raises(OSError):
+            rig.jobs.tick()
+    rig.until(number, "broken off")
+    assert [job["kind"] for job in rig.jobs.all()] == ["run", "restore"]
 
 
 @pytest.mark.integration
@@ -415,6 +479,8 @@ def test_a_run_whose_time_came_waits_for_a_long_one(rig: _Rig) -> None:
     rig.later = 61.0
     rig.jobs.tick()
     rig.later = 3 * 3600.0
+    rig.stop()
+    rig.start()
     rig.jobs.tick()
     rig.held.unlink()
     rig.until(number, "finished")
@@ -515,6 +581,14 @@ def test_a_report_carries_neither_addresses_nor_pictures(rig: _Rig) -> None:
 
 
 @pytest.mark.integration
+def test_a_long_log_begins_with_a_whole_line(rig: _Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    job = rig.until(rig.order(), "finished")
+    (rig.runs / job["report"] / "001-psn.rate-1.log").write_text("rtsp://user:secret@cam/live\nnext\n", "utf-8")
+    monkeypatch.setattr(rig.tool.reports, "MAX_LOG", 20)
+    assert rig.ask("GET", f"/reports/{job['report']}/001-psn.rate-1.log")[1]["log"] == "next\n"
+
+
+@pytest.mark.integration
 def test_two_reports_compared(rig: _Rig) -> None:
     earlier = rig.until(rig.order(), "finished")["report"]
     rig.how(outcome="passed", rate=50)
@@ -541,6 +615,14 @@ def test_the_rig(rig: _Rig) -> None:
         ("mac 02:00:5e:00:53:01", "mac [address]"),
         ("srt://203.0.113.5:9000?passphrase=secret now", "srt://[address] now"),
         ("some-station.local answers", "[name] answers"),
+        ("peer:2001:db8::7", "peer:[address]"),
+        ("IP 192.0.2.7.554 >", "IP [address].554 >"),
+        (r"'one\n192.0.2.7'", r"'one\n[address]'"),
+        ("rtsp://user:pa'ss@cam/live", "rtsp://[address]"),
+        ("password=hunter2 passphrase: 'x'", "password=[secret] passphrase: '[secret]'"),
+        ('"token": "abc", "a": 1', '"token": "[secret]", "a": 1'),
+        ("Discovered peer: stage-left at 192.0.2.7", "Discovered peer: [name] at [address]"),
+        ("ssh: connect to host of-1 port 22", "ssh: connect to host [name] port 22"),
         ("20:15:01 passed psn.rate at 0.6.1~dev1", "20:15:01 passed psn.rate at 0.6.1~dev1"),
         ("2030-01-31T02:00:00+01:00", "2030-01-31T02:00:00+01:00"),
         ("std::vector in x::y", "std::vector in x::y"),

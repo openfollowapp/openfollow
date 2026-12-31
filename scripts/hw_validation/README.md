@@ -278,9 +278,10 @@ VPN into it only. Every request needs `Authorization: Bearer <key>` or `Authoriz
 - One run goes on at a time, also with those from the command line; the others wait. The
   list survives a restart, and a run goes on when only the service restarts.
 - An order whose time passed more than an hour ago while the test Pi was off lapses.
-- After a run that died the service has the station's settings restored first.
-- Whatever it hands out is free of addresses, host names and stream URLs (`redact.py`), and
-  it hands out no pictures.
+- After a run that died the service has the station's settings restored first, and tries
+  again every minute while the station does not answer.
+- Whatever it hands out is free of addresses, stream URLs and passwords, and of the host
+  names it can recognise (`redact.py`). It hands out no pictures.
 
 ## Simulated USB devices (Raspberry Pi Pico 2)
 

@@ -1041,6 +1041,21 @@ def test_the_restore_command(station: _Station, monkeypatch: pytest.MonkeyPatch,
     assert released == [["status"] if busy else ["status", "release"]] * 2
 
 
+@pytest.mark.integration
+def test_a_run_waits_for_a_station_that_starts(station: _Station, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(station.tool.runner, "REACH_PAUSE_S", 0.0)
+    connect, tries = station.tool.station.Station.connect, iter([True, True, False])
+
+    def late(link: Any) -> None:
+        if next(tries, False):
+            raise station.tool.station.StationLost("the station does not answer")
+        connect(link)
+
+    monkeypatch.setattr(station.tool.station.Station, "connect", late)
+    assert station.run(lambda _context: None, wait_s=60.0).clean()
+    assert station.said[:2] == ["Waiting for the station: the station does not answer"] * 2
+
+
 @pytest.fixture
 def command(station: _Station, monkeypatch: pytest.MonkeyPatch) -> Callable[..., int]:
     """``python3 -m station_check`` on this station, whose only check is ``test.one``."""

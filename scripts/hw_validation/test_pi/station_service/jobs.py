@@ -29,6 +29,7 @@ CANCELLED, LAPSED = "cancelled", "lapsed"
 RUN, RESTORE = "run", "restore"
 LATE_S = 3600.0
 RETRY_S = 15.0  # while a run from the command line goes on
+RESTORE_RETRY_S = 60.0  # while the station is not there
 KEPT = 200
 MAX_WAITING = 50
 BUSY = 4  # station_check: another run goes on
@@ -79,8 +80,6 @@ class Jobs:
         except (ValueError, KeyError, TypeError) as exc:
             self._log(f"The list of orders is damaged and starts anew: {exc}")
             self._file.replace(self._file.with_name("jobs.json.damaged"))
-        for job in self._jobs:
-            job["due"] = job["due"] and job["at"] is None  # the time of an order may have passed meanwhile
 
     def _save(self) -> None:
         over = [job for job in self._jobs if job["state"] not in (WAITING, RUNNING)]
@@ -211,23 +210,37 @@ class Jobs:
             self._save()
             return
         if job["kind"] == RESTORE:
-            restored = status == 0
-            self._close(job, FINISHED if restored else BROKEN_OFF, "" if restored else self.tail(job))
-            return
-        if self._report_ended(job):
-            self._close(job, STOPPED if job["stopping"] else FINISHED, job["why"])
+            if status == 0:
+                self._close(job, FINISHED, "")
+            elif job["by"] == SERVICE:  # nobody else would see that the station still has the test settings
+                job["state"], job["why"] = WAITING, self.tail(job)
+                job["not_before"] = self._clock() + RESTORE_RETRY_S
+                self._save()
+            else:
+                self._close(job, BROKEN_OFF, self.tail(job))
             return
         if status == 2:
             self._close(job, REFUSED, self.tail(job))
             return
-        self._close(job, STOPPED if job["stopping"] else BROKEN_OFF, job["why"] or self.tail(job))
-        self.add(RESTORE, SERVICE, [])
+        ended, trouble, restored = self._result(job)
+        if not restored and not any(other["kind"] == RESTORE and other["state"] == WAITING for other in self._jobs):
+            self.add(RESTORE, SERVICE, [])  # first, so a full disk cannot lose it
+        if job["stopping"]:
+            self._close(job, STOPPED, job["why"])
+        elif ended and not trouble:
+            self._close(job, FINISHED, "")
+        else:
+            self._close(job, BROKEN_OFF, trouble or self.tail(job))
 
-    def _report_ended(self, job: dict[str, Any]) -> bool:
+    def _result(self, job: dict[str, Any]) -> tuple[bool, str, bool]:
+        """Whether the run came to its end, what went wrong besides the checks, and whether the settings are back."""
         try:
-            return bool(read_json(self.runs / str(job["report"]) / "report.json")["ended"])
-        except (OSError, ValueError, KeyError):
-            return False
+            report = read_json(self.runs / str(job["report"]) / "report.json")
+            if not report["ended"]:
+                return False, "", False
+            return True, "\n".join(report["trouble"]), report["settings"] != "not restored"
+        except (OSError, ValueError, KeyError, TypeError):
+            return False, "", False
 
     def tail(self, job: dict[str, Any], lines: int = 5) -> str:
         try:

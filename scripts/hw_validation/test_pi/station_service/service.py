@@ -15,7 +15,7 @@ from typing import Any
 
 from .access import Caller
 from .jobs import BUSY, RESTORE, RUN, RUNNING, WAITING, Jobs, Refused
-from .reports import Reports, compare
+from .reports import Reports, compare, outcomes
 
 LIST_S, RIG_S = 30.0, 120.0
 AHEAD_S = 30 * 24 * 3600.0
@@ -63,7 +63,7 @@ class Service:
         if done.returncode == BUSY:
             raise Refused(done.stderr.strip())
         if done.returncode:
-            raise Refused(f"the checks did not answer: {done.stderr.strip()[-500:]}")
+            raise Refused(f"the checks did not answer: {' '.join(done.stderr.splitlines()[-3:])}")
         answer: dict[str, Any] = json.loads(done.stdout.splitlines()[-1])
         return answer
 
@@ -176,7 +176,7 @@ class Service:
             shown["planned"], shown["done"] = report["planned"], len(report["results"])
             shown["now"] = report["now"]
             if results:
-                shown["results"] = {result["name"]: result["outcome"] for result in report["results"]}
+                shown["results"] = outcomes(report)
                 shown["trouble"], shown["settings"] = report["trouble"], report["settings"]
         if job["state"] == RUNNING and results:
             shown["output"] = self._jobs.tail(job)

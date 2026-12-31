@@ -532,7 +532,7 @@ def test_a_pi_that_cannot_be_marked_is_not_used(tmp_path: Path) -> None:
     result = station.run()
 
     assert result.returncode == 2
-    assert "pi.invalid could not be marked as busy" in result.stderr
+    assert "pi.invalid could not be marked as busy (exit 1): IsADirectoryError" in result.stderr
     assert not station.make_ran()
 
 

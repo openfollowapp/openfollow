@@ -19,6 +19,7 @@ from __future__ import annotations
 import fcntl
 import json
 import math
+import os
 import sys
 import time
 from pathlib import Path
@@ -47,6 +48,7 @@ def _write(file: IO[str], entry: dict[str, Any] | None) -> None:
     if entry is not None:
         json.dump(entry, file)
     file.flush()
+    os.fsync(file.fileno())  # a power cut right after must not lose it
 
 
 def _describe(entry: dict[str, Any], now: float) -> str:

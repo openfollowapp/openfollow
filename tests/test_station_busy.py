@@ -5,8 +5,10 @@
 
 from __future__ import annotations
 
+import fcntl
 import importlib.util
 import json
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -50,6 +52,18 @@ def test_a_pi_is_held_until_its_holder_lets_go(pi: _Pi) -> None:
     assert pi.run("show") == held
     assert pi.run("release", "a") == (0, "")
     assert pi.run("take", "b", "30", "a station check") == (0, "")
+
+
+def test_two_at_once_take_turns(pi: _Pi) -> None:
+    with pi.file.open("a+", encoding="utf-8") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        second = threading.Thread(target=pi.module.main, args=(["take", "b", "30", "a station check"],), daemon=True)
+        second.start()
+        second.join(0.2)
+        assert second.is_alive()
+        assert pi.file.read_text(encoding="utf-8") == ""
+    second.join(10)
+    assert json.loads(pi.file.read_text(encoding="utf-8"))["id"] == "b"
 
 
 def test_the_holder_extends_its_entry(pi: _Pi) -> None:

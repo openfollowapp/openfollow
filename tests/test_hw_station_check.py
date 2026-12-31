@@ -1641,8 +1641,12 @@ def test_no_setting_of_the_station_reaches_the_input_checks(tool: SimpleNamespac
             *("button_name_style", "marker_fader_max_speed_s"),
             *(f"{menu}_{key}" for menu in ("btn_settings", "src_btn") for key in ("confirm", "cancel")),  # read nowhere
             "slot_pins",  # set by the runner
+            "known_curves",  # always every curve
         },
-        "mouse3d": {f"{part}_{axis}" for part in ("sens", "deadzone", "invert") for axis in ("pitch", "yaw", "roll")},
+        "mouse3d": {
+            "known_curves",
+            *(f"{part}_{axis}" for part in ("sens", "deadzone", "invert") for axis in ("pitch", "yaw", "roll")),
+        },
     }
     config = AppConfig()
     for section, left in unused.items():

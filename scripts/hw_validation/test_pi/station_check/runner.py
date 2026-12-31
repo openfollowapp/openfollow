@@ -246,8 +246,9 @@ class Runner:
         try:  # it may still be starting
             self.station.wait_until("an answer", lambda: bool(self.station.stats()), ANSWER_S)
         except CheckFailed as exc:
-            # Nor could it have said that it records.
             raise RigError(f"OpenFollow does not answer on 127.0.0.1 of the station: {exc}") from exc
+        if holder := self.station.call("occupied"):  # until it answered it could not say that it records
+            raise RigError(f"the station is busy: {holder}")
         profile = tomllib.loads(PROFILE)
         markers = [*profile["controlled_marker_ids"], *profile["viewer_marker_ids"]]
         if missing := self.station.call("missing_markers", markers=markers):

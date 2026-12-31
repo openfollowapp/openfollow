@@ -146,6 +146,7 @@ def lock(ctx: Context) -> None:
     pico.do("axis rx 1000")
     unlock_and_expect(ctx, pico, ("a", "b"), 0.0)
     expect_still(ctx, rest(ctx, 0.5), "still deflected from before the unlocking", 1, 2)
+    ctx.expect(ctx.station.is_at(2, HOME), "marker 2 moved at the unlocking")
     pico.do("release")
     time.sleep(0.3)
     expect_move(ctx, push(ctx, pico, "axis rx 1000"), "unlocked", 2, (1, 0, 0))

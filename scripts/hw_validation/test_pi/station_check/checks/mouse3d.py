@@ -79,6 +79,7 @@ def lock(ctx: Context) -> None:
     pico.do("axis x 1000")
     unlock_and_expect(ctx, pico, ("left", "right"), 3.0)
     expect_still(ctx, rest(ctx, 0.5), "still deflected from before the unlocking", 1, 2)
+    ctx.expect(ctx.station.is_at(1, HOME), "marker 1 moved at the unlocking")
     speed = ctx.station.speed(1)
     ctx.expect(speed == SPEED, f"a button pressed while locked made the speed {speed}")
     pico.do("release")

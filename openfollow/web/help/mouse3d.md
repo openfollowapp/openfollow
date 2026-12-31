@@ -32,7 +32,7 @@ Each of the six motions has its own row:
 
 To follow the camera's view, use **Control frame** under Marker Movement instead of inverting axes.
 
-**Response curve** – how deflection maps to speed, for all axes: **linear**, **logarithmic** (fine near centre), **quadratic** (finer still), **s-law** (smooth ease-in and ease-out).
+**Response curve** – how deflection maps to speed, for all axes: **linear**, **exponential** (default, fine near centre), **logarithmic** (quick near centre), **quadratic** (finest near centre, slowest to start), **s-law** (gentle at both ends, steep between).
 
 ## Buttons
 

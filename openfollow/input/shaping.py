@@ -17,7 +17,8 @@ def apply_curve(value: float, curve: str) -> float:
     """Response curve for a normalised magnitude in ``[0, 1]``.
 
     - ``linear``:      ``y = x``
-    - ``logarithmic``: ``y = log(1 + 9x) / log(10)`` (fine control near centre)
+    - ``logarithmic``: ``y = log(1 + 9x) / log(10)`` (quick from the first deflection)
+    - ``exponential``: ``y = (4^x - 1) / 3`` (fine near centre, no flat start)
     - ``quadratic``:   ``y = x^2``
     - ``s-law``:       ``y = 3x^2 - 2x^3`` (smooth ease-in / ease-out)
 
@@ -25,6 +26,8 @@ def apply_curve(value: float, curve: str) -> float:
     """
     if curve == "logarithmic":
         return math.log1p(9.0 * value) / math.log(10.0)
+    if curve == "exponential":
+        return (math.pow(4.0, value) - 1.0) / 3.0
     if curve == "quadratic":
         return value * value
     if curve == "s-law":

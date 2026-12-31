@@ -37,6 +37,7 @@
                 <label>Response Curve</label>
                 <select name="curve">
                     <option value="linear" {{'selected' if config.controller.curve == 'linear' else ''}}>Linear</option>
+                    <option value="exponential" {{'selected' if config.controller.curve == 'exponential' else ''}}>Exponential</option>
                     <option value="logarithmic" {{'selected' if config.controller.curve == 'logarithmic' else ''}}>Logarithmic</option>
                     <option value="quadratic" {{'selected' if config.controller.curve == 'quadratic' else ''}}>Quadratic</option>
                     <option value="s-law" {{'selected' if config.controller.curve == 's-law' else ''}}>S-Law</option>

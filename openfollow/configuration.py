@@ -2313,7 +2313,8 @@ class OscDestinationsConfig:
         return {d.id: d for d in self.destinations}
 
 
-VALID_CURVES = ("linear", "logarithmic", "quadratic", "s-law")
+VALID_CURVES = ("linear", "exponential", "logarithmic", "quadratic", "s-law")
+DEFAULT_CURVE = "exponential"
 VALID_STICKS = ("left", "right")
 # Gamepad stick selector for the marker-fader integrator. ``""`` = not
 # stick-driven; the non-empty options pick the Y-axis of the named stick
@@ -2587,7 +2588,9 @@ class ControllerConfig:
     mouse_double_click_reset: bool = True
     deadzone: float = 0.05
     invert_y: bool = False
-    curve: str = "logarithmic"
+    curve: str = DEFAULT_CURVE
+    # The curves there were when this was written (``migrate_curve_keys``); always every one.
+    known_curves: list[str] = field(default_factory=lambda: list(VALID_CURVES))
     # Which pad family's printed names buttons are shown by (button_names.py).
     button_name_style: str = "standard"
     # Normal mode button mappings
@@ -2708,10 +2711,12 @@ class ControllerConfig:
         self.deadzone = max(0.0, min(1.0, deadzone))
         if self.curve not in VALID_CURVES:
             logger.warning(
-                "Invalid controller curve %r, falling back to 'logarithmic'",
+                "Invalid controller curve %r, falling back to %r",
                 self.curve,
+                DEFAULT_CURVE,
             )
-            self.curve = "logarithmic"
+            self.curve = DEFAULT_CURVE
+        self.known_curves = list(VALID_CURVES)
         self.button_name_style = _coerce_choice(self.button_name_style, BUTTON_NAME_STYLES, "standard")
         if self.move_xy_stick not in VALID_STICKS:
             logger.warning(
@@ -2883,7 +2888,9 @@ class Mouse3DConfig:
     """
 
     enabled: bool = False
-    curve: str = "logarithmic"
+    curve: str = DEFAULT_CURVE
+    # The curves there were when this was written (``migrate_curve_keys``); always every one.
+    known_curves: list[str] = field(default_factory=lambda: list(VALID_CURVES))
 
     map_pan_x: str = "x"
     sens_pan_x: float = 1.0
@@ -2922,7 +2929,8 @@ class Mouse3DConfig:
 
     def __post_init__(self) -> None:
         self.enabled = _coerce_bool(self.enabled, False)
-        self.curve = _coerce_choice(self.curve, VALID_CURVES, "logarithmic")
+        self.curve = _coerce_choice(self.curve, VALID_CURVES, DEFAULT_CURVE)
+        self.known_curves = list(VALID_CURVES)
         # The field declarations are the single source of per-axis defaults; the
         # coercion fallback reads them back so an absent-key default and an
         # invalid-value fallback can't drift apart.
@@ -3081,6 +3089,16 @@ def migrate_ui_keys(ui_data: dict[str, Any]) -> None:
             ui_data["shown_features"] = list(OFFERED_FEATURES)
     if "shown_features" in ui_data and "known_features" not in ui_data:
         ui_data["known_features"] = list(_FEATURES_BEFORE_KNOWN)
+
+
+def migrate_curve_keys(section_data: dict[str, Any]) -> None:
+    """Read a stored ``logarithmic`` without ``known_curves`` as ``DEFAULT_CURVE``, in place.
+
+    For a whole stored ``controller`` or ``mouse3d`` section only: written before
+    ``exponential`` existed, it holds ``logarithmic`` whether or not it was chosen.
+    """
+    if section_data.get("curve") == "logarithmic" and "known_curves" not in section_data:
+        section_data["curve"] = DEFAULT_CURVE
 
 
 def migrate_zone_keys(zone_data: Mapping[str, Any], *, partial: bool = False) -> dict[str, Any]:
@@ -3912,6 +3930,10 @@ def _config_from_data(path: str, data: dict[str, Any]) -> AppConfig:
     _marker = data.get("marker")
     if isinstance(_marker, dict):
         apply_renamed_marker_keys(_marker)
+
+    for _section in ("controller", "mouse3d"):
+        if isinstance(data.get(_section), dict):
+            migrate_curve_keys(data[_section])
 
     _ui = data.get("ui")
     if isinstance(_ui, dict):

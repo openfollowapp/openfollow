@@ -59,9 +59,10 @@ The defaults are in the table above (push drives x / y / z with the up/down moti
 **Response curve** – shapes how deflection maps to speed, shared across all axes:
 
 - **linear** – direct 1:1.
-- **logarithmic** – fine control near centre, fast at the edges.
-- **quadratic** – even finer near centre.
-- **s-law** – smooth ease-in and ease-out.
+- **exponential** (default) – fine control near centre, faster toward full deflection. Moves from the first deflection.
+- **logarithmic** – quick near centre, finer toward full deflection: half the deflection gives about three quarters of the speed.
+- **quadratic** – even finer near centre, but slow to start.
+- **s-law** – gentle near centre and near full deflection, steep between.
 
 ## Buttons
 

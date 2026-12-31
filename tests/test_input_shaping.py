@@ -20,6 +20,9 @@ pytestmark = pytest.mark.unit
         ("linear", 0.5, 0.5),
         ("logarithmic", 1.0, 1.0),
         ("logarithmic", 0.0, 0.0),
+        ("exponential", 0.0, 0.0),
+        ("exponential", 0.5, 1.0 / 3.0),  # (4^.5 - 1) / 3
+        ("exponential", 1.0, 1.0),
         ("quadratic", 0.5, 0.25),
         ("s-law", 0.5, 0.5),  # 3*.25 - 2*.125 = .5
         ("s-law", 1.0, 1.0),
@@ -30,9 +33,19 @@ def test_apply_curve(curve: str, value: float, expected: float) -> None:
     assert apply_curve(value, curve) == pytest.approx(expected, abs=1e-9)
 
 
-def test_apply_curve_logarithmic_is_finer_near_centre() -> None:
-    # log curve lifts small inputs above linear (finer control near centre).
-    assert apply_curve(0.2, "logarithmic") > 0.2
+@pytest.mark.parametrize("value", [0.05, 0.2, 0.5, 0.8, 0.95])
+def test_apply_curve_logarithmic_is_faster_than_linear_over_the_whole_travel(value: float) -> None:
+    assert apply_curve(value, "logarithmic") > value
+
+
+@pytest.mark.parametrize("value", [0.05, 0.2, 0.5, 0.8, 0.95])
+def test_apply_curve_exponential_is_finer_than_linear_and_faster_than_quadratic(value: float) -> None:
+    assert value * value < apply_curve(value, "exponential") < value
+
+
+def test_apply_curve_exponential_answers_the_first_deflection() -> None:
+    # Quadratic starts flat; exponential starts at almost half of linear's slope.
+    assert apply_curve(0.001, "exponential") / 0.001 == pytest.approx(math.log(4.0) / 3.0, rel=1e-2)
 
 
 def test_shape_axis_inside_deadzone_is_zero() -> None:

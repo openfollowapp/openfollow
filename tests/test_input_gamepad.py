@@ -377,6 +377,7 @@ class TestApplyDeadzone:
             ("linear", 0.5, 0.5),
             ("quadratic", 0.5, 0.25),
             ("logarithmic", 1.0, 1.0),
+            ("exponential", 0.5, 1.0 / 3.0),
             ("s-law", 0.5, 0.5),
             ("unknown", 0.5, 0.5),  # unknown falls back to linear
         ],

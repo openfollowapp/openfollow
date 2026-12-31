@@ -1,0 +1,310 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 OpenFollow Project
+# Copyright (C) 2026 Paul Hermann and Michel Honold
+"""The Model Context Protocol under ``/mcp``: an AI assistant uses the service as tools.
+
+Every request stands for itself and gets one JSON answer; there are no sessions and no streams. Clients of 2026-07-28
+send their version with each request, older ones begin with ``initialize``.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import json
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+from .access import Caller
+from .jobs import Refused
+from .redact import clean
+from .service import Service, Wrong
+
+MODERN = "2026-07-28"
+OLDER = ("2025-11-25", "2025-06-18", "2025-03-26")
+META = "io.modelcontextprotocol/"
+SERVER = {"name": "openfollow-station-checks", "title": "OpenFollow station checks", "version": "1"}
+CACHED = {"ttlMs": 300_000, "cacheScope": "private"}
+INVALID_REQUEST, NO_METHOD, INVALID_PARAMS = -32600, -32601, -32602
+HEADER_MISMATCH, UNSUPPORTED_VERSION = -32020, -32022
+LOG_LINES = 200
+INSTRUCTIONS = """\
+Checks the OpenFollow version installed on a real station, with simulated USB devices, switched power and captured HDMI.
+
+- While working on a feature run the short profile with the areas (scopes) the feature touches; before a release the \
+full one.
+- start_run answers at once with an id. Ask get_run now and then, a check takes about its "seconds"; a run of the full \
+profile takes half an hour and cuts the station's power several times.
+- One run goes on at a time, later ones wait. Never start one only to see whether the tools work: get_rig does that.
+- A run restores the station's own settings at its end, also when stopped. restore_settings is only for one that died.
+- Outcomes: failed is a finding about OpenFollow, unstable failed first and passed when run again, error means the \
+test setup did not work, skipped that something it needs is missing. Report what was found; whether a version is good \
+enough to release is for people to say.
+"""
+
+
+class Failure(Exception):
+    """An answer that is a JSON-RPC error."""
+
+    def __init__(self, status: int, code: int, message: str, **data: Any) -> None:
+        super().__init__(message)
+        self.status, self.error = status, {"code": code, "message": message} | ({"data": data} if data else {})
+
+
+@dataclass(frozen=True)
+class Tool:
+    title: str
+    description: str
+    call: Callable[[Service, Caller, dict[str, Any]], dict[str, Any]]
+    properties: Mapping[str, dict[str, Any]] = field(default_factory=dict)
+    required: tuple[str, ...] = ()
+    changes: bool = False
+    destroys: bool = False
+
+    def shown(self, name: str) -> dict[str, Any]:
+        schema: dict[str, Any] = {"type": "object", "properties": dict(self.properties), "additionalProperties": False}
+        if self.required:
+            schema["required"] = list(self.required)
+        hints = {"readOnlyHint": not self.changes, "destructiveHint": self.destroys, "openWorldHint": False}
+        return {
+            "name": name,
+            "title": self.title,
+            "description": self.description,
+            "inputSchema": schema,
+            "annotations": hints,
+        }
+
+
+def _short(service: Service, name: str, earlier: str | None) -> dict[str, Any]:
+    """A report without the details of what passed at once."""
+    run = service.report(name, earlier)
+    results = run.pop("results")
+    run["passed"] = [result["name"] for result in results if result["outcome"] == "passed"]
+    run["others"] = [result for result in results if result["outcome"] != "passed"]
+    return run
+
+
+def _values(service: Service, name: str, check: str) -> dict[str, Any]:
+    found = [result for result in service.report(name)["results"] if result["name"] == check]
+    if not found:
+        raise Wrong(f"{check} was not in this run")
+    return {"results": found}
+
+
+def _log(service: Service, order: dict[str, Any]) -> dict[str, Any]:
+    # Cleaned before it is searched, or a search could guess what cleaning takes out.
+    lines = clean(service.log(order["report"], order["file"])["log"]).splitlines()
+    if text := order.get("contains"):
+        lines = [line for line in lines if text.lower() in line.lower()]
+    last = order.get("last_lines", LOG_LINES)
+    return {"lines": len(lines), "log": "\n".join(lines[-last:])}
+
+
+NAMES = {"type": "array", "items": {"type": "string"}}
+REPORT = {"type": "string", "description": "The name of a report, like 20300131-020000"}
+ORDER = {"type": "integer", "minimum": 1, "description": "The id start_run gave"}
+
+TOOLS: dict[str, Tool] = {
+    "list_checks": Tool(
+        "List the checks",
+        "Every check with its area, what it checks, about how long it takes and what hardware it needs, and the "
+        "profiles with their checks.",
+        lambda service, _caller, _order: service.checks(),
+    ),
+    "get_rig": Tool(
+        "Look at the test setup",
+        "Whether the station answers and is free, its OpenFollow version, and which simulated devices, plugs and "
+        "capture card are there. Takes a few seconds and disturbs nothing.",
+        lambda service, _caller, _order: service.rig(),
+    ),
+    "start_run": Tool(
+        "Start a run",
+        "Order a run on the station, at once or at a time. Without profile and tests it is the short profile. The "
+        "station has test settings during the run, and its power is cut in the checks of the area power.",
+        lambda service, caller, order: service.start(caller, order),
+        {
+            "profile": {"type": "string", "description": "short, full or long; see list_checks"},
+            "scopes": NAMES | {"description": "Also every check of these areas"},
+            "tests": NAMES | {"description": "Also these checks"},
+            "repeat": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1000,
+                "description": "How often scopes and tests run",
+            },
+            "at": {
+                "type": "string",
+                "description": "When to start, ISO 8601; without an offset the test Pi's own time",
+            },
+        },
+        changes=True,
+        destroys=True,
+    ),
+    "list_runs": Tool(
+        "List the runs",
+        "The run that goes on, the orders that wait and the last ones that are over.",
+        lambda service, _caller, _order: service.runs(),
+    ),
+    "get_run": Tool(
+        "Follow a run",
+        "How far an order is: its state, the check that goes on, the outcomes so far and the name of its report.",
+        lambda service, _caller, order: service.run(order["id"]),
+        {"id": ORDER},
+        ("id",),
+    ),
+    "stop_run": Tool(
+        "Stop a run",
+        "Take a waiting order from the list or stop its run. The run still restores the station's settings, which "
+        "takes up to a few minutes.",
+        lambda service, caller, order: service.stop(caller, order["id"]),
+        {"id": ORDER},
+        ("id",),
+        changes=True,
+        destroys=True,
+    ),
+    "restore_settings": Tool(
+        "Restore the settings",
+        "Give the station its own settings back after a run that died. A run that ended has done it already.",
+        lambda service, caller, _order: service.restore(caller),
+        changes=True,
+    ),
+    "list_reports": Tool(
+        "List the reports",
+        "The reports of all runs, the newest first, also of those from the command line.",
+        lambda service, _caller, _order: service.reports(),
+    ),
+    "get_report": Tool(
+        "Read a report",
+        "What a run found: which checks passed, and for the others the reasons, measured values and logs. With "
+        "earlier also what differs from that report.",
+        lambda service, _caller, order: _short(service, order["report"], order.get("earlier")),
+        {"report": REPORT, "earlier": REPORT},
+        ("report",),
+    ),
+    "get_result": Tool(
+        "Read one result",
+        "What one check of a run measured, also when it passed.",
+        lambda service, _caller, order: _values(service, order["report"], order["check"]),
+        {"report": REPORT, "check": {"type": "string"}},
+        ("report", "check"),
+    ),
+    "get_log": Tool(
+        "Read a log",
+        "OpenFollow's log during an attempt that did not pass, the end of it. The report names the files.",
+        lambda service, _caller, order: _log(service, order),
+        {
+            "report": REPORT,
+            "file": {"type": "string"},
+            "contains": {"type": "string", "description": "Only lines with this text"},
+            "last_lines": {"type": "integer", "minimum": 1, "maximum": 2000, "description": f"{LOG_LINES} without it"},
+        },
+        ("report", "file"),
+    ),
+}
+
+TYPES: dict[str, type] = {"string": str, "integer": int, "array": list}
+
+
+def _checked(tool: Tool, arguments: Any) -> dict[str, Any]:
+    if not isinstance(arguments, dict):
+        raise Wrong("the arguments are not an object")
+    if unknown := set(arguments) - set(tool.properties):
+        raise Wrong(f"no such argument: {', '.join(sorted(unknown))}")
+    if missing := [name for name in tool.required if name not in arguments]:
+        raise Wrong(f"needs {', '.join(missing)}")
+    for name, value in arguments.items():
+        form = tool.properties[name]
+        fits = type(value) is TYPES[form["type"]]
+        if fits and form["type"] == "integer":
+            fits = form["minimum"] <= value <= form.get("maximum", value)
+        if not fits:
+            raise Wrong(f"{name} does not fit: {json.dumps({key: form[key] for key in form if key != 'description'})}")
+    return arguments
+
+
+class Protocol:
+    def __init__(self, service: Service, log: Callable[[str], None]) -> None:
+        self._service, self._log = service, log
+
+    def answer(self, caller: Caller, headers: Mapping[str, str], message: Any) -> tuple[int, dict[str, Any] | None]:
+        """The status and the body for one message, without a body for a notification."""
+        number = message.get("id") if isinstance(message, dict) else None
+        try:
+            if not isinstance(message, dict) or not isinstance(message.get("method"), str):
+                raise Failure(400, INVALID_REQUEST, "one JSON-RPC request with a method is needed")
+            if "id" not in message:
+                return 202, None
+            params = message.get("params", {})
+            if type(number) not in (str, int) or not isinstance(params, dict):
+                raise Failure(400, INVALID_REQUEST, "the id or the params do not fit")
+            modern = self._version(headers, message["method"], params)
+            result = self._result(caller, message["method"], params)
+        except Failure as failure:
+            return failure.status, {"jsonrpc": "2.0", "id": number, "error": failure.error}
+        if modern:
+            result = {"resultType": "complete"} | result | {"_meta": {f"{META}serverInfo": SERVER}}
+        return 200, {"jsonrpc": "2.0", "id": number, "result": result}
+
+    @staticmethod
+    def _version(headers: Mapping[str, str], method: str, params: dict[str, Any]) -> bool:
+        """Whether the request is one of 2026-07-28, which then has to be whole."""
+        meta = params.get("_meta")
+        said = meta.get(f"{META}protocolVersion") if isinstance(meta, dict) else None
+        header = headers.get("MCP-Protocol-Version")
+        if said is None and (header is None or header in OLDER or method == "initialize"):
+            return False
+        known = [MODERN, *OLDER]
+        for version in (said, header):
+            if version is not None and version not in known:
+                raise Failure(
+                    400, UNSUPPORTED_VERSION, "Unsupported protocol version", supported=known, requested=str(version)
+                )
+        if said is None or not isinstance(meta, dict) or not isinstance(meta.get(f"{META}clientCapabilities"), dict):
+            raise Failure(400, INVALID_PARAMS, "_meta needs the protocol version and the client's capabilities")
+        expected = {"MCP-Protocol-Version": said, "Mcp-Method": method}
+        if method == "tools/call":
+            expected["Mcp-Name"] = params.get("name")
+        for name, value in expected.items():
+            if _plain(headers.get(name)) != value:
+                raise Failure(400, HEADER_MISMATCH, f"Header mismatch: {name}")
+        return True
+
+    def _result(self, caller: Caller, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        about = {"capabilities": {"tools": {}}, "instructions": INSTRUCTIONS}
+        if method == "server/discover":
+            return {"supportedVersions": [MODERN, *OLDER], **about, **CACHED}
+        if method == "initialize":
+            wanted = params.get("protocolVersion")
+            return {"protocolVersion": wanted if wanted in OLDER else OLDER[0], "serverInfo": SERVER, **about}
+        if method == "ping":
+            return {}
+        if method == "tools/list":
+            return {"tools": [tool.shown(name) for name, tool in TOOLS.items()], **CACHED}
+        if method == "tools/call":
+            return self._call(caller, params)
+        raise Failure(404, NO_METHOD, f"Method not found: {method}")
+
+    def _call(self, caller: Caller, params: dict[str, Any]) -> dict[str, Any]:
+        name = params.get("name")
+        tool = TOOLS.get(name) if isinstance(name, str) else None
+        if tool is None:
+            raise Failure(400, INVALID_PARAMS, f"Unknown tool: {name}")
+        try:
+            answer = tool.call(self._service, caller, _checked(tool, params.get("arguments", {})))
+        except (Wrong, Refused) as exc:  # for the assistant to read, not a fault of the protocol
+            return {"content": [{"type": "text", "text": clean(str(exc))}], "isError": True}
+        if tool.changes:
+            self._log(f"{caller.name}: {name}, order {answer['id']}")
+        text = json.dumps(clean(answer), ensure_ascii=False, separators=(",", ":"))
+        return {"content": [{"type": "text", "text": text}], "isError": False}
+
+
+def _plain(value: str | None) -> str | None:
+    """A header value, which is base64 between ``=?base64?`` and ``?=`` when it is not plain ASCII."""
+    if value is None or not (value.startswith("=?base64?") and value.endswith("?=")):
+        return value
+    try:
+        return base64.b64decode(value[9:-2], validate=True).decode()
+    except (binascii.Error, UnicodeDecodeError):
+        return None

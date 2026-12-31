@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 OpenFollow Project
 # Copyright (C) 2026 Paul Hermann and Michel Honold
-"""The API: JSON over HTTP under ``/api/v1``, for the local network only."""
+"""The API: JSON over HTTP under ``/api/v1``, and MCP under ``/mcp``, for the local network only."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from typing import Any
 
 from .access import Access, Caller, Locked, is_local
 from .jobs import Refused
+from .mcp import Protocol
 from .redact import clean
 from .service import NotFound, Service, Wrong
 
@@ -45,6 +46,7 @@ class Server(ThreadingHTTPServer):
 
     def __init__(self, address: tuple[str, int], service: Service, access: Access, log: Callable[[str], None]) -> None:
         self.routes, self.access, self.log = _routes(service), access, log
+        self.mcp = Protocol(service, log)
         super().__init__(address, _Request)
 
     def handle_error(self, request: Any, client_address: Any) -> None:
@@ -60,7 +62,10 @@ class _Request(BaseHTTPRequestHandler):
         pass
 
     def _answer(self, status: int, content: dict[str, Any], **headers: str) -> None:
-        body = json.dumps(clean(content), ensure_ascii=False).encode()
+        self._send(status, clean(content), **headers)
+
+    def _send(self, status: int, content: dict[str, Any] | None, **headers: str) -> None:
+        body = b"" if content is None else json.dumps(content, ensure_ascii=False).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -89,7 +94,7 @@ class _Request(BaseHTTPRequestHandler):
             return caller
         return None
 
-    def _body(self) -> dict[str, Any]:
+    def _json(self) -> Any:
         length = self.headers.get("Content-Length", "0")
         if not length.isdecimal() or int(length) > MAX_BODY:
             raise Wrong("the body is too long")
@@ -97,9 +102,12 @@ class _Request(BaseHTTPRequestHandler):
         if not text.strip():
             return {}
         try:
-            body = json.loads(text)
-        except ValueError as exc:
+            return json.loads(text)
+        except (ValueError, RecursionError) as exc:
             raise Wrong("the body is not JSON") from exc
+
+    def _body(self) -> dict[str, Any]:
+        body = self._json()
         if not isinstance(body, dict):
             raise Wrong("the body is not a JSON object")
         return body
@@ -108,6 +116,9 @@ class _Request(BaseHTTPRequestHandler):
         if (caller := self._caller()) is None:
             return
         url = urllib.parse.urlsplit(self.path)
+        if url.path == "/mcp":
+            self._mcp(caller)
+            return
         path = url.path.removeprefix("/api/v1")
         found = [
             (method, handler, match) for method, form, handler in self.server.routes if (match := form.fullmatch(path))
@@ -136,5 +147,19 @@ class _Request(BaseHTTPRequestHandler):
             if self.command != "GET":
                 self.server.log(f"{caller.name}: {self.command} {path}, order {answer['id']}")
             self._answer(202 if self.command == "POST" else 200, answer)
+
+    def _mcp(self, caller: Caller) -> None:
+        if self.command != "POST":
+            self._answer(405, {"error": "not with this method"}, Allow="POST")
+            return
+        try:
+            status, content = self.server.mcp.answer(caller, self.headers, self._json())
+        except Wrong as exc:
+            status, content = 400, {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(exc)}}
+        except Exception as exc:
+            self.server.log(f"{self.command} /mcp failed: {type(exc).__name__}: {exc}")
+            error = {"code": -32603, "message": "the service failed, its log says why"}
+            status, content = 500, {"jsonrpc": "2.0", "id": None, "error": error}
+        self._send(status, content)
 
     do_GET = do_POST = do_DELETE = _serve

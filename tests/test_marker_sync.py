@@ -2101,6 +2101,40 @@ class TestADarkInterfaceStaysQuiet:
         own = [r for r in caplog.records if r.name == marker_sync.logger.name]
         assert len(own) == 1, "every retry reported itself instead of only the first"
 
+    def _send_loop_records(self, monkeypatch, caplog, bind_error: OSError) -> list[logging.LogRecord]:
+        """What three tries of the send loop log while the pinned interface is selected but the bind fails."""
+        monkeypatch.setattr(marker_sync, "HEARTBEAT_INTERVAL", 0.0)
+        monkeypatch.setattr(marker_sync, "bind_multicast_send_iface", lambda *_args: None)
+        sync = self._sync("192.0.2.10")
+        sock = MagicMock()
+
+        def refuse(_address) -> None:
+            if sock.bind.call_count >= 3:
+                sync._stop_event.set()
+            raise bind_error
+
+        sock.bind.side_effect = refuse
+        with caplog.at_level("WARNING", logger=marker_sync.logger.name):
+            with patch.object(_socket, "socket", return_value=sock):
+                sync._send_loop()
+
+        assert sock.bind.call_count == 3, "the send loop stopped retrying"
+        assert sock.close.call_count == 3, "a socket that could not bind was left open"
+        return [r for r in caplog.records if r.name == marker_sync.logger.name]
+
+    def test_an_address_that_just_left_is_an_interface_without_one(self, monkeypatch, caplog) -> None:
+        """The interface is selected by index, so only the bind notices that the address is gone."""
+        own = self._send_loop_records(monkeypatch, caplog, OSError(errno.EADDRNOTAVAIL, "cannot assign"))
+
+        assert [(r.levelname, r.exc_info) for r in own] == [("WARNING", None)]
+        assert "192.0.2.10" in own[0].getMessage()
+
+    def test_any_other_bind_failure_keeps_its_traceback(self, monkeypatch, caplog) -> None:
+        own = self._send_loop_records(monkeypatch, caplog, OSError(errno.EACCES, "denied"))
+
+        assert [r.levelname for r in own] == ["ERROR"] * 3
+        assert all(r.exc_info for r in own)
+
     @pytest.mark.parametrize(
         "refusal",
         [

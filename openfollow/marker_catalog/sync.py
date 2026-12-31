@@ -630,8 +630,14 @@ class MarkerCatalogSync:
             if self._iface_ip:
                 # Bound, so the beacon leaves from the address the PSN viewer stream is bound to and matched by.
                 sock.bind((self._iface_ip, 0))
-        except OSError:
+        except OSError as exc:
             sock.close()
+            # A pinned interface is selected by index, so an address that just left it shows only here.
+            if exc.errno == errno.EADDRNOTAVAIL:
+                raise InterfaceUnavailable(
+                    f"interface address {self._iface_ip} is unavailable ({exc}); staying silent until it "
+                    f"returns rather than sending on another interface"
+                ) from exc
             raise
         return sock
 

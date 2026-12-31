@@ -194,12 +194,16 @@ def test_what_a_cut_would_end(
 
 
 @pytest.mark.unit
-def test_an_openfollow_that_does_not_answer_is_not_taken_for_idle(agent: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_openfollow_that_does_not_answer_is_not_taken_for_idle(
+    tool: SimpleNamespace, agent: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     def silent(_path: str) -> None:
         raise TimeoutError("timed out")
 
     monkeypatch.setattr(agent, "op_http", silent)
     assert agent.op_occupied() == ""  # enough to begin a run, which ends no recording
+    nobody = SimpleNamespace(returncode=3, stdout="")
+    monkeypatch.setattr(tool.agent, "subprocess", SimpleNamespace(run=lambda *_, **_options: nobody))
     with pytest.raises(TimeoutError):
         agent.op_in_use()
 

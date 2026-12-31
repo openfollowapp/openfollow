@@ -12,6 +12,7 @@ import http.client
 import importlib
 import io
 import json
+import re
 import tarfile
 import threading
 import time
@@ -40,6 +41,9 @@ elif command == "rig":
     print("12:00:00 Pico 2 is not used: no answer")
     print(json.dumps({"picos": [1], "station": {"answers": True}}))
 elif command in ("plug", "pico"):
+    if how.get("dead") and "--although-silent" in arguments:
+        print("the plug does not answer", file=sys.stderr)
+        sys.exit(1)
     if how.get("silent") and "--although-silent" not in arguments:
         print("the station does not say what it is doing", file=sys.stderr)
         sys.exit(3)
@@ -689,6 +693,41 @@ def test_a_silent_station_keeps_its_power_until_a_person_agrees(rig: _Rig) -> No
     assert rig.ask("POST", "/plugs/station", order, Authorization=f"PIN {_PIN}")[0] == 200
 
 
+@pytest.mark.integration
+def test_consent_is_not_used_up_when_nothing_was_cut(rig: _Rig) -> None:
+    order = {"on": False, "although_silent": True}
+    rig.how(silent=True, dead=True)
+    rig.access.permit_cut()
+    assert rig.ask("POST", "/plugs/station", order) == (
+        409,
+        {"error": "the checks did not answer: the plug does not answer"},
+    )
+    rig.how(silent=True)
+    assert [rig.ask("POST", "/plugs/station", order)[0] for _ in range(2)] == [200, 409]
+
+
+@pytest.mark.unit
+def test_an_assistant_is_told_the_names_the_devices_know(
+    tool: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.syspath_prepend(str(_TEST_PI / "pico"))
+    roles = {role.NAME: role for role in importlib.import_module("roles").ROLES}
+    text = tool.mcp.TOOLS["use_device"].description.replace("also ", "")
+    assert set(re.search("plug (.*?);", text)[1].split(" | ")) == set(roles)
+    axes, buttons = (re.search(f"{kind}: (.*?)\\.", text)[1].split("; ") for kind in ("Axes", "Buttons"))
+    for kind, listed in (("AXES", axes), ("BUTTONS", buttons)):
+        told: dict[str, set[str]] = {}
+        for part in listed:
+            if part.startswith("of keyboard"):
+                continue
+            for names, devices in re.findall(r"([a-z ]+?) of ([a-z0-9 ]+)", part.replace(", ", " ; ")):
+                for device in devices.split(" and "):
+                    told.setdefault(device.strip(), set()).update(names.split())
+        for device, names in told.items():
+            assert names <= set(getattr(roles[device], kind)), device
+            assert set(getattr(roles[device], kind)) - names <= {"guide"}, device
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize(("later", "valid"), [(0.0, True), (601.0, False), (-3600.0, False)])
 def test_a_consent_lasts_ten_minutes(
@@ -698,7 +737,7 @@ def test_a_consent_lasts_ten_minutes(
     access.permit_cut()
     now = time.time() + later
     monkeypatch.setattr(tool.access, "time", SimpleNamespace(time=lambda: now))
-    assert [access.use_permit(), access.use_permit()] == [valid, False]
+    assert [access.use_permit() is not None, access.use_permit() is not None] == [valid, False]
 
 
 @pytest.mark.unit

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import socket
 import time
 from collections.abc import Sequence
@@ -17,6 +18,7 @@ from .station import CheckFailed, RigError, Station
 SECONDS = (5, 600)  # until a plug switches on again
 MOST_COMMANDS = 50
 MOST_WAIT_MS = 60_000  # of all ``wait`` in one go
+MOST_S = 100.0  # then no further command is sent; the service gives up on the whole a while later
 # Not ``restart``, which makes the Pico a USB console on the station.
 VERBS = {"plug", "unplug", "demo", "status", "release", "axis", "button", "note", "cc", "move", "wheel", "at", "wait"}
 
@@ -31,13 +33,16 @@ def _take(station: Station, minutes: int) -> None:
         raise RigError(f"the station is in use: {holder}")
 
 
+def _release(station: Station) -> None:
+    with contextlib.suppress(RigError):  # the entry ends by itself too
+        station.busy("release", f"check-{socket.gethostname()}")
+
+
 def _expect_unused(station: Station, plug: str) -> None:
     try:
-        station.connect()
-        if plug == "camera":
-            holder = "" if station.get("/api/recording")["state"] == "idle" else "a recording"
-        else:
-            holder = station.call("in_use")
+        holder = station.call("in_use" if plug == "station" else "occupied")
+        if not holder and plug == "camera" and station.get("/api/recording")["state"] != "idle":
+            holder = "a recording"
     except (CheckFailed, RigError) as exc:
         raise Silent(f"the station does not say what it is doing: {exc}") from exc
     if holder:
@@ -47,16 +52,24 @@ def _expect_unused(station: Station, plug: str) -> None:
 def switch_off(station: Station, plug: Plug, seconds: int, *, although_silent: bool) -> dict[str, Any]:
     if not SECONDS[0] <= seconds <= SECONDS[1]:
         raise ValueError(f"a plug is off for {SECONDS[0]} to {SECONDS[1]} seconds")
+    cut = False
     try:
         try:
+            try:
+                station.connect()
+            except RigError as exc:
+                raise Silent(f"the station does not answer: {exc}") from exc
+            _take(station, seconds // 60 + 5)
             _expect_unused(station, plug.name)
-            if plug.name == "station":
-                _take(station, seconds // 60 + 5)  # ends by itself: afterwards the station is not there to be told
         except Silent:
             if not although_silent:
                 raise
         plug.cut(seconds)
+        cut = True
     finally:
+        # A station that is off cannot be told, so its entry stays and ends by itself.
+        if station.connected and not (cut and plug.name == "station"):
+            _release(station)
         station.close()
     return {"plug": plug.name, "on": False, "on_again_in_s": seconds}
 
@@ -84,28 +97,27 @@ def checked(commands: Sequence[str]) -> list[list[str]]:
 def use(station: Station, pico: Pico, commands: Sequence[str], *, hold: bool) -> dict[str, Any]:
     """Send ``commands``. Without ``hold`` nothing stays pressed or deflected afterwards."""
     words = checked(commands)
-    there = True
+    until = time.monotonic() + MOST_S
     try:
-        station.connect()
-    except RigError:
-        there = False  # then nothing on it can be disturbed
-    try:
-        if there:
-            _take(station, 5)
+        station.connect()  # without an answer nobody knows what the device would disturb
+        _take(station, 5)
+        try:
             if holder := station.call("occupied"):
                 raise RigError(f"the station is in use: {holder}")
-        said: list[dict[str, str]] = []
-        try:
-            for each in words:
-                if each[0] == "wait":
-                    time.sleep(int(each[1]) / 1000)
-                else:
-                    said.append(pico.do(" ".join(each)))
+            said: list[dict[str, str]] = []
+            try:
+                for each in words:
+                    if time.monotonic() > until:
+                        raise RigError(f"stopped after {len(said)} answers, the commands take too long")
+                    if each[0] == "wait":
+                        time.sleep(int(each[1]) / 1000)
+                    else:
+                        said.append(pico.do(" ".join(each)))
+            finally:
+                if not hold:
+                    pico.do("release")
         finally:
-            if not hold:
-                pico.do("release")
-        return {"pico": pico.number, "said": said, "held": hold}
+            _release(station)
     finally:
-        if there:
-            station.busy("release", f"check-{socket.gethostname()}")
         station.close()
+    return {"pico": pico.number, "said": said, "held": hold}

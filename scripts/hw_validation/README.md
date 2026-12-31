@@ -294,7 +294,8 @@ claude mcp add --transport http station-checks http://openfollow-test-pi.local:8
   the station also keeps its power during an update and while somebody is logged in.
 - A station that does not say what it is doing keeps its power until a person agrees: with the
   PIN in the request, or with `python3 -m station_service allow-cut` on the test Pi, which
-  lets an assistant do it once in the next ten minutes (`although_silent`).
+  lets an assistant do it once in the next ten minutes (`although_silent`). The same goes for
+  the camera. The Picos are not used then at all.
 - After a run that died the service has the station's settings restored first, and tries
   again every minute while the station does not answer.
 - Whatever it hands out is free of addresses, stream URLs and passwords, and of the host

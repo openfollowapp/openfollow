@@ -43,7 +43,7 @@ _HOME = (0.0, 0.0, 1.6)
 @pytest.fixture
 def tool(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.syspath_prepend(str(_TEST_PI))
-    names = ("registry", "runner", "station", "report", "capture", "agent", "moves", "checks.base", "__main__")
+    names = ("registry", "runner", "station", "hand", "report", "capture", "agent", "moves", "checks.base", "__main__")
     modules = {name.rpartition(".")[2].strip("_"): importlib.import_module(f"station_check.{name}") for name in names}
     return SimpleNamespace(**modules)
 
@@ -658,7 +658,7 @@ def test_a_check_of_the_video_gets_the_stations_own_source(station: _Station) ->
     own = ("rtsp", "rtsp://192.0.2.7/one", [1, 2])
     assert sources[1] == own != sources[0] == sources[2]
     assert sources[3][0] == "rtsp"  # the station's own settings again
-    assert said == [6]  # the camera has power before the station gets its own settings back
+    assert said == [0, 6]  # at the start, and before the station gets its own settings back
     assert station.files() == before
 
 
@@ -802,6 +802,14 @@ def test_a_check_without_its_test_data_is_skipped(
 
 
 @pytest.mark.integration
+def test_a_run_begins_with_the_camera_on(station: _Station) -> None:
+    done = []
+    plug = SimpleNamespace(restore=lambda: done.append("on"))
+    station.run(lambda _ctx: done.append("check"), camera_plug=plug)
+    assert done == ["on", "check", "on"]
+
+
+@pytest.mark.integration
 def test_both_plugs_are_on_at_the_end_even_when_one_does_not_answer(station: _Station) -> None:
     restored = []
 
@@ -814,7 +822,7 @@ def test_both_plugs_are_on_at_the_end_even_when_one_does_not_answer(station: _St
         station_plug=SimpleNamespace(finish_cut=silent),
         camera_plug=SimpleNamespace(restore=lambda: restored.append("camera")),
     )
-    assert run.settings == "restored" and restored == ["camera", "station"]
+    assert run.settings == "restored" and restored == ["camera", "camera", "station"]
 
 
 @pytest.mark.integration
@@ -1243,9 +1251,51 @@ def test_the_station_counts_as_in_use_while_it_is_off(
 def test_a_silent_station_is_cut_only_on_purpose(
     station: _Station, command: Callable[..., int], sockets: dict[str, _Socket], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(station.tool.station, "SSH", ("false",))
-    assert command("plug", "station", "off") == 3 and sockets["station"].cuts == []
-    assert command("plug", "station", "off", "--although-silent") == 0 and sockets["station"].cuts == [10]
+    with monkeypatch.context() as patch:
+        patch.setattr(station.tool.station, "SSH", ("false",))
+        assert command("plug", "station", "off") == 3 and sockets["station"].cuts == []
+        assert command("plug", "station", "off", "--although-silent") == 0 and sockets["station"].cuts == [10]
+    # Now it answers, only OpenFollow does not say whether it records.
+    call = station.tool.station.Station.call
+
+    def silent(link: Any, op: str, **words: Any) -> Any:
+        if op == "in_use":
+            raise station.tool.station.StationError("no answer")
+        return call(link, op, **words)
+
+    monkeypatch.setattr(station.tool.station.Station, "call", silent)
+    assert command("plug", "station", "off") == 3
+    entry = station.home / ".openfollow-busy"
+    assert entry.read_text(encoding="utf-8") == ""
+    held = {"id": "gate", "who": "a gate", "since": time.time(), "until": time.time() + 600}
+    entry.write_text(json.dumps(held), encoding="utf-8")
+    assert command("plug", "station", "off", "--although-silent") == 1  # a gate is no silence
+    assert sockets["station"].cuts == [10]
+
+
+@pytest.mark.integration
+def test_a_cut_that_fails_leaves_the_station_free(
+    station: _Station, command: Callable[..., int], sockets: dict[str, _Socket], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sockets["camera"], "cut", lambda _seconds: _raise(station.tool.station.RigError("no answer")))
+    assert command("plug", "camera", "off") == 1
+    assert (station.home / ".openfollow-busy").read_text(encoding="utf-8") == ""
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(("updating", "wanted"), [(True, "an update"), (False, "someone logged in")])
+def test_who_uses_a_station_is_known_while_openfollow_does_not_answer(
+    tool: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, updating: bool, wanted: str
+) -> None:
+    def run(command: list[str], **_options: Any) -> SimpleNamespace:
+        said = {"list-sessions": "7 1000 someone\n", "show-session": "Remote=yes\nState=active\n"}
+        return SimpleNamespace(returncode=0 if updating else 3, stdout=said.get(command[1], ""))
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(tool.agent, "subprocess", SimpleNamespace(run=run))
+    agent = tool.agent.Agent(tmp_path)
+    monkeypatch.setattr(agent, "op_http", lambda _path: _raise(OSError("not running")))
+    assert agent.op_in_use() == wanted
 
 
 @pytest.mark.integration
@@ -1268,10 +1318,37 @@ def test_a_device_by_hand(station: _Station, command: Callable[..., int], capsys
 
 
 @pytest.mark.integration
-def test_a_device_leaves_a_station_in_use_alone(station: _Station, command: Callable[..., int]) -> None:
+def test_a_device_leaves_a_station_in_use_alone(
+    station: _Station, command: Callable[..., int], monkeypatch: pytest.MonkeyPatch
+) -> None:
     station.web.recording = "recording"
     assert command("pico", "1", "plug xbox") == 1
+    monkeypatch.setattr(station.tool.station, "SSH", ("false",))  # what it does now nobody knows
+    assert command("pico", "1", "plug xbox") == 1
     assert station.ports[1].sent == []
+
+
+@pytest.mark.integration
+def test_commands_that_take_too_long_end_with_nothing_pressed(
+    station: _Station, command: Callable[..., int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = iter([0.0, 1.0, 101.0])
+    monkeypatch.setattr(station.tool.hand, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    assert command("pico", "1", "axis x 1000", "axis y 1000") == 1
+    assert station.ports[1].sent == ["axis x 1000", "release"]
+
+
+@pytest.mark.integration
+def test_what_a_device_did_is_told_although_the_connection_ended(
+    station: _Station, command: Callable[..., int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    busy = station.tool.station.Station.busy
+
+    def ended(link: Any, *words: str) -> Any:
+        return _raise(station.tool.station.StationLost("gone")) if words[0] == "release" else busy(link, *words)
+
+    monkeypatch.setattr(station.tool.station.Station, "busy", ended)
+    assert command("pico", "1", "axis x 1000") == 0
 
 
 @pytest.mark.integration

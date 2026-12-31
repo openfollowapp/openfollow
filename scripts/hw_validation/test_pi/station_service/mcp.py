@@ -207,8 +207,11 @@ TOOLS: dict[str, Tool] = {
         "Make a Pico a USB device on the station and use it. Commands, one text each: plug mouse3d | gamepad | xbox | "
         "midi | keyboard | mouse | pointer; unplug; axis <name> <-1000 to 1000>; button <name> <0 or 1>; note "
         "<channel> <number> <velocity>; cc <channel> <number> <value>; move <right> <down>; wheel <steps>; at <x> <y>; "
-        "release; status; wait <ms>. Hold a button for 100 ms or more. It moves real markers of the station, "
-        "which sends them to its network. A wrong name is answered with the right ones.",
+        "release; status; wait <ms>. Axes: x y z pitch roll yaw of mouse3d; lx ly rx ry of gamepad and xbox, also lt "
+        "rt of xbox. Buttons: left right of mouse3d; a b x y lb rb back start ls rs up down left right of gamepad and "
+        "xbox, also lt rt of gamepad; left right middle of mouse and pointer; of keyboard the keys by their US names, "
+        "like w, enter, leftshift. Hold a button for 100 ms or more. It moves real markers of the station, which sends "
+        "them to its network.",
         lambda service, caller, order: service.use_device(
             caller, order["pico"], {name: value for name, value in order.items() if name != "pico"}
         ),

@@ -19,7 +19,7 @@ from .jobs import BUSY, RESTORE, RUN, RUNNING, WAITING, Jobs, Refused
 from .reports import Reports, compare, outcomes
 from .versions import MAIN, Version, Versions
 
-LIST_S, RIG_S, HAND_S = 30.0, 120.0, 180.0
+LIST_S, RIG_S, HAND_S = 30.0, 120.0, 240.0
 SILENT = 3  # station_check: the station does not say what it is doing
 AHEAD_S = 30 * 24 * 3600.0
 LATE_S = 60.0  # a time of the current minute is still meant for now
@@ -125,9 +125,15 @@ class Service:
         except Silent as exc:
             if not silent:
                 raise Refused(f"{exc}. {ASK_A_PERSON}") from exc
-            if not caller.person and not self._access.use_permit():
+            permit = None if caller.person else self._access.use_permit()
+            if not caller.person and permit is None:
                 raise Refused(f"nobody has agreed to that. {ASK_A_PERSON}") from exc
-        return self._ask("plug", *words, "--although-silent", wait_s=HAND_S)
+        try:
+            return self._ask("plug", *words, "--although-silent", wait_s=HAND_S)
+        except Refused:
+            if permit is not None:
+                self._access.permit_cut(permit)
+            raise
 
     def use_device(self, _caller: Caller, pico: int, order: Mapping[str, Any]) -> dict[str, Any]:
         """Send commands to a Pico, which is a USB device on the station; not while someone uses that."""

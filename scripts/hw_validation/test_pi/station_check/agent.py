@@ -60,6 +60,8 @@ line.get_bus().timed_pop_filtered(20 * Gst.SECOND, Gst.MessageType.EOS | Gst.Mes
 line.set_state(Gst.State.NULL)
 print(sum(seen[0]) / len(seen[0]) if seen[0] else "")
 """
+CGROUPS = Path("/sys/fs/cgroup")
+PROC = Path("/proc")
 MACHINE_ID = Path("/etc/machine-id")
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 UPDATE_UNIT = "openfollow-self-update"
@@ -131,6 +133,7 @@ class Agent:
         self._web: urllib.request.OpenerDirector | None = None
         self._saves = 0
         self._saving: threading.Thread | None = None
+        self._playing: tuple[threading.Thread, threading.Event] | None = None
         self._tracking: tuple[threading.Thread, threading.Event, list[Any]] | None = None
 
     # -- the web interface ---------------------------------------------------
@@ -178,6 +181,34 @@ class Agent:
             for address, *values in messages:
                 data = padded(address) + padded("," + "f" * len(values)) + struct.pack(f">{len(values)}f", *values)
                 sender.sendto(data, ("127.0.0.1", settings["osc"].get("port", 8765)))
+
+    def op_play(self, rows: str) -> None:
+        """Move markers 1 and 2 as the ``rows`` say, over and over: a time in seconds and two places each."""
+        self.op_play_stop()
+        stop = threading.Event()
+        moves = list(struct.iter_unpack("<7f", zlib.decompress(base64.b64decode(rows))))
+
+        def play() -> None:
+            while True:
+                begun = time.monotonic()
+                for at, *places in moves:
+                    if stop.wait(max(0.0, begun + at - time.monotonic())):
+                        return
+                    self.op_osc([["/marker/1", *places[:3]], ["/marker/2", *places[3:]]])
+
+        thread = threading.Thread(target=play, daemon=True)
+        self._playing = thread, stop
+        thread.start()
+
+    def op_play_stop(self) -> bool:
+        """End the movement; ``False`` when it had ended by itself."""
+        if self._playing is None:
+            return False
+        (thread, stop), self._playing = self._playing, None
+        played = thread.is_alive()
+        stop.set()
+        thread.join()
+        return played
 
     # -- where the markers are ------------------------------------------------
 
@@ -282,6 +313,25 @@ class Agent:
         """What OpenFollow logged from the time ``since`` on, in the station's clock."""
         command = ["journalctl", "-u", "openfollow", "--since", f"@{int(since)}", "--no-pager", "-o", "short-iso"]
         return subprocess.run(command, capture_output=True, text=True, timeout=30).stdout
+
+    def op_log_errors(self, since: float) -> list[str]:
+        """The lines of ``op_log`` that report an error."""
+        marks = ("[ERROR]", "[CRITICAL]", "Traceback")
+        return [line for line in self.op_log(since).splitlines() if any(mark in line for mark in marks)]
+
+    def op_memory(self) -> float:
+        """What OpenFollow holds in memory, in MB."""
+        shown = subprocess.run(
+            ["systemctl", "show", "openfollow", "-p", "ControlGroup", "--value"],
+            capture_output=True, text=True, timeout=10, check=True,
+        )  # fmt: skip
+        processes = (CGROUPS / shown.stdout.strip().lstrip("/") / "cgroup.procs").read_text(encoding="utf-8").split()
+        held = 0
+        for process in processes:
+            with contextlib.suppress(OSError):
+                status = (PROC / process / "status").read_text(encoding="utf-8")
+                held += sum(int(line.split()[1]) for line in status.splitlines() if line.startswith("RssAnon:"))
+        return held / 1024
 
     def op_time(self) -> float:
         return time.time()

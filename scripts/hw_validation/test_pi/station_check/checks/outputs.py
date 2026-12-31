@@ -44,7 +44,7 @@ AXES_CASES: tuple[tuple[dict[str, str | bool], tuple[int, int, int]], ...] = (
 )
 
 
-def _received(ctx: Context, recording: Recording, output: str) -> list[Frame]:
+def received(ctx: Context, recording: Recording, output: str) -> list[Frame]:
     try:
         frames = recording.frames(output)
     except Unreadable as exc:
@@ -74,7 +74,7 @@ def _expect_places(ctx: Context, output: str, wanted: Mapping[int, Place], what:
     # RTTrPM knows the names only.
     numbers = {name: number for number, name in _names(ctx).items()} if output == RTTRPM else {}
     seen = set()
-    for frame in _received(ctx, recording, output):
+    for frame in received(ctx, recording, output):
         for key, place in frame.places.items():
             marker = numbers.get(key) if isinstance(key, str) else key
             ctx.expect(marker is not None, f"{what}: RTTrPM carries a name that neither marker has")
@@ -109,7 +109,7 @@ def rate(ctx: Context, output: str) -> None:
     names = _names(ctx)
     with ctx.receivers.record() as recording:
         time.sleep(NAMES_S if output == OTP else 10.0)
-    frames = _received(ctx, recording, output)
+    frames = received(ctx, recording, output)
     if output == OSC:
         for marker in (1, 2):
             _expect_even(ctx, output, [frame for frame in frames if marker in frame.places])
@@ -199,7 +199,7 @@ def speed(ctx: Context) -> None:
                 push(ctx, ctx.picos[1], f"axis {axis} {sign * 1000}")
                 time.sleep(0.5)
             wanted = [sign * way * SPEED if i == index else 0.0 for i in range(3)]
-            frames = _received(ctx, recording, PSN)
+            frames = received(ctx, recording, PSN)
             whole = all({1, 2} <= set(frame.places) & set(frame.speeds) for frame in frames)
             ctx.expect(whole, f"{axis} {sign:+d}: PSN lacks the place or the speed of a marker")
             ctx.expect(all(frame.valid.get(1) == 1.0 for frame in frames), "PSN marks marker 1 as not valid")

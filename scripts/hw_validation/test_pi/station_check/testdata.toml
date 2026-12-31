@@ -1,0 +1,10 @@
+# Data the checks may use besides what is in this repository. Only this list is public: a data set itself lies in
+# ~/test-data/<name>/ on the test Pi, and a check that misses one is skipped.
+#
+# class: "free" may be shown and passed on, "anonymised" says nothing about the show or the people it came from,
+# "internal" never leaves the test Pi, nor does a picture of it.
+
+[show-2h]
+class = "anonymised"
+"marker1.csv.gz" = "5a60da3eb8ff927bb895f2e5ebcdd804a84f923455a07cd7c2b4d5353a9202de"
+"marker2.csv.gz" = "bb3dd6605ef56a82924186f83eb18f46f55871817227d04a6035b316139f310c"

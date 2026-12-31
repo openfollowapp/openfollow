@@ -234,6 +234,7 @@ class _Station:
         station_plug: Any = None,
         needs: tuple[str, ...] = (),
         own_video: tuple[int, ...] = (),
+        data: str = "",
     ) -> Any:
         """Run the functions as checks called ``test.0``, ``test.1`` and so on."""
         run = self.tool.runner.Run(time.time(), self.runs)
@@ -247,7 +248,7 @@ class _Station:
         picked = [
             (
                 self.tool.registry.Check(
-                    f"test.{n}", "test", "A check", check, picos or {}, needs=needs, own_video=n in own_video
+                    f"test.{n}", "test", "A check", check, picos or {}, needs=needs, data=data, own_video=n in own_video
                 ),
                 1,
             )
@@ -759,6 +760,26 @@ def test_recordings_are_deleted_while_the_test_settings_allow_it(station: _Stati
     )
     assert station.run(lambda ctx: ctx.record()).trouble == []
     assert station.web.kept == ["one of the station"]
+
+
+@pytest.mark.integration
+def test_a_long_check_holds_the_station_and_notices_when_it_is_taken(station: _Station) -> None:
+    def check(ctx: Any) -> None:
+        ctx.renew()
+        ctx.station.busy = lambda *_words: (75, "a gate")
+        ctx.renew()
+
+    result = station.run(check).results[0]
+    assert "the station was taken by" in result.attempts[0].reason
+
+
+@pytest.mark.integration
+def test_a_check_without_its_test_data_is_skipped(
+    station: _Station, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(station.tool.runner.testdata, "missing", lambda name: f"the test data {name}")
+    result = station.run(_pass, data="a-show").results[0]
+    assert (result.outcome, result.attempts[0].reason) == ("skipped", "needs the test data a-show")
 
 
 @pytest.mark.integration
@@ -1421,7 +1442,7 @@ def test_every_check_belongs_to_an_area_and_needs_devices_a_pico_can_be(
     assert {check.area for check in checks.values()} <= {
         *("base", "gamepad", "input", "mouse3d"),
         *("hud", "osc", "otp", "psn", "rttrpm", "video"),
-        "power",
+        *("power", "long"),
     }
     assert {need for check in checks.values() for need in check.needs} <= set(tool.runner.PARTS)
     assert set(tool.runner.PARTS) == {field.name for field in dataclasses.fields(tool.runner.Rig)}
@@ -1432,7 +1453,7 @@ def test_every_check_belongs_to_an_area_and_needs_devices_a_pico_can_be(
     assert not lone
     assert set(checks["input.keyboard_layout"].picos) == {1, 2}
     full = [check.name for check, _count in tool.registry.select(checks, tool.registry.load_profiles()["full"])]
-    assert set(full) == set(checks)
+    assert set(full) == {name for name, check in checks.items() if check.area != "long"}
     # Nothing runs on a station that lost its power but the checks that take it away.
     assert {name.partition(".")[0] for name in full[-6:]} == {"power"}
 
@@ -1529,10 +1550,11 @@ def test_a_profile_with_a_wrong_count_is_refused(tool: SimpleNamespace, tmp_path
 def test_the_profiles_name_existing_checks(tool: SimpleNamespace) -> None:
     checks = tool.registry.load_checks()
     profiles = tool.registry.load_profiles()
-    assert {"short", "full"} <= set(profiles)
+    assert {"short", "full", "long"} <= set(profiles)
     for wanted in profiles.values():
         assert tool.registry.select(checks, wanted)
-    assert {check.name for check, _ in tool.registry.select(checks, profiles["full"])} == set(checks)
+    picked = [tool.registry.select(checks, profiles[name]) for name in ("full", "long")]
+    assert {check.name for each in picked for check, _ in each} == set(checks)
 
 
 @pytest.mark.unit
@@ -1542,7 +1564,7 @@ def test_the_profiles_name_existing_checks(tool: SimpleNamespace) -> None:
         ([], {"base": 1}),
         (["--scope", "midi", "--repeat", "2"], {"base": 1, "midi": 2}),
         (["--test", "midi.fader"], {"midi.fader": 1}),
-        (["--test", "midi.fader", "--profile", "short"], {"base": 1, "midi.fader": 1}),
+        (["--test", "midi.fader", "--profile", "long"], {"base": 1, "long": 1, "midi.fader": 1}),
     ],
 )
 def test_the_command_line_picks_checks(tool: SimpleNamespace, arguments: list[str], wanted: dict[str, int]) -> None:

@@ -238,7 +238,7 @@ there, and a run waits for a gate or a recording that is going on.
   the course of the markers are kept beside the report. Only `summary.md` is free of
   addresses and names.
 - **A new check** is a function with `@check` in `station_check/checks/`. The first part of
-  its name is its area: a commit scope, or `power`. `profiles.toml` says which checks run how often.
+  its name is its area: a commit scope, `power` or `long`. `profiles.toml` says which checks run how often.
 
 The test Pi needs Python 3.11, `v4l2-ctl` for the pictures, and an ssh host `station`
 whose key logs in as the user OpenFollow runs as, with `sudo` for `systemctl` without a

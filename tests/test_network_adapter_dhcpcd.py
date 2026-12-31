@@ -253,7 +253,7 @@ class TestGetState:
         monkeypatch.setattr(pa, "PsutilReadOnlyAdapter", FakePsutil)
         a = DhcpcdAdapter(conf_path=conf)
 
-        def fake_run(argv, *, check=True):
+        def fake_run(argv, *, check=True, timeout=0):
             if argv[:2] == ["dhcpcd", "-U"]:
                 return sp.CompletedProcess(argv, 0 if lease_stdout else 1, lease_stdout, "")
             return sp.CompletedProcess(argv, 0, "", "")
@@ -336,21 +336,21 @@ class TestReadLeaseEdges:
         a = self._make(tmp_path)
         import subprocess as sp
 
-        a._run = lambda argv, *, check=True: sp.CompletedProcess(argv, 1, "", "")
+        a._run = lambda argv, *, check=True, timeout=0: sp.CompletedProcess(argv, 1, "", "")
         assert a._read_lease("eth0") is None
 
     def test_empty_lease_returns_none(self, tmp_path) -> None:
         a = self._make(tmp_path)
         import subprocess as sp
 
-        a._run = lambda argv, *, check=True: sp.CompletedProcess(argv, 0, "", "")
+        a._run = lambda argv, *, check=True, timeout=0: sp.CompletedProcess(argv, 0, "", "")
         assert a._read_lease("eth0") is None
 
     def test_subnet_mask_fallback_when_cidr_absent(self, tmp_path) -> None:
         a = self._make(tmp_path)
         import subprocess as sp
 
-        a._run = lambda argv, *, check=True: sp.CompletedProcess(
+        a._run = lambda argv, *, check=True, timeout=0: sp.CompletedProcess(
             argv,
             0,
             "ip_address=10.0.0.5\nsubnet_mask=255.255.255.0\nrouters=10.0.0.1\n",
@@ -364,7 +364,7 @@ class TestReadLeaseEdges:
         a = self._make(tmp_path)
         import subprocess as sp
 
-        a._run = lambda argv, *, check=True: sp.CompletedProcess(
+        a._run = lambda argv, *, check=True, timeout=0: sp.CompletedProcess(
             argv,
             0,
             "ip_address=10.0.0.5\nsubnet_cidr=notanumber\n",
@@ -378,7 +378,7 @@ class TestReadLeaseEdges:
         a = self._make(tmp_path)
         import subprocess as sp
 
-        a._run = lambda argv, *, check=True: sp.CompletedProcess(
+        a._run = lambda argv, *, check=True, timeout=0: sp.CompletedProcess(
             argv,
             0,
             "ip_address=10.0.0.5\ndhcp_lease_time=notanumber\n",
@@ -391,7 +391,7 @@ class TestReadLeaseEdges:
     def test_subprocess_failure_returns_none(self, tmp_path) -> None:
         a = self._make(tmp_path)
 
-        def boom(argv, *, check=True):
+        def boom(argv, *, check=True, timeout=0):
             raise FileNotFoundError("dhcpcd missing")
 
         a._run = boom
@@ -745,7 +745,7 @@ class TestReadLeaseSubnetMaskFallback:
         a = DhcpcdAdapter(conf_path=conf)
         import subprocess as sp
 
-        a._run = lambda argv, *, check=True: sp.CompletedProcess(
+        a._run = lambda argv, *, check=True, timeout=0: sp.CompletedProcess(
             argv,
             0,
             "ip_address=10.0.0.5\nsubnet_cidr=16\nsubnet_mask=255.255.255.0\n",
@@ -763,7 +763,7 @@ class TestReadLeaseSubnetMaskFallback:
         a = DhcpcdAdapter(conf_path=conf)
         import subprocess as sp
 
-        a._run = lambda argv, *, check=True: sp.CompletedProcess(
+        a._run = lambda argv, *, check=True, timeout=0: sp.CompletedProcess(
             argv,
             0,
             "garbage_no_equals\nip_address=10.0.0.5\n",
@@ -782,7 +782,7 @@ class TestReadLeaseSubnetMaskFallback:
         import subprocess as sp
 
         # Output is non-empty but holds no recognised keys.
-        a._run = lambda argv, *, check=True: sp.CompletedProcess(
+        a._run = lambda argv, *, check=True, timeout=0: sp.CompletedProcess(
             argv,
             0,
             "host_name=pi\n",
@@ -846,7 +846,7 @@ class TestGetStateOverrideBranches:
         conf = tmp_path / "dhcpcd.conf"
         conf.write_text("")
         a = DhcpcdAdapter(conf_path=conf)
-        a._run = lambda argv, *, check=True: sp.CompletedProcess(
+        a._run = lambda argv, *, check=True, timeout=0: sp.CompletedProcess(
             argv,
             0,
             "ip_address=10.0.0.99\nsubnet_cidr=16\n",
@@ -1548,10 +1548,13 @@ class TestReadAddressSources:
         conf = tmp_path / "dhcpcd.conf"
         conf.write_text(_STATIC_BLOCK)
         a = DhcpcdAdapter(conf_path=conf)
-        leases = {"eth1": "ip_address=192.0.2.10\nsubnet_cidr=24\n", "eth3": ""}
+        leases = {
+            "eth1": "ip_address=192.0.2.10\nsubnet_cidr=24\ndomain_name_servers='192.0.2.1 192.0.2.2'\n",
+            "eth2": "domain_name_servers=203.0.113.1\n",
+        }
         dumped: list[str] = []
 
-        def _run(argv, *, check=True):
+        def _run(argv, *, check=True, timeout=0):
             dumped.append(argv[-1])
             out = leases.get(argv[-1], "")
             return subprocess.CompletedProcess(argv, 0 if out else 1, out, "")
@@ -1564,13 +1567,38 @@ class TestReadAddressSources:
 
         a, _conf, dumped = station
         assert a.read_address_sources() == [
-            AddressSourceReading("eth0", "198.51.100.5", "static"),
-            AddressSourceReading("eth1", "192.0.2.10", "dhcp"),
-            AddressSourceReading("eth2", "203.0.113.9", "static"),
-            AddressSourceReading("eth3", "", "none"),
+            AddressSourceReading("eth0", "198.51.100.5", "static", dns=()),
+            AddressSourceReading("eth1", "192.0.2.10", "dhcp", dns=("192.0.2.1", "192.0.2.2")),
+            AddressSourceReading("eth2", "203.0.113.9", "static", dns=("203.0.113.1",)),
+            AddressSourceReading("eth3", "", "none", dns_reason="dhcpcd shows no lease"),
         ]
-        # A configured address needs no lease to name it.
-        assert dumped == ["eth1", "eth3"]
+        # A static address needs no lease; a manual one gets its DNS servers from it.
+        assert dumped == ["eth1", "eth2", "eth3"]
+
+    def test_a_lease_without_dns_servers_has_none(self, station) -> None:
+        a, _conf, _dumped = station
+        a._run = lambda argv, *, check=True, timeout=0: subprocess.CompletedProcess(  # type: ignore[method-assign]
+            argv, 0, "ip_address=192.0.2.10\nsubnet_cidr=24\n", ""
+        )
+        assert [(r.dns, r.dns_reason) for r in a.read_address_sources()] == [((), "")] * 4
+
+    @pytest.mark.parametrize(
+        ("iface", "address", "source", "asked"),
+        [("eth0", "static ip_address=198.51.100.5/24", "static", []), ("eth1", "", "dhcp", ["eth1"])]
+        + [("eth2", "inform 203.0.113.9", "static", [])],
+        ids=["static", "dhcp", "manual-address"],
+    )
+    def test_dns_servers_in_the_conf_win_over_the_lease(
+        self, station, iface: str, address: str, source: str, asked: list[str]
+    ) -> None:
+        a, conf, dumped = station
+        conf.write_text(
+            f"# >>> openfollow managed: {iface} >>>\ninterface {iface}\n{address}\n"
+            f"static domain_name_servers=192.0.2.53 192.0.2.54\n# <<< openfollow managed: {iface} <<<\n"
+        )
+        reading = next(r for r in a.read_address_sources() if r.name == iface)
+        assert (reading.source, reading.dns) == (source, ("192.0.2.53", "192.0.2.54"))
+        assert [name for name in dumped if name == iface] == asked
 
     def test_an_unreadable_conf_is_reported_where_the_panel_says_dhcp(self, station) -> None:
         a, conf, _dumped = station
@@ -1579,6 +1607,7 @@ class TestReadAddressSources:
         readings = a.read_address_sources()
         assert [(r.name, r.source) for r in readings] == [(n, "unreadable") for n in ("eth0", "eth1", "eth2", "eth3")]
         assert all(r.reason == f"could not read {conf}: Is a directory" for r in readings)
+        assert all((r.dns, r.dns_reason) == (None, r.reason) for r in readings)
         state = a.get_state("eth0")
         assert state is not None
         assert state.ipv4.method == Ipv4Method.DHCP
@@ -1589,16 +1618,41 @@ class TestReadAddressSources:
     ) -> None:
         a, _conf, _dumped = station
 
-        def _run(argv, *, check=True):
+        def _run(argv, *, check=True, timeout=0):
             raise error
 
         a._run = _run  # type: ignore[method-assign]
-        sources = {r.name: (r.source, r.reason) for r in a.read_address_sources()}
-        assert sources["eth0"] == ("static", "")
-        assert sources["eth1"] == ("unreadable", str(error))
+        sources = {r.name: (r.source, r.reason, r.dns, r.dns_reason) for r in a.read_address_sources()}
+        assert sources["eth0"] == ("static", "", (), "")
+        assert sources["eth1"] == ("unreadable", str(error), None, str(error))
+        # The conf names the address, only the lease the DNS servers.
+        assert sources["eth2"] == ("static", "", None, str(error))
         state = a.get_state("eth1")
         assert state is not None
         assert state.address_source == "none"
+
+    def test_a_hanging_lease_read_ends_before_the_bundle_gives_up_on_every_interface(
+        self, station, monkeypatch
+    ) -> None:
+        from openfollow.network import dhcpcd_adapter
+        from openfollow.web import diagnostics
+
+        a, _conf, _dumped = station
+        del a._run
+        waits: list[float] = []
+
+        def _hang(argv, *, timeout, **_kwargs):
+            waits.append(timeout)
+            raise subprocess.TimeoutExpired(argv, timeout)
+
+        monkeypatch.setattr(dhcpcd_adapter.subprocess, "run", _hang)
+        assert {r.name: r.dns for r in a.read_address_sources()} == {
+            "eth0": (),
+            "eth1": None,
+            "eth2": None,
+            "eth3": None,
+        }
+        assert waits[0] * 2 < diagnostics._ADDRESS_SOURCE_TIMEOUT_S
 
     def test_an_interface_list_that_cannot_be_read_raises_where_the_panel_lists_nothing(
         self, station, monkeypatch

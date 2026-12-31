@@ -3235,8 +3235,8 @@ def test_address_sources_provider_hands_the_backends_readings_on(monkeypatch) ->
 
     class _Backend:
         readings: list[AddressSourceReading] | None = [
-            AddressSourceReading("eth0", "192.0.2.5", "static"),
-            AddressSourceReading("eth1", "198.51.100.7", "unreadable", "nmcli failed (rc=8)"),
+            AddressSourceReading("eth0", "192.0.2.5", "static", dns=("192.0.2.1",)),
+            AddressSourceReading("eth1", "198.51.100.7", "unreadable", "nmcli failed (rc=8)", dns_reason="no answer"),
         ]
 
         def read_address_sources(self):
@@ -3247,8 +3247,10 @@ def test_address_sources_provider_hands_the_backends_readings_on(monkeypatch) ->
     backend = _Backend()
     services._network_adapter = backend
     assert provider() == [
-        {"name": "eth0", "address": "192.0.2.5", "source": "static", "reason": ""},
-        {"name": "eth1", "address": "198.51.100.7", "source": "unreadable", "reason": "nmcli failed (rc=8)"},
+        {"name": "eth0", "address": "192.0.2.5", "source": "static", "reason": ""}
+        | {"dns": ("192.0.2.1",), "dns_reason": ""},
+        {"name": "eth1", "address": "198.51.100.7", "source": "unreadable", "reason": "nmcli failed (rc=8)"}
+        | {"dns": None, "dns_reason": "no answer"},
     ]
     backend.readings = None
     assert provider() is None

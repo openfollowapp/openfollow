@@ -9,6 +9,7 @@ lives, which tells the next service that it does.
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import os
 import signal
@@ -95,7 +96,7 @@ class Jobs:
 
     def add(self, kind: str, by: str, arguments: list[str], *, at: float | None = None, **shown: Any) -> dict[str, Any]:
         with self._lock:
-            if sum(job["state"] == WAITING for job in self._jobs) >= MAX_WAITING:
+            if by != SERVICE and sum(job["state"] == WAITING for job in self._jobs) >= MAX_WAITING:
                 raise Refused(f"{MAX_WAITING} orders are waiting already")
             job = {
                 "id": self._next,
@@ -142,7 +143,8 @@ class Jobs:
             elif not job["stopping"]:  # a second signal could hit the run while it cleans up
                 job["stopping"], job["why"] = True, f"by {by}"
                 if _alive(self.output(job)):
-                    os.kill(job["pid"], signal.SIGTERM)
+                    with contextlib.suppress(ProcessLookupError):
+                        os.kill(job["pid"], signal.SIGTERM)
                 self._save()
             return dict(job)
 
@@ -152,8 +154,8 @@ class Jobs:
         while not stop.is_set():
             try:
                 self.tick()
-            except OSError as exc:  # a full disk, for one; the orders must go on afterwards
-                self._log(f"The orders are held up: {exc}")
+            except Exception as exc:  # a full disk, for one; the orders must go on afterwards
+                self._log(f"The orders are held up: {type(exc).__name__}: {exc}")
             stop.wait(TICK_S)
 
     def tick(self) -> None:
@@ -202,9 +204,10 @@ class Jobs:
 
     def _over(self, job: dict[str, Any], status: int | None) -> None:
         """``status`` is ``None`` for a run an earlier service started."""
-        if status == BUSY and not job["stopping"]:
+        unknown = status is None and job["kind"] == RESTORE  # doing it twice does no harm
+        if (status == BUSY or unknown) and not job["stopping"]:
             job["state"], job["report"], job["started"] = WAITING, None, None
-            job["not_before"] = self._clock() + RETRY_S
+            job["not_before"] = self._clock() + (0.0 if unknown else RETRY_S)
             self._save()
             return
         if job["kind"] == RESTORE:

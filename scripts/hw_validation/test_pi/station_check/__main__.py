@@ -40,7 +40,7 @@ from .station import CheckFailed, RigError, Station
 
 RUNS = Path.home() / "station-checks"
 PID = RUNS / "running.pid"
-LOCK_S = 10.0  # ``rig`` holds it for a moment
+LOCK_S = 60.0  # ``rig`` holds it for a moment, longer when the station is silent
 BUSY = 4  # the exit status
 
 

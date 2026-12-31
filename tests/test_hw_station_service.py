@@ -37,6 +37,8 @@ elif command == "rig":
     print("12:00:00 Pico 2 is not used: no answer")
     print(json.dumps({"picos": [1], "station": {"answers": True}}))
 elif command == "restore":
+    while pathlib.Path("hold").exists():
+        time.sleep(0.01)
     sys.exit(how.get("restore", 0))
 elif how.get("exit"):
     print("refused for a reason")
@@ -346,6 +348,46 @@ def test_the_settings_are_put_back_on_request(rig: _Rig, status: int, state: str
     first = rig.ask("POST", "/restore")[1]["id"]
     assert rig.ask("POST", "/restore")[1]["id"] == first  # one is enough
     rig.until(first, state)
+
+
+@pytest.mark.integration
+def test_a_restore_the_service_lost_sight_of_is_done_again(rig: _Rig) -> None:
+    rig.held.touch()
+    number = rig.ask("POST", "/restore")[1]["id"]
+    rig.jobs.tick()
+    rig.stop()
+    rig.start()
+    rig.held.unlink()
+    rig.until(number, "finished")
+    assert [call[0] for call in rig.calls()] == ["restore"] * 2
+
+
+@pytest.mark.integration
+def test_the_settings_come_back_however_many_orders_wait(rig: _Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    rig.how(dies=True)
+    died = rig.order()
+    rig.until(died, "running", "broken off")
+    monkeypatch.setattr(rig.tool.jobs, "MAX_WAITING", 0)
+    rig.until(died, "broken off")
+    assert [job["kind"] for job in rig.jobs.all()] == ["run", "restore"]
+
+
+@pytest.mark.unit
+def test_the_orders_go_on_after_a_fault(tool: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    said: list[str] = []
+    jobs = tool.jobs.Jobs(tmp_path, tmp_path, tmp_path, log=said.append)
+    stop = threading.Event()
+    faults = iter([OSError("disk full"), KeyError("x")])
+
+    def tick() -> None:
+        if (fault := next(faults, None)) is not None:
+            raise fault
+        stop.set()
+
+    monkeypatch.setattr(tool.jobs, "TICK_S", 0.0)
+    monkeypatch.setattr(jobs, "tick", tick)
+    jobs.work(stop)
+    assert len(said) == 2
 
 
 def _local_time(at: float) -> str:

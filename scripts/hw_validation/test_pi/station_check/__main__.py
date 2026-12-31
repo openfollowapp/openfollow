@@ -28,6 +28,7 @@ from pico_command import PORTS
 from pico_command import Pico as SerialPort
 
 from . import capture, registry, report
+from .plug import load_plugs
 from .receivers import Receivers
 from .runner import Pico, Rig, Run, Runner, stop_on_signals
 from .station import CheckFailed, RigError, Station
@@ -106,6 +107,7 @@ def _open_picos() -> dict[int, Pico]:
 
 def _run(options: argparse.Namespace) -> int:
     picked = registry.select(registry.load_checks(), _wanted(options))
+    plugs = load_plugs()
     if _running() is not None:
         raise ValueError("a run is going on already; end it with stop")
     started = time.time()
@@ -120,7 +122,7 @@ def _run(options: argparse.Namespace) -> int:
         log("No capture card: no pictures, and no checks of the Operator Screen.")
     station = Station(options.station, options.data_dir, options.python)
     receivers = Receivers()
-    runner = Runner(station, picos, run, rig=Rig(receivers, card), log=log)
+    runner = Runner(station, picos, run, rig=Rig(receivers, card, plugs.get("camera")), log=log)
     try:
         runner.execute(picked, wait_s=options.wait * 60)
     finally:

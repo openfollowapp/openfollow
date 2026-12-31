@@ -37,6 +37,28 @@ from typing import Any
 import tomli_w
 
 BACKUP = "station-check-backup"
+# Looks at the camera without OpenFollow and says how bright its picture is, 0 to 255.
+LIGHT = """
+import json, sys, gi
+gi.require_version("Gst", "1.0")
+from gi.repository import Gst
+Gst.init(None)
+line = Gst.parse_launch(
+    "rtspsrc name=camera ! application/x-rtp,media=video ! decodebin ! videoconvert ! videoscale"
+    " ! video/x-raw,format=GRAY8,width=64,height=36 ! identity eos-after=30"
+    " ! fakesink name=end signal-handoffs=true sync=false"
+)
+for name, value in json.load(sys.stdin).items():
+    line.get_by_name("camera").set_property(name, value)
+seen = [b""]
+def picture(_sink, buffer, _pad):
+    seen[0] = buffer.extract_dup(0, buffer.get_size())
+line.get_by_name("end").connect("handoff", picture)
+line.set_state(Gst.State.PLAYING)
+line.get_bus().timed_pop_filtered(20 * Gst.SECOND, Gst.MessageType.EOS | Gst.MessageType.ERROR)
+line.set_state(Gst.State.NULL)
+print(sum(seen[0]) / len(seen[0]) if seen[0] else "")
+"""
 MANIFEST = "manifest.json"
 HTTP_TIMEOUT_S = 5
 SYSFS = Path("/sys")
@@ -209,6 +231,21 @@ class Agent:
         environment = {**os.environ, "XDG_RUNTIME_DIR": str(runtime), "WAYLAND_DISPLAY": display.name}
         done = subprocess.run(["grim", "-t", "ppm", "-"], env=environment, capture_output=True, timeout=20, check=True)
         return base64.b64encode(zlib.compress(done.stdout, 1)).decode()
+
+    def op_camera_light(self) -> float | None:
+        """How bright the picture of the station's camera is, 0 to 255; ``None`` when that cannot be told."""
+        settings = tomllib.loads(self.config.read_text(encoding="utf-8"))
+        if settings.get("video_source_type") != "rtsp":
+            return None
+        names = {"location": "rtsp_url", "user-id": "rtsp_user", "user-pw": "rtsp_password"}
+        camera = {name: settings[key] for name, key in names.items() if settings.get(key)}
+        environment = {**os.environ, "GST_PLUGIN_FEATURE_RANK": "v4l2slh265dec:NONE"}  # it can take the station down
+        done = subprocess.run(
+            [sys.executable, "-c", LIGHT],
+            input=json.dumps(camera),  # not an argument, which everybody on the station could read
+            capture_output=True, text=True, timeout=40, env=environment,
+        )  # fmt: skip
+        return float(done.stdout) if done.returncode == 0 and done.stdout.strip() else None
 
     def op_failed_services(self) -> list[str]:
         listed = subprocess.run(

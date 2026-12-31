@@ -201,7 +201,9 @@ class _Station:
         picos: dict[int, str] | None = None,
         receivers: Any = None,
         card: Any = _CARD,
+        camera_plug: Any = None,
         needs: tuple[str, ...] = (),
+        own_video: tuple[int, ...] = (),
     ) -> Any:
         """Run the functions as checks called ``test.0``, ``test.1`` and so on."""
         run = self.tool.runner.Run(time.time(), self.runs)
@@ -209,11 +211,16 @@ class _Station:
             self.link(),
             {number: self.tool.runner.Pico(number, port) for number, port in self.ports.items()},
             run,
-            rig=self.tool.runner.Rig(receivers, card),
+            rig=self.tool.runner.Rig(receivers, card, camera_plug),
             log=self.said.append,
         )
         picked = [
-            (self.tool.registry.Check(f"test.{n}", "test", "A check", check, picos or {}, needs=needs), 1)
+            (
+                self.tool.registry.Check(
+                    f"test.{n}", "test", "A check", check, picos or {}, needs=needs, own_video=n in own_video
+                ),
+                1,
+            )
             for n, check in enumerate(checks)
         ]
         runner.execute(picked, wait_s=wait_s)
@@ -597,6 +604,28 @@ def test_the_settings_are_loaded_again_after_a_check_that_failed_or_changed_them
     for number in range(1, 5):
         started = tomllib.loads((station.home / f"started-{number}.toml").read_text(encoding="utf-8"))
         assert started == station.loaded()
+    assert station.files() == before
+
+
+@pytest.mark.integration
+def test_a_check_of_the_video_gets_the_stations_own_source(station: _Station) -> None:
+    station.config.write_text(
+        'video_source_type = "rtsp"\nrtsp_url = "rtsp://192.0.2.7/one"\n' + station.config.read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    before, said = station.files(), []
+    plug = SimpleNamespace(restore=lambda: said.append(len(station.services())))
+
+    station.run(_pass, _pass, _pass, _pass, own_video=(1, 2), camera_plug=plug)
+
+    sources = []
+    for number in range(1, 5):
+        started = tomllib.loads((station.home / f"started-{number}.toml").read_text(encoding="utf-8"))
+        sources.append((started["video_source_type"], started["rtsp_url"], started["controlled_marker_ids"]))
+    own = ("rtsp", "rtsp://192.0.2.7/one", [1, 2])
+    assert sources[1] == own != sources[0] == sources[2]
+    assert sources[3][0] == "rtsp"  # the station's own settings again
+    assert said == [6]  # the camera has power before the station gets its own settings back
     assert station.files() == before
 
 
@@ -1243,7 +1272,7 @@ def test_every_check_belongs_to_an_area_and_needs_devices_a_pico_can_be(
     checks = tool.registry.load_checks()
     assert {check.area for check in checks.values()} <= {
         *("base", "gamepad", "input", "mouse3d"),
-        *("hud", "osc", "otp", "psn", "rttrpm"),
+        *("hud", "osc", "otp", "psn", "rttrpm", "video"),
     }
     assert {need for check in checks.values() for need in check.needs} <= set(tool.runner.PARTS)
     assert set(tool.runner.PARTS) == {field.name for field in dataclasses.fields(tool.runner.Rig)}

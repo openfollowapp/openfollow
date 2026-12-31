@@ -10,9 +10,12 @@ from __future__ import annotations
 
 import http.client
 import importlib
+import io
 import json
+import tarfile
 import threading
 import time
+import urllib.error
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,7 +29,7 @@ _PIN = "472913"
 # Behaves as the file ``how`` beside it says.
 _CHECKS = """
 import json, pathlib, signal, sys, time
-how = json.loads(pathlib.Path("how").read_text())
+how = json.loads(pathlib.Path("how").read_text()) if pathlib.Path("how").exists() else {}
 command, *arguments = sys.argv[1:]
 with open("calls", "a") as calls:
     calls.write(json.dumps(sys.argv[1:]) + "\\n")
@@ -56,7 +59,8 @@ else:
         whole = directory / "new"
         whole.write_text(json.dumps({
             "started": 1.0, "ended": ended, "directory": str(directory), "about": {"openfollow": "9.8.7"},
-            "by": values["by"], "planned": how.get("planned", 1 if ended else 2), "now": "" if ended else "base.health",
+            "by": values["by"], "source": values["source"],
+            "planned": how.get("planned", 1 if ended else 2), "now": "" if ended else "base.health",
             "trouble": how.get("trouble", []), "settings": how.get("settings", "restored"),
             "results": [{"name": "psn.rate", "area": "psn", "title": "Rate",
             "outcome": how.get("outcome", "failed"), "attempts": [attempt]}]}))
@@ -75,6 +79,48 @@ else:
 """
 
 
+class _GitHub:
+    """Branches with their checks; ``None`` as the commit is one that does not exist, and offline nothing answers."""
+
+    def __init__(self, checks: Path) -> None:
+        self.branches = {"main": "a" * 40}
+        self.checks, self.offline, self.asked = checks, False, list[str]()
+        self.extra: dict[str, bytes] = {}
+        self.empty = False
+
+    def __call__(self, url: str) -> io.BytesIO:
+        self.asked.append(url)
+        if self.offline:
+            raise urllib.error.URLError("no route")
+        repository = "openfollowapp/openfollow/"
+        kind, _, rest = url.partition(repository)
+        if kind == "https://api.github.com/repos/":
+            branch = rest.removeprefix("branches/").replace("%2F", "/")
+            if branch not in self.branches:
+                raise urllib.error.HTTPError(url, 404, "Not Found", None, None)  # type: ignore[arg-type]
+            return io.BytesIO(json.dumps({"commit": {"sha": self.branches[branch]}}).encode())
+        assert kind == "https://codeload.github.com/" and rest.removeprefix("tar.gz/") in self.branches.values()
+        packed = io.BytesIO()
+        with tarfile.open(fileobj=packed, mode="w:gz") as archive:
+            tree = "repo-1/scripts/"
+            files = {
+                f"{tree}station_busy.py": b"",
+                f"{tree}hw_validation/README.md": b"not needed",
+                f"{tree}hw_validation/test_pi/pico_command.py": b"",
+                f"{tree}hw_validation/test_pi/station_check/__main__.py": (
+                    self.checks / "station_check" / "__main__.py"
+                ).read_bytes(),
+            }
+            for name, content in ({} if self.empty else files | self.extra).items():
+                member = tarfile.TarInfo(name)
+                member.size = len(content)
+                archive.addfile(member, io.BytesIO(content))
+            link = tarfile.TarInfo(f"{tree}hw_validation/test_pi/link.py")
+            link.type, link.linkname = tarfile.SYMTYPE, "/etc/passwd"
+            archive.addfile(link)
+        return io.BytesIO(packed.getvalue())
+
+
 class _Rig:
     """A service, with a clock that is moved by hand."""
 
@@ -91,6 +137,8 @@ class _Rig:
         self.access.set_pin(_PIN)
         self.key = self.access.add_key("laptop")
         self.server: Any = None
+        self.github = _GitHub(self.checks)
+        self.github.offline = True  # the runs then use the checks that are installed
         self.start()
 
     def how(self, **values: Any) -> None:
@@ -110,7 +158,10 @@ class _Rig:
         self.jobs = self.tool.jobs.Jobs(
             self.state, self.checks, self.runs, log=self.said.append, clock=lambda: time.time() + self.later
         )
-        service = self.tool.service.Service(self.jobs, self.tool.reports.Reports(self.runs))
+        versions = self.tool.versions.Versions(
+            self.state, self.checks, fetch=self.github, clock=lambda: time.time() + self.later
+        )
+        service = self.tool.service.Service(self.jobs, self.tool.reports.Reports(self.runs), versions)
         self.server = self.tool.api.Server(("127.0.0.1", 0), service, self.access, self.said.append)
         threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
 
@@ -147,7 +198,7 @@ class _Rig:
 @pytest.fixture
 def tool(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.syspath_prepend(str(_TEST_PI))
-    names = ("access", "api", "jobs", "mcp", "redact", "reports", "service", "__main__")
+    names = ("access", "api", "jobs", "mcp", "redact", "reports", "service", "versions", "__main__")
     return SimpleNamespace(**{name.strip("_"): importlib.import_module(f"station_service.{name}") for name in names})
 
 
@@ -288,7 +339,7 @@ def test_a_run_from_the_order_to_the_report(rig: _Rig) -> None:
 
     assert job["results"] == {"psn.rate": ["failed"]}
     (call,) = rig.calls()
-    assert call[:5] == ["run", "--profile=full", "--scope=psn", "--repeat=3", "--by=laptop"]
+    assert call[:4] == ["run", "--profile=full", "--scope=psn", "--repeat=3"] and call[5] == "--by=laptop"
     status, report = rig.ask("GET", f"/reports/{job['report']}")
     assert (status, report["by"], report["about"]["openfollow"]) == (200, "laptop", "9.8.7")
     assert rig.ask("GET", "/reports")[1]["newest"][0]["outcomes"] == {"failed": 1}
@@ -546,6 +597,7 @@ def test_checks_that_are_gone_refuse_the_run(rig: _Rig) -> None:
         ({"at": 7}, "at is a time like"),
         ({"at": "2001-01-01T02:00"}, "in the next 30 days"),
         ({"at": "9999-01-01T02:00"}, "in the next 30 days"),
+        ({"branch": 7}, "branch is a name"),
     ],
 )
 def test_an_order_that_makes_no_sense(rig: _Rig, body: Any, reason: str) -> None:
@@ -584,6 +636,172 @@ def test_a_fault_of_the_service_is_an_answer(rig: _Rig, monkeypatch: pytest.Monk
     monkeypatch.setattr(rig.jobs, "all", lambda: 1 / 0)
     assert rig.ask("GET", "/runs")[0] == 500
     assert "ZeroDivisionError" in rig.said[-1]
+
+
+# -- which checks --------------------------------------------------------------------------
+
+
+@pytest.mark.integration
+def test_a_run_uses_the_checks_of_main_or_of_a_branch(rig: _Rig) -> None:
+    rig.github.offline = False
+    rig.github.branches["feat/new"] = "b" * 40
+    for branch, commit in (("main", "a" * 40), ("feat/new", "b" * 40)):
+        fetched = rig.state / "checks" / commit
+        rig.later += 2.0
+        listed = rig.ask("GET", f"/checks?branch={branch}")[1]
+        assert listed["source"] == f"{branch} at {commit[:10]}"
+        assert {path.name for path in fetched.iterdir()} - {"calls"} == {
+            "pico_command.py",
+            "station_busy.py",
+            "station_check",
+        }
+        job = rig.until(rig.order(**({} if branch == "main" else {"branch": branch})), "finished")
+        assert job["source"] == listed["source"] == rig.ask("GET", f"/reports/{job['report']}")[1]["source"]
+        assert (fetched / "calls").exists()
+    assert not (rig.checks / "calls").exists()
+    assert sum("codeload" in url for url in rig.github.asked) == 2  # each commit once
+
+
+@pytest.fixture
+def versions(tool: SimpleNamespace, tmp_path: Path) -> SimpleNamespace:
+    installed = tmp_path / "installed"
+    (installed / "station_check").mkdir(parents=True)
+    (installed / "station_check" / "__main__.py").write_text(_CHECKS, encoding="utf-8")
+    github, clock = _GitHub(installed), SimpleNamespace(now=1e9)
+    kept = tool.versions.Versions(tmp_path / "state", installed, fetch=github, clock=lambda: clock.now)
+    return SimpleNamespace(
+        get=kept.get, github=github, clock=clock, installed=installed, checks=tmp_path / "state/checks"
+    )
+
+
+@pytest.mark.integration
+def test_without_an_uplink_the_last_checks_are_used(tool: SimpleNamespace, versions: SimpleNamespace) -> None:
+    versions.github.offline = True
+    installed = versions.get()
+    assert installed.path == versions.installed and "installed with the service" in installed.source
+    with pytest.raises(tool.jobs.Refused, match="cannot be had"):
+        versions.get("feat/new")
+    versions.github.offline = False
+    versions.clock.now += 61
+    fetched = versions.get()
+    versions.github.offline = True
+    last = versions.get()
+    assert last.path == fetched.path
+    assert last.source.startswith("main at aaaaaaaaaa, fetched 2001-09-09") and "GitHub was not reached" in last.source
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("branch", ["none", "", "../x", "-x", "a b", "a?b", "someone:main", "a" * 201])
+def test_a_branch_that_is_not_there(tool: SimpleNamespace, versions: SimpleNamespace, branch: str) -> None:
+    with pytest.raises(tool.jobs.Refused, match="no such branch"):
+        versions.get(branch)
+
+
+@pytest.mark.integration
+def test_a_branch_without_station_checks(tool: SimpleNamespace, versions: SimpleNamespace) -> None:
+    versions.github.empty = True
+    with pytest.raises(tool.jobs.Refused, match="no station checks"):
+        versions.get()
+    assert list(versions.checks.iterdir()) == []
+
+
+@pytest.mark.integration
+def test_an_archive_cannot_leave_its_directory(versions: SimpleNamespace) -> None:
+    versions.github.extra = {"repo-1/scripts/hw_validation/test_pi/../../../../../escaped": b"x"}
+    path = versions.get().path
+    assert not list(versions.checks.parent.rglob("escaped")) and not (path / "link.py").exists()
+
+
+@pytest.mark.integration
+def test_github_is_left_alone_for_a_minute_after_it_failed(versions: SimpleNamespace) -> None:
+    versions.github.offline = True
+    for _ in range(3):
+        versions.get()
+    assert len(versions.github.asked) == 1
+    versions.github.offline = False
+    versions.clock.now += 61
+    assert versions.get().path != versions.installed
+
+
+class _Slow(io.BytesIO):
+    """Trickles in, or breaks off."""
+
+    def __init__(self, data: bytes, clock: SimpleNamespace, fault: Exception | None) -> None:
+        super().__init__(data)
+        self.clock, self.fault = clock, fault
+
+    def read1(self, _size: int | None = -1, /) -> bytes:
+        if self.fault is not None:
+            raise self.fault
+        self.clock.now += 10
+        return super().read1(1)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("fault", [None, http.client.IncompleteRead(b"")])
+def test_an_answer_that_never_ends_or_breaks_off(
+    tool: SimpleNamespace, versions: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, fault: Exception | None
+) -> None:
+    now = SimpleNamespace(now=0.0)
+    slow = tool.versions.Versions(
+        versions.checks.parent,
+        versions.installed,
+        fetch=lambda url: _Slow(versions.github(url).getvalue(), now, fault),
+    )
+    monkeypatch.setattr(
+        tool.versions,
+        "time",
+        SimpleNamespace(monotonic=lambda: now.now, strftime=time.strftime, localtime=time.localtime),
+    )
+    assert slow.get().path == versions.installed
+
+
+@pytest.mark.integration
+def test_checks_stay_until_the_order_for_them_is_made(tool: SimpleNamespace, versions: SimpleNamespace) -> None:
+    first = versions.get().path
+    versions.github.branches["main"] = "b" * 40  # pushed between that and the order
+    versions.get()
+    assert first.is_dir()
+
+
+@pytest.mark.integration
+def test_checks_that_say_nothing(rig: _Rig) -> None:
+    (rig.checks / "station_check" / "__main__.py").write_text("", encoding="utf-8")
+    assert rig.ask("GET", "/checks") == (409, {"error": "the checks did not answer"})
+
+
+@pytest.mark.integration
+def test_an_order_from_before_the_checks_could_be_chosen(rig: _Rig) -> None:
+    number = rig.order()
+    rig.stop()
+    file = rig.state / "jobs.json"
+    kept = json.loads(file.read_text(encoding="utf-8"))
+    del kept["jobs"][0]["checks"]
+    file.write_text(json.dumps(kept), encoding="utf-8")
+    rig.start()
+    assert rig.ask("GET", "/checks")[0] == 200
+    rig.until(number, "finished")
+
+
+@pytest.mark.integration
+def test_an_archive_that_is_too_large(
+    tool: SimpleNamespace, versions: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tool.versions, "MAX_SIZE", 10)
+    assert versions.get().path == versions.installed
+
+
+@pytest.mark.integration
+def test_only_the_newest_checks_and_those_in_use_are_kept(
+    tool: SimpleNamespace, versions: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tool.versions, "KEPT", 1)
+    paths = []
+    for commit in "bcd":
+        versions.clock.now += 601
+        versions.github.branches["main"] = commit * 40
+        paths.append(versions.get(in_use=[str(path) for path in paths[:1]]).path)
+    assert [path.is_dir() for path in paths] == [True, False, True]
 
 
 # -- what is handed out --------------------------------------------------------------
@@ -851,7 +1069,10 @@ def test_a_fault_of_the_service_reaches_the_assistant(rig: _Rig, monkeypatch: py
 @pytest.mark.integration
 def test_the_real_checks_are_listed(tmp_path: Path, tool: SimpleNamespace) -> None:
     jobs = tool.jobs.Jobs(tmp_path, _TEST_PI, tmp_path, log=lambda _text: None)
-    listed = tool.service.Service(jobs, tool.reports.Reports(tmp_path)).checks()
+    offline = _GitHub(tmp_path)
+    offline.offline = True
+    versions = tool.versions.Versions(tmp_path, _TEST_PI, fetch=offline)
+    listed = tool.service.Service(jobs, tool.reports.Reports(tmp_path), versions).checks()
     assert {"name", "area", "title", "seconds", "picos", "needs"} <= set(listed["checks"][0])
     assert set(listed["profiles"]) == {"short", "full", "long"}
     assert listed["profiles"]["short"]["checks"]["base.health"] == 1

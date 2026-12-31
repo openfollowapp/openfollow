@@ -72,6 +72,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--test", action="append", default=[], help="also this check")
     run.add_argument("--repeat", type=int, help="how often --test and --scope run", default=1)
     run.add_argument("--by", default="", help="who started the run, for its report")
+    run.add_argument("--source", default="", help="where these checks come from, for the report")
     run.add_argument("--report", type=Path, help="a directory for the report, a new one in ~/station-checks without")
     run.add_argument("--wait", type=float, default=90, help="minutes to wait for a busy station")
     return parser
@@ -197,7 +198,7 @@ def _run_checks(options: argparse.Namespace, picked: list[tuple[registry.Check, 
     directory = options.report or RUNS / time.strftime("%Y%m%d-%H%M%S", time.localtime(started))
     directory.mkdir(parents=True)
     PID.write_text(str(os.getpid()), encoding="utf-8")
-    run = Run(started, directory, by=options.by)
+    run = Run(started, directory, by=options.by, source=options.source)
     picos = _open_picos()
     device = capture.find_device()
     card = capture.Capture.open(device) if device else None

@@ -14,12 +14,14 @@ import binascii
 import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from email.message import Message
 from typing import Any
 
 from .access import Caller
 from .jobs import Refused
 from .redact import clean
 from .service import Service, Wrong
+from .versions import MAIN
 
 MODERN = "2026-07-28"
 OLDER = ("2025-11-25", "2025-06-18", "2025-03-26")
@@ -34,6 +36,8 @@ Checks the OpenFollow version installed on a real station, with simulated USB de
 
 - While working on a feature run the short profile with the areas (scopes) the feature touches; before a release the \
 full one.
+- The checks come from the branch main, or from the pushed branch you name. They test the OpenFollow version that is \
+installed on the station, which a run never changes: naming a branch does not install it.
 - start_run answers at once with an id. Ask get_run now and then, a check takes about its "seconds"; a run of the full \
 profile takes half an hour and cuts the station's power several times.
 - One run goes on at a time, later ones wait. Never start one only to see whether the tools work: get_rig does that.
@@ -103,6 +107,7 @@ def _log(service: Service, order: dict[str, Any]) -> dict[str, Any]:
 
 NAMES = {"type": "array", "items": {"type": "string"}}
 REPORT = {"type": "string", "description": "The name of a report, like 20300131-020000"}
+BRANCH = {"type": "string", "description": "The checks of this branch of the repository, main without it"}
 ORDER = {"type": "integer", "minimum": 1, "description": "The id start_run gave"}
 
 TOOLS: dict[str, Tool] = {
@@ -110,7 +115,8 @@ TOOLS: dict[str, Tool] = {
         "List the checks",
         "Every check with its area, what it checks, about how long it takes and what hardware it needs, and the "
         "profiles with their checks.",
-        lambda service, _caller, _order: service.checks(),
+        lambda service, _caller, order: service.checks(order.get("branch", MAIN)),
+        {"branch": BRANCH},
     ),
     "get_rig": Tool(
         "Look at the test setup",
@@ -133,6 +139,7 @@ TOOLS: dict[str, Tool] = {
                 "maximum": 1000,
                 "description": "How often scopes and tests run",
             },
+            "branch": BRANCH,
             "at": {
                 "type": "string",
                 "description": "When to start, ISO 8601; without an offset the test Pi's own time",
@@ -227,7 +234,7 @@ class Protocol:
     def __init__(self, service: Service, log: Callable[[str], None]) -> None:
         self._service, self._log = service, log
 
-    def answer(self, caller: Caller, headers: Mapping[str, str], message: Any) -> tuple[int, dict[str, Any] | None]:
+    def answer(self, caller: Caller, headers: Message, message: Any) -> tuple[int, dict[str, Any] | None]:
         """The status and the body for one message, without a body for a notification."""
         number = message.get("id") if isinstance(message, dict) else None
         try:
@@ -247,7 +254,7 @@ class Protocol:
         return 200, {"jsonrpc": "2.0", "id": number, "result": result}
 
     @staticmethod
-    def _version(headers: Mapping[str, str], method: str, params: dict[str, Any]) -> bool:
+    def _version(headers: Message, method: str, params: dict[str, Any]) -> bool:
         """Whether the request is one of 2026-07-28, which then has to be whole."""
         meta = params.get("_meta")
         said = meta.get(f"{META}protocolVersion") if isinstance(meta, dict) else None

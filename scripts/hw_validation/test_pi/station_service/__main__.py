@@ -29,6 +29,7 @@ from .api import PORT, Server
 from .jobs import Jobs
 from .reports import Reports
 from .service import Service
+from .versions import Versions
 
 STATE = Path.home() / ".local/state/station-service"
 RUNS = Path.home() / "station-checks"
@@ -58,7 +59,7 @@ def _parser() -> argparse.ArgumentParser:
 def _serve(access: Access, port: int) -> None:
     RUNS.mkdir(parents=True, exist_ok=True)
     jobs = Jobs(STATE, CHECKS, RUNS, log=log)
-    server = Server(("0.0.0.0", port), Service(jobs, Reports(RUNS)), access, log)
+    server = Server(("0.0.0.0", port), Service(jobs, Reports(RUNS), Versions(STATE, CHECKS)), access, log)
     stop = threading.Event()
     worker = threading.Thread(target=jobs.work, args=(stop,))
 

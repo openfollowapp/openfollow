@@ -247,9 +247,11 @@ password. The PIN of the web interface is read on the station and never leaves i
 ### On request: the service
 
 [`test_pi/station_service/`](test_pi/station_service/) is a service on the test Pi that takes
-orders for runs, so none needs a workstation. `make station-service` installs or updates it
-with this checkout's checks, for its own runs; those of `make station-check` still bring
-their own.
+orders for runs, so none needs a workstation. `make station-service` installs or updates it.
+Its runs use the checks of `main`, or of the branch of this repository an order names,
+fetched from GitHub when the run is ordered (`versions.py`); the report names the commit.
+Without an uplink it takes the last ones it has. `make station-check` still brings those of
+the checkout. Neither changes the OpenFollow version on the station.
 
 ```sh
 sudo loginctl enable-linger "$USER"                      # once, so it runs with nobody logged in
@@ -266,9 +268,9 @@ VPN into it only. Every request needs `Authorization: Bearer <key>` or `Authoriz
 
 | Request under `/api/v1` | |
 |---|---|
-| `GET /checks` | the checks, their areas and the profiles |
+| `GET /checks?branch=<name>` | the checks, their areas and the profiles, of `main` without a branch |
 | `GET /rig` | station, Picos, capture card and plugs; during a run only that one goes on |
-| `POST /runs` | order a run: `profile`, `scopes`, `tests`, `repeat`, and `at` for later (`2030-01-31T02:00`, the test Pi's own time without an offset). Answers at once with its `id` |
+| `POST /runs` | order a run: `profile`, `scopes`, `tests`, `repeat`, `branch`, and `at` for later (`2030-01-31T02:00`, the test Pi's own time without an offset). Answers at once with its `id` |
 | `GET /runs`, `GET /runs/<id>` | what goes on, waits and is over; how far one is |
 | `DELETE /runs/<id>` | take an order from the list or stop its run, which still restores the settings |
 | `POST /restore` | have the station get its settings back after a run that died |

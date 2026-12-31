@@ -17,6 +17,7 @@ from .jobs import Refused
 from .mcp import Protocol
 from .redact import clean
 from .service import NotFound, Service, Wrong
+from .versions import MAIN
 
 PORT = 8863
 MAX_BODY = 64 * 1024
@@ -28,7 +29,7 @@ Handler = Callable[..., dict[str, Any]]
 def _routes(service: Service) -> list[tuple[str, re.Pattern[str], Handler]]:
     """Method, path and what answers it, called with the caller, the query, the body and the groups of the path."""
     return [
-        ("GET", re.compile(r"/checks"), lambda _c, _q, _b: service.checks()),
+        ("GET", re.compile(r"/checks"), lambda _c, query, _b: service.checks(query.get("branch", MAIN))),
         ("GET", re.compile(r"/rig"), lambda _c, _q, _b: service.rig()),
         ("GET", re.compile(r"/runs"), lambda _c, _q, _b: service.runs()),
         ("POST", re.compile(r"/runs"), lambda caller, _q, body: service.start(caller, body)),

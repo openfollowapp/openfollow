@@ -696,7 +696,8 @@ def test_a_run_by_an_assistant(rig: _Rig) -> None:
     assert report["passed"] == [] and report["others"][0]["attempts"][0]["reason"] == "no answer from [address]"
     file = report["others"][0]["attempts"][0]["files"][0]
     assert "rtsp://[address]" in _use(rig, "get_log", report=job["report"], file=file)[1]["log"]
-    assert _use(rig, "get_log", report=job["report"], file=file, contains="nowhere")[1]["log"] == ""
+    assert _use(rig, "get_log", report=job["report"], file=file, contains="secret")[1]["log"] == ""  # nor guessed
+    assert "rtsp" in _use(rig, "get_log", report=job["report"], file=file, contains="[ADDRESS]")[1]["log"]
     _, result = _use(rig, "get_result", report=job["report"], check="psn.rate")
     assert result["results"][0]["attempts"][0]["values"] == {"rate_hz": 60}
     assert _use(rig, "list_reports")[1]["newest"][0]["name"] == job["report"]

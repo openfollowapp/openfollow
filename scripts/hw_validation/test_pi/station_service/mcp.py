@@ -93,7 +93,8 @@ def _values(service: Service, name: str, check: str) -> dict[str, Any]:
 
 
 def _log(service: Service, order: dict[str, Any]) -> dict[str, Any]:
-    lines = service.log(order["report"], order["file"])["log"].splitlines()
+    # Cleaned before it is searched, or a search could guess what cleaning takes out.
+    lines = clean(service.log(order["report"], order["file"])["log"]).splitlines()
     if text := order.get("contains"):
         lines = [line for line in lines if text.lower() in line.lower()]
     last = order.get("last_lines", LOG_LINES)

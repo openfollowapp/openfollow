@@ -9,6 +9,7 @@ against a directory and a small web server standing in for OpenFollow.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import importlib
 import json
@@ -16,6 +17,7 @@ import os
 import shlex
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -30,7 +32,7 @@ from urllib.parse import parse_qs
 
 import pytest
 
-from openfollow.configuration import load_config
+from openfollow.configuration import DEFAULT_SHOWN_FEATURES, AppConfig, load_config
 
 _SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 _TEST_PI = _SCRIPTS / "hw_validation" / "test_pi"
@@ -41,7 +43,7 @@ _HOME = (0.0, 0.0, 1.6)
 @pytest.fixture
 def tool(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.syspath_prepend(str(_TEST_PI))
-    names = ("registry", "runner", "station", "report", "capture", "agent", "checks.base", "__main__")
+    names = ("registry", "runner", "station", "report", "capture", "agent", "moves", "checks.base", "__main__")
     modules = {name.rpartition(".")[2].strip("_"): importlib.import_module(f"station_check.{name}") for name in names}
     return SimpleNamespace(**modules)
 
@@ -71,13 +73,19 @@ class _OpenFollow(BaseHTTPRequestHandler):
             self._answer(
                 {
                     "playback": {"frame_count_total": 5, "stalled": self.server.stalled},
-                    "controllers": {"connected_count": 2},
+                    "controllers": {"items": self.server.slots()},
+                    "keyboard": {"devices": self.server.keyboards()},
+                    "surface_lock": {"locked": self.server.locked},
                 }
             )
         elif self.path == "/api/recording":
             self._answer({"state": self.server.recording})
         elif self.path.startswith("/api/paths/marker/"):
-            self._answer({"x": float(self.path.rpartition("/")[2]), "y": 0.0, "z": 1.6})
+            self._answer(dict(zip("xyz", self.server.places[int(self.path.rpartition("/")[2])], strict=True)))
+        elif self.path == "/page":
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"\n<div>a page</div>")
         else:
             self._answer({}, 404)
 
@@ -86,27 +94,66 @@ class _OpenFollow(BaseHTTPRequestHandler):
         if self.path == "/login":
             entered = parse_qs(body)["pin"] == [_PIN]
             self._answer({}, 200, "auth=ok" if entered else "")
+        elif self.path == "/api/surface-lock":
+            self.server.locked = json.loads(body)["locked"]
+            self._answer({})
         else:
-            self._answer(json.loads(body))
+            self._answer(parse_qs(body))
 
 
 class _Web(ThreadingHTTPServer):
+    """OpenFollow: its web interface, the devices of ``ports`` in their slots, and markers moved over OSC."""
+
     daemon_threads = True
     recording = "idle"
-    stalled = False
+    stalled = locked = False
+    own_keyboards = 0
+
+    def __init__(self, ports: dict[int, _Port]) -> None:
+        super().__init__(("127.0.0.1", 0), _OpenFollow)
+        self.ports = ports
+        self.places = {1: (0.0, 0.0, 0.0), 2: (0.0, 0.0, 0.0)}
+        self.messages: list[tuple[Any, ...]] = []
+        self.osc = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.osc.bind(("127.0.0.1", 0))
+        threading.Thread(target=self._listen, daemon=True).start()
+
+    def slots(self) -> list[dict[str, Any]]:
+        names = {"mouse3d": "SpaceNavigator", "gamepad": "Logitech Dual Action", "xbox": "Xbox 360 Controller"}
+        return [
+            {"controller_index": number - 1, "connected": True, "name": names[port.device], "effective_speed": 2.0}
+            for number, port in self.ports.items()
+            if port.device in names
+        ]
+
+    def keyboards(self) -> int:
+        return self.own_keyboards + sum(port.device == "keyboard" for port in self.ports.values())
+
+    def _listen(self) -> None:
+        while data := self.osc.recv(1000):
+            address = data[: data.index(b"\0")].decode()
+            tags_at = len(address) + 4 - len(address) % 4
+            tags = data[tags_at : data.index(b"\0", tags_at)].decode()
+            values_at = tags_at + len(tags) + 4 - len(tags) % 4
+            values = struct.unpack(f">{len(tags) - 1}f", data[values_at:])
+            self.messages.append((address, *values))
+            if values:
+                self.places[int(address.rpartition("/")[2])] = values
 
 
 class _Port:
     """A Pico's serial port."""
 
     def __init__(self) -> None:
-        self.device, self.sent = "mouse3d", list[str]()
+        self.device, self.open, self.sent = "mouse3d", 1, list[str]()
 
     def send(self, command: str) -> str:
         self.sent.append(command)
         if command.startswith("plug "):
-            self.device = command.split()[1]
-        return f"ok device={self.device} open=1"
+            self.device, self.open = command.split()[1], 1
+        elif command == "unplug":
+            self.open = 0
+        return f"ok device={self.device} open={self.open}"
 
     def close(self) -> None:
         pass
@@ -119,7 +166,7 @@ class _Station:
     data: Path
     web: _Web
     runs: Path
-    ports: dict[int, _Port] = dataclasses.field(default_factory=lambda: {1: _Port(), 2: _Port()})
+    ports: dict[int, _Port]
     said: list[str] = dataclasses.field(default_factory=list)
 
     @property
@@ -144,7 +191,7 @@ class _Station:
     def link(self) -> Any:
         return self.tool.station.Station("station", str(self.data), sys.executable)
 
-    def run(self, *checks: Callable[[Any], None], wait_s: float = 0.0, picos: tuple[int, ...] = ()) -> Any:
+    def run(self, *checks: Callable[[Any], None], wait_s: float = 0.0, picos: dict[int, str] | None = None) -> Any:
         """Run the functions as checks called ``test.0``, ``test.1`` and so on."""
         run = self.tool.runner.Run(time.time(), self.runs)
         runner = self.tool.runner.Runner(
@@ -155,7 +202,7 @@ class _Station:
             log=self.said.append,
         )
         picked = [
-            (self.tool.registry.Check(f"test.{n}", "test", "A check", check, picos), 1)
+            (self.tool.registry.Check(f"test.{n}", "test", "A check", check, picos or {}), 1)
             for n, check in enumerate(checks)
         ]
         runner.execute(picked, wait_s=wait_s)
@@ -199,16 +246,19 @@ def station(tool: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(tool.station, "AGENT", patient)
     monkeypatch.setattr(tool.runner.Pico.press, "__defaults__", (0.0,))
 
-    web = _Web(("127.0.0.1", 0), _OpenFollow)
+    ports = {1: _Port(), 2: _Port()}
+    monkeypatch.setattr(tool.station.Station, "sockets", lambda _self: {f"OFTEST{n}": f"usb:host:{n}" for n in (1, 2)})
+    web = _Web(ports)
     threading.Thread(target=web.serve_forever, daemon=True).start()
     (data / "config.toml").write_text(
         f'web_pin = "{_PIN}"\nweb_port = {web.server_port}\npsn_system_name = "Own name"\n'
-        'controlled_marker_ids = [7]\n[grid]\nwidth = 31.0\ncolor = "#123456"\n[own]\nkept = true\n',
+        'controlled_marker_ids = [7]\n[grid]\nwidth = 31.0\ncolor = "#123456"\n[own]\nkept = true\n'
+        f"[osc]\nport = {web.osc.getsockname()[1]}\n",
         encoding="utf-8",
     )
     (data / "config.toml.bak").write_text("# the one before\n", encoding="utf-8")
     (data / "markers.toml").write_text("".join(f"[[marker]]\nid = {n}\n" for n in (1, 2, 7)), encoding="utf-8")
-    yield _Station(tool, home, data, web, runs)
+    yield _Station(tool, home, data, web, runs, ports)
     web.shutdown()
     web.server_close()
 
@@ -295,15 +345,17 @@ def test_a_run_keeps_to_the_files_it_began_with(station: _Station, monkeypatch: 
 def test_a_run_uses_the_test_settings_and_puts_the_stations_own_back(station: _Station) -> None:
     before = station.files()
 
-    run = station.run(lambda ctx: ctx.note("marker", ctx.station.position(2)), picos=(1, 2))
+    run = station.run(lambda ctx: ctx.note("marker", ctx.station.position(2)), picos={1: "mouse3d", 2: "mouse3d"})
 
     assert (run.trouble, run.settings, run.clean()) == ([], "restored", True)
     assert [result.outcome for result in run.results] == ["passed"]
-    assert run.results[0].attempts[0].values == {"marker": (2.0, 0.0, 1.6)}
+    assert run.results[0].attempts[0].values["marker"] == pytest.approx(_HOME)
     loaded = station.loaded()
     assert (loaded["controlled_marker_ids"], loaded["grid"]["width"]) == ([1, 2], 12.0)
     assert (loaded["web_pin"], loaded["psn_system_name"], loaded["own"]) == (_PIN, "Own name", {"kept": True})
     assert loaded["grid"]["color"] == "#123456"
+    pins = [(pin["slot"], pin["key"]) for pin in loaded["controller"]["slot_pins"]]
+    assert pins == [(1, "usb:host:1"), (2, "usb:host:2")]
     assert station.services() == ["stop", "start", "stop", "start"]
     assert station.files() == before
     assert not station.backup.exists()
@@ -346,7 +398,7 @@ def test_a_failed_check_runs_again_and_leaves_its_evidence(station: _Station) ->
     assert [len(result.attempts) for result in run.results] == [2, 2, 2, 1]
     assert run.results[0].attempts[0].files == [f"001-test.0-1.{kind}" for kind in ("jpg", "json", "log")]
     (motion,) = json.loads((station.runs / "001-test.0-1.json").read_text(encoding="utf-8"))
-    assert all(sample[1:] == [2.0, 0.0, 1.6] and 0 <= sample[0] < 5 for sample in motion["markers"]["2"])
+    assert all(sample[1:] == pytest.approx(_HOME) and 0 <= sample[0] < 5 for sample in motion["markers"]["2"])
     at, command = motion["picos"]["1"][-1]
     assert command == "axis x 1000" and 0 <= at < 5
     assert (station.runs / "001-test.0-1.log").read_text(encoding="utf-8") == "the log\n"
@@ -370,7 +422,7 @@ def test_repeats_of_a_check_share_a_line_of_the_summary(tool: SimpleNamespace, t
 @pytest.mark.integration
 def test_a_check_without_its_pico_is_skipped(station: _Station) -> None:
     del station.ports[2]
-    run = station.run(_pass, picos=(1, 2))
+    run = station.run(_pass, picos={1: "mouse3d", 2: "mouse3d"})
     assert run.results[0].outcome == "skipped"
     assert run.results[0].attempts[0].reason == "needs Pico 2"
     assert not run.clean()
@@ -406,12 +458,116 @@ def test_a_station_without_the_markers_of_the_checks_is_left_alone(
 
 
 @pytest.mark.integration
-def test_every_check_begins_with_two_idle_3d_mice(station: _Station) -> None:
-    run = station.run(lambda ctx: ctx.picos[1].do("plug xbox", "axis lx 500"), _pass)
+def test_every_check_begins_with_its_devices_at_rest_and_the_markers_at_home(station: _Station) -> None:
+    def leave_a_mess(ctx: Any) -> None:
+        ctx.picos[1].do("axis lx 500")
+        ctx.station.lock(True)
+        station.web.places = {1: (3.0, 1.0, 0.0), 2: (4.0, 1.0, 0.0)}
+
+    seen = []
+
+    def look(ctx: Any) -> None:
+        seen.append((station.web.locked, [ctx.station.is_at(marker, _HOME) for marker in (1, 2)]))
+
+    run = station.run(leave_a_mess, look, picos={1: "xbox"})
+
     assert run.clean()
+    assert seen == [(False, [True, True])]
     sent = station.ports[1].sent
-    assert sent[sent.index("axis lx 500") + 1 :][:4] == ["status", "plug mouse3d", "button left 1", "button left 0"]
-    assert station.ports[1].device == "mouse3d"
+    assert sent[sent.index("axis lx 500") + 1 :][:2] == ["status", "release"]
+    assert [command for command in station.ports[2].sent if command.startswith("plug")] == ["plug mouse3d OFTEST2"]
+    # Parking marker 2 for a moment selects marker 1.
+    parks = [message[0] for message in station.web.messages if "park" in message[0]]
+    assert parks == ["/marker/2/park", "/marker/2/unpark"] * 2
+
+
+@pytest.mark.integration
+def test_the_stations_own_keyboard_is_not_taken_for_a_pico(station: _Station) -> None:
+    station.web.own_keyboards = 1
+    seen: list[int] = []
+    run = station.run(lambda ctx: seen.append(ctx.station.keyboards()), picos={2: "keyboard"})
+    assert run.clean()
+    assert seen == [2]
+
+
+@pytest.mark.integration
+def test_an_unplugged_pico_joins_again_for_the_next_check(station: _Station) -> None:
+    assert station.run(lambda ctx: ctx.picos[1].unplug(), _pass).clean()
+    sent = station.ports[1].sent
+    assert sent[sent.index("unplug") + 1 :][:2] == ["status", "plug mouse3d OFTEST1"]
+
+
+@pytest.mark.integration
+def test_the_settings_are_loaded_again_after_a_check_that_failed_or_changed_them(station: _Station) -> None:
+    before = station.files()
+
+    def change(ctx: Any) -> None:
+        ctx.spend_settings()
+        station.config.write_text("changed = true\n" + station.config.read_text(encoding="utf-8"), encoding="utf-8")
+
+    def fail(ctx: Any) -> None:
+        ctx.expect(False, "broken")
+
+    run = station.run(change, _pass, fail, _pass)
+
+    assert [result.outcome for result in run.results] == ["passed", "passed", "failed", "passed"]
+    # The first load, one after the change, one after each failed attempt, and the restore.
+    assert station.services() == ["stop", "start"] * 5
+    for number in range(1, 5):
+        started = tomllib.loads((station.home / f"started-{number}.toml").read_text(encoding="utf-8"))
+        assert started == station.loaded()
+    assert station.files() == before
+
+
+@pytest.mark.integration
+def test_a_page_comes_back_as_its_text(station: _Station) -> None:
+    link = station.link()
+    link.connect()
+    assert link.get("/page").strip() == "<div>a page</div>"
+    assert link.submit("/form", ref="a|b c") == {"ref": ["a|b c"]}
+    link.close()
+
+
+@pytest.mark.unit
+def test_a_usb_device_is_found_by_its_serial_number(
+    tool: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from openfollow.input.controller_identity import resolve_key
+
+    device = tmp_path / "devices/platform/host.0/usb3/3-2"
+    for directory, serial in ((device, "OFTEST1"), (device.parent, "host.0")):
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "serial").write_text(f"{serial}\n", encoding="utf-8")
+    (device / "devpath").write_text("2\n", encoding="utf-8")
+    (device / "busnum").write_text("3\n", encoding="utf-8")
+    (device / "input5").mkdir()
+    (tmp_path / "bus/usb/devices").mkdir(parents=True)
+    for target in (device, device.parent):
+        (tmp_path / "bus/usb/devices" / target.name).symlink_to(target)
+    (tmp_path / "class/input/event5").mkdir(parents=True)
+    (tmp_path / "class/input/event5/device").symlink_to(device / "input5")
+    monkeypatch.setattr(tool.agent, "SYSFS", tmp_path)
+
+    sockets = tool.agent.Agent(tmp_path).op_sockets()
+
+    assert sockets == {"OFTEST1": resolve_key("/dev/input/event5", sysfs_root=tmp_path)}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("page", "wanted"),
+    [
+        ('0.50<span class="x">not picked up</span></span>', (0.5, False)),
+        ('1.00<span class="x" data-picked-up>not picked up</span></span>', (1.0, True)),
+    ],
+)
+def test_a_fader_is_read_from_its_page(tool: SimpleNamespace, page: str, wanted: tuple[float, bool]) -> None:
+    station = tool.station.Station("station", "", "")
+    other = '<span id="midi-fader-strip-value-1" class="y">0.25<span class="x" data-picked-up>on</span></span>'
+    station.get = lambda _path: f'{other}<span id="midi-fader-strip-value-2" class="y">{page}'
+    assert station.fader(2) == wanted
+    with pytest.raises(tool.station.StationError, match="no fader 3"):
+        station.fader(3)
 
 
 @pytest.mark.integration
@@ -732,7 +888,7 @@ def test_a_late_answer_is_not_taken_for_the_next(station: _Station) -> None:
     link = station.link()
     link.connect()
     link._agent.stdin.write('{"id": -1, "op": "pending"}\n')
-    assert link.position(2) == (2.0, 0.0, 1.6)
+    assert link.position(2) == (0.0, 0.0, 0.0)
     assert link.call("failed_services") == ["some.service"]
     link.close()
 
@@ -752,24 +908,44 @@ def _flat(table: dict[str, Any], prefix: str = "") -> dict[str, Any]:
 @pytest.mark.unit
 def test_openfollow_takes_every_test_setting_as_written(tool: SimpleNamespace, tmp_path: Path) -> None:
     path = tmp_path / "config.toml"
-    path.write_text(tool.runner.PROFILE.read_text(encoding="utf-8"), encoding="utf-8")
+    path.write_text(tool.runner.PROFILE, encoding="utf-8")
     config = load_config(str(path))
     for name, wanted in _flat(tomllib.loads(path.read_text(encoding="utf-8"))).items():
         value: Any = config
         for part in name.split("."):
             value = value[int(part)] if isinstance(value, dict) else getattr(value, part)
         if isinstance(value, list) and value and dataclasses.is_dataclass(value[0]):
-            value = [dataclasses.asdict(entry) for entry in value]
+            # A list may be filled up, and an entry holds fields the file leaves out.
+            entries = [dataclasses.asdict(entry) for entry in value]
+            value = [{key: entry[key] for key in row} for entry, row in zip(entries, wanted, strict=False)]
         assert value == wanted, name
 
 
 @pytest.mark.unit
+def test_no_setting_of_the_station_reaches_the_input_checks(tool: SimpleNamespace) -> None:
+    settings = tomllib.loads(tool.runner.PROFILE)
+    unused = {
+        "controller": {
+            *("button_name_style", "marker_fader_max_speed_s"),
+            *(f"{menu}_{key}" for menu in ("btn_settings", "src_btn") for key in ("confirm", "cancel")),  # read nowhere
+            "slot_pins",  # set by the runner
+        },
+        "mouse3d": {f"{part}_{axis}" for part in ("sens", "deadzone", "invert") for axis in ("pitch", "yaw", "roll")},
+    }
+    config = AppConfig()
+    for section, left in unused.items():
+        fields = {field.name for field in dataclasses.fields(getattr(config, section))}
+        assert fields - set(settings[section]) == left
+    assert set(DEFAULT_SHOWN_FEATURES) == set(settings["ui"]["shown_features"])
+
+
+@pytest.mark.unit
 def test_the_checks_know_the_test_settings(tool: SimpleNamespace) -> None:
-    settings = tomllib.loads(tool.runner.PROFILE.read_text(encoding="utf-8"))
+    settings = tomllib.loads(tool.runner.PROFILE)
     marker = settings["marker"]
-    assert [marker[f"default_pos_{axis}"] for axis in "xyz"] == list(tool.base.HOME)
-    assert set(settings["marker_move_speeds"].values()) == {tool.base.SPEED}
-    assert settings["mouse3d"]["btn_reset"] == 0  # what the runner presses before every check
+    assert [marker[f"default_pos_{axis}"] for axis in "xyz"] == list(tool.runner.HOME)
+    assert set(settings["marker_move_speeds"].values()) == {tool.runner.SPEED}
+    assert settings["midi"]["patches"][1]["serial"] == tool.runner.Pico(2, _Port()).serial
 
 
 # --------------------------------------------------------------------------- #
@@ -820,6 +996,9 @@ class _Marker:
     def position(self, _marker: int) -> tuple[float, ...]:
         return tuple(self.place)
 
+    def is_at(self, _marker: int, place: tuple[float, ...]) -> bool:
+        return tuple(self.place) == place
+
     def wait_until(self, what: str, true: Callable[[], bool], _seconds: float) -> None:
         if not true():
             raise self.tool.station.StationError(what)
@@ -850,6 +1029,122 @@ def test_the_base_test_finds(tool: SimpleNamespace, monkeypatch: pytest.MonkeyPa
     marker = _Marker(tool, monkeypatch, fault)
     with pytest.raises(tool.station.CheckFailed, match=reason):
         tool.base.mouse3d(tool.runner.Context(marker, marker.picos))
+
+
+@pytest.mark.unit
+def test_the_pointer_lands_on_the_stage_position_on_any_screen(
+    tool: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mouse = importlib.import_module("station_check.checks.mouse")
+    monkeypatch.setattr(mouse, "time", SimpleNamespace(sleep=lambda _s: None))
+    link = SimpleNamespace(
+        stats=lambda: {"system": {"output_resolution": {"width": 1001, "height": 501}}},
+        post=lambda _path, body: {"points": [[(body["w"] - 1) / 4, (body["h"] - 1) / 2]]},
+    )
+    port = _Port()
+    mouse._point(tool.runner.Context(link, {}), tool.runner.Pico(2, port), 0.0, 0.0)
+    assert port.sent == ["at 8192 16384"]
+    link.stats = lambda: {"system": {"output_resolution": None}}
+    with pytest.raises(tool.station.CheckFailed, match="draws no picture"):
+        mouse._point(tool.runner.Context(link, {}), tool.runner.Pico(2, port), 0.0, 0.0)
+
+
+def _way(tool: SimpleNamespace, **speeds: tuple[float, float, float]) -> Any:
+    """Markers ``m1`` and ``m2`` moving for a second at the speeds given, in m/s."""
+    motion = tool.station.Motion()
+    for marker in (1, 2):
+        speed = speeds.get(f"m{marker}", (0.0, 0.0, 0.0))
+        motion.samples[marker] = [(n / 50, *(part * n / 50 for part in speed)) for n in range(51)]
+    return motion
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("speeds", "reason"),
+    [
+        ({"m1": (0.0, -2.0, 0.0)}, None),
+        ({"m1": (0.0, -1.85, 0.0)}, None),
+        ({}, "marker 1 moved at 0.00 m/s along -Y"),
+        ({"m1": (0.0, 2.0, 0.0)}, "marker 1 moved at -2.00 m/s along -Y"),
+        ({"m1": (0.0, -1.7, 0.0)}, "marker 1 moved at 1.70 m/s"),
+        ({"m1": (0.0, -2.3, 0.0)}, "marker 1 moved at 2.30 m/s"),
+        ({"m1": (0.0, -2.0, 0.1)}, "marker 1 also moved 0.10 m in Z"),
+        ({"m1": (0.0, -2.0, 0.0), "m2": (0.1, 0.0, 0.0)}, "marker 2 moved 0.10 m"),
+    ],
+)
+def test_a_marker_has_to_go_where_it_is_pushed(tool: SimpleNamespace, speeds: Any, reason: str | None) -> None:
+    context = tool.runner.Context(None, {})
+    motion = _way(tool, **speeds)
+    if reason is None:
+        tool.moves.expect_move(context, motion, "push", 1, (0, -1, 0))
+    else:
+        with pytest.raises(tool.station.CheckFailed, match=reason):
+            tool.moves.expect_move(context, motion, "push", 1, (0, -1, 0))
+
+
+@pytest.mark.unit
+def test_a_marker_that_left_and_came_back_did_not_stand_still(tool: SimpleNamespace) -> None:
+    context, motion = tool.runner.Context(None, {}), _way(tool)
+    tool.moves.expect_still(context, motion, "while typing", 1, 2)
+    motion.samples[2][20] = (0.4, 0.0, -0.4, 0.0)
+    with pytest.raises(tool.station.CheckFailed, match="while typing: marker 2 moved 0.40 m"):
+        tool.moves.expect_still(context, motion, "while typing", 1, 2)
+
+
+@pytest.mark.integration
+def test_a_pico_the_station_does_not_see_is_no_fault_of_openfollow(
+    station: _Station, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def vanish(ctx: Any) -> None:
+        def gone(*_args: Any) -> None:
+            raise station.tool.station.StationError("the Picos did not happen")
+
+        monkeypatch.setattr(station.tool.station.Station, "sockets", gone)
+        ctx.spend_settings()
+
+    run = station.run(vanish, _pass)
+    assert [result.outcome for result in run.results] == ["passed", "error"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("moved_first", "moves_for", "reason"),
+    [(True, 0.1, None), (False, 0.0, "did not move"), (True, 0.9, "still moved after its device was pulled")],
+)
+def test_a_marker_has_to_stop_when_its_device_is_pulled(
+    tool: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, moved_first: bool, moves_for: float, reason: str | None
+) -> None:
+    monkeypatch.setattr(tool.moves, "time", SimpleNamespace(sleep=lambda _s: None))
+    motion = tool.station.Motion()
+    motion.samples[1] = [(n / 50, min(n / 50, moves_for), 0.0, 1.6) for n in range(51)]
+    link = SimpleNamespace(track=lambda _m: contextlib.nullcontext(motion), is_at=lambda _m, _p: not moved_first)
+    context = tool.runner.Context(link, {})
+    pico = tool.runner.Pico(1, _Port())
+    if reason is None:
+        place = tool.moves.lose_while(context, pico, 1, "axis x 1000")
+        assert (place, pico.do("status")["open"]) == ((moves_for, 0.0, 1.6), "0")
+        with pytest.raises(tool.station.CheckFailed, match="marker 1 moved while its device came back"):
+            tool.moves.expect_left(context, 1, place)
+    else:
+        with pytest.raises(tool.station.CheckFailed, match=reason):
+            tool.moves.lose_while(context, pico, 1, "axis x 1000")
+
+
+@pytest.mark.unit
+def test_every_check_belongs_to_an_area_and_needs_devices_a_pico_can_be(
+    tool: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.syspath_prepend(str(_TEST_PI / "pico"))
+    devices = {role.NAME for role in importlib.import_module("roles").ROLES}
+    checks = tool.registry.load_checks()
+    assert {check.area for check in checks.values()} <= {"base", "gamepad", "input", "mouse3d"}
+    for check in checks.values():
+        assert set(check.picos) <= {1, 2} and set(check.picos.values()) <= devices, check.name
+    # OpenFollow lets a lone controller steer the selected marker instead of the one of its slot.
+    lone = [name for name, check in checks.items() if check.area == "gamepad" and set(check.picos) == {2}]
+    assert not lone
+    assert set(checks["input.keyboard_layout"].picos) == {1, 2}
+    assert len(tool.registry.select(checks, tool.registry.load_profiles()["full"])) == len(checks)
 
 
 def _stats(frames: int = 5, **changed: Any) -> dict[str, Any]:

@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import json
 import queue
+import re
 import shlex
 import subprocess
 import threading
@@ -170,6 +171,9 @@ class Station:
     def post(self, path: str, body: Any) -> Any:
         return self.call("http", path=path, body=body)
 
+    def submit(self, path: str, **form: str) -> Any:
+        return self.call("http", path=path, form=form)
+
     def stats(self) -> dict[str, Any]:
         stats: dict[str, Any] = self.get("/api/stats")
         return stats
@@ -177,6 +181,43 @@ class Station:
     def position(self, marker: int) -> tuple[float, float, float]:
         place = self.get(f"/api/paths/marker/{marker}")
         return place["x"], place["y"], place["z"]
+
+    def is_at(self, marker: int, place: Sequence[float], within: float = 0.005) -> bool:
+        return all(abs(is_ - wanted) <= within for is_, wanted in zip(self.position(marker), place, strict=True))
+
+    def place(self, markers: Sequence[int], place: Sequence[float]) -> None:
+        """Put the markers there over OSC, which needs none of the devices the checks are about."""
+        self.call("osc", messages=[[f"/marker/{marker}", *place] for marker in markers])
+        self.wait_until("the move over OSC", lambda: all(self.is_at(marker, place) for marker in markers), 3)
+
+    def slot(self, number: int) -> dict[str, Any]:
+        """What is in controller slot ``number``, empty when there is none."""
+        items = self.stats()["controllers"]["items"]
+        return next((item for item in items if item["controller_index"] == number - 1), {})
+
+    def speed(self, number: int) -> float:
+        """The speed the controller in slot ``number`` moves its marker at."""
+        return round(self.slot(number).get("effective_speed", 0.0), 3)
+
+    def keyboards(self) -> int:
+        """How many keyboards OpenFollow reads."""
+        return self.stats()["keyboard"]["devices"] or 0
+
+    def fader(self, number: int) -> tuple[float, bool]:
+        """The value of a virtual fader, and whether its device has picked it up."""
+        page = self.get("/section/midi/faders/values")
+        found = re.search(rf'id="midi-fader-strip-value-{number}"[^>]*>([\d.]+)<span[^>]*?( data-picked-up)?>', page)
+        if found is None:
+            raise StationError(f"the station shows no fader {number}")
+        return float(found[1]), found[2] is not None
+
+    def lock(self, locked: bool) -> None:
+        self.post("/api/surface-lock", {"locked": locked})
+        self.wait_until(f"Surface Lock {'on' if locked else 'off'}", lambda: self.locked() == locked, 3)
+
+    def locked(self) -> bool:
+        locked: bool = self.stats()["surface_lock"]["locked"]
+        return locked
 
     @contextlib.contextmanager
     def track(self, *markers: int) -> Iterator[Motion]:
@@ -203,7 +244,7 @@ class Station:
                 reason = f" ({exc})"
             if time.monotonic() >= deadline:
                 raise StationError(f"{what} did not happen within {seconds:.0f} s{reason}")
-            time.sleep(0.25)
+            time.sleep(0.1)
 
     def wait_ready(self) -> None:
         """Wait until OpenFollow answers and its frame clock runs."""
@@ -215,6 +256,10 @@ class Station:
         self.wait_until("the start of OpenFollow", running, READY_S)
 
     # -- its settings --------------------------------------------------------------
+
+    def sockets(self) -> dict[str, str]:
+        sockets: dict[str, str] = self.call("sockets")
+        return sockets
 
     def load(self, profile: dict[str, Any]) -> None:
         """Lay ``profile`` over the station's settings and wait until OpenFollow runs evenly with them."""

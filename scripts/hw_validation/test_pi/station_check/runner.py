@@ -20,12 +20,17 @@ from typing import Any, Protocol
 from .registry import Check
 from .station import CheckFailed, RigError, Station
 
-PROFILE = Path(__file__).with_name("station_profile.toml")
+PROFILE = Path(__file__).with_name("station_profile.toml").read_text(encoding="utf-8")
 BUSY_MINUTES = 30  # renewed before every check, so a run that died frees the station by itself
 ANSWER_S = 60.0
 RESTORE_TRIES = 6
 RESTORE_PAUSE_S = 20.0
-DEVICE = "mouse3d"  # what every Pico is between two checks
+DEVICE = "mouse3d"  # what a Pico is that a check does not need
+# What OpenFollow calls the controllers among the devices.
+CONTROLLERS = {"mouse3d": "SpaceNavigator", "gamepad": "Logitech Dual Action", "xbox": "Xbox 360 Controller"}
+HOME = (0.0, 0.0, 1.6)  # where every check begins, the default position in station_profile.toml
+SPEED = 2.0  # marker_move_speeds there
+RECOGNISE_S = {"midi": 4.0, "mouse": 2.0, "pointer": 2.0}  # after plugging: OpenFollow does not say that it sees them
 
 PASSED, FAILED, UNSTABLE, ERROR, SKIPPED = "passed", "failed", "unstable", "error", "skipped"
 
@@ -41,6 +46,8 @@ class Pico:
 
     def __init__(self, number: int, port: Port) -> None:
         self.number, self._port = number, port
+        self.serial = f"OFTEST{number}"
+        self._device = ""
         self.sent: list[tuple[float, str]] = []
 
     def do(self, *commands: str) -> dict[str, str]:
@@ -56,13 +63,20 @@ class Pico:
                 raise RigError(f"Pico {self.number} refused {command!r}: {reply}")
         return dict(word.split("=", 1) for word in reply.split() if "=" in word)
 
-    def plug(self, device: str) -> None:
-        """Become ``device`` with nothing pressed, leaving the bus only when it is another one."""
-        status = self.do("status")
-        if status.get("device") == device and status.get("open") == "1":
+    def plug(self, device: str, serial: str = "") -> bool:
+        """Become ``device`` with nothing pressed; ``False`` when it was that already and stayed on the bus."""
+        wanted = f"{device} {serial or self.serial}"
+        if self._device == wanted and self.do("status").get("open") == "1":
             self.do("release")
-        elif self.do(f"plug {device}").get("open") != "1":
+            return False
+        self._device = ""
+        if self.do(f"plug {wanted}").get("open") != "1":
             raise RigError(f"Pico {self.number}: the station did not open the {device}")
+        self._device = wanted
+        return True
+
+    def unplug(self) -> None:
+        self.do("unplug")
 
     def press(self, button: str, seconds: float = 0.1) -> None:
         self.do(f"button {button} 1")
@@ -79,6 +93,11 @@ class Context:
     def __init__(self, station: Station, picos: dict[int, Pico]) -> None:
         self.station, self.picos = station, picos
         self.values: dict[str, Any] = {}
+        self.fresh = True
+
+    def spend_settings(self) -> None:
+        """Say that the check changes the station's settings, so the next one needs them loaded again."""
+        self.fresh = False
 
     def note(self, name: str, value: Any) -> None:
         """Keep a measured value for the report."""
@@ -175,6 +194,8 @@ class Runner:
         self.picture, self.log = picture, log
         # The same for every run from here: only one goes on at a time, and it follows one that died.
         self._busy_id = f"check-{socket.gethostname()}"
+        self._fresh = False  # whether OpenFollow runs with the test settings as they are in the file
+        self._own_keyboards = 0  # plugged into the station besides the Picos
 
     # -- holding the station ------------------------------------------------------
 
@@ -228,16 +249,35 @@ class Runner:
             raise RigError(f"OpenFollow does not answer on 127.0.0.1 of the station: {exc}") from exc
         if holder := self.station.call("occupied"):  # until it answered it could not say that it records
             raise RigError(f"the station is busy: {holder}")
-        profile = tomllib.loads(PROFILE.read_text(encoding="utf-8"))
+        profile = tomllib.loads(PROFILE)
         markers = [*profile["controlled_marker_ids"], *profile["viewer_marker_ids"]]
         if missing := self.station.call("missing_markers", markers=markers):
             raise RigError(
                 f"the station's marker catalog lacks marker {' and '.join(map(str, missing))}: add it there first. "
                 "The test settings would, and it would stay, here and on every station of the network"
             )
-        self.log("Loading the test settings.")
         self.run.settings = "not restored"
+        self._load()
+
+    def _load(self) -> None:
+        """Start OpenFollow with the test settings, slot 1 bound to the socket Pico 1 is in and slot 2 to Pico 2's."""
+        self.log("Loading the test settings.")
+        for pico in self.picos.values():
+            pico.plug(DEVICE)
+        serials = [pico.serial for pico in self.picos.values()]
+        try:
+            self.station.wait_until("the Picos", lambda: set(serials) <= set(self.station.sockets()), 10)
+        except CheckFailed as exc:
+            raise RigError(f"the station's USB: {exc}") from exc
+        sockets = self.station.sockets()
+        profile = tomllib.loads(PROFILE)
+        profile["controller"]["slot_pins"] = [
+            {"slot": number, "key": sockets[pico.serial], "kind": DEVICE, "label": ""}
+            for number, pico in self.picos.items()
+        ]
         self.station.load(profile)
+        self._own_keyboards = self.station.keyboards()
+        self._fresh = True
 
     def _end(self) -> None:
         with contextlib.suppress(OSError):
@@ -313,7 +353,7 @@ class Runner:
             pico.sent.clear()
         outcome, reason = PASSED, ""
         try:
-            clock = self._baseline()
+            clock = self._baseline(check)
             check.run(context)
         except CheckFailed as exc:
             outcome, reason = FAILED, str(exc)
@@ -323,10 +363,12 @@ class Runner:
             outcome, reason = ERROR, traceback.format_exc(limit=-3)
         attempt = Attempt(outcome, reason, round(time.monotonic() - begun, 1), context.values)
         result.attempts.append(attempt)
+        # What a failed check left behind must not fail the next one.
+        self._fresh = context.fresh and outcome == PASSED
         if outcome != PASSED:
             self._keep_evidence(f"{len(self.run.results) + 1:03}-{check.name}-{len(result.attempts)}", clock, attempt)
 
-    def _baseline(self) -> float:
+    def _baseline(self, check: Check) -> float:
         """The same start for every check; the station's time when it began."""
         if not self.station.connected:
             self.station.connect()
@@ -334,18 +376,28 @@ class Runner:
         holder = self._take()
         if holder:
             raise RigError(f"the station was taken by {holder}")
-        for pico in self.picos.values():
-            pico.plug(DEVICE)
-        self.station.post("/api/surface-lock", {"locked": False})
-        count = len(self.picos)
-        self.station.wait_until(
-            f"the return of {count} controllers",
-            lambda: self.station.stats()["controllers"]["connected_count"] >= count,
-            10,
-        )
-        for pico in self.picos.values():
-            pico.press("left")  # btn_reset in station_profile.toml
+        if not self._fresh:
+            self._load()
+        devices = {number: check.picos.get(number, DEVICE) for number in self.picos}
+        plugged = [devices[number] for number, pico in self.picos.items() if pico.plug(devices[number])]
+        self.station.lock(False)
+        self.station.wait_until("the devices of the check", lambda: self._there(devices), 10)
+        time.sleep(max((RECOGNISE_S.get(device, 0.5) for device in plugged), default=0.0))
+        # Parking a marker moves the selection off it, so this selects marker 1.
+        self.station.call("osc", messages=[["/marker/2/park"]])
+        time.sleep(0.1)
+        self.station.call("osc", messages=[["/marker/2/unpark"]])
+        self.station.place((1, 2), HOME)
         return clock
+
+    def _there(self, devices: dict[int, str]) -> bool:
+        """Whether OpenFollow sees the devices as far as it says so, each controller in the slot of its Pico."""
+        stats = self.station.stats()
+        slots = {item["controller_index"] + 1: item for item in stats["controllers"]["items"] if item["connected"]}
+        keyboards = self._own_keyboards + sum(device == "keyboard" for device in devices.values())
+        return self.station.keyboards() == keyboards and all(
+            slots.get(number, {}).get("name") == CONTROLLERS.get(device) for number, device in devices.items()
+        )
 
     def _keep_evidence(self, name: str, clock: float, attempt: Attempt) -> None:
         if self.picture(self.run.directory / f"{name}.jpg"):

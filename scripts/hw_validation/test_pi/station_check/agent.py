@@ -16,7 +16,10 @@ import hashlib
 import http.cookiejar
 import json
 import os
+import re
 import shutil
+import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -34,6 +37,7 @@ import tomli_w
 BACKUP = "station-check-backup"
 MANIFEST = "manifest.json"
 HTTP_TIMEOUT_S = 5
+SYSFS = Path("/sys")
 SLOW_ANSWER_S = 0.05  # a few milliseconds are usual
 
 
@@ -95,19 +99,36 @@ class Agent:
         self._web = web
         return web
 
-    def op_http(self, path: str, body: Any = None) -> Any:
-        """GET ``path``, or POST ``body`` to it as JSON."""
+    def op_http(self, path: str, body: Any = None, form: dict[str, str] | None = None) -> Any:
+        """GET ``path``, or POST to it ``body`` as JSON or ``form`` as a form; a page comes back as its text."""
         base, _ = self._base()
-        headers = {} if body is None else {"Origin": base, "Content-Type": "application/json"}
-        data = None if body is None else json.dumps(body).encode()
-        request = urllib.request.Request(base + path, data, headers)
+        request = urllib.request.Request(base + path)
+        if form is not None:
+            request = urllib.request.Request(base + path, urllib.parse.urlencode(form).encode(), {"Origin": base})
+        elif body is not None:
+            headers = {"Origin": base, "Content-Type": "application/json"}
+            request = urllib.request.Request(base + path, json.dumps(body).encode(), headers)
         try:
             answer = (self._web or self._log_in()).open(request, timeout=HTTP_TIMEOUT_S)
         except urllib.error.HTTPError as exc:
             if exc.code != 401:
                 raise
             answer = self._log_in().open(request, timeout=HTTP_TIMEOUT_S)
-        return json.loads(answer.read())
+        text = answer.read().decode()
+        return text if text.lstrip().startswith("<") else json.loads(text)
+
+    def op_osc(self, messages: list[list[Any]]) -> None:
+        """Send OSC messages, each an address and its floats, to OpenFollow."""
+
+        def padded(text: str) -> bytes:
+            data = text.encode()
+            return data + bytes(4 - len(data) % 4)
+
+        settings = tomllib.loads(self.config.read_text(encoding="utf-8"))
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+            for address, *values in messages:
+                data = padded(address) + padded("," + "f" * len(values)) + struct.pack(f">{len(values)}f", *values)
+                sender.sendto(data, ("127.0.0.1", settings["osc"].get("port", 8765)))
 
     # -- where the markers are ------------------------------------------------
 
@@ -212,6 +233,17 @@ class Agent:
         """Whether the settings of an earlier run still wait to be restored."""
         return self.backup.is_dir()
 
+    def op_sockets(self) -> dict[str, str]:
+        """Per serial number of a USB device, the socket it sits in as OpenFollow names it (``slot_pins``)."""
+        sockets = {}
+        for file in SYSFS.glob("bus/usb/devices/*/serial"):
+            device = file.parent.resolve()
+            hub = next((parent for parent in device.parents if re.fullmatch(r"usb\d+", parent.name)), None)
+            if hub is not None:
+                host = hub.parent.relative_to((SYSFS / "devices").resolve()).as_posix()
+                sockets[file.read_text().strip()] = f"usb:{host}:{(device / 'devpath').read_text().strip()}"
+        return sockets
+
     def op_missing_markers(self, markers: list[int]) -> list[int]:
         """Which ids the marker catalog lacks. OpenFollow would add them, and the catalog reaches every station."""
         own = tomllib.loads(self.config.read_text(encoding="utf-8"))
@@ -220,14 +252,13 @@ class Agent:
         return sorted(set(markers) - {entry["id"] for entry in entries if not entry.get("tombstone")})
 
     def op_load(self, profile: dict[str, Any]) -> None:
-        """Save the station's settings and start OpenFollow with ``profile`` laid over them."""
+        """Start OpenFollow with ``profile`` laid over the station's settings, saved here first if they are not yet."""
         with self._alone():
-            if self.op_pending():
-                raise RuntimeError("the settings of an earlier run are not restored yet")
             try:
                 self._service("stop")
-                self._save()
-                own = tomllib.loads(self.config.read_text(encoding="utf-8"))
+                if not self.op_pending():
+                    self._save()
+                own = tomllib.loads((self.backup / self.config.name).read_text(encoding="utf-8"))
                 _write(self.config, tomli_w.dumps(merged(own, profile)).encode())
             finally:
                 self._service("start")

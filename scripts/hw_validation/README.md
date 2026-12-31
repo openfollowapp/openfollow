@@ -191,7 +191,7 @@ station: it moves the simulated devices and reads what the station makes of them
 
 ```sh
 make station-check                              # the short profile
-make station-check ARGS="run --scope mouse3d"   # and every check of one area
+make station-check ARGS="run --scope input"     # and every check of one area: mouse3d, gamepad, input
 make station-check ARGS="run --profile full"    # before a release
 make station-check ARGS="run --test base.mouse3d --repeat 20"
 make station-check ARGS=list
@@ -202,19 +202,25 @@ it. Meanwhile the station is marked as busy (`scripts/station_busy.py`), so no g
 there, and a run waits for a gate or a recording that is going on.
 
 - **Settings**: a run lays `station_profile.toml` over the station's own settings and puts
-  those back at the end, compared byte by byte, also after Ctrl-C or an error. A run that died leaves them in
-  `station-check-backup` beside the station's `config.toml`; the next run restores them
-  first, `ARGS=restore` does it by hand. What was set in between is then kept as
-  `config.toml.station-check-replaced-<time>`. OpenFollow restarts for both;
-  its diagnostics archive then also holds the logs of the run.
+  those back at the end, compared byte by byte, also after Ctrl-C or an error. A run that
+  died leaves them in `station-check-backup` beside the station's `config.toml`; the next
+  run restores them first, `ARGS=restore` does it by hand. What was set in between is then
+  kept as `config.toml.station-check-replaced-<time>`. OpenFollow restarts for both, and
+  after a check that failed or that changes settings, so the next one starts clean; its
+  diagnostics archive then also holds the logs of the run.
+- **Devices**: a check names what each Pico has to be:
+  `@check("gamepad.two", ..., picos={1: "gamepad", 2: "xbox"})`. Pico 1 always holds
+  controller slot 1 and Pico 2 slot 2 (`slot_pins`). Before each check OSC from the
+  station itself puts the markers in place, which needs none of the devices.
 - **Markers**: the checks move markers 1 and 2. A run does not start when the station's
   catalog lacks one: OpenFollow would add it, there and on every station of the network.
 - **Result**: `report.md`, `report.json` and `summary.md` in `~/station-checks/<time>/` on
-  the test Pi. A check that fails runs once more and counts as `unstable` when it passes
-  then; its picture from the capture card, OpenFollow's log and the course of the markers
-  are kept beside the report. Only `summary.md` is free of addresses and names.
-- **A new check** is a function in `station_check/checks/<area>.py` with `@check`, its area
-  a commit scope. `profiles.toml` says which checks run how often.
+  the test Pi. A check that fails runs once more on a restarted OpenFollow and counts as
+  `unstable` when it passes then; its picture from the capture card, OpenFollow's log and
+  the course of the markers are kept beside the report. Only `summary.md` is free of
+  addresses and names.
+- **A new check** is a function with `@check` in `station_check/checks/`. The first part of
+  its name is its area, a commit scope. `profiles.toml` says which checks run how often.
 
 The test Pi needs Python 3.11, `v4l2-ctl` for the pictures, and an ssh host `station`
 whose key logs in as the user OpenFollow runs as, with `sudo` for `systemctl` without a

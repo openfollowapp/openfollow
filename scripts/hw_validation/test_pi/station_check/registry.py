@@ -36,7 +36,7 @@ CHECKS: dict[str, Check] = {}
 def check(
     name: str, title: str, *, picos: Mapping[int, str] | None = None, seconds: int = 10
 ) -> Callable[[Callable[[Context], None]], Callable[[Context], None]]:
-    """Register a check. ``name`` starts with its area, a commit scope or ``base``: ``midi.fader``."""
+    """Register a check. ``name`` starts with its area, a commit scope or ``base``: ``input.midi_fader``."""
 
     def register(run: Callable[[Context], None]) -> Callable[[Context], None]:
         if name in CHECKS:

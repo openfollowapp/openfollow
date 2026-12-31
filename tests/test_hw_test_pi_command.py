@@ -8,7 +8,6 @@ from __future__ import annotations
 import importlib.util
 import os
 import pty
-import select
 import threading
 import tty
 from collections.abc import Iterator
@@ -33,9 +32,10 @@ def tool() -> Any:
 
 @pytest.fixture
 def pico_port() -> Iterator[str]:
-    """A Pico that knows ``status``, refuses ``bogus`` and ignores everything else."""
+    """A Pico that knows ``status``, refuses ``bogus``, is late for ``slow`` and ignores everything else."""
     master, slave = pty.openpty()
     tty.setraw(slave)
+    held: list[bytes] = []
     answers = {b"status": b"ok device=mouse3d\n", b"bogus": b"error unknown command\n"}
 
     def serve() -> None:
@@ -47,7 +47,12 @@ def pico_port() -> Iterator[str]:
                 continue
             if line == b"stop":
                 return
-            os.write(master, answers.get(line) or b"")
+            tag, _, command = line.partition(b" ")
+            if command in answers:
+                os.write(master, held.pop() if held else b"")
+                os.write(master, tag + b" " + answers[command])
+            elif command == b"slow":  # answered only once the next command is in
+                held.append(tag + b" ok slow\n")
             line = b""
 
     thread = threading.Thread(target=serve, daemon=True)
@@ -63,6 +68,7 @@ def pico_port() -> Iterator[str]:
     ("commands", "status", "output"),
     [
         (["status"], 0, "status: ok device=mouse3d\n"),
+        (["status", "wait 1", "status"], 0, "status: ok device=mouse3d\n" * 2),
         (["bogus", "status"], 1, "bogus: error unknown command\nstatus: ok device=mouse3d\n"),
     ],
 )
@@ -90,10 +96,11 @@ def test_a_silent_pico_times_out(tool: Any, pico_port: str) -> None:
 
 def test_a_late_reply_is_not_taken_for_the_next_one(tool: Any, pico_port: str) -> None:
     pico = tool.Pico(pico_port)
-    late = os.open(pico_port, os.O_RDWR | os.O_NOCTTY)
-    os.write(late, b"bogus\n")
-    assert select.select([pico.fd], [], [], 5)[0]
-    os.close(late)
+    with pytest.raises(TimeoutError):
+        pico.send("slow", timeout=0.05)
+    with pytest.raises(TimeoutError):
+        pico.send("silence", timeout=0.05)
+    assert pico.send("bogus") == "error unknown command"
     assert pico.send("status") == "ok device=mouse3d"
     pico.close()
 

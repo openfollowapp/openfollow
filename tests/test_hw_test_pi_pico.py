@@ -9,6 +9,7 @@ import importlib.util
 import struct
 import sys
 import types
+from itertools import groupby
 from pathlib import Path
 from typing import Any
 
@@ -312,6 +313,9 @@ class _Bench:
         self.resets = 0
         self.opens_after = 0  # ms the host takes to set a device up
         self.open_at: int | None = None
+        self.transfer_ms = 0  # how long the host takes to fetch a report
+        self.busy_until = 0
+        self.fail_at: int | None = None  # the next transfer from then on fails, as on a bus reset
 
     def sleep_ms(self, ms: int) -> None:
         self.now += max(ms, 1)
@@ -325,6 +329,18 @@ class _Bench:
 
     def reset(self) -> None:
         self.resets += 1
+
+    def busy(self) -> bool:
+        return self.now < self.busy_until
+
+    def transfer(self, data: Any) -> None:
+        if self.fail_at is not None and self.now >= self.fail_at:
+            self.fail_at = None
+            raise OSError
+        if self.busy():
+            raise RuntimeError("xfer_pending")
+        self.sent.append(data)
+        self.busy_until = self.now + self.transfer_ms
 
     def modules(self) -> dict[str, types.ModuleType]:
         bench = self
@@ -341,17 +357,19 @@ class _Bench:
                 return self._open
 
             def busy(self) -> bool:
-                return False
+                return bench.busy()
 
             def xfer_pending(self, ep: int) -> bool:
-                return False
+                return bench.busy()
 
             def submit_xfer(self, ep: int, data: Any, done: Any = None) -> None:
                 if ep & 0x80:
-                    bench.sent.append(bytes(data))
+                    bench.transfer(bytes(data))
 
             def send_event(self, *event: int) -> bool:
-                bench.sent.append(event)
+                if bench.busy():
+                    return False
+                bench.transfer(event)
                 return True
 
         class Device:
@@ -378,9 +396,9 @@ class _Bench:
                 out, bench.rx = bench.rx[:count], bench.rx[count:]
                 return out
 
-            def write(self, text: str) -> None:
+            def write(self, text: bytes) -> None:
                 assert not bench.resets
-                bench.replies.append(text.strip())
+                bench.replies.append(text.decode().strip())
 
             def flush(self) -> None:
                 pass
@@ -493,6 +511,101 @@ def test_pad_demo_closes_the_menu_it_opens(cls: Any) -> None:
     ]
     assert pressed[-2:] == ["back", "b"]
     assert sorted(pressed) == sorted(cls.BUTTONS)
+
+
+def test_a_tagged_command_is_answered_with_its_tag(monkeypatch: pytest.MonkeyPatch) -> None:
+    bench = _Bench()
+    bench.script = {8000: "#a1 status", 8100: "#b2 bogus 1", 8200: "#c3", 8300: "status"}
+    bench.run(monkeypatch, 9000)
+    assert [reply.split()[:2] for reply in bench.replies[:3]] == [["#a1", "ok"], ["#b2", "error"], ["#c3", "error"]]
+    assert bench.replies[3].startswith("ok ")
+
+
+@pytest.mark.parametrize("device", ["gamepad", "xbox", "midi", "keyboard", "mouse"])
+def test_a_slow_host_gets_every_report_in_order(monkeypatch: pytest.MonkeyPatch, device: str) -> None:
+    lines = {
+        "midi": [f"cc 1 7 {i}" for i in range(20)],
+        "mouse": [f"move {i} 0" for i in range(20)],
+    }.get(device, [])
+    if not lines:
+        button = "a" if device != "keyboard" else "w"
+        lines = [f"button {button} 1", *["status"] * 5, f"button {button} 0"]  # held longer than one transfer
+    sent = {}
+    for transfer_ms in (0, 70):
+        bench = _Bench()
+        bench.transfer_ms = transfer_ms
+        bench.script = {8000: f"plug {device}"} | {12_000 + 50 * i: line for i, line in enumerate(lines)}
+        bench.run(monkeypatch, 20_000)
+        sent[transfer_ms] = [report for report, _ in groupby(bench.sent)]  # a gamepad repeats its report
+    assert len(sent[0]) >= 2
+    assert sent[70] == sent[0]
+
+
+def test_a_failed_transfer_is_sent_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    bench = _Bench()
+    bench.script = {8000: "plug keyboard", 12_000: "button w 1", 12_500: "button w 0"}
+    bench.fail_at = 12_000
+    bench.run(monkeypatch, 14_000)
+    assert [bool(any(report)) for report in bench.sent] == [False, True, False]
+
+
+def test_a_held_key_is_reported_again_after_the_bus_was_gone(monkeypatch: pytest.MonkeyPatch) -> None:
+    bench = _Bench()
+    bench.script = {8000: "plug keyboard", 12_000: "button w 1"}
+    original = bench.sleep_ms
+
+    def sleep_ms(ms: int) -> None:
+        original(ms)
+        if 13_000 <= bench.now < 13_500:
+            bench.port._open = False
+        elif bench.now >= 13_500:
+            bench.port._open = True
+
+    monkeypatch.setattr(bench, "sleep_ms", sleep_ms)
+    bench.run(monkeypatch, 14_000)
+    assert [bool(any(report)) for report in bench.sent] == [False, True, True]
+
+
+def test_a_demo_nobody_reads_ends_and_the_pico_still_answers(monkeypatch: pytest.MonkeyPatch) -> None:
+    bench = _Bench()
+    bench.script = {8000: "plug mouse", 12_000: "demo", 16_000: "demo", 20_000: "status"}
+    bench.transfer_ms = 10**6
+    bench.run(monkeypatch, 21_000)
+    assert [reply.split()[0] for reply in bench.replies] == ["ok"] * 4
+
+
+def test_a_demo_of_the_station_keeps_the_serial_number(monkeypatch: pytest.MonkeyPatch) -> None:
+    bench = _Bench()
+    bench.script = {8000: "plug mouse3d UNIT2"}
+    original = bench.sleep_ms
+    asked: list[bool] = []
+
+    def sleep_ms(ms: int) -> None:
+        original(ms)
+        if bench.now >= 12_000 and not asked:
+            asked.append(True)
+            bench.port.on_set_report(bytes((4, roles.DEMO_CODE + 1)), 4, 2)
+
+    monkeypatch.setattr(bench, "sleep_ms", sleep_ms)
+    bench.run(monkeypatch, 60_000)
+    assert [p["serial_str"] for p in bench.plugged] == ["01AB", "UNIT2", "UNIT2", "UNIT2"]
+
+
+def test_a_new_connection_gets_no_events_of_the_old_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    bench = _Bench()
+    bench.script = {8000: "plug mouse", 12_000: "wheel 20\nplug"}
+    bench.run(monkeypatch, 16_000)
+    assert len(bench.plugged) == 3
+    assert not any(any(report) for report in bench.sent)
+
+
+def test_midi_release_ends_the_sounding_notes() -> None:
+    role = roles.Midi()
+    assert len(_run(role, "note 1 60 100", "note 2 61 100", "note 1 62 100", "note 1 62 0")) == 4
+    role.release()
+    assert role.due() == [(0x8, 0x80, 60, 0), (0x8, 0x81, 61, 0)]
+    role.release()
+    assert role.due() == []
 
 
 def test_restart_command(monkeypatch: pytest.MonkeyPatch) -> None:

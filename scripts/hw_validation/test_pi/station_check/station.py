@@ -267,9 +267,9 @@ class Station:
         self.wait_ready()
         time.sleep(SETTLE_S)
 
-    def restore(self) -> bool:
+    def restore(self, *, earlier: bool = False) -> bool:
         """Put the station's own settings back and wait for OpenFollow; ``False`` when none were saved."""
-        restored: bool = self.call("restore", timeout=200)
+        restored: bool = self.call("restore", timeout=200, earlier=earlier)
         self.wait_ready()
         return restored
 

@@ -32,7 +32,7 @@ from urllib.parse import parse_qs
 
 import pytest
 
-from openfollow.configuration import load_config
+from openfollow.configuration import DEFAULT_SHOWN_FEATURES, AppConfig, load_config
 
 _SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 _TEST_PI = _SCRIPTS / "hw_validation" / "test_pi"
@@ -253,6 +253,7 @@ def station(tool: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPat
         encoding="utf-8",
     )
     (data / "config.toml.bak").write_text("# the one before\n", encoding="utf-8")
+    (data / "markers.toml").write_text("".join(f"[[marker]]\nid = {n}\n" for n in (1, 2, 7)), encoding="utf-8")
     yield _Station(tool, home, data, web, runs, ports)
     web.shutdown()
     web.server_close()
@@ -420,6 +421,36 @@ def test_a_check_without_its_pico_is_skipped(station: _Station) -> None:
     run = station.run(_pass, picos={1: "mouse3d", 2: "mouse3d"})
     assert run.results[0].outcome == "skipped"
     assert run.results[0].attempts[0].reason == "needs Pico 2"
+    assert not run.clean()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("catalog", "missing"),
+    [
+        (None, "1 and 2"),
+        ("[[marker]]\nid = 2\n", "1"),
+        ("[[marker]]\nid = 1\n[[marker]]\nid = 2\ntombstone = true\n", "2"),
+    ],
+)
+def test_a_station_without_the_markers_of_the_checks_is_left_alone(
+    station: _Station, catalog: str | None, missing: str
+) -> None:
+    before = station.files()
+    place = station.data / "markers.toml"
+    if catalog is None:
+        place.unlink()
+    else:
+        place.rename(station.data / "elsewhere.toml")
+        (station.data / "elsewhere.toml").write_text(catalog, encoding="utf-8")
+        station.config.write_text('markers_catalog_path = "elsewhere.toml"\n' + station.config.read_text())
+        before = station.files()
+
+    run = station.run(_pass)
+
+    assert len(run.trouble) == 1 and f"lacks marker {missing}:" in run.trouble[0]
+    assert (run.results, run.settings, station.services()) == ([], "not changed", [])
+    assert station.files() == before
 
 
 @pytest.mark.integration
@@ -542,11 +573,25 @@ def test_a_stopped_run_restores_the_settings(station: _Station, number: signal.S
 
     def stop(ctx: Any) -> None:
         with ctx.station.track(1):
+            ctx.picos[1].do("axis x 1000")
             signal.raise_signal(number)
+
+    releases: list[int] = []
+    send = station.ports[1].send
+
+    def note(command: str) -> str:
+        if command.startswith("axis"):
+            releases.clear()
+        if command == "release":
+            releases.append(len(station.services()))
+        return send(command)
+
+    station.ports[1].send = note  # type: ignore[method-assign]
 
     run = station.run(stop, _pass)
 
     assert run.trouble == [f"stopped by {number.name}"]
+    assert releases[0] == 2  # after the two of loading the test settings, before the two of restoring
     assert (run.results, run.settings) == ([], "restored")
     assert station.files() == before
     assert (station.home / ".openfollow-busy").read_text(encoding="utf-8") == ""
@@ -617,6 +662,63 @@ def test_restoring_keeps_what_was_set_since(station: _Station) -> None:
     link.close()
     kept = (station.data / "config.toml.station-check-replaced").read_text(encoding="utf-8")
     assert kept.endswith("# set since\n")
+
+
+@pytest.mark.integration
+def test_what_was_set_after_a_run_that_died_survives_the_next_run(station: _Station) -> None:
+    before = station.files()
+    link = station.link()
+    link.connect()
+    link.load({})
+    link.close()
+    station.config.write_text(station.config.read_text(encoding="utf-8") + "# set since\n", encoding="utf-8")
+
+    assert station.run(_pass).clean()
+
+    assert station.files() == before
+    (kept,) = station.data.glob("config.toml.station-check-replaced-*")
+    assert kept.read_text(encoding="utf-8").endswith("# set since\n")
+    assert kept.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.integration
+def test_a_start_that_failed_is_made_up_for(station: _Station) -> None:
+    link = station.link()
+    link.connect()
+    link.load({})
+    (station.home / "refuse-start").touch()
+    with pytest.raises(station.tool.station.StationError, match="systemctl start"):
+        link.call("restore")
+    (station.home / "refuse-start").unlink()
+    link.restore()
+    link.close()
+    assert station.services()[-2:] == ["stop", "start"]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("busy", [False, True])
+def test_the_restore_command(station: _Station, monkeypatch: pytest.MonkeyPatch, busy: bool) -> None:
+    before, main, entry = station.files(), station.tool.main, station.home / ".openfollow-busy"
+    link = station.link()
+    link.connect()
+    link.load({})
+    link.close()
+    released: list[list[str]] = []
+    for port in station.ports.values():
+        monkeypatch.setattr(port, "close", lambda port=port: released.append(port.sent))
+    monkeypatch.setattr(main, "RUNS", station.runs)
+    monkeypatch.setattr(main, "PID", station.runs / "running.pid")
+    monkeypatch.setattr(main, "PORTS", {"1": 1, "2": 2})
+    monkeypatch.setattr(main, "SerialPort", station.ports.get)
+    held = json.dumps({"id": "gate", "who": "a gate", "since": time.time(), "until": time.time() + 600})
+    entry.write_text(held if busy else "", encoding="utf-8")
+
+    status = main.main(["--data-dir", str(station.data), "--python", sys.executable, "restore"])
+
+    assert status == int(busy)
+    assert (station.files() == before) is not busy
+    assert entry.read_text(encoding="utf-8") == (held if busy else "")
+    assert released == [["status"] if busy else ["status", "release"]] * 2
 
 
 @pytest.mark.integration
@@ -753,6 +855,24 @@ def test_openfollow_takes_every_test_setting_as_written(tool: SimpleNamespace, t
             entries = [dataclasses.asdict(entry) for entry in value]
             value = [{key: entry[key] for key in row} for entry, row in zip(entries, wanted, strict=False)]
         assert value == wanted, name
+
+
+@pytest.mark.unit
+def test_no_setting_of_the_station_reaches_the_input_checks(tool: SimpleNamespace) -> None:
+    settings = tomllib.loads(tool.runner.PROFILE)
+    unused = {
+        "controller": {
+            *("button_name_style", "marker_fader_max_speed_s"),
+            *(f"{menu}_{key}" for menu in ("btn_settings", "src_btn") for key in ("confirm", "cancel")),  # read nowhere
+            "slot_pins",  # set by the runner
+        },
+        "mouse3d": {f"{part}_{axis}" for part in ("sens", "deadzone", "invert") for axis in ("pitch", "yaw", "roll")},
+    }
+    config = AppConfig()
+    for section, left in unused.items():
+        fields = {field.name for field in dataclasses.fields(getattr(config, section))}
+        assert fields - set(settings[section]) == left
+    assert set(DEFAULT_SHOWN_FEATURES) == set(settings["ui"]["shown_features"])
 
 
 @pytest.mark.unit

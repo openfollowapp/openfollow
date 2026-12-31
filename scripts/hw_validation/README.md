@@ -204,12 +204,15 @@ there, and a run waits for a gate or a recording that is going on.
 - **Settings**: a run lays `station_profile.toml` over the station's own settings and puts
   those back at the end, compared byte by byte, also after Ctrl-C or an error. A run that
   died leaves them in `station-check-backup` beside the station's `config.toml`; the next
-  run restores them first, `ARGS=restore` does it by hand. OpenFollow restarts for both,
-  and after a check that failed or that changes settings, so the next one starts clean.
+  run restores them first, `ARGS=restore` does it by hand. What was set in between is then
+  kept as `config.toml.station-check-replaced-<time>`. OpenFollow restarts for both, and
+  after a check that failed or that changes settings, so the next one starts clean.
 - **Devices**: a check names what each Pico has to be:
   `@check("gamepad.two", ..., picos={1: "gamepad", 2: "xbox"})`. Pico 1 always holds
   controller slot 1 and Pico 2 slot 2 (`slot_pins`). Before each check OSC from the
   station itself puts the markers in place, which needs none of the devices.
+- **Markers**: the checks move markers 1 and 2. A run does not start when the station's
+  catalog lacks one: OpenFollow would add it, there and on every station of the network.
 - **Result**: `report.md`, `report.json` and `summary.md` in `~/station-checks/<time>/` on
   the test Pi. A check that fails runs once more on a restarted OpenFollow and counts as
   `unstable` when it passes then; its picture from the capture card, OpenFollow's log and
@@ -241,9 +244,9 @@ A Pico powered by its own supply takes a USB power blocker (data only) in the
 station's port, so the station does not feed it.
 
 ```sh
-python3 pico_command.py 1 "plug xbox" "axis lx 500" "release"
-python3 pico_command.py 2 "plug keyboard" "button w 1" "button w 0"
-python3 pico_command.py 2 "plug pointer" "at 16384 16384" "button left 1" "button left 0"
+python3 pico_command.py 1 "plug xbox" "axis lx 500" "wait 1000" "release"
+python3 pico_command.py 2 "plug keyboard" "button w 1" "wait 300" "button w 0"
+python3 pico_command.py 2 "plug pointer" "at 16384 16384" "button left 1" "wait 100" "button left 0"
 ```
 
 - `mouse` moves like any mouse, and the station accelerates it. `pointer` names a

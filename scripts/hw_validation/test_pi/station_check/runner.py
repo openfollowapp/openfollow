@@ -136,7 +136,7 @@ class Run:
     settings: str = "not changed"
 
     def clean(self) -> bool:
-        return not self.trouble and all(result.outcome in (PASSED, SKIPPED) for result in self.results)
+        return not self.trouble and all(result.outcome == PASSED for result in self.results)
 
 
 class Stopped(BaseException):
@@ -240,7 +240,15 @@ class Runner:
         self.log(f"OpenFollow {self.run.about.get('openfollow') or 'of an unknown version'}")
         if self.station.call("pending"):
             self.log("An earlier run did not finish: restoring the station's settings first.")
-            self.station.restore()
+            self._let_go()
+            self.station.restore(earlier=True)
+        profile = tomllib.loads(PROFILE)
+        markers = [*profile["controlled_marker_ids"], *profile["viewer_marker_ids"]]
+        if missing := self.station.call("missing_markers", markers=markers):
+            raise RigError(
+                f"the station's marker catalog lacks marker {' and '.join(map(str, missing))}: add it there first. "
+                "The test settings would, and it would stay, here and on every station of the network"
+            )
         self.run.settings = "not restored"
         self._load()
 
@@ -264,6 +272,7 @@ class Runner:
     def _end(self) -> None:
         with contextlib.suppress(OSError):
             self.picture(self.run.directory / "last.jpg")
+        self._let_go()
         if self.run.settings == "not restored":
             self.log("Restoring the station's settings.")
             self._restore()
@@ -274,6 +283,24 @@ class Runner:
             with contextlib.suppress(RigError):
                 pico.plug(DEVICE)
         self.run.ended = time.time()
+
+    def _let_go(self) -> None:
+        """Release what the Picos hold: the station would start with its own settings and move its own marker."""
+        for pico in self.picos.values():
+            with contextlib.suppress(RigError):
+                pico.do("release")
+
+    def restore_earlier(self) -> bool:
+        """Put back what a run that died left; ``False`` when there is nothing."""
+        try:
+            self.station.connect()
+            self.hold(0.0)
+            self._let_go()
+            return self.station.restore(earlier=True)
+        finally:
+            with contextlib.suppress(RigError):
+                self.station.busy("release", self._busy_id)
+            self.station.close()
 
     def _restore(self) -> None:
         for left in reversed(range(RESTORE_TRIES)):

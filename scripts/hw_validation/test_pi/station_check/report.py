@@ -17,7 +17,7 @@ from .runner import ERROR, FAILED, PASSED, SKIPPED, UNSTABLE, Result, Run
 OUTCOMES = (PASSED, UNSTABLE, FAILED, ERROR, SKIPPED)
 LEGEND = (
     "unstable: failed first, passed when run again. error: the test setup did not work, which says nothing about "
-    "OpenFollow. skipped: the hardware for it is not there."
+    "OpenFollow. skipped: the Pico for it is missing or does not answer."
 )
 
 

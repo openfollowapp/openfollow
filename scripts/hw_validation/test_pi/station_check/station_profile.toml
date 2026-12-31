@@ -11,6 +11,9 @@ marker_move_speeds = { 1 = 2.0, 2 = 2.0 }
 marker_prediction_profiles = {}
 surface_locked = false
 
+[ui]
+shown_features = ["zones", "midi", "psn_input", "otp", "output_prediction", "recording"]
+
 [camera]
 pos_x = 0.0
 pos_y = 14.0
@@ -68,6 +71,28 @@ btn_move_z_up = "RT"
 btn_settings = "BACK"
 btn_menu_confirm = "A"
 btn_menu_cancel = "B"
+btn_next_marker = "DPAD_RIGHT"
+btn_prev_marker = "DPAD_LEFT"
+btn_clear_messages = ""
+btn_toggle_zones = ""
+btn_toggle_paths = ""
+btn_pathfinder = ""
+btn_prediction_up = ""
+btn_prediction_down = ""
+map_a = "A"
+map_b = "B"
+map_x = "X"
+map_y = "Y"
+map_back = "BACK"
+map_start = "START"
+map_lb = "LB"
+map_rb = "RB"
+map_dpad_up = "DPAD_UP"
+map_dpad_down = "DPAD_DOWN"
+map_dpad_left = "DPAD_LEFT"
+map_dpad_right = "DPAD_RIGHT"
+mapped_controller_name = ""
+mapped_controller_guid = ""
 key_move_layout = "wasd"
 key_move_z_up = "q"
 key_move_z_down = "e"
@@ -80,6 +105,13 @@ keyboard_variant = ""
 key_speed_up = "z"
 key_speed_down = "t"
 key_toggle_zones = ""
+key_toggle_help = "h"
+key_prev_marker = ""
+key_clear_messages = ""
+key_pathfinder = ""
+key_toggle_paths = ""
+key_prediction_up = ""
+key_prediction_down = ""
 slot_markers = [{ slot = 1, marker = 1 }, { slot = 2, marker = 2 }]
 
 [mouse3d]

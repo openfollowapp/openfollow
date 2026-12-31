@@ -14,6 +14,7 @@ starting ``ok`` or ``error``:
     status
 
 and the device's own, listed at its ``command`` in roles.py: axis, button, release, note, cc, move, wheel, at.
+A line may begin with a tag, ``#`` and any characters up to a space; its answer then begins with it too.
 
 After power-on the normal USB console stays for GRACE_MS, so the files can still be replaced over USB;
 then the Pico becomes the first device in roles.ROLES.
@@ -129,6 +130,7 @@ class Station:
 
     def plug(self, role, serial):
         self.unplug()
+        role.reopened()
         self.role, self.serial = role, serial
         self.port = port_for(role)
         time.sleep_ms(OFF_BUS_MS)
@@ -228,7 +230,7 @@ class Station:
             self.stop_demo()
             self.start_demo()
         elif 0 < index < len(roles.ROLES):
-            self.plug(roles.ROLES[index](), None)
+            self.plug(roles.ROLES[index](), self.serial)
             self.start_demo(DEMO_WAIT_MS)
             self._return_after_demo = True
 
@@ -236,15 +238,18 @@ class Station:
         if self._demo is None or time.ticks_diff(time.ticks_ms(), self._demo_at) < 0:
             return
         step = next(self._demo, None)
+        try:
+            for words in step[1] if step else ():
+                self.role.command(words)
+        except ValueError:  # too many reports wait: nobody reads the device
+            step = None
         if step is None:
             back = self._return_after_demo
             self.stop_demo()
             if back:
-                self.plug(roles.ROLES[0](), None)
+                self.plug(roles.ROLES[0](), self.serial)
             return
         self._demo_at = time.ticks_add(time.ticks_ms(), step[0])
-        for words in step[1]:
-            self.role.command(words)
 
 
 def run():
@@ -259,11 +264,12 @@ def run():
                 line = (line + char)[-160:]
                 continue
             if line:
+                tag = line.split(None, 1)[0] + b" " if line.startswith(b"#") else b""
                 try:
-                    reply = station.execute(line.decode())
+                    reply = station.execute(line[len(tag) :].decode())
                 except (ValueError, UnicodeError) as exc:
                     reply = f"error {exc}"
-                uart.write(reply + "\n")
+                uart.write(tag + reply.encode() + b"\n")
                 line = b""
                 if station.restart:
                     uart.flush()

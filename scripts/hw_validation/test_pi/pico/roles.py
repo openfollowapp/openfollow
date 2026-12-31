@@ -237,10 +237,12 @@ class Midi(Role):
 
     def release(self):
         super().release()
-        self._events = []
+        self._events = [(0x8, 0x80 | channel, number, 0) for channel, number in sorted(self._sounding)]
+        self._sounding = set()
 
     def reopened(self):
         self._events = []
+        self._sounding = set()
 
     def due(self):
         events, self._events = self._events, []
@@ -259,6 +261,10 @@ class Midi(Role):
             raise ValueError("too many events waiting")
         kind = 0xB if words[0] == "cc" else 0x9 if value else 0x8
         self._events.append((kind, kind << 4 | channel - 1, number, value))
+        if kind == 0x9:
+            self._sounding.add((channel - 1, number))
+        elif kind == 0x8:
+            self._sounding.discard((channel - 1, number))
 
     def demo(self):
         for value in range(0, 128, 8):

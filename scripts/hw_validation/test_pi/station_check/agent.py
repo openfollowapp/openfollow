@@ -14,6 +14,7 @@ import base64
 import contextlib
 import fcntl
 import hashlib
+import hmac
 import http.cookiejar
 import json
 import os
@@ -58,6 +59,28 @@ line.set_state(Gst.State.PLAYING)
 line.get_bus().timed_pop_filtered(20 * Gst.SECOND, Gst.MessageType.EOS | Gst.MessageType.ERROR)
 line.set_state(Gst.State.NULL)
 print(sum(seen[0]) / len(seen[0]) if seen[0] else "")
+"""
+MACHINE_ID = Path("/etc/machine-id")
+BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
+UPDATE_UNIT = "openfollow-self-update"
+NVME_RECORDINGS = Path("/mnt/nvme/openfollow/recordings")
+# Decodes a whole video and says how many pictures it holds and when the last one is.
+PLAY = """
+import sys, gi
+gi.require_version("Gst", "1.0")
+from gi.repository import Gst
+Gst.init(None)
+line = Gst.parse_launch("filesrc name=file ! decodebin ! fakesink name=end signal-handoffs=true sync=false")
+line.get_by_name("file").set_property("location", sys.argv[1])
+seen = [0, 0]
+def picture(_sink, buffer, _pad):
+    seen[0] += 1
+    seen[1] = max(seen[1], buffer.pts)
+line.get_by_name("end").connect("handoff", picture)
+line.set_state(Gst.State.PLAYING)
+line.get_bus().timed_pop_filtered(Gst.CLOCK_TIME_NONE, Gst.MessageType.EOS | Gst.MessageType.ERROR)
+line.set_state(Gst.State.NULL)
+print(seen[0], seen[1] / Gst.SECOND)
 """
 MANIFEST = "manifest.json"
 HTTP_TIMEOUT_S = 5
@@ -106,6 +129,8 @@ class Agent:
         self.files = (self.config, data_dir / "config.toml.bak")
         self.backup = data_dir / BACKUP
         self._web: urllib.request.OpenerDirector | None = None
+        self._saves = 0
+        self._saving: threading.Thread | None = None
         self._tracking: tuple[threading.Thread, threading.Event, list[Any]] | None = None
 
     # -- the web interface ---------------------------------------------------
@@ -261,15 +286,49 @@ class Agent:
     def op_time(self) -> float:
         return time.time()
 
-    def op_occupied(self) -> str:
-        """What a run would disturb: a recording, or a gate that set no busy entry; empty with neither."""
+    def op_boot_id(self) -> str:
+        """Another one after every start of the station's computer."""
+        return BOOT_ID.read_text(encoding="utf-8").strip()
+
+    def op_in_use(self, own_recording: str = "") -> str:
+        """What losing the power would cut off besides this run and its recording; empty with nothing.
+
+        Unlike ``op_occupied`` it fails when OpenFollow does not say whether it records.
+        """
+        if self._gate():
+            return "a gate"
+        recording = self.op_http("/api/recording")
+        if recording["state"] != "idle" and recording["name"] != own_recording:
+            return "a recording"
+        if subprocess.run(["systemctl", "is-active", "--quiet", UPDATE_UNIT], timeout=10).returncode == 0:
+            return "an update"
+        listed = subprocess.run(
+            ["loginctl", "list-sessions", "--no-legend"], capture_output=True, text=True, timeout=10, check=True
+        )
+        for session in (line.split()[0] for line in listed.stdout.splitlines() if line.strip()):
+            asked = subprocess.run(
+                ["loginctl", "show-session", session, "-p", "Remote", "-p", "State"],
+                capture_output=True, text=True, timeout=10,
+            )  # fmt: skip
+            about = asked.stdout.split()
+            if session != os.environ.get("XDG_SESSION_ID") and "Remote=yes" in about and "State=closing" not in about:
+                return "someone logged in"
+        return ""
+
+    def _gate(self) -> bool:
         try:
             group = int((Path.home() / "openfollow/.git/ci-remote.pid").read_text(encoding="utf-8"))
             if group > 1:
                 os.killpg(group, 0)
-                return "a gate"
+                return True
         except (OSError, ValueError):
             pass
+        return False
+
+    def op_occupied(self) -> str:
+        """What a run would disturb: a recording, or a gate that set no busy entry; empty with neither."""
+        if self._gate():
+            return "a gate"
         try:
             state = self.op_http("/api/recording")["state"]
         except (OSError, ValueError, KeyError, TypeError):
@@ -310,10 +369,60 @@ class Agent:
                 sockets[file.read_text().strip()] = f"usb:{host}:{(device / 'devpath').read_text().strip()}"
         return sockets
 
+    def _catalog(self) -> Path:
+        own = tomllib.loads(self.config.read_text(encoding="utf-8"))
+        return self.data_dir / (own.get("markers_catalog_path") or "markers.toml")
+
+    def op_digests(self) -> dict[str, str]:
+        """A sum of each setting and of the marker catalog, which tells changes without saying what is set."""
+        secret = MACHINE_ID.read_bytes()  # without it a short PIN could be found by trying
+
+        def sums(table: dict[str, Any], prefix: str) -> Iterator[tuple[str, str]]:
+            for key, value in table.items():
+                if isinstance(value, dict):
+                    yield from sums(value, f"{prefix}{key}.")
+                else:
+                    yield prefix + key, hmac.new(secret, repr(value).encode(), "sha256").hexdigest()
+
+        settings = tomllib.loads(self.config.read_text(encoding="utf-8"))
+        return {**dict(sums(settings, "")), "marker catalog": _digest(self._catalog().read_bytes())}
+
+    def op_keep_saving(self, path: str, bodies: list[Any]) -> None:
+        """Post the ``bodies`` to ``path`` in turn, one after the other, until the power goes."""
+
+        def save() -> None:
+            with contextlib.suppress(OSError):  # op_saves tells
+                while True:
+                    for body in bodies:
+                        self.op_http(path, body)
+                        self._saves += 1
+
+        self._saving = threading.Thread(target=save, daemon=True)
+        self._saving.start()
+
+    def op_saves(self) -> int:
+        if self._saving is None or not self._saving.is_alive():
+            raise RuntimeError(f"OpenFollow refused to save after {self._saves} times")
+        return self._saves
+
+    # -- recordings ------------------------------------------------------------
+
+    def op_recording(self, name: str) -> dict[str, Any]:
+        """What the recording ``name`` says of itself, and what plays of its videos: pictures and seconds."""
+        roots = (NVME_RECORDINGS, self.data_dir / "recordings")
+        folder = next(root / name for root in roots if (root / name / "recording.json").is_file())
+        environment = {**os.environ, "GST_PLUGIN_FEATURE_RANK": "v4l2slh265dec:NONE"}  # it can take the station down
+        videos = []
+        for video in sorted(folder.glob("*.mkv")):
+            command = [sys.executable, "-c", PLAY, str(video)]
+            played = subprocess.run(command, capture_output=True, text=True, timeout=100, env=environment, check=True)
+            pictures, seconds = played.stdout.split()
+            videos.append([int(pictures), float(seconds)])
+        return {"about": json.loads((folder / "recording.json").read_text(encoding="utf-8")), "videos": videos}
+
     def op_missing_markers(self, markers: list[int]) -> list[int]:
         """Which ids the marker catalog lacks. OpenFollow would add them, and the catalog reaches every station."""
-        own = tomllib.loads(self.config.read_text(encoding="utf-8"))
-        path = self.data_dir / (own.get("markers_catalog_path") or "markers.toml")
+        path = self._catalog()
         entries = tomllib.loads(path.read_text(encoding="utf-8")).get("marker", []) if path.exists() else []
         return sorted(set(markers) - {entry["id"] for entry in entries if not entry.get("tombstone")})
 

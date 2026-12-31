@@ -191,7 +191,7 @@ station: it moves the simulated devices and reads what the station makes of them
 
 ```sh
 make station-check                              # the short profile
-make station-check ARGS="run --scope input"     # and every check of one area: mouse3d, gamepad, input, psn
+make station-check ARGS="run --scope input"     # and every check of one area: mouse3d, video, power and so on
 make station-check ARGS="run --profile full"    # before a release
 make station-check ARGS="run --test base.mouse3d --repeat 20"
 make station-check ARGS=list
@@ -228,13 +228,17 @@ there, and a run waits for a gate or a recording that is going on.
   camera (`own_video=True`) run with the station's own video source, all others with a
   still picture of the Media Gallery.
   What the camera looks at needs light: in the dark two of them end with `error`.
+- **Power**: these checks run last. The station restarts, shuts down and loses its power
+  while idle, saving and recording; its settings and marker catalog have to be the same
+  afterwards (`checks/power.py`). They leave it alone while someone else is logged in, a
+  gate, an update or another recording runs, and delete only recordings of their own.
 - **Result**: `report.md`, `report.json` and `summary.md` in `~/station-checks/<time>/` on
   the test Pi. A check that fails runs once more on a restarted OpenFollow and counts as
   `unstable` when it passes then; its picture from the capture card, OpenFollow's log and
   the course of the markers are kept beside the report. Only `summary.md` is free of
   addresses and names.
 - **A new check** is a function with `@check` in `station_check/checks/`. The first part of
-  its name is its area, a commit scope. `profiles.toml` says which checks run how often.
+  its name is its area: a commit scope, or `power`. `profiles.toml` says which checks run how often.
 
 The test Pi needs Python 3.11, `v4l2-ctl` for the pictures, and an ssh host `station`
 whose key logs in as the user OpenFollow runs as, with `sudo` for `systemctl` without a

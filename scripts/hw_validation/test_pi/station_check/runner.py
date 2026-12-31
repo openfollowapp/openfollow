@@ -14,6 +14,7 @@ import tomllib
 import traceback
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -22,12 +23,13 @@ from .picture import Picture
 from .plug import Plug
 from .receivers import OSC, RTTRPM, Receivers
 from .registry import Check
-from .station import CheckFailed, RigError, Station
+from .station import CheckFailed, RigError, Station, StationError
 
 PROFILE = Path(__file__).with_name("station_profile.toml").read_text(encoding="utf-8")
 BUSY_MINUTES = 30  # renewed before every check, so a run that died frees the station by itself
 ANSWER_S = 60.0
 RESTORE_TRIES = 6
+DELETE_S = 60.0
 RESTORE_PAUSE_S = 20.0
 VIDEO = ("video_source_type", "testpattern_selected_media", "rtsp_url")  # the still picture in station_profile.toml
 DEVICE = "mouse3d"  # what a Pico is that a check does not need
@@ -99,9 +101,15 @@ class Rig:
     receivers: Receivers | None = None
     card: Capture | None = None
     camera_plug: Plug | None = None
+    station_plug: Plug | None = None
 
 
-PARTS = {"receivers": "the receivers", "card": "the capture card", "camera_plug": "the plug of the camera"}
+PARTS = {
+    "receivers": "the receivers",
+    "card": "the capture card",
+    "camera_plug": "the plug of the camera",
+    "station_plug": "the plug of the station",
+}
 
 
 class Context:
@@ -110,6 +118,8 @@ class Context:
     def __init__(self, station: Station, picos: dict[int, Pico], rig: Rig | None = None) -> None:
         self.station, self.picos, self._rig = station, picos, rig or Rig()
         self.values: dict[str, Any] = {}
+        self.pictures: dict[str, Picture] = {}
+        self.recordings: list[str] = []  # those the check made
         self.fresh = True
 
     @property
@@ -132,6 +142,12 @@ class Context:
         self.camera_plug.cut(seconds)
 
     @property
+    def station_plug(self) -> Plug:
+        if self._rig.station_plug is None:
+            raise RigError("the station has no plug")
+        return self._rig.station_plug
+
+    @property
     def card(self) -> Capture:
         if self._rig.card is None:
             raise RigError("there is no capture card")
@@ -143,6 +159,19 @@ class Context:
         if picture is None:
             raise RigError("the capture card delivers no picture")
         return picture
+
+    def keep_picture(self, name: str) -> None:
+        """Put what the station shows now beside the report, whether the check passes or not."""
+        if self._rig.card is not None and (picture := self._rig.card.newest()) is not None:
+            self.pictures[name] = picture
+
+    def record(self) -> str:
+        """Start a recording; the run deletes it, and no other, once the check is over."""
+        state = self.station.get("/api/recording")
+        if not state["can_start"]:
+            raise RigError(f"the station cannot record: {state['reason']}")
+        self.recordings.append(self.station.post("/api/recording/start", {})["name"])
+        return self.recordings[-1]
 
     def spend_settings(self) -> None:
         """Say that the check changes the station's settings, so the next one needs them loaded again."""
@@ -245,6 +274,7 @@ class Runner:
         self._busy_id = f"check-{socket.gethostname()}"
         self._fresh = False  # whether OpenFollow runs with the test settings as they are in the file
         self._own_video = False  # which settings those are
+        self._recordings: list[str] = []  # those the checks made and nobody deleted yet
         self._own_keyboards = 0  # plugged into the station besides the Picos
 
     # -- holding the station ------------------------------------------------------
@@ -355,9 +385,20 @@ class Runner:
         if self.rig.camera_plug is not None:
             with contextlib.suppress(RigError):
                 self.rig.camera_plug.restore()
+        if self.rig.station_plug is not None:
+            with contextlib.suppress(RigError):
+                self.rig.station_plug.finish_cut()
+        with contextlib.suppress(CheckFailed, RigError):  # the station's own settings may have recording off
+            self._delete_recordings()
         if self.run.settings == "not restored":
             self.log("Restoring the station's settings.")
             self._restore()
+        try:
+            self._delete_recordings()
+        except (CheckFailed, RigError) as exc:
+            left = ", ".join(self._recordings)
+            self.run.trouble.append(f"These recordings of the checks are still on the station: {left}: {exc}")
+            self.log(self.run.trouble[-1])
         with contextlib.suppress(RigError):
             self.station.busy("release", self._busy_id)
         self.station.close()
@@ -398,6 +439,28 @@ class Runner:
         self.run.trouble.append(f"The station may still have the test settings, run the restore command: {reason}")
         self.log(self.run.trouble[-1])
 
+    def _delete_recordings(self) -> None:
+        failed = None
+        for name in tuple(self._recordings):
+            try:
+                self.station.wait_until("deleting a recording", partial(self._delete, name), DELETE_S)
+                self._recordings.remove(name)
+            except CheckFailed as exc:
+                failed = exc
+        if failed is not None:
+            raise failed
+
+    def _delete(self, name: str) -> bool:
+        state = self.station.get("/api/recording")
+        if state["state"] != "idle" and state["name"] == name:
+            self.station.post("/api/recording/stop", {})
+        try:
+            self.station.submit("/section/recording/delete", name=name)
+        except StationError as exc:
+            if "HTTP Error 404" not in str(exc):  # it is gone already
+                raise
+        return True
+
     # -- one check --------------------------------------------------------------------
 
     def _one(self, check: Check, signals: Signals) -> None:
@@ -420,6 +483,7 @@ class Runner:
 
     def _attempt(self, check: Check, result: Result) -> None:
         context = Context(self.station, self.picos, self.rig)
+        context.recordings = self._recordings
         begun, clock = time.monotonic(), 0.0
         self.station.motions.clear()
         for pico in self.picos.values():
@@ -438,14 +502,20 @@ class Runner:
         result.attempts.append(attempt)
         # What a failed check left behind must not fail the next one.
         self._fresh = context.fresh and outcome == PASSED
+        name = f"{len(self.run.results) + 1:03}-{check.name}-{len(result.attempts)}"
+        for title, picture in context.pictures.items():
+            attempt.files.append(f"{name}-{title}.png")
+            (self.run.directory / attempt.files[-1]).write_bytes(picture.png())
         if outcome != PASSED:
-            self._keep_evidence(f"{len(self.run.results) + 1:03}-{check.name}-{len(result.attempts)}", clock, attempt)
+            self._keep_evidence(name, clock, attempt)
 
     def _baseline(self, check: Check) -> float:
         """The same start for every check; the station's time when it began."""
-        if not self.station.connected:
-            self.station.connect()
+        if not self.station.connected:  # a check before this one may have restarted it
+            self.station.wait_boot()
         clock: float = self.station.call("time")
+        with contextlib.suppress(CheckFailed, RigError):  # tried again at the end
+            self._delete_recordings()
         holder = self._take()
         if holder:
             raise RigError(f"the station was taken by {holder}")

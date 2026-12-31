@@ -76,6 +76,9 @@ def load_profiles(path: Path = PROFILES) -> dict[str, dict[str, int]]:
     return profiles
 
 
+LAST = "power"  # the area whose checks run after all others: the station loses its power in them
+
+
 def select(checks: Mapping[str, Check], wanted: Mapping[str, int]) -> list[tuple[Check, int]]:
     """The checks ``wanted`` names, with their number of runs; a name outranks its area, an area ``*``."""
     areas = {check.area for check in checks.values()}
@@ -87,7 +90,7 @@ def select(checks: Mapping[str, Check], wanted: Mapping[str, int]) -> list[tuple
         count = next((wanted[key] for key in (item.name, item.area, "*") if key in wanted), 0)
         if count:
             picked.append((item, count))
-    return picked
+    return sorted(picked, key=lambda pick: pick[0].area == LAST)
 
 
 def duration(picked: Iterable[tuple[Check, int]]) -> int:

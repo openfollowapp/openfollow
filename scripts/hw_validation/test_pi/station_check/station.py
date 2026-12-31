@@ -144,6 +144,12 @@ class Station:
             agent.kill()
             agent.wait()
 
+    def drop(self) -> None:
+        """End the connection at once: there is nothing on the other side any more."""
+        if self._agent is not None:
+            self._agent.kill()
+            self.close()
+
     def call(self, op: str, *, timeout: float = 30.0, **values: Any) -> Any:
         agent = self._agent
         if agent is None:
@@ -265,6 +271,20 @@ class Station:
             if time.monotonic() >= deadline:
                 raise StationError(f"{what} did not happen within {seconds:.0f} s{reason}")
             time.sleep(0.1)
+
+    def wait_boot(self, earlier: str = "", seconds: float = READY_S) -> None:
+        """Connect to a station that is starting: its boot id is not ``earlier``."""
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            try:
+                self.connect()
+                if self.call("boot_id") != earlier:
+                    return
+                self.drop()
+            except (StationError, StationLost):
+                pass
+            time.sleep(1)
+        raise StationError(f"the station did not start within {seconds:.0f} s")
 
     def wait_ready(self) -> None:
         """Wait until OpenFollow answers and its frame clock runs."""

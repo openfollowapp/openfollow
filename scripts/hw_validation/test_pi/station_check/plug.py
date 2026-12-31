@@ -30,6 +30,7 @@ NAMES = ("station", "camera")
 class Plug:
     def __init__(self, name: str, host: str) -> None:
         self.name, self._host = name, host
+        self._cut_ends = 0.0
 
     def _ask(self, method: str, **values: str) -> dict[str, Any]:
         query = urllib.parse.urlencode({"id": "0", **values})
@@ -52,8 +53,14 @@ class Plug:
     def cut(self, seconds: float) -> None:
         """Switch off now. The plug itself switches on again after ``seconds``, whatever becomes of this program."""
         self._ask("Switch.Set", on="false", toggle_after=f"{seconds:g}")
+        self._cut_ends = time.monotonic() + seconds
         if self.is_on():
             raise RigError(f"the plug of the {self.name} did not switch off")
+
+    def finish_cut(self) -> None:
+        """Let a cut last as long as it was meant to: a Pi that was shut down starts only after a real one."""
+        time.sleep(max(0.0, self._cut_ends - time.monotonic()))
+        self.restore()
 
     def restore(self) -> None:
         self._ask("Switch.Set", on="true")

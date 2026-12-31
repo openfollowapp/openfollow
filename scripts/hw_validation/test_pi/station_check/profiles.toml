@@ -8,3 +8,4 @@ base = 1
 # Before a release.
 [full]
 "*" = 1
+"power.loss_saving" = 3

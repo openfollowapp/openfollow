@@ -114,16 +114,20 @@ class BackendReadError(RuntimeError):
 
 @dataclass(frozen=True)
 class AddressSourceReading:
-    """One interface's IPv4 address and where it came from, as the backend reports it now.
+    """One interface's IPv4 address, where it came from and its DNS servers, as the backend reports it now.
 
     ``unknown``: the backend read fine but did not set this address, so it
     cannot say. ``unreadable``: a backend read failed. Both carry ``reason``.
+    ``dns`` is empty when the interface has no servers, ``None`` when the backend
+    could not say; ``dns_reason`` then says why.
     """
 
     name: str
     address: str = ""
     source: AddressSource | Literal["unknown", "unreadable"] = "none"
     reason: str = ""
+    dns: tuple[str, ...] | None = None
+    dns_reason: str = ""
 
 
 @dataclass(frozen=True)
@@ -251,7 +255,7 @@ class NetworkAdapter(ABC):
         return ApplyResult(ok=False, message=DHCP_FQDN_UNSUPPORTED_MESSAGE)
 
     def read_address_sources(self) -> list[AddressSourceReading] | None:
-        """Every non-loopback interface's address and its source, for diagnostics.
+        """Every non-loopback interface's address, its source and the DNS servers, for diagnostics.
 
         Unlike ``list_interfaces`` / ``get_state``, which fall back to a quiet
         default so the network card keeps working, this keeps what failed:

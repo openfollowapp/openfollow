@@ -10,6 +10,7 @@ import logging
 import subprocess
 import time
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import NamedTuple
 
@@ -51,10 +52,16 @@ _PROFILE_LIST_FIELDS = "NAME,UUID,TYPE,DEVICE,AUTOCONNECT,AUTOCONNECT-PRIORITY,T
 _PROFILE_FIELDS = (
     "connection.uuid,connection.interface-name,ipv4.method,ipv4.addresses,ipv4.gateway,ipv4.dns,vlan.parent,vlan.id"
 )
-# Every device's state, active profile and address in one call.
-_SOURCE_FIELDS = "GENERAL.DEVICE,GENERAL.TYPE,GENERAL.STATE,GENERAL.CON-UUID,IP4.ADDRESS"
+# Every device's state, active profile, address and DNS servers in one call.
+_DEVICE_FIELDS = "GENERAL.DEVICE,GENERAL.TYPE,GENERAL.STATE,GENERAL.CON-UUID,IP4.ADDRESS,IP4.DNS"
+# ... and the IPv6 servers, which a lookup goes to as well, for diagnostics.
+_SOURCE_FIELDS = f"{_DEVICE_FIELDS},IP6.DNS"
 # ... and everything the network card shows of it.
-_STATE_FIELDS = f"{_SOURCE_FIELDS},GENERAL.HWADDR,IP4.GATEWAY,IP4.DNS,DHCP4.OPTION"
+_STATE_FIELDS = f"{_DEVICE_FIELDS},GENERAL.HWADDR,IP4.GATEWAY,DHCP4.OPTION"
+
+# Why NetworkManager cannot describe a device it does not configure.
+_UNMANAGED = "not managed by NetworkManager"
+_EXTERNAL = "configured outside NetworkManager"
 
 # nmcli(1) EXIT STATUS
 _NMCLI_NOT_FOUND = 10
@@ -325,6 +332,19 @@ def _parse_lease(options: Iterable[str]) -> LeaseInfo | None:
     )
 
 
+def _device_dns(device: Mapping[str, str]) -> tuple[tuple[str, ...] | None, str]:
+    """A device's DNS servers of both families, or None and why NetworkManager cannot say."""
+    servers = tuple(value for key, value in device.items() if key.startswith(("IP4.DNS", "IP6.DNS")) and value)
+    if servers:
+        return servers, ""
+    state = device.get("GENERAL.STATE", "")
+    if "unmanaged" in state:
+        return None, _UNMANAGED
+    if "externally" in state:
+        return None, _EXTERNAL
+    return (), ""
+
+
 def _reading_state(device: Mapping[str, str], method: Ipv4Method) -> NetworkState:
     """One device of a ``device show`` over every device, with its profile's IPv4 method."""
     address, prefix = _split_ipv4(device.get("IP4.ADDRESS[1]", ""))
@@ -580,10 +600,14 @@ class NetworkManagerAdapter(NetworkAdapter):
     def read_address_sources(self) -> list[AddressSourceReading]:
         devices = _records(self._read(["nmcli", "-t", "-f", _SOURCE_FIELDS, "device", "show"]), "GENERAL.DEVICE")
         return [
-            self._address_source(device)
+            self._diagnostics_reading(device)
             for device in devices
             if device.get("GENERAL.TYPE") != "loopback" and device.get("GENERAL.DEVICE") not in LOOPBACK_NAMES
         ]
+
+    def _diagnostics_reading(self, device: dict[str, str]) -> AddressSourceReading:
+        dns, dns_reason = _device_dns(device)
+        return replace(self._address_source(device), dns=dns, dns_reason=dns_reason)
 
     def _address_source(self, device: dict[str, str]) -> AddressSourceReading:
         """Only the active profile describes the address on a device now; a saved one is a guess."""
@@ -592,14 +616,14 @@ class NetworkManagerAdapter(NetworkAdapter):
         state = device.get("GENERAL.STATE", "")
         if "unmanaged" in state:
             # Checked before the address: NetworkManager may not list one it does not manage.
-            return AddressSourceReading(name, address or "", "unknown", "not managed by NetworkManager")
+            return AddressSourceReading(name, address or "", "unknown", _UNMANAGED)
         if not address:
             return AddressSourceReading(name, "", "none")
         if is_link_local(address):
             return AddressSourceReading(name, address, "link-local")
         if "externally" in state:
             # NetworkManager wraps the device in a generated profile reading ``manual``.
-            return AddressSourceReading(name, address, "unknown", "configured outside NetworkManager")
+            return AddressSourceReading(name, address, "unknown", _EXTERNAL)
         uuid = device.get("GENERAL.CON-UUID", "")
         if not uuid:
             return AddressSourceReading(name, address, "unknown", "no active NetworkManager profile")

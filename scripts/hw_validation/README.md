@@ -205,7 +205,8 @@ there, and a run waits for a gate or a recording that is going on.
   those back at the end, compared byte by byte, also after Ctrl-C or an error. A run that died leaves them in
   `station-check-backup` beside the station's `config.toml`; the next run restores them
   first, `ARGS=restore` does it by hand. What was set in between is then kept as
-  `config.toml.station-check-replaced-<time>`. OpenFollow restarts for both.
+  `config.toml.station-check-replaced-<time>`. OpenFollow restarts for both;
+  its diagnostics archive then also holds the logs of the run.
 - **Markers**: the checks move markers 1 and 2. A run does not start when the station's
   catalog lacks one: OpenFollow would add it, there and on every station of the network.
 - **Result**: `report.md`, `report.json` and `summary.md` in `~/station-checks/<time>/` on

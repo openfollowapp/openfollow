@@ -509,6 +509,18 @@ def test_restoring_keeps_what_was_set_since(station: _Station) -> None:
 
 
 @pytest.mark.integration
+def test_a_station_whose_openfollow_does_not_answer_is_left_alone(station: _Station) -> None:
+    station.config.write_text(
+        station.config.read_text(encoding="utf-8").replace(f"web_port = {station.web.server_port}", "web_port = 1")
+    )
+    before = station.files()
+    run = station.run(_pass)
+    assert len(run.trouble) == 1 and run.trouble[0].startswith("OpenFollow does not answer on 127.0.0.1")
+    assert (run.results, run.settings, station.services()) == ([], "not changed", [])
+    assert station.files() == before
+
+
+@pytest.mark.integration
 def test_what_was_set_after_a_run_that_died_survives_the_next_run(station: _Station) -> None:
     before = station.files()
     link = station.link()

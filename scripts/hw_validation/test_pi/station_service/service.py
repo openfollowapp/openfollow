@@ -14,16 +14,21 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from .access import Caller
+from .access import Access, Caller
 from .jobs import BUSY, RESTORE, RUN, RUNNING, WAITING, Jobs, Refused
 from .reports import Reports, compare, outcomes
 from .versions import MAIN, Version, Versions
 
-LIST_S, RIG_S = 30.0, 120.0
+LIST_S, RIG_S, HAND_S = 30.0, 120.0, 180.0
+SILENT = 3  # station_check: the station does not say what it is doing
 AHEAD_S = 30 * 24 * 3600.0
 LATE_S = 60.0  # a time of the current minute is still meant for now
 MAX_REPEAT = 1000
 SHOWN = 20
+ASK_A_PERSON = (
+    "What it is doing would be cut off, so a person has to agree: on the test Pi, in ~/station-service, "
+    "`python3 -m station_service allow-cut`. Then order it again with although_silent."
+)
 
 
 class Wrong(ValueError):
@@ -34,6 +39,10 @@ class NotFound(Wrong):
     pass
 
 
+class Silent(Refused):
+    """The station does not say what it is doing."""
+
+
 def _names(order: Mapping[str, Any], key: str) -> list[str]:
     names = order.get(key, [])
     if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
@@ -41,13 +50,18 @@ def _names(order: Mapping[str, Any], key: str) -> list[str]:
     return list(dict.fromkeys(names))
 
 
+def told(answer: Mapping[str, Any]) -> str:
+    """For the log: what an action came to."""
+    return f"order {answer['id']}" if "id" in answer else json.dumps(answer)
+
+
 def _time(text: float | None) -> str | None:
     return None if text is None else datetime.fromtimestamp(text).astimezone().isoformat(timespec="seconds")
 
 
 class Service:
-    def __init__(self, jobs: Jobs, reports: Reports, versions: Versions) -> None:
-        self._jobs, self._reports, self._versions = jobs, reports, versions
+    def __init__(self, jobs: Jobs, reports: Reports, versions: Versions, access: Access) -> None:
+        self._jobs, self._reports, self._versions, self._access = jobs, reports, versions, access
 
     def _version(self, branch: Any) -> Version:
         if not isinstance(branch, str):
@@ -67,6 +81,8 @@ class Service:
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise Refused(f"the checks did not answer: {exc}") from exc
+        if done.returncode == SILENT:
+            raise Silent(done.stderr.strip())
         if done.returncode == BUSY:
             raise Refused(done.stderr.strip())
         if done.returncode:
@@ -89,6 +105,40 @@ class Service:
         if (job := self._jobs.running()) is not None:
             return {"in_use": self._shown(job)}
         return self._ask("rig", wait_s=RIG_S)
+
+    # -- by hand --------------------------------------------------------------------
+
+    def switch(self, caller: Caller, plug: str, order: Mapping[str, Any]) -> dict[str, Any]:
+        """Switch a plug on, or off for a time; not while someone uses the station."""
+        if unknown := set(order) - {"on", "seconds", "although_silent"}:
+            raise Wrong(f"no such field: {', '.join(sorted(unknown))}")
+        on, seconds, silent = order.get("on"), order.get("seconds", 10), order.get("although_silent", False)
+        if type(on) is not bool or type(silent) is not bool:
+            raise Wrong("on and although_silent are true or false")
+        if type(seconds) is not int or not 5 <= seconds <= 600:
+            raise Wrong("seconds is a number from 5 to 600")
+        if on:
+            return self._ask("plug", plug, "on", wait_s=HAND_S)
+        words = (plug, "off", f"--seconds={seconds}")
+        try:
+            return self._ask("plug", *words, wait_s=HAND_S)
+        except Silent as exc:
+            if not silent:
+                raise Refused(f"{exc}. {ASK_A_PERSON}") from exc
+            if not caller.person and not self._access.use_permit():
+                raise Refused(f"nobody has agreed to that. {ASK_A_PERSON}") from exc
+        return self._ask("plug", *words, "--although-silent", wait_s=HAND_S)
+
+    def use_device(self, _caller: Caller, pico: int, order: Mapping[str, Any]) -> dict[str, Any]:
+        """Send commands to a Pico, which is a USB device on the station; not while someone uses that."""
+        if unknown := set(order) - {"commands", "hold"}:
+            raise Wrong(f"no such field: {', '.join(sorted(unknown))}")
+        commands, hold = order.get("commands"), order.get("hold", False)
+        if not isinstance(commands, list) or not commands or not all(isinstance(each, str) for each in commands):
+            raise Wrong("commands is a list of commands")
+        if type(hold) is not bool:
+            raise Wrong("hold is true or false")
+        return self._ask("pico", *(["--hold"] if hold else []), "--", str(pico), *commands, wait_s=HAND_S)
 
     # -- runs ---------------------------------------------------------------------
 

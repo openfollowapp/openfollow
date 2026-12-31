@@ -1,0 +1,111 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 OpenFollow Project
+# Copyright (C) 2026 Paul Hermann and Michel Honold
+"""Switch the plugs and use the simulated devices by hand, with the same care for the station as the checks."""
+
+from __future__ import annotations
+
+import socket
+import time
+from collections.abc import Sequence
+from typing import Any
+
+from .plug import Plug
+from .runner import Pico
+from .station import CheckFailed, RigError, Station
+
+SECONDS = (5, 600)  # until a plug switches on again
+MOST_COMMANDS = 50
+MOST_WAIT_MS = 60_000  # of all ``wait`` in one go
+# Not ``restart``, which makes the Pico a USB console on the station.
+VERBS = {"plug", "unplug", "demo", "status", "release", "axis", "button", "note", "cc", "move", "wheel", "at", "wait"}
+
+
+class Silent(Exception):
+    """The station does not say what it is doing, so a person has to decide."""
+
+
+def _take(station: Station, minutes: int) -> None:
+    held, holder = station.busy("take", f"check-{socket.gethostname()}", str(minutes), "somebody using it by hand")
+    if held:
+        raise RigError(f"the station is in use: {holder}")
+
+
+def _expect_unused(station: Station, plug: str) -> None:
+    try:
+        station.connect()
+        if plug == "camera":
+            holder = "" if station.get("/api/recording")["state"] == "idle" else "a recording"
+        else:
+            holder = station.call("in_use")
+    except (CheckFailed, RigError) as exc:
+        raise Silent(f"the station does not say what it is doing: {exc}") from exc
+    if holder:
+        raise RigError(f"the {plug} keeps its power for {holder}")
+
+
+def switch_off(station: Station, plug: Plug, seconds: int, *, although_silent: bool) -> dict[str, Any]:
+    if not SECONDS[0] <= seconds <= SECONDS[1]:
+        raise ValueError(f"a plug is off for {SECONDS[0]} to {SECONDS[1]} seconds")
+    try:
+        try:
+            _expect_unused(station, plug.name)
+            if plug.name == "station":
+                _take(station, seconds // 60 + 5)  # ends by itself: afterwards the station is not there to be told
+        except Silent:
+            if not although_silent:
+                raise
+        plug.cut(seconds)
+    finally:
+        station.close()
+    return {"plug": plug.name, "on": False, "on_again_in_s": seconds}
+
+
+def switch_on(plug: Plug) -> dict[str, Any]:
+    plug.restore()
+    return {"plug": plug.name, "on": plug.is_on()}
+
+
+def checked(commands: Sequence[str]) -> list[list[str]]:
+    """The words of each command; what they mean is for the Pico to check."""
+    if not 1 <= len(commands) <= MOST_COMMANDS:
+        raise ValueError(f"1 to {MOST_COMMANDS} commands at once")
+    words = [command.split() for command in commands]
+    for command, each in zip(commands, words, strict=True):
+        if not each or each[0] not in VERBS or len(command) > 80 or not (command.isascii() and command.isprintable()):
+            raise ValueError(f"no such command: {command!r}; there are {', '.join(sorted(VERBS))}")
+        if each[0] == "wait" and (len(each) != 2 or not each[1].isdecimal()):
+            raise ValueError("wait takes milliseconds")
+    if sum(int(each[1]) for each in words if each[0] == "wait") > MOST_WAIT_MS:
+        raise ValueError(f"at most {MOST_WAIT_MS} ms of waiting")
+    return words
+
+
+def use(station: Station, pico: Pico, commands: Sequence[str], *, hold: bool) -> dict[str, Any]:
+    """Send ``commands``. Without ``hold`` nothing stays pressed or deflected afterwards."""
+    words = checked(commands)
+    there = True
+    try:
+        station.connect()
+    except RigError:
+        there = False  # then nothing on it can be disturbed
+    try:
+        if there:
+            _take(station, 5)
+            if holder := station.call("occupied"):
+                raise RigError(f"the station is in use: {holder}")
+        said: list[dict[str, str]] = []
+        try:
+            for each in words:
+                if each[0] == "wait":
+                    time.sleep(int(each[1]) / 1000)
+                else:
+                    said.append(pico.do(" ".join(each)))
+        finally:
+            if not hold:
+                pico.do("release")
+        return {"pico": pico.number, "said": said, "held": hold}
+    finally:
+        if there:
+            station.busy("release", f"check-{socket.gethostname()}")
+        station.close()

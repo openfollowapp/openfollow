@@ -23,6 +23,7 @@ PIN_LENGTH = 6
 KEY_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}")
 TRIES = 5  # wrong ones in a row from one address, then it has to wait
 LOCKED_S = 60.0
+PERMIT_S = 600.0
 MAX_ADDRESSES = 1000
 # A VPN into the local network counts as local.
 LOCAL = [
@@ -89,6 +90,19 @@ class Access:
         if known["keys"].pop(name, None) is None:
             raise ValueError(f"no such key: {name}")
         write_json(self._path, known)
+
+    def permit_cut(self) -> None:
+        """Let an assistant cut the power of a station that is silent, once in the next minutes."""
+        write_json(self._path, self._read() | {"cut_until": time.time() + PERMIT_S})
+
+    def use_permit(self) -> bool:
+        with self._lock:
+            known = self._read()
+            until = known.pop("cut_until", None)
+            if until is None:
+                return False
+            write_json(self._path, known)
+            return bool(0 < until - time.time() <= PERMIT_S)
 
     def keys(self) -> dict[str, float]:
         """The names of the keys, with the time each was made."""

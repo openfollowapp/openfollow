@@ -1169,6 +1169,121 @@ def test_the_rig_command(
     assert json.loads(capsys.readouterr().out.splitlines()[-1])["station"]["answers"] is False
 
 
+class _Socket:
+    """A plug that keeps what it was told."""
+
+    def __init__(self, name: str) -> None:
+        self.name, self.cuts, self.on = name, list[int](), True
+
+    def cut(self, seconds: int) -> None:
+        self.cuts.append(seconds)
+
+    def restore(self) -> None:
+        self.on = True
+
+    def is_on(self) -> bool:
+        return self.on
+
+
+@pytest.fixture
+def sockets(station: _Station, command: Callable[..., int], monkeypatch: pytest.MonkeyPatch) -> dict[str, _Socket]:
+    plugs = {name: _Socket(name) for name in ("station", "camera")}
+    monkeypatch.setattr(station.tool.main, "load_plugs", lambda: plugs)
+    return plugs
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("name", ["station", "camera"])
+def test_a_plug_by_hand(
+    station: _Station,
+    command: Callable[..., int],
+    sockets: dict[str, _Socket],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    name: str,
+) -> None:
+    used = iter(["a gate", ""])
+    call = station.tool.station.Station.call
+    monkeypatch.setattr(
+        station.tool.station.Station,
+        "call",
+        lambda link, op, **words: next(used) if op == "in_use" else call(link, op, **words),
+    )
+    station.web.recording = "recording"
+    assert command("plug", name, "off") == 1
+    assert "keeps its power" in capsys.readouterr().err and sockets[name].cuts == []
+    station.web.recording = "idle"
+    assert command("plug", name, "off", "--seconds", "30") == 0
+    assert sockets[name].cuts == [30]
+    assert json.loads(capsys.readouterr().out)["on_again_in_s"] == 30
+    assert command("plug", name, "on") == 0
+
+
+@pytest.mark.integration
+def test_the_station_counts_as_in_use_while_it_is_off(
+    station: _Station, command: Callable[..., int], sockets: dict[str, _Socket], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = station.home / ".openfollow-busy"
+    call = station.tool.station.Station.call
+    monkeypatch.setattr(
+        station.tool.station.Station,
+        "call",
+        lambda link, op, **words: "" if op == "in_use" else call(link, op, **words),
+    )
+    held = {"id": "gate", "who": "a gate", "since": time.time(), "until": time.time() + 600}
+    entry.write_text(json.dumps(held), encoding="utf-8")
+    assert command("plug", "station", "off") == 1 and sockets["station"].cuts == []
+    entry.write_text("", encoding="utf-8")
+    assert command("plug", "station", "off", "--seconds", "120") == 0
+    left = json.loads(entry.read_text(encoding="utf-8"))["until"] - time.time()
+    assert 120 < left <= 420
+
+
+@pytest.mark.integration
+def test_a_silent_station_is_cut_only_on_purpose(
+    station: _Station, command: Callable[..., int], sockets: dict[str, _Socket], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(station.tool.station, "SSH", ("false",))
+    assert command("plug", "station", "off") == 3 and sockets["station"].cuts == []
+    assert command("plug", "station", "off", "--although-silent") == 0 and sockets["station"].cuts == [10]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("words", [("station", "off", "--seconds", "4"), ("camera", "off", "--seconds", "601")])
+def test_a_plug_is_not_off_for_long(
+    command: Callable[..., int], sockets: dict[str, _Socket], words: tuple[str, ...]
+) -> None:
+    assert command("plug", *words) == 2
+    assert sockets[words[0]].cuts == []
+
+
+@pytest.mark.integration
+def test_a_device_by_hand(station: _Station, command: Callable[..., int], capsys: pytest.CaptureFixture[str]) -> None:
+    assert command("pico", "2", "plug xbox", "wait 1", "axis lx -500") == 0
+    assert station.ports[2].sent == ["plug xbox", "axis lx -500", "release"]
+    assert json.loads(capsys.readouterr().out)["held"] is False
+    assert command("pico", "--hold", "2", "button a 1") == 0
+    assert station.ports[2].sent[-1] == "button a 1"
+    assert (station.home / ".openfollow-busy").read_text(encoding="utf-8") == ""
+
+
+@pytest.mark.integration
+def test_a_device_leaves_a_station_in_use_alone(station: _Station, command: Callable[..., int]) -> None:
+    station.web.recording = "recording"
+    assert command("pico", "1", "plug xbox") == 1
+    assert station.ports[1].sent == []
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "commands",
+    [["restart"], [""], ["plug xbox\nrestart"], ["wait x"], ["wait 60001"], ["status"] * 51, ["at " + "1" * 80]],
+)
+def test_commands_a_pico_does_not_get(station: _Station, command: Callable[..., int], commands: list[str]) -> None:
+    assert command("pico", "1", *commands) == 2
+    assert station.ports[1].sent == []
+
+
 def _raise(exc: Exception) -> None:
     raise exc
 

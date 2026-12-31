@@ -20,7 +20,7 @@ from typing import Any
 from .access import Caller
 from .jobs import Refused
 from .redact import clean
-from .service import Service, Wrong
+from .service import Service, Wrong, told
 from .versions import MAIN
 
 MODERN = "2026-07-28"
@@ -176,6 +176,50 @@ TOOLS: dict[str, Tool] = {
         lambda service, caller, _order: service.restore(caller),
         changes=True,
     ),
+    "switch_plug": Tool(
+        "Switch a plug",
+        "Switch the power of the station or of its camera on, or off for some seconds after which it comes on again by "
+        "itself. Refused during a run, and off also while a gate, a recording or an update goes on or somebody is "
+        "logged in. The station is cut off hard: restarting OpenFollow is the gentler way when it still answers.",
+        lambda service, caller, order: service.switch(
+            caller, order["plug"], {name: value for name, value in order.items() if name != "plug"}
+        ),
+        {
+            "plug": {"type": "string", "enum": ["station", "camera"]},
+            "on": {"type": "boolean"},
+            "seconds": {
+                "type": "integer",
+                "minimum": 5,
+                "maximum": 600,
+                "description": "How long it is off, 10 without",
+            },
+            "although_silent": {
+                "type": "boolean",
+                "description": "Also when the station does not say what it is doing. Needs a person's consent before.",
+            },
+        },
+        ("plug", "on"),
+        changes=True,
+        destroys=True,
+    ),
+    "use_device": Tool(
+        "Use a simulated device",
+        "Make a Pico a USB device on the station and use it. Commands, one text each: plug mouse3d | gamepad | xbox | "
+        "midi | keyboard | mouse | pointer; unplug; axis <name> <-1000 to 1000>; button <name> <0 or 1>; note "
+        "<channel> <number> <velocity>; cc <channel> <number> <value>; move <right> <down>; wheel <steps>; at <x> <y>; "
+        "release; status; wait <ms>. Hold a button for 100 ms or more. It moves real markers of the station, "
+        "which sends them to its network. A wrong name is answered with the right ones.",
+        lambda service, caller, order: service.use_device(
+            caller, order["pico"], {name: value for name, value in order.items() if name != "pico"}
+        ),
+        {
+            "pico": {"type": "integer", "minimum": 1, "maximum": 2, "description": "1 or 2, its controller slot"},
+            "commands": NAMES,
+            "hold": {"type": "boolean", "description": "Leave pressed what is pressed at the end"},
+        },
+        ("pico", "commands"),
+        changes=True,
+    ),
     "list_reports": Tool(
         "List the reports",
         "The reports of all runs, the newest first, also of those from the command line.",
@@ -210,7 +254,7 @@ TOOLS: dict[str, Tool] = {
     ),
 }
 
-TYPES: dict[str, type] = {"string": str, "integer": int, "array": list}
+TYPES: dict[str, type] = {"string": str, "integer": int, "array": list, "boolean": bool}
 
 
 def _checked(tool: Tool, arguments: Any) -> dict[str, Any]:
@@ -225,6 +269,7 @@ def _checked(tool: Tool, arguments: Any) -> dict[str, Any]:
         fits = type(value) is TYPES[form["type"]]
         if fits and form["type"] == "integer":
             fits = form["minimum"] <= value <= form.get("maximum", value)
+        fits = fits and value in form.get("enum", [value])
         if not fits:
             raise Wrong(f"{name} does not fit: {json.dumps({key: form[key] for key in form if key != 'description'})}")
     return arguments
@@ -302,7 +347,7 @@ class Protocol:
         except (Wrong, Refused) as exc:  # for the assistant to read, not a fault of the protocol
             return {"content": [{"type": "text", "text": clean(str(exc))}], "isError": True}
         if tool.changes:
-            self._log(f"{caller.name}: {name}, order {answer['id']}")
+            self._log(f"{caller.name}: {name}, {told(answer)}")
         text = json.dumps(clean(answer), ensure_ascii=False, separators=(",", ":"))
         return {"content": [{"type": "text", "text": text}], "isError": False}
 

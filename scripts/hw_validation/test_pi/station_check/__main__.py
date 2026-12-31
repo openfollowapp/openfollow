@@ -9,10 +9,15 @@
     python3 -m station_check stop
     python3 -m station_check restore
     python3 -m station_check rig
+    python3 -m station_check plug camera off --seconds 30
+    python3 -m station_check pico 1 "plug xbox" "axis lx 500" "wait 1000"
 
 ``run`` holds the station, loads its test settings and puts its own back at the end. ``restore`` does that by hand
-after a run that could not. ``rig`` says as JSON what of the test setup is there. The exit status of a run is 1 when a
-check did not pass or the run did not finish; of any command 4 when a run is going on that it cannot go beside.
+after a run that could not. ``rig`` says as JSON what of the test setup is there. ``plug`` and ``pico`` do by hand what
+the checks do; a plug that is switched off comes on again after its seconds.
+
+The exit status of a run is 1 when a check did not pass or the run did not finish, of any command 4 when a run is going
+on that it cannot go beside, and of ``plug`` 3 when the station does not say what it is doing (``--although-silent``).
 """
 
 from __future__ import annotations
@@ -32,8 +37,8 @@ from typing import Any
 from pico_command import PORTS
 from pico_command import Pico as SerialPort
 
-from . import capture, registry, report
-from .plug import Plug, load_plugs
+from . import capture, hand, registry, report
+from .plug import NAMES, Plug, load_plugs
 from .receivers import Receivers
 from .runner import Pico, Rig, Run, Runner, stop_on_signals
 from .station import CheckFailed, RigError, Station
@@ -41,7 +46,7 @@ from .station import CheckFailed, RigError, Station
 RUNS = Path.home() / "station-checks"
 PID = RUNS / "running.pid"
 LOCK_S = 60.0  # ``rig`` holds it for a moment, longer when the station is silent
-BUSY = 4  # the exit status
+SILENT, BUSY = 3, 4  # exit statuses
 
 
 class RunGoesOn(Exception):
@@ -66,6 +71,15 @@ def _parser() -> argparse.ArgumentParser:
     commands.add_parser("rig", help="show what of the test setup is there")
     commands.add_parser("stop", help="end a run; it still restores the station's settings")
     commands.add_parser("restore", help="put the station's settings back")
+    plug = commands.add_parser("plug", help="switch a plug by hand")
+    plug.add_argument("name", choices=NAMES)
+    plug.add_argument("state", choices=("on", "off"))
+    plug.add_argument("--seconds", type=int, default=10, help="until it switches on again by itself")
+    plug.add_argument("--although-silent", action="store_true", help="also when the station does not say who uses it")
+    pico = commands.add_parser("pico", help="use a simulated device by hand; the commands are listed in pico/main.py")
+    pico.add_argument("number", choices=sorted(PORTS))
+    pico.add_argument("commands", nargs="+")
+    pico.add_argument("--hold", action="store_true", help="leave pressed what is pressed at the end")
     run = commands.add_parser("run", help="run checks")
     run.add_argument("--profile", help="a set of checks from profiles.toml, short without --test")
     run.add_argument("--scope", action="append", default=[], help="also every check of this area")
@@ -186,6 +200,33 @@ def _rig(options: argparse.Namespace) -> int:
     return 0
 
 
+def _plug(options: argparse.Namespace) -> int:
+    plug = load_plugs().get(options.name)
+    if plug is None:
+        raise RigError(f"the {options.name} has no plug")
+    if options.state == "on":
+        done = hand.switch_on(plug)
+    else:
+        station = Station(options.station, options.data_dir, options.python)
+        done = hand.switch_off(station, plug, options.seconds, although_silent=options.although_silent)
+    print(json.dumps(done))
+    return 0
+
+
+def _pico(options: argparse.Namespace) -> int:
+    hand.checked(options.commands)
+    try:
+        pico = Pico(int(options.number), SerialPort(PORTS[options.number]))
+    except OSError as exc:
+        raise RigError(f"Pico {options.number}: {exc}") from exc
+    try:
+        station = Station(options.station, options.data_dir, options.python)
+        print(json.dumps(hand.use(station, pico, options.commands, hold=options.hold)))
+    finally:
+        pico.close()
+    return 0
+
+
 def _run(options: argparse.Namespace) -> int:
     picked = registry.select(registry.load_checks(), _wanted(options))
     plugs = load_plugs()
@@ -244,9 +285,9 @@ def main(arguments: Sequence[str] | None = None) -> int:
     try:
         if options.command == "run":
             return _run(options)
-        if options.command in ("restore", "rig"):
+        if act := {"restore": _restore, "rig": _rig, "plug": _plug, "pico": _pico}.get(options.command):
             with _alone():
-                return _restore(options) if options.command == "restore" else _rig(options)
+                return act(options)
         if options.command == "list":
             _list(options.json)
         elif (pid := _running()) is None:
@@ -261,6 +302,9 @@ def main(arguments: Sequence[str] | None = None) -> int:
     except ValueError as exc:
         print(exc, file=sys.stderr)
         return 2
+    except hand.Silent as exc:
+        print(exc, file=sys.stderr)
+        return SILENT
     except (CheckFailed, RigError) as exc:
         print(exc, file=sys.stderr)
         return 1

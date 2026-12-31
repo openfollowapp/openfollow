@@ -4350,7 +4350,7 @@ def test_collect_network_interfaces_names_where_the_address_came_from(
     assert any(row.strip() == "ipv4 192.0.2.5/24 (static)" for row in rows)
     assert any(row.strip() == "ipv4 169.254.7.7/24 (link-local)" for row in rows)
     assert any(row.strip() == "ipv4 10.0.0.5/24" for row in rows)
-    assert not any("Address source:" in row for row in rows)
+    assert not any("Address source" in row for row in rows)
 
 
 @pytest.mark.parametrize(
@@ -4393,7 +4393,7 @@ def test_collect_network_interfaces_says_why_the_backend_cannot_name_a_source(
     )
     printed = [row.strip().removeprefix("ipv4 ") for row in rows if row.strip().startswith("ipv4 ")]
     assert all(mark in printed for mark in marks)
-    assert not any("Address source:" in row for row in rows)
+    assert not any("Address source" in row for row in rows)
 
 
 def test_collect_network_interfaces_on_a_failing_networkmanager_says_so(
@@ -4415,7 +4415,7 @@ def test_collect_network_interfaces_on_a_failing_networkmanager_says_so(
         address_sources=lambda: [asdict(r) for r in adapter.read_address_sources()],
     )
     assert any(row.strip() == "ipv4 192.0.2.5/24" for row in rows)
-    assert rows[-1].startswith("  Address source: [unavailable: network backend: BackendReadError(")
+    assert rows[-1].startswith("  Address source, interface DNS: [unavailable: network backend: BackendReadError(")
     assert rows[-1].endswith("Error: NetworkManager is not running.')]")
 
 
@@ -4428,6 +4428,64 @@ def test_collect_network_interfaces_marks_link_local_without_a_backend(
     rows = diag.collect_network_interfaces(_route_file(tmp_path, ""), address_sources=None)
     assert any(row.strip() == "ipv4 169.254.7.7/24 (link-local)" for row in rows)
     assert any(row.strip() == "ipv4 not-an-address/24" for row in rows)
+
+
+@pytest.mark.parametrize(
+    ("reading", "row"),
+    [
+        ({"dns": ("192.0.2.1", "2001:db8::53"), "dns_reason": ""}, "dns 192.0.2.1, 2001:db8::53"),
+        ({"dns": (), "dns_reason": ""}, "dns none"),
+        ({"dns": None, "dns_reason": "dhcpcd timed out"}, "dns [unavailable: dhcpcd timed out]"),
+        ({}, "dns [unavailable: not reported by the network backend]"),
+    ],
+    ids=["servers", "none", "unreadable", "missing"],
+)
+def test_collect_network_interfaces_lists_the_dns_servers_of_an_interface(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, reading: dict[str, Any], row: str
+) -> None:
+    """A static interface without a DNS server is a finding; a reading that failed is not one."""
+    _one_nic(monkeypatch, "192.0.2.5")
+    base = {"name": "eth0", "address": "192.0.2.5", "source": "static", "reason": ""}
+    rows = diag.collect_network_interfaces(_route_file(tmp_path, ""), address_sources=lambda: [base | reading])
+    assert [r.strip() for r in rows if r.strip().startswith("dns ")] == [row]
+
+
+def test_collect_network_interfaces_claims_no_dns_state_without_a_backend(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _one_nic(monkeypatch, "192.0.2.5")
+    rows = diag.collect_network_interfaces(_route_file(tmp_path, ""), address_sources=lambda: None)
+    assert not any(r.strip().startswith("dns ") for r in rows)
+    assert rows[-1] == "  Address source, interface DNS: [not reported by this network backend]"
+
+
+@pytest.mark.parametrize(
+    ("text", "servers"),
+    [
+        ("nameserver 192.0.2.1\nnameserver\t2001:db8::53\noptions edns0\n", "192.0.2.1, 2001:db8::53"),
+        ("# nameserver 192.0.2.9\n nameserver 192.0.2.8\nnameservers 192.0.2.7\nnameserver \n", "none"),
+        ("", "none"),
+    ],
+    ids=["servers", "nothing-the-resolver-reads", "empty"],
+)
+def test_collect_network_interfaces_lists_the_system_resolvers_name_servers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, text: str, servers: str
+) -> None:
+    _one_nic(monkeypatch, "192.0.2.5")
+    resolv = tmp_path / "resolv.conf"
+    resolv.write_text(text)
+    monkeypatch.setattr(diag, "_RESOLV_CONF", resolv)
+    assert f"  System resolver: {servers} ({resolv})" in diag.collect_network_interfaces(_route_file(tmp_path, ""))
+
+
+def test_collect_network_interfaces_says_when_the_resolver_file_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _one_nic(monkeypatch, "192.0.2.5")
+    monkeypatch.setattr(diag, "_RESOLV_CONF", tmp_path / "absent")
+    rows = diag.collect_network_interfaces(_route_file(tmp_path, ""))
+    reason = f"could not read {tmp_path / 'absent'}: No such file or directory"
+    assert f"  System resolver: [unavailable: {reason}]" in rows
 
 
 def test_collect_network_interfaces_does_not_wait_forever_on_the_backend(
@@ -4445,7 +4503,7 @@ def test_collect_network_interfaces_does_not_wait_forever_on_the_backend(
         )
     finally:
         release.set()
-    assert rows[-1] == "  Address source: [unavailable: network backend did not answer within 0.05s]"
+    assert rows[-1] == "  Address source, interface DNS: [unavailable: network backend did not answer within 0.05s]"
 
 
 def test_collect_network_interfaces_does_not_blame_a_backend_it_never_asked(
@@ -4459,7 +4517,10 @@ def test_collect_network_interfaces_does_not_blame_a_backend_it_never_asked(
     _one_nic(monkeypatch, "192.0.2.5")
     rows = diag.collect_network_interfaces(_route_file(tmp_path, ""), address_sources=lambda: asked.append(1) or [])
     assert asked == []
-    assert rows[-1] == "  Address source: [unavailable: an earlier bundle's network backend query has not finished]"
+    assert (
+        rows[-1]
+        == "  Address source, interface DNS: [unavailable: an earlier bundle's network backend query has not finished]"
+    )
 
 
 def test_collect_network_interfaces_does_not_ask_the_backend_without_an_interface_table(
@@ -4490,7 +4551,7 @@ def test_collect_network_interfaces_says_when_the_source_is_unknown(
     _one_nic(monkeypatch, "192.0.2.5")
     rows = diag.collect_network_interfaces(_route_file(tmp_path, ""), address_sources=provider)
     assert any(row.strip() == "ipv4 192.0.2.5/24" for row in rows)
-    assert rows[-1].startswith(f"  Address source: {note}")
+    assert rows[-1].startswith(f"  Address source, interface DNS: {note}")
 
 
 def test_collect_network_interfaces_falls_back_to_raw_netmask(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

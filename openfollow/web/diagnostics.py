@@ -2528,6 +2528,8 @@ def read_default_routes(route_path: Path | None = None) -> list[tuple[str, str, 
     return [(r.iface, r.gateway, r.metric) for r in sorted(defaults, key=lambda r: r.metric)]
 
 
+_RESOLV_CONF = Path("/etc/resolv.conf")
+
 # What E7 waits for the network backend's interface rows, one query at a time.
 _ADDRESS_SOURCE_TIMEOUT_S = 5.0
 _address_source_pool = threading.BoundedSemaphore(1)
@@ -2576,6 +2578,26 @@ def _address_origin(address: str, reading: Mapping[str, Any]) -> str:
     return f" ({source})" if source in ("dhcp", "static") else ""
 
 
+def _dns_row(reading: Mapping[str, Any]) -> str:
+    """The DNS servers the backend reports for one interface, or why it cannot say."""
+    servers = reading.get("dns")
+    if servers is None:
+        return f"dns [unavailable: {reading.get('dns_reason') or 'not reported by the network backend'}]"
+    return f"dns {', '.join(servers) or 'none'}"
+
+
+def _system_resolver(resolv_path: Path) -> str:
+    """The name servers a lookup on this station goes to, read from the resolver's file and never asked."""
+    try:
+        text = resolv_path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        return f"[unavailable: could not read {resolv_path}: {exc.strerror or exc}]"
+    # The keyword counts at the start of a line only, as the resolver reads it.
+    lines = [line.split() for line in text.splitlines() if line.startswith(("nameserver ", "nameserver\t"))]
+    servers = [fields[1] for fields in lines if len(fields) > 1]
+    return f"{', '.join(servers) or 'none'} ({resolv_path})"
+
+
 def _adapter_line(nic: str, labels: Mapping[str, str]) -> str:
     """``label "Lighting" · USB 2, port 2 · ASIX AX88179B · mac 9c:69:…``: which adapter a name is."""
     from openfollow.net_adapters import describe
@@ -2603,8 +2625,8 @@ def collect_network_interfaces(
     common support question - why a station does not reach a camera, a console
     or a peer. That needs the prefix, which says whether the target is on-link,
     and the default route, which says whether anything would carry a packet off
-    this subnet. Both were absent, so a bundle from a station addressed
-    addressed on one subnet, with the camera on another, read as healthy.
+    this subnet. A name that does not resolve needs the DNS servers: what each
+    interface was given, and what the system resolver asks.
     """
     import psutil  # noqa: PLC0415
 
@@ -2639,6 +2661,8 @@ def collect_network_interfaces(
             prefix = netmask_prefix_len(addr.netmask) if addr.netmask else None
             suffix = f"/{prefix}" if prefix is not None else f" netmask={addr.netmask}"
             rows.append(f"  {'':<14}ipv4 {addr.address}{suffix}{_address_origin(addr.address, reading)}")
+        if reading:
+            rows.append(f"  {'':<14}{_dns_row(reading)}")
     missing = [f'"{label}" ({name})' for name, label in sorted((labels or {}).items()) if name not in stats]
     if missing:
         rows.append(f"  Labelled, not connected: {', '.join(missing)}")
@@ -2650,8 +2674,9 @@ def collect_network_interfaces(
     else:
         for iface, gateway, metric in routes:
             rows.append(f"  Default route:  via {gateway} on {iface} (metric {metric})")
+    rows.append(f"  System resolver: {_system_resolver(_RESOLV_CONF)}")
     if sources_note:
-        rows.append(f"  Address source: {sources_note}")
+        rows.append(f"  Address source, interface DNS: {sources_note}")
     return rows
 
 

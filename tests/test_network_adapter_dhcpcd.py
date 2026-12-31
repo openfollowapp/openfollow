@@ -1548,7 +1548,10 @@ class TestReadAddressSources:
         conf = tmp_path / "dhcpcd.conf"
         conf.write_text(_STATIC_BLOCK)
         a = DhcpcdAdapter(conf_path=conf)
-        leases = {"eth1": "ip_address=192.0.2.10\nsubnet_cidr=24\n", "eth3": ""}
+        leases = {
+            "eth1": "ip_address=192.0.2.10\nsubnet_cidr=24\ndomain_name_servers='192.0.2.1 192.0.2.2'\n",
+            "eth2": "domain_name_servers=203.0.113.1\n",
+        }
         dumped: list[str] = []
 
         def _run(argv, *, check=True):
@@ -1564,13 +1567,31 @@ class TestReadAddressSources:
 
         a, _conf, dumped = station
         assert a.read_address_sources() == [
-            AddressSourceReading("eth0", "198.51.100.5", "static"),
-            AddressSourceReading("eth1", "192.0.2.10", "dhcp"),
-            AddressSourceReading("eth2", "203.0.113.9", "static"),
-            AddressSourceReading("eth3", "", "none"),
+            AddressSourceReading("eth0", "198.51.100.5", "static", dns=()),
+            AddressSourceReading("eth1", "192.0.2.10", "dhcp", dns=("192.0.2.1", "192.0.2.2")),
+            AddressSourceReading("eth2", "203.0.113.9", "static", dns=("203.0.113.1",)),
+            AddressSourceReading("eth3", "", "none", dns=()),
         ]
-        # A configured address needs no lease to name it.
-        assert dumped == ["eth1", "eth3"]
+        # A static address needs no lease; a manual one gets its DNS servers from it.
+        assert dumped == ["eth1", "eth2", "eth3"]
+
+    @pytest.mark.parametrize(
+        ("iface", "address", "source", "asked"),
+        [("eth0", "static ip_address=198.51.100.5/24", "static", []), ("eth1", "", "dhcp", ["eth1"])]
+        + [("eth2", "inform 203.0.113.9", "static", [])],
+        ids=["static", "dhcp", "manual-address"],
+    )
+    def test_dns_servers_in_the_conf_win_over_the_lease(
+        self, station, iface: str, address: str, source: str, asked: list[str]
+    ) -> None:
+        a, conf, dumped = station
+        conf.write_text(
+            f"# >>> openfollow managed: {iface} >>>\ninterface {iface}\n{address}\n"
+            f"static domain_name_servers=192.0.2.53 192.0.2.54\n# <<< openfollow managed: {iface} <<<\n"
+        )
+        reading = next(r for r in a.read_address_sources() if r.name == iface)
+        assert (reading.source, reading.dns) == (source, ("192.0.2.53", "192.0.2.54"))
+        assert [name for name in dumped if name == iface] == asked
 
     def test_an_unreadable_conf_is_reported_where_the_panel_says_dhcp(self, station) -> None:
         a, conf, _dumped = station
@@ -1579,6 +1600,7 @@ class TestReadAddressSources:
         readings = a.read_address_sources()
         assert [(r.name, r.source) for r in readings] == [(n, "unreadable") for n in ("eth0", "eth1", "eth2", "eth3")]
         assert all(r.reason == f"could not read {conf}: Is a directory" for r in readings)
+        assert all((r.dns, r.dns_reason) == (None, r.reason) for r in readings)
         state = a.get_state("eth0")
         assert state is not None
         assert state.ipv4.method == Ipv4Method.DHCP
@@ -1593,9 +1615,11 @@ class TestReadAddressSources:
             raise error
 
         a._run = _run  # type: ignore[method-assign]
-        sources = {r.name: (r.source, r.reason) for r in a.read_address_sources()}
-        assert sources["eth0"] == ("static", "")
-        assert sources["eth1"] == ("unreadable", str(error))
+        sources = {r.name: (r.source, r.reason, r.dns, r.dns_reason) for r in a.read_address_sources()}
+        assert sources["eth0"] == ("static", "", (), "")
+        assert sources["eth1"] == ("unreadable", str(error), None, str(error))
+        # The conf names the address, only the lease the DNS servers.
+        assert sources["eth2"] == ("static", "", None, str(error))
         state = a.get_state("eth1")
         assert state is not None
         assert state.address_source == "none"

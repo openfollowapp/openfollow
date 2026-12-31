@@ -415,21 +415,33 @@ class DhcpcdAdapter(NetworkAdapter):
             conf = self.conf_path.read_text()
         except OSError as exc:
             reason = f"could not read {self.conf_path}: {exc.strerror or exc}"
-            return [AddressSourceReading(name, "", "unreadable", reason) for name in names]
+            return [AddressSourceReading(name, "", "unreadable", reason, None, reason) for name in names]
         return [self._address_source(name, conf) for name in names]
 
     def _address_source(self, iface: str, conf: str) -> AddressSourceReading:
         method = self._detect_method(iface, conf)
-        if method is Ipv4Method.DHCP:
+        overrides = self._read_managed_overrides(iface, conf) or {}
+        override_dns = overrides.get("dns")
+        dns: tuple[str, ...] | None = tuple(override_dns) if isinstance(override_dns, list) else ()
+        lease: LeaseInfo | None = None
+        failed = ""
+        # A manual address still gets its servers from the DHCP server, unless the block names them.
+        if method is Ipv4Method.DHCP or (method is Ipv4Method.DHCP_WITH_MANUAL_ADDRESS and not dns):
             try:
                 lease = self._parse_lease(self._lease_text(iface))
             except BackendReadError as exc:
-                return AddressSourceReading(iface, "", "unreadable", str(exc))
+                failed = str(exc)
+            if not dns:
+                dns = None if failed else (lease.dns if lease else ())
+        dns_reason = failed if dns is None else ""
+        if method is Ipv4Method.DHCP:
+            if failed:
+                return AddressSourceReading(iface, "", "unreadable", failed, dns, dns_reason)
             address = lease.address if lease else None
         else:
-            override = (self._read_managed_overrides(iface, conf) or {}).get("address")
+            override = overrides.get("address")
             address = override if isinstance(override, str) else None
-        return AddressSourceReading(iface, address or "", address_source_of(address, method))
+        return AddressSourceReading(iface, address or "", address_source_of(address, method), "", dns, dns_reason)
 
     # ---- mutation -------------------------------------------------------
 

@@ -79,6 +79,8 @@ _FQDN_ORPHAN_RE = re.compile(
 # Where the global part ends: the first section, or a managed block's marker above one.
 _GLOBAL_END_RE = re.compile(r"^(?:[ \t]*(?:interface|ssid|profile)\s|# >>> openfollow managed: )", re.MULTILINE)
 _DHCPCD_TIMEOUT = 8
+# Below what the diagnostics bundle waits for every interface together, so one that hangs loses only its own rows.
+_DIAGNOSTICS_TIMEOUT = 2
 # ``dhcpcd -n`` rebinds asynchronously, so the address read-back can still
 # report the old lease for a moment. Poll a few times with a short settle so
 # the verify doesn't false-positive a clean static apply on stale state.
@@ -107,13 +109,15 @@ class DhcpcdAdapter(NetworkAdapter):
 
     # ---- helpers --------------------------------------------------------
 
-    def _run(self, argv: Sequence[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
+    def _run(
+        self, argv: Sequence[str], *, check: bool = True, timeout: float = _DHCPCD_TIMEOUT
+    ) -> subprocess.CompletedProcess[str]:
         """Execute read-only subprocess call."""
         result = subprocess.run(
             list(argv),
             capture_output=True,
             text=True,
-            timeout=_DHCPCD_TIMEOUT,
+            timeout=timeout,
         )
         if check and result.returncode != 0:
             raise RuntimeError(f"{' '.join(argv)} failed (rc={result.returncode}): {result.stderr.strip()}")
@@ -353,10 +357,10 @@ class DhcpcdAdapter(NetworkAdapter):
         except BackendReadError:
             return None
 
-    def _lease_text(self, iface: str) -> str:
+    def _lease_text(self, iface: str, *, timeout: float = _DHCPCD_TIMEOUT) -> str:
         """``dhcpcd -U`` output, ``""`` when dhcpcd holds no lease; raises when it cannot be asked."""
         try:
-            res = self._run(["dhcpcd", "-U", iface], check=False)
+            res = self._run(["dhcpcd", "-U", iface], check=False, timeout=timeout)
         except (FileNotFoundError, subprocess.SubprocessError) as exc:
             raise BackendReadError(str(exc)) from exc
         return res.stdout if res.returncode == 0 else ""
@@ -415,21 +419,34 @@ class DhcpcdAdapter(NetworkAdapter):
             conf = self.conf_path.read_text()
         except OSError as exc:
             reason = f"could not read {self.conf_path}: {exc.strerror or exc}"
-            return [AddressSourceReading(name, "", "unreadable", reason) for name in names]
+            return [AddressSourceReading(name, "", "unreadable", reason, None, reason) for name in names]
         return [self._address_source(name, conf) for name in names]
 
     def _address_source(self, iface: str, conf: str) -> AddressSourceReading:
         method = self._detect_method(iface, conf)
-        if method is Ipv4Method.DHCP:
+        overrides = self._read_managed_overrides(iface, conf) or {}
+        override_dns = overrides.get("dns")
+        dns: tuple[str, ...] | None = tuple(override_dns) if isinstance(override_dns, list) else ()
+        dns_reason = ""
+        lease: LeaseInfo | None = None
+        failed = ""
+        # A manual address still gets its servers from the DHCP server, unless the block names them.
+        if method is Ipv4Method.DHCP or (method is Ipv4Method.DHCP_WITH_MANUAL_ADDRESS and not dns):
             try:
-                lease = self._parse_lease(self._lease_text(iface))
+                lease = self._parse_lease(self._lease_text(iface, timeout=_DIAGNOSTICS_TIMEOUT))
             except BackendReadError as exc:
-                return AddressSourceReading(iface, "", "unreadable", str(exc))
+                failed = str(exc)
+            if not dns:
+                # ``dhcpcd -U`` exits the same for no lease and for one it may not read.
+                dns, dns_reason = (lease.dns, "") if lease else (None, failed or "dhcpcd shows no lease")
+        if method is Ipv4Method.DHCP:
+            if failed:
+                return AddressSourceReading(iface, "", "unreadable", failed, dns, dns_reason)
             address = lease.address if lease else None
         else:
-            override = (self._read_managed_overrides(iface, conf) or {}).get("address")
+            override = overrides.get("address")
             address = override if isinstance(override, str) else None
-        return AddressSourceReading(iface, address or "", address_source_of(address, method))
+        return AddressSourceReading(iface, address or "", address_source_of(address, method), "", dns, dns_reason)
 
     # ---- mutation -------------------------------------------------------
 

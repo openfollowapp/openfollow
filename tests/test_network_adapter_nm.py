@@ -1423,6 +1423,7 @@ class _Device:
     kind: str = "ethernet"
     gateway: str = ""
     dns: tuple[str, ...] = ()
+    dns6: tuple[str, ...] = ()
     hwaddr: str = ""
     dhcp: tuple[str, ...] = ()  # DHCP4.OPTION values, ``name = value``
     vlan: tuple[str, str] | None = None  # its profile's (vlan.parent, vlan.id)
@@ -1523,7 +1524,10 @@ class _Station:
         if fields == nm_adapter._SOURCE_FIELDS:
             return "\n".join(
                 f"GENERAL.DEVICE:{d.name}\nGENERAL.TYPE:{d.kind}\nGENERAL.STATE:{d.state}\n"
-                f"GENERAL.CON-UUID:{d.uuid}\n" + (f"IP4.ADDRESS[1]:{d.address}\n" if d.address else "")
+                f"GENERAL.CON-UUID:{d.uuid}\n"
+                + (f"IP4.ADDRESS[1]:{d.address}\n" if d.address else "")
+                + "".join(f"IP4.DNS[{i}]:{v}\n" for i, v in enumerate(d.dns, 1))
+                + "".join(f"IP6.DNS[{i}]:{v}\n" for i, v in enumerate(d.dns6, 1))
                 for d in self.devices
             )
         if fields == nm_adapter._STATE_FIELDS:
@@ -1628,14 +1632,49 @@ class TestReadAddressSources:
             _Device("lo", "127.0.0.1/8", "lo", method="manual", state="100 (connected (externally))", kind="loopback"),
         )
         assert a.read_address_sources() == [
-            AddressSourceReading("eth0", "192.0.2.10", "dhcp"),
-            AddressSourceReading("eth1", "198.51.100.5", "static"),
-            AddressSourceReading("eth2", "203.0.113.9", "static"),
-            AddressSourceReading("eth0.13", "169.254.32.55", "link-local"),
-            AddressSourceReading("eth3", "", "none"),
+            AddressSourceReading("eth0", "192.0.2.10", "dhcp", dns=()),
+            AddressSourceReading("eth1", "198.51.100.5", "static", dns=()),
+            AddressSourceReading("eth2", "203.0.113.9", "static", dns=()),
+            AddressSourceReading("eth0.13", "169.254.32.55", "link-local", dns=()),
+            AddressSourceReading("eth3", "", "none", dns=()),
         ]
         # A link-local address says what it is by itself; its profile is not read.
         assert [c[-1] for c in nmcli.calls if _method_read(c)] == ["uuid-Wired connection 1", "uuid-Stage", "uuid-Desk"]
+
+    def test_lists_every_dns_server_of_both_families(self, station) -> None:
+        """The panel keeps three IPv4 servers; a lookup can go to any of these."""
+        servers = ("192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4")
+        a, _ = station(
+            _Device("eth0", "192.0.2.10/24", "Wired", dns=servers, dns6=("2001:db8::53",)),
+            _Device("eth1", "198.51.100.5/24", "Stage", method="manual", addresses="198.51.100.5/24"),
+        )
+        assert [r.dns for r in a.read_address_sources()] == [(*servers, "2001:db8::53"), ()]
+        state = a.get_state("eth0")
+        assert state is not None
+        assert state.ipv4.dns == servers[:3]
+
+    @pytest.mark.parametrize(
+        ("state", "reason"),
+        [
+            ("10 (unmanaged)", "not managed by NetworkManager"),
+            ("100 (connected (externally))", "configured outside NetworkManager"),
+        ],
+    )
+    def test_a_device_networkmanager_does_not_configure_has_unknown_dns_unless_it_lists_some(
+        self, station, state: str, reason: str
+    ) -> None:
+        a, _ = station(
+            _Device("eth0", "192.0.2.10/24", state=state),
+            _Device("eth1", "198.51.100.5/24", state=state, dns=("198.51.100.1",)),
+        )
+        assert [(r.dns, r.dns_reason) for r in a.read_address_sources()] == [(None, reason), (("198.51.100.1",), "")]
+
+    def test_the_dns_servers_survive_a_failing_profile_read(self, station) -> None:
+        a, _ = station(
+            _Device("eth0", "192.0.2.10/24", "Wired", dns=("192.0.2.1",)), fail={_method_read: "Error: timeout."}
+        )
+        (reading,) = a.read_address_sources()
+        assert (reading.source, reading.dns) == ("unreadable", ("192.0.2.1",))
 
     def test_a_backend_that_cannot_be_read_raises_where_the_panel_lists_nothing(self, station) -> None:
         a, _ = station(_Device("eth0", "192.0.2.10/24", "Wired"), fail={lambda argv: True: _NOT_RUNNING})
@@ -1668,7 +1707,7 @@ class TestReadAddressSources:
     def test_an_address_without_an_active_profile_is_unknown_where_the_panel_says_dhcp(self, station) -> None:
         a, _ = station(_Device("eth0", "198.51.100.5/24"))
         assert a.read_address_sources() == [
-            AddressSourceReading("eth0", "198.51.100.5", "unknown", "no active NetworkManager profile")
+            AddressSourceReading("eth0", "198.51.100.5", "unknown", "no active NetworkManager profile", dns=())
         ]
         state = a.get_state("eth0")
         assert state is not None
@@ -1687,14 +1726,20 @@ class TestReadAddressSources:
             _Device("eth1", "192.0.2.10/24", "eth1", method="manual", state="100 (connected (externally))")
         )
         assert a.read_address_sources() == [
-            AddressSourceReading("eth1", "192.0.2.10", "unknown", "configured outside NetworkManager")
+            AddressSourceReading(
+                "eth1",
+                "192.0.2.10",
+                "unknown",
+                "configured outside NetworkManager",
+                dns_reason="configured outside NetworkManager",
+            )
         ]
         assert not any(_method_read(c) for c in nmcli.calls)
 
     def test_a_profile_method_that_is_neither_auto_nor_manual_is_unknown(self, station) -> None:
         a, _ = station(_Device("eth0", "10.42.0.1/24", "Hotspot", method="shared"))
         assert a.read_address_sources() == [
-            AddressSourceReading("eth0", "10.42.0.1", "unknown", "profile ipv4.method is shared")
+            AddressSourceReading("eth0", "10.42.0.1", "unknown", "profile ipv4.method is shared", dns=())
         ]
 
 

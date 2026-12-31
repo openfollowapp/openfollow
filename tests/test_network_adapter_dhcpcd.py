@@ -1570,10 +1570,17 @@ class TestReadAddressSources:
             AddressSourceReading("eth0", "198.51.100.5", "static", dns=()),
             AddressSourceReading("eth1", "192.0.2.10", "dhcp", dns=("192.0.2.1", "192.0.2.2")),
             AddressSourceReading("eth2", "203.0.113.9", "static", dns=("203.0.113.1",)),
-            AddressSourceReading("eth3", "", "none", dns=()),
+            AddressSourceReading("eth3", "", "none", dns_reason="dhcpcd shows no lease"),
         ]
         # A static address needs no lease; a manual one gets its DNS servers from it.
         assert dumped == ["eth1", "eth2", "eth3"]
+
+    def test_a_lease_without_dns_servers_has_none(self, station) -> None:
+        a, _conf, _dumped = station
+        a._run = lambda argv, *, check=True: subprocess.CompletedProcess(  # type: ignore[method-assign]
+            argv, 0, "ip_address=192.0.2.10\nsubnet_cidr=24\n", ""
+        )
+        assert [(r.dns, r.dns_reason) for r in a.read_address_sources()] == [((), "")] * 4
 
     @pytest.mark.parametrize(
         ("iface", "address", "source", "asked"),

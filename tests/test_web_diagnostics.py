@@ -4475,7 +4475,20 @@ def test_collect_network_interfaces_lists_the_system_resolvers_name_servers(
     resolv = tmp_path / "resolv.conf"
     resolv.write_text(text)
     monkeypatch.setattr(diag, "_RESOLV_CONF", resolv)
+    monkeypatch.setattr(diag.sys, "platform", "linux")
     assert f"  System resolver: {servers} ({resolv})" in diag.collect_network_interfaces(_route_file(tmp_path, ""))
+
+
+def test_collect_network_interfaces_says_macos_lookups_do_not_use_the_resolver_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _one_nic(monkeypatch, "192.0.2.5")
+    resolv = tmp_path / "resolv.conf"
+    resolv.write_text("nameserver 192.0.2.1\n")
+    monkeypatch.setattr(diag, "_RESOLV_CONF", resolv)
+    monkeypatch.setattr(diag.sys, "platform", "darwin")
+    rows = diag.collect_network_interfaces(_route_file(tmp_path, ""))
+    assert f"  System resolver: 192.0.2.1 ({resolv}, not used by macOS lookups)" in rows
 
 
 def test_collect_network_interfaces_says_when_the_resolver_file_cannot_be_read(

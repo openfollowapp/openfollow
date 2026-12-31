@@ -423,6 +423,7 @@ class DhcpcdAdapter(NetworkAdapter):
         overrides = self._read_managed_overrides(iface, conf) or {}
         override_dns = overrides.get("dns")
         dns: tuple[str, ...] | None = tuple(override_dns) if isinstance(override_dns, list) else ()
+        dns_reason = ""
         lease: LeaseInfo | None = None
         failed = ""
         # A manual address still gets its servers from the DHCP server, unless the block names them.
@@ -432,8 +433,8 @@ class DhcpcdAdapter(NetworkAdapter):
             except BackendReadError as exc:
                 failed = str(exc)
             if not dns:
-                dns = None if failed else (lease.dns if lease else ())
-        dns_reason = failed if dns is None else ""
+                # ``dhcpcd -U`` exits the same for no lease and for one it may not read.
+                dns, dns_reason = (lease.dns, "") if lease else (None, failed or "dhcpcd shows no lease")
         if method is Ipv4Method.DHCP:
             if failed:
                 return AddressSourceReading(iface, "", "unreadable", failed, dns, dns_reason)

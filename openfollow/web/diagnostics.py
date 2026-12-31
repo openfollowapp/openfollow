@@ -2587,7 +2587,7 @@ def _dns_row(reading: Mapping[str, Any]) -> str:
 
 
 def _system_resolver(resolv_path: Path) -> str:
-    """The name servers a lookup on this station goes to, read from the resolver's file and never asked."""
+    """The name servers in the resolver's file, read and never asked."""
     try:
         text = resolv_path.read_text(encoding="utf-8", errors="replace")
     except OSError as exc:
@@ -2595,7 +2595,9 @@ def _system_resolver(resolv_path: Path) -> str:
     # The keyword counts at the start of a line only, as the resolver reads it.
     lines = [line.split() for line in text.splitlines() if line.startswith(("nameserver ", "nameserver\t"))]
     servers = [fields[1] for fields in lines if len(fields) > 1]
-    return f"{', '.join(servers) or 'none'} ({resolv_path})"
+    # macOS writes the file for other programs; its own lookups follow the network settings.
+    unused = ", not used by macOS lookups" if sys.platform == "darwin" else ""
+    return f"{', '.join(servers) or 'none'} ({resolv_path}{unused})"
 
 
 def _adapter_line(nic: str, labels: Mapping[str, str]) -> str:

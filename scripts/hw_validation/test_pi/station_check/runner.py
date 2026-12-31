@@ -18,7 +18,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
 
-from . import testdata
+from . import shown, testdata
 from .capture import Capture
 from .picture import Picture
 from .plug import Plug
@@ -204,6 +204,7 @@ class Attempt:
     seconds: float
     values: dict[str, Any]
     files: list[str] = field(default_factory=list)
+    pictures: str = shown.INTERNAL  # their class
 
 
 @dataclass
@@ -534,13 +535,14 @@ class Runner:
     def _attempt(self, check: Check, result: Result) -> None:
         context = Context(self.station, self.picos, self.rig, self._renew)
         context.recordings = self._recordings
-        begun, clock = time.monotonic(), 0.0
+        begun, clock, before = time.monotonic(), 0.0, shown.INTERNAL
         self.station.motions.clear()
         for pico in self.picos.values():
             pico.sent.clear()
         outcome, reason = PASSED, ""
         try:
             clock = self._baseline(check)
+            before = self._shown()
             check.run(context)
         except CheckFailed as exc:
             outcome, reason = FAILED, str(exc)
@@ -549,6 +551,7 @@ class Runner:
         except Exception:
             outcome, reason = ERROR, traceback.format_exc(limit=-3)
         attempt = Attempt(outcome, reason, round(time.monotonic() - begun, 1), context.values)
+        attempt.pictures = shown.strictest(before, self._shown(), shown.of_data(check.data))
         result.attempts.append(attempt)
         # What a failed check left behind must not fail the next one.
         self._fresh = context.fresh and outcome == PASSED
@@ -590,6 +593,13 @@ class Runner:
         return self.station.keyboards() == keyboards and all(
             slots.get(number, {}).get("name") == CONTROLLERS.get(device) for number, device in devices.items()
         )
+
+    def _shown(self) -> str:
+        """The class of the video the station has now; the strictest when it does not say."""
+        try:
+            return shown.of_video(*self.station.call("video_source"))
+        except (CheckFailed, RigError):
+            return shown.INTERNAL
 
     def _picture(self, name: str) -> bool:
         return self.rig.card is not None and self.rig.card.save(self.run.directory / f"{name}.png")

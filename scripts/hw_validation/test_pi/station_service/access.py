@@ -106,6 +106,16 @@ class Access:
             write_json(self._path, known)
             return bool(0 < until - time.time() <= PERMIT_S)
 
+    def allow_pictures(self, report: str, allowed: bool) -> None:
+        """Let assistants see what the room camera showed during a run, or no longer."""
+        with self._lock:
+            known = self._read()
+            others = [name for name in known.get("pictures", []) if name != report]
+            write_json(self._path, known | {"pictures": [*others, *([report] if allowed else [])]})
+
+    def pictures_allowed(self, report: str) -> bool:
+        return report in self._read().get("pictures", [])
+
     def keys(self) -> dict[str, float]:
         """The names of the keys, with the time each was made."""
         return {name: entry["created"] for name, entry in self._read()["keys"].items()}

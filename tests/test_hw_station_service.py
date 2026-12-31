@@ -8,6 +8,7 @@ A small program stands in for the checks, so a run is a real process that writes
 
 from __future__ import annotations
 
+import base64
 import http.client
 import importlib
 import io
@@ -64,9 +65,11 @@ else:
     directory.mkdir()
     attempt = {"outcome": "failed", "reason": "no answer from 192.0.2.7", "seconds": 1.0,
                "values": {"rate_hz": how.get("rate", 60)}, "files": ["001-psn.rate-1.log", "001-psn.rate-1.png"]}
+    if "shows" in how:
+        attempt["pictures"] = how["shows"]
     (directory / "001-psn.rate-1.log").write_text(
         "2030-01-01T10:00:00+00:00 some-host openfollow[7]: opening rtsp://user:secret@192.0.2.7/live\\n")
-    (directory / "001-psn.rate-1.png").write_bytes(b"picture")
+    (directory / "001-psn.rate-1.png").write_bytes(b"\\x89PNG\\r\\n\\x1a\\npicture")
     def report(ended):
         whole = directory / "new"
         whole.write_text(json.dumps({
@@ -186,7 +189,8 @@ class _Rig:
         text = body if isinstance(body, str | None) else json.dumps(body)
         link.request(method, f"/api/v1{path}", text, {"Authorization": f"Bearer {self.key}"} | headers)
         answer = link.getresponse()
-        content = json.loads(answer.read())
+        data = answer.read()
+        content = json.loads(data) if "json" in answer.headers["Content-Type"] else {"data": data}
         link.close()
         return answer.status, content
 
@@ -650,6 +654,97 @@ def test_a_fault_of_the_service_is_an_answer(rig: _Rig, monkeypatch: pytest.Monk
     assert "ZeroDivisionError" in rig.said[-1]
 
 
+# -- pictures --------------------------------------------------------------------------
+
+_PICTURE = "001-psn.rate-1.png"
+
+
+def _report_with_a_picture(rig: _Rig, shows: Any, branch: str = "main") -> str:
+    rig.github.offline = False
+    rig.github.branches["feat/new"] = "b" * 40
+    how = {} if shows is None else {"shows": shows}
+    rig.ask("GET", f"/checks?branch={branch}")  # fetches them
+    (rig.state / "checks" / rig.github.branches[branch] / "how").write_text(json.dumps(how), encoding="utf-8")
+    report: str = rig.until(rig.order(branch=branch), "finished")["report"]
+    return report
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("shows", "branch", "with_key", "with_pin", "allowed"),
+    [
+        ("released", "main", 200, 200, 200),
+        ("released", "feat/new", 409, 200, 200),  # a branch could call anything released
+        ("room camera", "main", 409, 200, 200),
+        *((shows, "main", 409, 409, 409) for shows in ("internal", None, "public", 1)),
+    ],
+)
+def test_who_sees_a_picture(rig: _Rig, shows: Any, branch: str, with_key: int, with_pin: int, allowed: int) -> None:
+    name = _report_with_a_picture(rig, shows, branch)
+    path, pin = f"/reports/{name}/{_PICTURE}", {"Authorization": f"PIN {_PIN}"}
+    assert [rig.ask("GET", path)[0], rig.ask("GET", path, **pin)[0]] == [with_key, with_pin]
+    assert rig.ask("POST", f"/reports/{name}/pictures", {"allow": True})[0] == 409  # not with a key
+    assert rig.ask("GET", path)[0] == with_key
+    assert rig.ask("POST", f"/reports/{name}/pictures", {"allow": True}, **pin)[0] == 200
+    assert rig.ask("GET", path)[0] == allowed
+    rig.ask("POST", f"/reports/{name}/pictures", {"allow": False}, **pin)
+    assert rig.ask("GET", path)[0] == with_key
+
+
+@pytest.mark.integration
+def test_a_run_from_the_command_line_releases_no_picture(rig: _Rig) -> None:
+    name = _report_with_a_picture(rig, "released")
+    (rig.runs / name).rename(rig.runs / "20300101-000000")
+    assert rig.ask("GET", f"/reports/20300101-000000/{_PICTURE}")[0] == 409
+
+
+@pytest.mark.integration
+def test_an_assistant_looks_at_a_picture(rig: _Rig) -> None:
+    name = _report_with_a_picture(rig, "released")
+    _, report = _use(rig, "get_report", report=name)
+    assert report["others"][0]["attempts"][0]["pictures"] == {_PICTURE: "released"}
+    _, answer = _mcp(rig, _request("tools/call", name="get_picture", arguments={"report": name, "file": _PICTURE}))
+    (content,) = answer["result"]["content"]
+    assert (content["type"], content["mimeType"]) == ("image", "image/png")
+    assert base64.b64decode(content["data"]).endswith(b"picture")
+    assert rig.said[-1] == f"laptop: saw {name}/{_PICTURE}"
+
+
+@pytest.mark.integration
+def test_only_pictures_are_handed_out_as_such(rig: _Rig) -> None:
+    name = _report_with_a_picture(rig, "released")
+    (rig.runs / name / _PICTURE).write_bytes(b"something else")
+    assert rig.ask("GET", f"/reports/{name}/{_PICTURE}")[0] == 404
+    assert not _use(rig, "get_picture", report=name, file="../../state/access.json")[0]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("order", [{}, {"allow": 1}, {"allow": None}, {"allow": True, "all": True}])
+def test_consent_to_pictures_that_makes_no_sense(rig: _Rig, order: dict[str, Any]) -> None:
+    name = _report_with_a_picture(rig, "room camera")
+    pin = {"Authorization": f"PIN {_PIN}"}
+    assert rig.ask("POST", f"/reports/{name}/pictures", order, **pin)[0] == 400
+    assert rig.ask("POST", "/reports/20300101-000000/pictures", {"allow": True}, **pin)[0] == 404
+
+
+@pytest.mark.unit
+def test_consent_to_pictures_on_the_test_pi(
+    tool: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tool.main, "STATE", tmp_path)
+    monkeypatch.setattr(tool.main, "RUNS", tmp_path)
+    access, name = tool.access.Access(tmp_path / "access.json"), "20300101-000000"
+    access.set_pin(_PIN)
+    typed = iter(["000000", _PIN, _PIN])
+    monkeypatch.setattr(tool.main.getpass, "getpass", lambda _prompt: next(typed))
+    assert tool.main.main(["allow-pictures", name]) == 2  # no such report, nothing is asked
+    (tmp_path / name).mkdir()
+    (tmp_path / name / "report.json").write_text("{}", encoding="utf-8")
+    assert tool.main.main(["allow-pictures", name]) == 2 and not access.pictures_allowed(name)
+    assert tool.main.main(["allow-pictures", name]) == 0 and access.pictures_allowed(name)
+    assert tool.main.main(["allow-pictures", name, "--no-longer"]) == 0 and not access.pictures_allowed(name)
+
+
 # -- by hand ---------------------------------------------------------------------------
 
 
@@ -946,7 +1041,7 @@ def test_a_report_carries_neither_addresses_nor_pictures(rig: _Rig) -> None:
     assert attempt["files"] == ["001-psn.rate-1.log"]
     log = rig.ask("GET", f"{path}/001-psn.rate-1.log")[1]["log"]
     assert log == "2030-01-01T10:00:00+00:00 station openfollow[7]: opening rtsp://[address]\n"
-    for file in ("001-psn.rate-1.png", "report.json", ".."):
+    for file in ("001-psn.rate-2.png", "report.json", ".."):
         assert rig.ask("GET", f"{path}/{file}")[0] == 404
 
 

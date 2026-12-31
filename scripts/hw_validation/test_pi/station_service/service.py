@@ -16,7 +16,7 @@ from typing import Any
 
 from .access import Access, Caller
 from .jobs import BUSY, RESTORE, RUN, RUNNING, WAITING, Jobs, Refused
-from .reports import Reports, compare, outcomes
+from .reports import INTERNAL, RELEASED, ROOM, Reports, compare, outcomes
 from .versions import MAIN, Version, Versions
 
 LIST_S, RIG_S, HAND_S = 30.0, 120.0, 240.0
@@ -169,6 +169,7 @@ class Service:
             [*arguments, f"--repeat={repeat}", f"--source={version.source}"],
             at=at,
             checks=version.path,
+            merged=version.merged,
             source=version.source,
             profile=profile or (None if tests else "short"),
             scopes=scopes,
@@ -279,7 +280,43 @@ class Service:
             if other is None:
                 raise NotFound(f"no such report: {earlier}")
             run["compared"] = compare(run, other)
+        if not self._jobs.merged(name):  # these checks could call anything released
+            for attempt in (attempt for result in run["results"] for attempt in result["attempts"]):
+                attempt["pictures"] = {
+                    file: ROOM if shows == RELEASED else shows for file, shows in attempt["pictures"].items()
+                }
+        run["room_camera_allowed"] = self._access.pictures_allowed(name)
         return run
+
+    def picture(self, caller: Caller, name: str, file: str) -> bytes:
+        """What HDMI showed, as a PNG, unless its class keeps it from the caller."""
+        run = self.report(name)
+        attempts = [attempt for result in run["results"] for attempt in result["attempts"]]
+        shows = next((attempt["pictures"][file] for attempt in attempts if file in attempt["pictures"]), None)
+        if shows is None:
+            raise NotFound(f"no such picture: {file}")
+        if shows == INTERNAL:
+            raise Refused("this picture is internal, it stays on the test Pi")
+        if shows != RELEASED and not (caller.person or run["room_camera_allowed"]):
+            raise Refused(
+                "this picture may show the room of the test camera, so a person has to allow it for this run: on the "
+                f"test Pi, in ~/station-service, `python3 -m station_service allow-pictures {name}`"
+            )
+        data = self._reports.picture(name, file)
+        if data is None:
+            raise NotFound(f"no such picture: {file}")
+        return data
+
+    def allow_pictures(self, caller: Caller, name: str, order: Mapping[str, Any]) -> dict[str, Any]:
+        """A person lets assistants see the pictures of the room camera of one run, or no longer."""
+        if not caller.person:
+            raise Refused("only a person can allow that, with the PIN")
+        if set(order) != {"allow"} or type(order["allow"]) is not bool:
+            raise Wrong("allow is true or false")
+        if self._reports.load(name) is None:
+            raise NotFound(f"no such report: {name}")
+        self._access.allow_pictures(name, order["allow"])
+        return {"report": name, "room_camera_allowed": order["allow"]}
 
     def log(self, name: str, file: str) -> dict[str, Any]:
         """The station's log during an attempt that did not pass."""

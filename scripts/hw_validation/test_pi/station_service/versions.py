@@ -85,6 +85,7 @@ def _unpack(answer: Any, whole: Path) -> None:
 class Version:
     path: Path  # to run ``station_check`` in
     source: str  # for the report
+    merged: bool = False  # fetched from ``MAIN``
 
 
 class Versions:
@@ -127,7 +128,7 @@ class Versions:
         except (tarfile.TarError, ValueError, KeyError, TypeError) as exc:
             return self._last(branch, f"GitHub's answer cannot be used ({type(exc).__name__})")
         self._note(branch, commit, {*in_use, str(path)})
-        return Version(path, f"{branch} at {commit[:10]}")
+        return Version(path, f"{branch} at {commit[:10]}", branch == MAIN)
 
     def _newest(self, branch: str) -> str:
         # Asks for branches only: a commit of a fork can be had from the same repository by its hash.
@@ -177,7 +178,7 @@ class Versions:
         path = self._kept / str(known["commit"]) if known else None
         if known and path is not None and path.is_dir():
             fetched = time.strftime("%Y-%m-%d %H:%M", time.localtime(float(str(known["at"]))))
-            return Version(path, f"{branch} at {str(known['commit'])[:10]}, fetched {fetched}: {why}")
+            return Version(path, f"{branch} at {str(known['commit'])[:10]}, fetched {fetched}: {why}", branch == MAIN)
         if branch == MAIN:
             return Version(self._installed, f"the checks installed with the service: {why}")
         raise Refused(f"the checks of {branch} cannot be had: {why}")

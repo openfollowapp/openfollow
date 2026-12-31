@@ -103,9 +103,13 @@ class Jobs:
         *,
         at: float | None = None,
         checks: Path | None = None,
+        merged: bool = False,
         **shown: Any,
     ) -> dict[str, Any]:
-        """``checks`` is the directory of those to run, without it the ones installed with the service."""
+        """``checks`` is the directory of those to run, without it the ones installed with the service.
+
+        ``merged``: they come from the main branch, so what their report says about its pictures can be relied on.
+        """
         with self._lock:
             if by != SERVICE and sum(job["state"] == WAITING for job in self._jobs) >= MAX_WAITING:
                 raise Refused(f"{MAX_WAITING} orders are waiting already")
@@ -119,6 +123,7 @@ class Jobs:
                 "state": WAITING,
                 "arguments": arguments,
                 "checks": str(checks or self.checks),
+                "merged": merged,
                 "wanted": shown,
                 "report": None,
                 "started": None,
@@ -138,6 +143,10 @@ class Jobs:
 
     def get(self, number: int) -> dict[str, Any] | None:
         return next((job for job in self.all() if job["id"] == number), None)
+
+    def merged(self, report: str) -> bool:
+        """Whether a run with merged checks wrote ``report``; not for one from the command line."""
+        return any(job["report"] == report and job.get("merged", False) for job in self.all())
 
     def in_use(self) -> set[str]:
         """The directories of checks an order still needs."""

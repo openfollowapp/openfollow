@@ -60,7 +60,7 @@ class Failure(Exception):
 class Tool:
     title: str
     description: str
-    call: Callable[[Service, Caller, dict[str, Any]], dict[str, Any]]
+    call: Callable[[Service, Caller, dict[str, Any]], dict[str, Any] | bytes]
     properties: Mapping[str, dict[str, Any]] = field(default_factory=dict)
     required: tuple[str, ...] = ()
     changes: bool = False
@@ -256,6 +256,14 @@ TOOLS: dict[str, Tool] = {
         },
         ("report", "file"),
     ),
+    "get_picture": Tool(
+        "Look at a picture",
+        "What HDMI showed during an attempt. The report names the pictures and their class: released ones can be seen, "
+        "those of the room camera once a person allowed it for this run, internal ones never.",
+        lambda service, caller, order: service.picture(caller, order["report"], order["file"]),
+        {"report": REPORT, "file": {"type": "string"}},
+        ("report", "file"),
+    ),
 }
 
 TYPES: dict[str, type] = {"string": str, "integer": int, "array": list, "boolean": bool}
@@ -350,6 +358,10 @@ class Protocol:
             answer = tool.call(self._service, caller, _checked(tool, params.get("arguments", {})))
         except (Wrong, Refused) as exc:  # for the assistant to read, not a fault of the protocol
             return {"content": [{"type": "text", "text": clean(str(exc))}], "isError": True}
+        if isinstance(answer, bytes):
+            self._log(f"{caller.name}: saw {params['arguments']['report']}/{params['arguments']['file']}")
+            picture = {"type": "image", "mimeType": "image/png", "data": base64.b64encode(answer).decode()}
+            return {"content": [picture], "isError": False}
         if tool.changes:
             self._log(f"{caller.name}: {name}, {told(answer)}")
         text = json.dumps(clean(answer), ensure_ascii=False, separators=(",", ":"))

@@ -334,6 +334,11 @@ class Agent:
                 held += sum(int(line.split()[1]) for line in status.splitlines() if line.startswith("RssAnon:"))
         return held / 1024
 
+    def op_video_source(self) -> list[str]:
+        """The kind of video source in the settings, and what it takes from the Media Gallery."""
+        settings = tomllib.loads(self.config.read_text(encoding="utf-8"))
+        return [str(settings.get(name, "")) for name in ("video_source_type", "testpattern_selected_media")]
+
     def op_time(self) -> float:
         return time.time()
 

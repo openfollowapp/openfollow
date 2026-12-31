@@ -277,6 +277,8 @@ VPN into it only. Every request needs `Authorization: Bearer <key>` or `Authoriz
 | `POST /picos/1`, `/picos/2` | use a simulated device: `commands` as in [`pico/main.py`](test_pi/pico/main.py) or `wait <ms>`, and `hold` to leave pressed what is pressed |
 | `POST /restore` | have the station get its settings back after a run that died |
 | `GET /reports`, `GET /reports/<name>?than=<name>` | what the runs found, also those from the command line, and what differs from an earlier one |
+| `GET /reports/<name>/<file>.png` | what HDMI showed, within the rules below |
+| `POST /reports/<name>/pictures` | with the PIN: `allow` assistants to see the room camera's pictures of this run, or no longer |
 | `GET /reports/<name>/<file>.log` | the station's log of an attempt that did not pass |
 
 An AI assistant gets the same functions as tools, over the Model Context Protocol under
@@ -299,7 +301,21 @@ claude mcp add --transport http station-checks http://openfollow-test-pi.local:8
 - After a run that died the service has the station's settings restored first, and tries
   again every minute while the station does not answer.
 - Whatever it hands out is free of addresses, stream URLs and passwords, and of the host
-  names it can recognise (`redact.py`). It hands out no pictures.
+  names it can recognise (`redact.py`). A picture shows what is on HDMI, also the address and
+  the name of the station.
+
+An assistant that looks at a picture sends it to an outside service, so each has the class of
+the video and the test data it was taken with (`station_check/shown.py`):
+
+| Class | Of | Who sees it |
+|---|---|---|
+| released | the pictures OpenFollow brings, data sets that are `free` | everybody with a key or the PIN |
+| room camera | the camera of the station | with the PIN; an assistant once a person allowed it for the run, also with `python3 -m station_service allow-pictures <name>` on the test Pi |
+| internal | everything else, also what has no class | nobody, it stays on the test Pi |
+
+The class of a data set stands in [`testdata.toml`](test_pi/station_check/testdata.toml), so
+it changes by pull request only. What a run with the checks of another branch or from the
+command line calls released counts as room camera.
 
 ## Simulated USB devices (Raspberry Pi Pico 2)
 

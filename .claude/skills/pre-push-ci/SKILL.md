@@ -58,7 +58,11 @@ restores the Pi to its pre-run commit; the venv keeps the branch's packages. Dev
 detection `models/`) are excluded from the sync. An interrupted gate (Ctrl-C, a
 dropped connection) stops its own run on the Pi before restoring, and a gate
 refuses to start while an earlier one is still running there ("an earlier gate
-is still running"). Overrides in
+is still running"). It marks the Pi as busy meanwhile (`scripts/station_busy.py`)
+and takes the next host when another gate or a station check holds one; with none
+free it names the holders and ends with exit 2. Hold a Pi yourself for work a gate
+would disturb: `ssh <pi> python3 -I - take <id> <minutes> "'<who>'" <
+scripts/station_busy.py`, then `release <id>`. Overrides in
 `scripts/ci-remote.sh`: `OPENFOLLOW_CI_HOSTS` (default
 `192.168.178.66 192.168.178.59`), `OPENFOLLOW_CI_USER`, `OPENFOLLOW_CI_DIR`,
 `OPENFOLLOW_CI_FORCE=1` (overwrite a dirty Pi), `OPENFOLLOW_CI_LOCAL=1` (force

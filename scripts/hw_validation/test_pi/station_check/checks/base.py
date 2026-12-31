@@ -8,10 +8,7 @@ from __future__ import annotations
 import time
 
 from ..registry import check
-from ..runner import Context
-
-SPEED = 2.0  # marker_move_speeds in station_profile.toml
-HOME = (0.0, 0.0, 1.6)
+from ..runner import HOME, SPEED, Context
 
 
 @check("base.health", "The station is healthy", seconds=5)
@@ -34,7 +31,7 @@ def health(ctx: Context) -> None:
     ctx.expect(not senders, f"outputs not sending: {', '.join(senders)}")
 
 
-@check("base.mouse3d", "A 3D Mouse moves its marker and resets it", picos=(1,), seconds=5)
+@check("base.mouse3d", "A 3D Mouse moves its marker and resets it", picos={1: "mouse3d"}, seconds=5)
 def mouse3d(ctx: Context) -> None:
     pico = ctx.picos[1]
     with ctx.station.track(1) as motion:
@@ -54,4 +51,4 @@ def mouse3d(ctx: Context) -> None:
     ctx.expect(ctx.station.position(1) == stopped, "marker 1 kept moving after the axis was released")
 
     pico.press("left")
-    ctx.station.wait_until("the reset of marker 1", lambda: ctx.station.position(1) == HOME, 2)
+    ctx.station.wait_until("the reset of marker 1", lambda: ctx.station.is_at(1, HOME), 2)

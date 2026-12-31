@@ -9,7 +9,7 @@ import importlib
 import pkgutil
 import tomllib
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -26,7 +26,7 @@ class Check:
     area: str
     title: str
     run: Callable[[Context], None]
-    picos: tuple[int, ...] = ()
+    picos: Mapping[int, str] = field(default_factory=dict)  # what each Pico the check needs is
     seconds: int = 10
 
 
@@ -34,14 +34,14 @@ CHECKS: dict[str, Check] = {}
 
 
 def check(
-    name: str, title: str, *, picos: tuple[int, ...] = (), seconds: int = 10
+    name: str, title: str, *, picos: Mapping[int, str] | None = None, seconds: int = 10
 ) -> Callable[[Callable[[Context], None]], Callable[[Context], None]]:
     """Register a check. ``name`` starts with its area, a commit scope or ``base``: ``midi.fader``."""
 
     def register(run: Callable[[Context], None]) -> Callable[[Context], None]:
         if name in CHECKS:
             raise ValueError(f"two checks are named {name}")
-        CHECKS[name] = Check(name, name.partition(".")[0], title, run, picos, seconds)
+        CHECKS[name] = Check(name, name.partition(".")[0], title, run, picos or {}, seconds)
         return run
 
     return register

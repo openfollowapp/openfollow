@@ -1041,6 +1041,104 @@ def test_the_restore_command(station: _Station, monkeypatch: pytest.MonkeyPatch,
     assert released == [["status"] if busy else ["status", "release"]] * 2
 
 
+@pytest.fixture
+def command(station: _Station, monkeypatch: pytest.MonkeyPatch) -> Callable[..., int]:
+    """``python3 -m station_check`` on this station, whose only check is ``test.one``."""
+    main = station.tool.main
+    monkeypatch.setattr(main, "RUNS", station.runs)
+    monkeypatch.setattr(main, "PID", station.runs / "running.pid")
+    monkeypatch.setattr(main, "LOCK_S", 0.0)
+    monkeypatch.setattr(main, "PORTS", {"1": 1, "2": 2})
+    monkeypatch.setattr(main, "SerialPort", station.ports.get)
+    monkeypatch.setattr(main.capture, "find_device", lambda: None)
+    monkeypatch.setattr(main, "load_plugs", dict)
+    monkeypatch.setenv("SSH_CONNECTION", "192.0.2.1 1 192.0.2.2 2")
+    unheard = SimpleNamespace(listen=lambda *_: None, port=lambda _output: 9, close=lambda: None)
+    monkeypatch.setattr(main, "Receivers", lambda: unheard)
+    return lambda *words: main.main(["--data-dir", str(station.data), "--python", sys.executable, *words])
+
+
+def _only_check(tool: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, check: Callable[[Any], None]) -> None:
+    only = {"test.one": tool.registry.Check("test.one", "test", "A check", check)}
+    monkeypatch.setattr(tool.registry, "load_checks", lambda: only)
+
+
+@pytest.mark.integration
+def test_a_run_reports_while_it_goes_on(
+    station: _Station, command: Callable[..., int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    report = station.runs / "20300101-000000"
+    seen: list[dict[str, Any]] = []
+    _only_check(
+        station.tool, monkeypatch, lambda _context: seen.append(json.loads((report / "report.json").read_text("utf-8")))
+    )
+    arguments = ("run", "--test=test.one", "--repeat=2", "--by=laptop", f"--report={report}")
+    assert command(*arguments) == 0
+    assert [(run["now"], len(run["results"]), run["planned"], run["ended"]) for run in seen] == [
+        ("test.one", 0, 2, 0.0),
+        ("test.one", 1, 2, 0.0),
+    ]
+    last = json.loads((report / "report.json").read_text("utf-8"))
+    assert (last["now"], len(last["results"]), last["by"], last["settings"]) == ("", 2, "laptop", "restored")
+    assert last["ended"] > last["started"]
+    assert "started by laptop" in (report / "report.md").read_text("utf-8")
+    assert "laptop" not in (report / "summary.md").read_text("utf-8")
+
+
+@pytest.mark.integration
+def test_nothing_goes_beside_a_run(
+    station: _Station, command: Callable[..., int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    beside: list[int] = []
+    _only_check(
+        station.tool,
+        monkeypatch,
+        lambda _context: beside.extend(
+            command(*words) for words in (("run", "--test=test.one"), ("restore",), ("rig",))
+        ),
+    )
+    assert command("run", "--test=test.one") == 0
+    assert beside == [4, 4, 4]
+
+
+@pytest.mark.integration
+def test_a_run_that_takes_no_lock_is_seen(
+    station: _Station, command: Callable[..., int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(station.tool.main, "_running", lambda: 1)
+    assert command("restore") == 4
+
+
+@pytest.mark.integration
+def test_the_rig_command(
+    station: _Station,
+    command: Callable[..., int],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    silent = SimpleNamespace(is_on=lambda: _raise(station.tool.station.RigError("silent")))
+    plugs = {"camera": SimpleNamespace(is_on=lambda: True, watts=lambda: 4.5), "station": silent}
+    monkeypatch.setattr(station.tool.main, "load_plugs", lambda: plugs)
+    held = {"id": "gate", "who": "a gate", "since": time.time(), "until": time.time() + 600}
+    (station.home / ".openfollow-busy").write_text(json.dumps(held), encoding="utf-8")
+
+    assert command("rig") == 0
+
+    found = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert (found["picos"], found["capture_card"]) == ([1, 2], False)
+    assert found["plugs"] == {"camera": {"on": True, "watts": 4.5}, "station": {"answers": False}}
+    assert (found["station"]["answers"], found["station"]["openfollow"]) == (True, "1.2.3")
+    assert found["station"]["in_use_by"].startswith("a gate") and not found["station"]["has_test_settings"]
+
+    monkeypatch.setattr(station.tool.station, "SSH", ("false",))
+    assert command("rig") == 0
+    assert json.loads(capsys.readouterr().out.splitlines()[-1])["station"]["answers"] is False
+
+
+def _raise(exc: Exception) -> None:
+    raise exc
+
+
 @pytest.mark.integration
 def test_a_backup_file_the_station_did_not_have_is_removed(station: _Station) -> None:
     (station.data / "config.toml.bak").unlink()

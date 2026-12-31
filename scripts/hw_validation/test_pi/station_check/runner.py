@@ -221,6 +221,9 @@ class Run:
     ended: float = 0.0
     trouble: list[str] = field(default_factory=list)
     settings: str = "not changed"
+    by: str = ""  # who started it
+    planned: int = 0  # how many checks it was to run
+    now: str = ""  # the check that is going on
 
     def clean(self) -> bool:
         return not self.trouble and all(result.outcome == PASSED for result in self.results)
@@ -284,6 +287,7 @@ class Runner:
         self._own_video = False  # which settings those are
         self._recordings: list[str] = []  # those the checks made and nobody deleted yet
         self._own_keyboards = 0  # plugged into the station besides the Picos
+        self.progress: Callable[[], None] = lambda: None  # called whenever ``run`` has news
 
     # -- holding the station ------------------------------------------------------
 
@@ -312,6 +316,8 @@ class Runner:
 
     def execute(self, picked: Sequence[tuple[Check, int]], *, wait_s: float = 0.0) -> None:
         """Run the checks. Whatever happens, the station's settings are put back at the end."""
+        self.run.planned = sum(count for _, count in picked)
+        self.progress()
         with stop_on_signals() as signals:
             try:
                 self.station.connect()
@@ -319,6 +325,8 @@ class Runner:
                 self._begin()
                 for check, count in picked:
                     for _ in range(count):
+                        self.run.now = check.name
+                        self.progress()
                         self._one(check, signals)
             except Stopped as exc:
                 self.run.trouble.append(str(exc))
@@ -326,6 +334,7 @@ class Runner:
                 self.run.trouble.append(str(exc))
             finally:
                 signals.shield()
+                self.run.now = ""
                 self._end()
 
     def _begin(self) -> None:

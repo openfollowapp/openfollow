@@ -5,7 +5,7 @@
 # Local CI gate and developer task runner: mirrors the CI workflow's
 # lint / typecheck / security / test / build steps plus coverage and mutation.
 
-.PHONY: ci ci-remote check station-check perf-ab lint format typecheck security audit test test-unit test-integration test-smoke-e2e build dmg coverage coverage-html coverage-xml install-hooks \
+.PHONY: ci ci-remote check station-check station-service perf-ab lint format typecheck security audit test test-unit test-integration test-smoke-e2e build dmg coverage coverage-html coverage-xml install-hooks \
         mutation mutation-deps mutation-module mutation-results mutation-show mutation-clean
 
 # Combined line + branch coverage floor – ratchet up with every PR.
@@ -86,6 +86,11 @@ ci-remote:
 ARGS ?=
 station-check:
 	@bash scripts/station-check.sh $(ARGS)
+
+# The service on the test Pi that runs station checks on request, installed or updated
+# with this checkout's checks.
+station-service:
+	@bash scripts/station-service.sh
 
 # Operator Screen drawing against the renderer in PERF_BASE (a directory holding
 # openfollow/); fails when a bench scene is more than 15 % slower.

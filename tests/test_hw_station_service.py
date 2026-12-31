@@ -1,0 +1,539 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 OpenFollow Project
+# Copyright (C) 2026 Paul Hermann and Michel Honold
+"""The service of the test Pi (scripts/hw_validation/test_pi/station_service), asked over HTTP.
+
+A small program stands in for the checks, so a run is a real process that writes a real report.
+"""
+
+from __future__ import annotations
+
+import http.client
+import importlib
+import json
+import threading
+import time
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+_TEST_PI = Path(__file__).resolve().parents[1] / "scripts" / "hw_validation" / "test_pi"
+_PIN = "472913"
+
+# Behaves as the file ``how`` beside it says.
+_CHECKS = """
+import json, pathlib, signal, sys, time
+how = json.loads(pathlib.Path("how").read_text())
+command, *arguments = sys.argv[1:]
+with open("calls", "a") as calls:
+    calls.write(json.dumps(sys.argv[1:]) + "\\n")
+if command == "list":
+    checks = [{"name": "base.health", "area": "base"}, {"name": "psn.rate", "area": "psn"}]
+    print(json.dumps({"checks": checks, "profiles": {"short": {}, "full": {}}}))
+elif command == "rig":
+    print("12:00:00 Pico 2 is not used: no answer")
+    print(json.dumps({"picos": [1], "station": {"answers": True}}))
+elif command == "restore":
+    sys.exit(how.get("restore", 0))
+elif how.get("exit"):
+    print("refused for a reason")
+    sys.exit(how["exit"])
+else:
+    values = dict(argument[2:].split("=", 1) for argument in arguments)
+    directory = pathlib.Path(values["report"])
+    directory.mkdir()
+    attempt = {"outcome": "failed", "reason": "no answer from 192.0.2.7", "seconds": 1.0,
+               "values": {"rate_hz": how.get("rate", 60)}, "files": ["001-psn.rate-1.log", "001-psn.rate-1.png"]}
+    (directory / "001-psn.rate-1.log").write_text(
+        "2030-01-01T10:00:00+00:00 some-host openfollow[7]: opening rtsp://user:secret@192.0.2.7/live\\n")
+    (directory / "001-psn.rate-1.png").write_bytes(b"picture")
+    def report(ended):
+        whole = directory / "new"
+        whole.write_text(json.dumps({
+            "started": 1.0, "ended": ended, "directory": str(directory), "about": {"openfollow": "9.8.7"},
+            "by": values["by"], "planned": 2, "now": "" if ended else "base.health", "trouble": [],
+            "settings": "restored", "results": [{"name": "psn.rate", "area": "psn", "title": "Rate",
+            "outcome": how.get("outcome", "failed"), "attempts": [attempt]}]}))
+        whole.replace(directory / "report.json")
+    def stop(*_):
+        report(time.time())
+        sys.exit(1)
+    signal.signal(signal.SIGTERM, stop)
+    report(0.0)
+    while pathlib.Path("hold").exists():
+        time.sleep(0.01)
+    if how.get("dies"):
+        sys.exit(9)
+    report(time.time())
+    sys.exit(1)
+"""
+
+
+class _Rig:
+    """A service, with a clock that is moved by hand."""
+
+    def __init__(self, tmp_path: Path, tool: SimpleNamespace) -> None:
+        self.tool, self.path = tool, tmp_path
+        self.checks, self.runs, self.state = tmp_path / "checks", tmp_path / "runs", tmp_path / "state"
+        (self.checks / "station_check").mkdir(parents=True)
+        (self.checks / "station_check" / "__main__.py").write_text(_CHECKS, encoding="utf-8")
+        self.runs.mkdir()
+        self.how()
+        self.later = 0.0
+        self.said: list[str] = []
+        self.access = tool.access.Access(self.state / "access.json", clock=lambda: self.later)
+        self.access.set_pin(_PIN)
+        self.key = self.access.add_key("laptop")
+        self.server: Any = None
+        self.start()
+
+    def how(self, **values: Any) -> None:
+        (self.checks / "how").write_text(json.dumps(values), encoding="utf-8")
+
+    @property
+    def held(self) -> Path:
+        """While this file exists a run goes on."""
+        return self.checks / "hold"
+
+    def calls(self) -> list[list[str]]:
+        lines = (self.checks / "calls").read_text(encoding="utf-8").splitlines()
+        return [call for call in map(json.loads, lines) if call[0] != "list"]
+
+    def start(self) -> None:
+        """The service, or after ``stop`` the next one."""
+        self.jobs = self.tool.jobs.Jobs(
+            self.state, self.checks, self.runs, log=self.said.append, clock=lambda: time.time() + self.later
+        )
+        service = self.tool.service.Service(self.jobs, self.tool.reports.Reports(self.runs))
+        self.server = self.tool.api.Server(("127.0.0.1", 0), service, self.access, self.said.append)
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+
+    def stop(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+    def ask(self, method: str, path: str, body: Any = None, **headers: str) -> tuple[int, dict[str, Any]]:
+        link = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=10)
+        text = body if isinstance(body, str | None) else json.dumps(body)
+        link.request(method, f"/api/v1{path}", text, {"Authorization": f"Bearer {self.key}"} | headers)
+        answer = link.getresponse()
+        content = json.loads(answer.read())
+        link.close()
+        return answer.status, content
+
+    def order(self, **order: Any) -> int:
+        status, job = self.ask("POST", "/runs", order)
+        assert status == 202, job
+        number: int = job["id"]
+        return number
+
+    def until(self, number: int, *states: str) -> dict[str, Any]:
+        deadline = time.monotonic() + 20
+        while True:
+            self.jobs.tick()
+            job = self.ask("GET", f"/runs/{number}")[1]
+            if job["state"] in states and (job["state"] != "running" or "report" in job):
+                return job
+            assert time.monotonic() < deadline, job
+            time.sleep(0.01)
+
+
+@pytest.fixture
+def tool(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    monkeypatch.syspath_prepend(str(_TEST_PI))
+    names = ("access", "api", "jobs", "redact", "reports", "service", "__main__")
+    return SimpleNamespace(**{name.strip("_"): importlib.import_module(f"station_service.{name}") for name in names})
+
+
+@pytest.fixture
+def rig(tmp_path: Path, tool: SimpleNamespace) -> Iterator[_Rig]:
+    rig = _Rig(tmp_path, tool)
+    yield rig
+    rig.held.unlink(missing_ok=True)
+    rig.stop()
+    if rig.jobs._child is not None:
+        rig.jobs._child.wait(20)
+
+
+# -- who may ask -------------------------------------------------------------------
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("header", "status"),
+    [
+        *(("", 401), ("Bearer wrong", 401), ("Bearer", 401), ("PIN 000000", 401)),
+        *((f"Bearer {_PIN}", 401), (f"PIN {_PIN}", 200)),
+    ],
+)
+def test_nobody_gets_in_without_the_pin_or_a_key(rig: _Rig, header: str, status: int) -> None:
+    assert rig.ask("GET", "/runs", Authorization=header)[0] == status
+
+
+@pytest.mark.integration
+def test_a_key_works_until_it_is_taken_away(rig: _Rig) -> None:
+    assert rig.ask("GET", "/runs")[0] == 200
+    rig.tool.access.Access(rig.state / "access.json").remove_key("laptop")  # as the command does, in another process
+    assert rig.ask("GET", "/runs")[0] == 401
+
+
+@pytest.mark.integration
+def test_neither_keys_nor_the_pin_are_kept(rig: _Rig) -> None:
+    kept = rig.state / "access.json"
+    assert rig.key not in kept.read_text(encoding="utf-8") and _PIN not in kept.read_text(encoding="utf-8")
+    assert kept.stat().st_mode & 0o077 == 0
+
+
+@pytest.mark.integration
+def test_wrong_tries_lock_for_a_minute(rig: _Rig) -> None:
+    for _ in range(5):
+        assert rig.ask("GET", "/runs", Authorization="PIN 000000")[0] == 401
+    assert rig.ask("GET", "/runs", Authorization=f"PIN {_PIN}")[0] == 429
+    rig.later = 61.0
+    assert rig.ask("GET", "/runs", Authorization=f"PIN {_PIN}")[0] == 200
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("address", "local"),
+    [
+        *(("192.168.7.7", True), ("10.1.2.3", True), ("172.31.0.1", True), ("169.254.9.9", True), ("127.0.0.1", True)),
+        *(("172.32.0.1", False), ("203.0.113.9", False), ("8.8.8.8", False)),
+    ],
+)
+def test_only_the_local_network(tool: SimpleNamespace, address: str, local: bool) -> None:
+    assert tool.access.is_local(address) is local
+
+
+@pytest.mark.integration
+def test_a_request_from_elsewhere_is_refused(rig: _Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rig.tool.api, "is_local", lambda _address: False)
+    assert rig.ask("GET", "/runs")[0] == 403
+
+
+@pytest.mark.integration
+def test_a_page_of_another_site_is_refused(rig: _Rig) -> None:
+    assert rig.ask("GET", "/runs", Origin="http://example.com")[0] == 403
+    assert rig.ask("GET", "/runs", Origin=f"http://127.0.0.1:{rig.server.server_port}")[0] == 200
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("name", ["", "-x", "a" * 41, "a/b", "laptop"])
+def test_a_key_needs_a_name_of_its_own(tool: SimpleNamespace, tmp_path: Path, name: str) -> None:
+    access = tool.access.Access(tmp_path / "access.json")
+    access.add_key("laptop")
+    with pytest.raises(ValueError):
+        access.add_key(name)
+
+
+@pytest.mark.unit
+def test_the_commands_for_pin_and_keys(
+    tool: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(tool.main, "STATE", tmp_path)
+    typed = iter([_PIN, _PIN, "123", "123", _PIN, "other1"])
+    monkeypatch.setattr(tool.main.getpass, "getpass", lambda _prompt: next(typed))
+    assert [tool.main.main(["pin"]) for _ in range(3)] == [0, 2, 2]
+    assert tool.main.main(["key", "add", "laptop"]) == 0
+    key = capsys.readouterr().out.splitlines()[-1]
+    access = tool.access.Access(tmp_path / "access.json")
+    assert access.caller(f"Bearer {key}", "127.0.0.1").name == "laptop"
+    assert access.caller(f"PIN {_PIN}", "127.0.0.1").person
+    assert tool.main.main(["key", "list"]) == 0
+    assert capsys.readouterr().out.startswith("laptop, since ")
+    assert [tool.main.main(["key", "remove", "laptop"]) for _ in range(2)] == [0, 2]
+
+
+# -- runs --------------------------------------------------------------------------
+
+
+@pytest.mark.integration
+def test_a_run_from_the_order_to_the_report(rig: _Rig) -> None:
+    rig.held.touch()
+    number = rig.order(profile="full", scopes=["psn"], repeat=3)
+    job = rig.until(number, "running")
+    assert (job["planned"], job["done"], job["now"], job["by"]) == (2, 1, "base.health", "laptop")
+    assert rig.ask("GET", "/rig") == (200, {"in_use": rig.ask("GET", "/runs")[1]["running"][0]})
+    rig.held.unlink()
+
+    job = rig.until(number, "finished")
+
+    assert job["results"] == {"psn.rate": "failed"}
+    (call,) = rig.calls()
+    assert call[:5] == ["run", "--profile=full", "--scope=psn", "--repeat=3", "--by=laptop"]
+    status, report = rig.ask("GET", f"/reports/{job['report']}")
+    assert (status, report["by"], report["about"]["openfollow"]) == (200, "laptop", "9.8.7")
+    assert rig.ask("GET", "/reports")[1]["newest"][0]["outcomes"] == {"failed": 1}
+
+
+@pytest.mark.integration
+def test_one_run_at_a_time_and_the_others_wait(rig: _Rig) -> None:
+    rig.held.touch()
+    first, second, third = rig.order(), rig.order(), rig.order()
+    rig.until(first, "running")
+    assert [job["id"] for job in rig.ask("GET", "/runs")[1]["waiting"]] == [second, third]
+    assert rig.ask("DELETE", f"/runs/{second}")[1]["state"] == "cancelled"
+    rig.held.unlink()
+    rig.until(first, "finished")
+    rig.later = 2.0  # the next report has the name of another second
+    rig.until(third, "finished")
+    assert len(rig.calls()) == 2
+
+
+@pytest.mark.integration
+def test_a_run_is_stopped_once(rig: _Rig) -> None:
+    rig.held.touch()
+    number = rig.order()
+    rig.until(number, "running")
+    assert [rig.ask("DELETE", f"/runs/{number}")[1]["state"] for _ in range(2)] == ["stopping"] * 2
+    job = rig.until(number, "stopped")
+    assert job["why"] == "by laptop"
+    assert rig.ask("DELETE", f"/runs/{number}")[0] == 409
+    assert len(rig.jobs.all()) == 1  # it restored the settings itself
+
+
+@pytest.mark.integration
+def test_a_run_goes_on_when_the_service_restarts(rig: _Rig) -> None:
+    rig.held.touch()
+    number = rig.order()
+    rig.until(number, "running")
+    rig.stop()
+    rig.start()
+    rig.jobs.tick()
+    assert rig.ask("GET", f"/runs/{number}")[1]["state"] == "running"
+    rig.held.unlink()
+    rig.until(number, "finished")
+    assert len(rig.calls()) == 1
+
+
+@pytest.mark.integration
+def test_after_a_run_that_died_the_station_gets_its_settings_back_first(rig: _Rig) -> None:
+    rig.how(dies=True)
+    died, following = rig.order(), rig.order()
+    rig.until(died, "broken off")
+    rig.how()
+    rig.later = 2.0
+    rig.until(following, "finished")
+    assert [call[0] for call in rig.calls()] == ["run", "restore", "run"]
+
+
+@pytest.mark.integration
+def test_a_run_from_the_command_line_is_waited_for(rig: _Rig) -> None:
+    rig.how(exit=4)
+    number = rig.order()
+    rig.jobs.tick()
+    rig.until(number, "waiting")
+    rig.how()
+    rig.jobs.tick()
+    assert len(rig.calls()) == 1  # not again at once
+    rig.later = 16.0
+    rig.until(number, "finished")
+
+
+@pytest.mark.integration
+def test_a_refused_run_says_why(rig: _Rig) -> None:
+    rig.how(exit=2)
+    assert rig.until(rig.order(), "refused")["why"] == "refused for a reason"
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(("status", "state"), [(0, "finished"), (1, "broken off")])
+def test_the_settings_are_put_back_on_request(rig: _Rig, status: int, state: str) -> None:
+    rig.how(restore=status)
+    first = rig.ask("POST", "/restore")[1]["id"]
+    assert rig.ask("POST", "/restore")[1]["id"] == first  # one is enough
+    rig.until(first, state)
+
+
+def _local_time(at: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(at))
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(("late", "state"), [(60.0, "finished"), (2 * 3600.0, "lapsed")])
+def test_a_run_at_a_time_while_the_test_pi_was_off(rig: _Rig, late: float, state: str) -> None:
+    number = rig.order(at=_local_time(time.time() + 3600))
+    rig.jobs.tick()
+    assert rig.ask("GET", f"/runs/{number}")[1]["state"] == "waiting"
+    rig.stop()
+    rig.later = 3600 + late
+    rig.start()
+    rig.until(number, state)
+
+
+@pytest.mark.integration
+def test_a_run_whose_time_came_waits_for_a_long_one(rig: _Rig) -> None:
+    rig.held.touch()
+    long = rig.order()
+    rig.until(long, "running")
+    number = rig.order(at=_local_time(time.time() + 60))
+    rig.later = 61.0
+    rig.jobs.tick()
+    rig.later = 3 * 3600.0
+    rig.jobs.tick()
+    rig.held.unlink()
+    rig.until(number, "finished")
+
+
+@pytest.mark.integration
+def test_a_damaged_list_of_orders_does_not_stop_the_service(rig: _Rig) -> None:
+    rig.stop()
+    (rig.state / "jobs.json").write_text('{"next": 3', encoding="utf-8")
+    rig.start()
+    assert rig.ask("GET", "/runs")[1] == {"running": [], "waiting": [], "over": []}
+    assert (rig.state / "jobs.json.damaged").exists()
+
+
+@pytest.mark.integration
+def test_checks_that_are_gone_refuse_the_run(rig: _Rig) -> None:
+    number = rig.order()
+    rig.checks.rename(rig.path / "elsewhere")
+    assert "cannot be started" in rig.until(number, "refused")["why"]
+    assert rig.ask("GET", "/checks")[0] == 409
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        ("{", "not JSON"),
+        ("[]", "not a JSON object"),
+        ({"profil": "full"}, "no such field: profil"),
+        ({"profile": "none"}, "no such profile: none"),
+        ({"profile": ["full"]}, "no such profile"),
+        ({"scopes": ["none"]}, "no such area: none"),
+        ({"scopes": "psn"}, "scopes is a list"),
+        ({"tests": [7]}, "tests is a list"),
+        ({"tests": ["--by=me"]}, "no such check"),
+        ({"repeat": 0}, "repeat is a number"),
+        ({"repeat": 1001}, "repeat is a number"),
+        ({"repeat": True}, "repeat is a number"),
+        ({"repeat": "2"}, "repeat is a number"),
+        ({"at": "soon"}, "at is a time like"),
+        ({"at": 7}, "at is a time like"),
+        ({"at": "2001-01-01T02:00"}, "in the next 30 days"),
+        ({"at": "9999-01-01T02:00"}, "in the next 30 days"),
+    ],
+)
+def test_an_order_that_makes_no_sense(rig: _Rig, body: Any, reason: str) -> None:
+    status, answer = rig.ask("POST", "/runs", body)
+    assert status == 400 and reason in answer["error"]
+    assert rig.jobs.all() == []
+
+
+@pytest.mark.integration
+def test_too_many_orders(rig: _Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rig.tool.jobs, "MAX_WAITING", 1)
+    rig.order()
+    assert rig.ask("POST", "/runs", {})[0] == 409
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("method", "path", "status"),
+    [
+        *(("GET", "/none", 404), ("GET", "/runs/7", 404), ("DELETE", "/runs/7", 404), ("DELETE", "/runs", 405)),
+        *(("GET", "/reports/20300101-000000", 404), ("GET", "/reports/20300101-000000/x.log", 404)),
+        ("GET", "/reports/..", 404),
+    ],
+)
+def test_what_is_not_there(rig: _Rig, method: str, path: str, status: int) -> None:
+    assert rig.ask(method, path)[0] == status
+
+
+@pytest.mark.integration
+def test_a_long_body_is_refused(rig: _Rig) -> None:
+    assert rig.ask("POST", "/runs", "x" * 65_537)[0] == 400
+
+
+@pytest.mark.integration
+def test_a_fault_of_the_service_is_an_answer(rig: _Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rig.jobs, "all", lambda: 1 / 0)
+    assert rig.ask("GET", "/runs")[0] == 500
+    assert "ZeroDivisionError" in rig.said[-1]
+
+
+# -- what is handed out --------------------------------------------------------------
+
+
+@pytest.mark.integration
+def test_a_report_carries_neither_addresses_nor_pictures(rig: _Rig) -> None:
+    job = rig.until(rig.order(), "finished")
+    path = f"/reports/{job['report']}"
+    (attempt,) = rig.ask("GET", path)[1]["results"][0]["attempts"]
+    assert attempt["reason"] == "no answer from [address]"
+    assert attempt["files"] == ["001-psn.rate-1.log"]
+    log = rig.ask("GET", f"{path}/001-psn.rate-1.log")[1]["log"]
+    assert log == "2030-01-01T10:00:00+00:00 station openfollow[7]: opening rtsp://[address]\n"
+    for file in ("001-psn.rate-1.png", "report.json", ".."):
+        assert rig.ask("GET", f"{path}/{file}")[0] == 404
+
+
+@pytest.mark.integration
+def test_two_reports_compared(rig: _Rig) -> None:
+    earlier = rig.until(rig.order(), "finished")["report"]
+    rig.how(outcome="passed", rate=50)
+    rig.later = 2.0
+    now = rig.until(rig.order(), "finished")["report"]
+    compared = rig.ask("GET", f"/reports/{now}?than={earlier}")[1]["compared"]
+    assert compared["different_outcome"] == {"psn.rate": [["failed"], ["passed"]]}
+    assert compared["different_values"] == {"psn.rate": {"rate_hz": [60, 50]}}
+    assert compared["only_now"] == compared["only_earlier"] == []
+    assert rig.ask("GET", f"/reports/{now}?than=20300101-000000")[0] == 404
+
+
+@pytest.mark.integration
+def test_the_rig(rig: _Rig) -> None:
+    assert rig.ask("GET", "/rig") == (200, {"picos": [1], "station": {"answers": True}})
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("text", "cleaned"),
+    [
+        ("from 192.0.2.7:554.", "from [address]:554."),
+        ("at 2001:db8::7, gone", "at [address], gone"),
+        ("mac 02:00:5e:00:53:01", "mac [address]"),
+        ("srt://203.0.113.5:9000?passphrase=secret now", "srt://[address] now"),
+        ("some-station.local answers", "[name] answers"),
+        ("20:15:01 passed psn.rate at 0.6.1~dev1", "20:15:01 passed psn.rate at 0.6.1~dev1"),
+        ("2030-01-31T02:00:00+01:00", "2030-01-31T02:00:00+01:00"),
+        ("std::vector in x::y", "std::vector in x::y"),
+    ],
+)
+def test_cleaned_text(tool: SimpleNamespace, text: str, cleaned: str) -> None:
+    assert tool.redact.clean({"a": [text, 7, None]}) == {"a": [cleaned, 7, None]}
+
+
+# -- the program ------------------------------------------------------------------------
+
+
+@pytest.mark.integration
+def test_the_real_checks_are_listed(tmp_path: Path, tool: SimpleNamespace) -> None:
+    jobs = tool.jobs.Jobs(tmp_path, _TEST_PI, tmp_path, log=lambda _text: None)
+    listed = tool.service.Service(jobs, tool.reports.Reports(tmp_path)).checks()
+    assert {"name", "area", "title", "seconds", "picos", "needs"} <= set(listed["checks"][0])
+    assert set(listed["profiles"]) == {"short", "full", "long"}
+    assert listed["profiles"]["short"]["checks"]["base.health"] == 1
+
+
+@pytest.mark.integration
+def test_the_service_ends_on_request(tool: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    handlers: dict[int, Callable[..., None]] = {}
+    said: list[str] = []
+
+    def log(text: str) -> None:
+        said.append(text)
+        if len(said) == 1:
+            handlers[15]()
+
+    monkeypatch.setattr(tool.main.signal, "signal", handlers.__setitem__)
+    monkeypatch.setattr(tool.main, "STATE", tmp_path / "state")
+    monkeypatch.setattr(tool.main, "RUNS", tmp_path / "runs")
+    monkeypatch.setattr(tool.main, "Server", lambda _address, *rest: tool.api.Server(("127.0.0.1", 0), *rest))
+    monkeypatch.setattr(tool.main, "log", log)
+    assert tool.main.main(["serve"]) == 0
+    assert said[0].startswith("Waiting for orders") and said[-1].startswith("The service ends")

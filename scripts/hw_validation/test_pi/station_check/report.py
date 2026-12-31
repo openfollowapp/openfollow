@@ -55,6 +55,7 @@ def summary(run: Run) -> str:
 
 def report(run: Run) -> str:
     lines = [*_heading(run), f"- the station's settings: {run.settings}"]
+    lines += [f"- started by {run.by}"] * bool(run.by)
     lines += [f"- **{trouble}**" for trouble in run.trouble]
     for result in run.results:
         lines += ["", f"## {result.name}: {result.outcome}", "", f"{result.title}, {_seconds(result)}"]
@@ -73,6 +74,8 @@ def report(run: Run) -> str:
 def write(run: Run) -> None:
     data = asdict(run)
     data["directory"] = run.directory.name
-    (run.directory / "report.json").write_text(json.dumps(data, indent=2, default=str) + "\n", encoding="utf-8")
+    whole = run.directory / "report.json.new"  # the service reads it while the run goes on
+    whole.write_text(json.dumps(data, indent=2, default=str) + "\n", encoding="utf-8")
+    whole.replace(run.directory / "report.json")
     (run.directory / "report.md").write_text(report(run), encoding="utf-8")
     (run.directory / "summary.md").write_text(summary(run), encoding="utf-8")

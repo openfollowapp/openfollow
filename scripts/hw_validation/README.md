@@ -244,6 +244,44 @@ The test Pi needs Python 3.11, `v4l2-ctl` for the pictures, and an ssh host `sta
 whose key logs in as the user OpenFollow runs as, with `sudo` for `systemctl` without a
 password. The PIN of the web interface is read on the station and never leaves it.
 
+### On request: the service
+
+[`test_pi/station_service/`](test_pi/station_service/) is a service on the test Pi that takes
+orders for runs, so none needs a workstation. `make station-service` installs or updates it
+with this checkout's checks, for its own runs; those of `make station-check` still bring
+their own.
+
+```sh
+sudo loginctl enable-linger "$USER"                      # once, so it runs with nobody logged in
+cd ~/station-service
+python3 -m station_service pin                           # the PIN for people
+python3 -m station_service key add laptop                # a key for an assistant, shown once
+python3 -m station_service key remove laptop
+journalctl --user -u station-service                     # who started and stopped what
+```
+
+The API is JSON over plain HTTP on port 8863, for IPv4 addresses of the local network and a
+VPN into it only. Every request needs `Authorization: Bearer <key>` or `Authorization: PIN
+<pin>`; five wrong ones lock the sender out for a minute.
+
+| Request under `/api/v1` | |
+|---|---|
+| `GET /checks` | the checks, their areas and the profiles |
+| `GET /rig` | station, Picos, capture card and plugs; during a run only that one goes on |
+| `POST /runs` | order a run: `profile`, `scopes`, `tests`, `repeat`, and `at` for later (`2030-01-31T02:00`, the test Pi's own time without an offset). Answers at once with its `id` |
+| `GET /runs`, `GET /runs/<id>` | what goes on, waits and is over; how far one is |
+| `DELETE /runs/<id>` | take an order from the list or stop its run, which still restores the settings |
+| `POST /restore` | have the station get its settings back after a run that died |
+| `GET /reports`, `GET /reports/<name>?than=<name>` | what the runs found, also those from the command line, and what differs from an earlier one |
+| `GET /reports/<name>/<file>.log` | the station's log of an attempt that did not pass |
+
+- One run goes on at a time, also with those from the command line; the others wait. The
+  list survives a restart, and a run goes on when only the service restarts.
+- An order whose time passed more than an hour ago while the test Pi was off lapses.
+- After a run that died the service has the station's settings restored first.
+- Whatever it hands out is free of addresses, host names and stream URLs (`redact.py`), and
+  it hands out no pictures.
+
 ## Simulated USB devices (Raspberry Pi Pico 2)
 
 [`test_pi/`](test_pi/) makes a Pico 2 a USB device a script can move: 3D Mouse,

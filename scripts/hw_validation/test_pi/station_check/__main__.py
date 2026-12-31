@@ -8,33 +8,44 @@
     python3 -m station_check run --test base.mouse3d --repeat 20
     python3 -m station_check stop
     python3 -m station_check restore
+    python3 -m station_check rig
 
 ``run`` holds the station, loads its test settings and puts its own back at the end. ``restore`` does that by hand
-after a run that could not. The exit status of a run is 1 when a check did not pass or the run did not finish.
+after a run that could not. ``rig`` says as JSON what of the test setup is there. The exit status of a run is 1 when a
+check did not pass or the run did not finish; of any command 4 when a run is going on that it cannot go beside.
 """
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import fcntl
+import json
 import os
 import signal
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
+from typing import Any
 
 from pico_command import PORTS
 from pico_command import Pico as SerialPort
 
 from . import capture, registry, report
-from .plug import load_plugs
+from .plug import Plug, load_plugs
 from .receivers import Receivers
 from .runner import Pico, Rig, Run, Runner, stop_on_signals
 from .station import CheckFailed, RigError, Station
 
 RUNS = Path.home() / "station-checks"
 PID = RUNS / "running.pid"
+LOCK_S = 10.0  # ``rig`` holds it for a moment
+BUSY = 4  # the exit status
+
+
+class RunGoesOn(Exception):
+    """Another run uses the station and the Picos."""
 
 
 def log(text: str) -> None:
@@ -50,7 +61,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--data-dir", default="/var/lib/openfollow", help="where the station keeps its settings")
     parser.add_argument("--python", default="/opt/openfollow/venv/bin/python3", help="OpenFollow's Python there")
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("list", help="show the checks and profiles")
+    listing = commands.add_parser("list", help="show the checks and profiles")
+    listing.add_argument("--json", action="store_true", help="for a program to read")
+    commands.add_parser("rig", help="show what of the test setup is there")
     commands.add_parser("stop", help="end a run; it still restores the station's settings")
     commands.add_parser("restore", help="put the station's settings back")
     run = commands.add_parser("run", help="run checks")
@@ -58,6 +71,8 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--scope", action="append", default=[], help="also every check of this area")
     run.add_argument("--test", action="append", default=[], help="also this check")
     run.add_argument("--repeat", type=int, help="how often --test and --scope run", default=1)
+    run.add_argument("--by", default="", help="who started the run, for its report")
+    run.add_argument("--report", type=Path, help="a directory for the report, a new one in ~/station-checks without")
     run.add_argument("--wait", type=float, default=90, help="minutes to wait for a busy station")
     return parser
 
@@ -73,8 +88,22 @@ def _wanted(options: argparse.Namespace) -> dict[str, int]:
     return wanted | dict.fromkeys([*options.scope, *options.test], options.repeat)
 
 
-def _list() -> None:
+def _list(as_json: bool) -> None:
     checks = registry.load_checks()
+    if as_json:
+        profiles = {}
+        for name, wanted in registry.load_profiles().items():
+            picked = registry.select(checks, wanted)
+            profiles[name] = {
+                "checks": {item.name: count for item, count in picked},
+                "seconds": registry.duration(picked),
+            }
+        shown = [
+            {name: value for name, value in vars(item).items() if name != "run"} | {"needs": list(item.needs)}
+            for item in checks.values()
+        ]
+        print(json.dumps({"checks": shown, "profiles": profiles}))
+        return
     for item in checks.values():
         print(f"{item.name:32} {item.title}, about {item.seconds} s")
     for name, wanted in registry.load_profiles().items():
@@ -92,6 +121,26 @@ def _running() -> int | None:
     return None
 
 
+@contextlib.contextmanager
+def _alone() -> Iterator[None]:
+    """Hold the station and the Picos against every other command on this machine."""
+    RUNS.mkdir(parents=True, exist_ok=True)
+    with (RUNS / "running.lock").open("a") as file:
+        deadline = time.monotonic() + LOCK_S
+        while True:
+            try:
+                fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                pid = _running()
+                if (pid is not None and pid != os.getpid()) or time.monotonic() >= deadline:
+                    raise RunGoesOn("a run is going on already; end it with stop") from None
+            time.sleep(0.2)
+        if _running() not in (None, os.getpid()):  # one that does not take the lock
+            raise RunGoesOn("a run is going on already; end it with stop")
+        yield
+
+
 def _open_picos() -> dict[int, Pico]:
     picos = {}
     for number, port in PORTS.items():
@@ -105,16 +154,50 @@ def _open_picos() -> dict[int, Pico]:
     return picos
 
 
+def _picos_there() -> list[int]:
+    picos = _open_picos()
+    for pico in picos.values():
+        pico.close()
+    return list(picos)
+
+
+def _rig(options: argparse.Namespace) -> int:
+    found: dict[str, Any] = {"station": {"answers": False}, "picos": _picos_there()}
+    found["capture_card"] = capture.find_device() is not None
+    found["plugs"] = {}
+    for name, plug in load_plugs().items():
+        try:
+            found["plugs"][name] = {"on": plug.is_on(), "watts": plug.watts()}
+        except RigError:
+            found["plugs"][name] = {"answers": False}
+    station = Station(options.station, options.data_dir, options.python)
+    try:
+        station.connect()
+        found["station"] = {"answers": True, **station.call("about")}
+        held, holder = station.busy("show")
+        found["station"]["in_use_by"] = (holder if held else "") or station.call("occupied")
+        found["station"]["has_test_settings"] = bool(station.call("pending"))
+    except (CheckFailed, RigError) as exc:
+        found["station"]["trouble"] = str(exc)
+    finally:
+        station.close()
+    print(json.dumps(found))
+    return 0
+
+
 def _run(options: argparse.Namespace) -> int:
     picked = registry.select(registry.load_checks(), _wanted(options))
     plugs = load_plugs()
-    if _running() is not None:
-        raise ValueError("a run is going on already; end it with stop")
+    with _alone():
+        return _run_checks(options, picked, plugs)
+
+
+def _run_checks(options: argparse.Namespace, picked: list[tuple[registry.Check, int]], plugs: dict[str, Plug]) -> int:
     started = time.time()
-    directory = RUNS / time.strftime("%Y%m%d-%H%M%S", time.localtime(started))
+    directory = options.report or RUNS / time.strftime("%Y%m%d-%H%M%S", time.localtime(started))
     directory.mkdir(parents=True)
     PID.write_text(str(os.getpid()), encoding="utf-8")
-    run = Run(started, directory)
+    run = Run(started, directory, by=options.by)
     picos = _open_picos()
     device = capture.find_device()
     card = capture.Capture.open(device) if device else None
@@ -123,6 +206,7 @@ def _run(options: argparse.Namespace) -> int:
     station = Station(options.station, options.data_dir, options.python)
     receivers = Receivers()
     runner = Runner(station, picos, run, rig=Rig(receivers, card, plugs.get("camera"), plugs.get("station")), log=log)
+    runner.progress = lambda: report.write(run)
     try:
         runner.execute(picked, wait_s=options.wait * 60)
     finally:
@@ -140,8 +224,6 @@ def _run(options: argparse.Namespace) -> int:
 
 
 def _restore(options: argparse.Namespace) -> int:
-    if _running() is not None:
-        raise ValueError("a run is going on; end it with stop, it restores the settings")
     station = Station(options.station, options.data_dir, options.python)
     picos = _open_picos()
     runner = Runner(station, picos, Run(time.time(), RUNS), log=log)
@@ -161,16 +243,20 @@ def main(arguments: Sequence[str] | None = None) -> int:
     try:
         if options.command == "run":
             return _run(options)
-        if options.command == "restore":
-            return _restore(options)
+        if options.command in ("restore", "rig"):
+            with _alone():
+                return _restore(options) if options.command == "restore" else _rig(options)
         if options.command == "list":
-            _list()
+            _list(options.json)
         elif (pid := _running()) is None:
             log("No run is going on.")
         else:
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGTERM)
             log("The run ends and restores the station's settings.")
+    except RunGoesOn as exc:
+        print(exc, file=sys.stderr)
+        return BUSY
     except ValueError as exc:
         print(exc, file=sys.stderr)
         return 2

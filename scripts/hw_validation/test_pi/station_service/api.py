@@ -1,0 +1,140 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 OpenFollow Project
+# Copyright (C) 2026 Paul Hermann and Michel Honold
+"""The API: JSON over HTTP under ``/api/v1``, for the local network only."""
+
+from __future__ import annotations
+
+import json
+import re
+import urllib.parse
+from collections.abc import Callable
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+
+from .access import Access, Caller, Locked, is_local
+from .jobs import Refused
+from .redact import clean
+from .service import NotFound, Service, Wrong
+
+PORT = 8863
+MAX_BODY = 64 * 1024
+TIMEOUT_S = 30.0
+
+Handler = Callable[..., dict[str, Any]]
+
+
+def _routes(service: Service) -> list[tuple[str, re.Pattern[str], Handler]]:
+    """Method, path and what answers it, called with the caller, the query, the body and the groups of the path."""
+    return [
+        ("GET", re.compile(r"/checks"), lambda _c, _q, _b: service.checks()),
+        ("GET", re.compile(r"/rig"), lambda _c, _q, _b: service.rig()),
+        ("GET", re.compile(r"/runs"), lambda _c, _q, _b: service.runs()),
+        ("POST", re.compile(r"/runs"), lambda caller, _q, body: service.start(caller, body)),
+        ("GET", re.compile(r"/runs/(\d{1,9})"), lambda _c, _q, _b, number: service.run(int(number))),
+        ("DELETE", re.compile(r"/runs/(\d{1,9})"), lambda caller, _q, _b, number: service.stop(caller, int(number))),
+        ("POST", re.compile(r"/restore"), lambda caller, _q, _b: service.restore(caller)),
+        ("GET", re.compile(r"/reports"), lambda _c, _q, _b: service.reports()),
+        ("GET", re.compile(r"/reports/([\d-]+)"), lambda _c, query, _b, name: service.report(name, query.get("than"))),
+        ("GET", re.compile(r"/reports/([\d-]+)/([\w.-]+)"), lambda _c, _q, _b, name, file: service.log(name, file)),
+    ]
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, address: tuple[str, int], service: Service, access: Access, log: Callable[[str], None]) -> None:
+        self.routes, self.access, self.log = _routes(service), access, log
+        super().__init__(address, _Request)
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        self.log("A request ended early.")
+
+
+class _Request(BaseHTTPRequestHandler):
+    server: Server
+    server_version, sys_version = "station-service", ""
+    timeout = TIMEOUT_S
+
+    def log_message(self, *_args: Any) -> None:
+        pass
+
+    def _answer(self, status: int, content: dict[str, Any], **headers: str) -> None:
+        body = json.dumps(clean(content), ensure_ascii=False).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        for name, value in headers.items():
+            self.send_header(name.replace("_", "-"), value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _caller(self) -> Caller | None:
+        """Who asks; ``None`` when the request has been refused."""
+        address = self.client_address[0]
+        origin = self.headers.get("Origin")
+        if not is_local(address):
+            self._answer(403, {"error": "only from the local network"})
+        elif origin is not None and urllib.parse.urlsplit(origin).netloc != self.headers.get("Host"):
+            self._answer(403, {"error": "not from a page of another site"})
+        else:
+            try:
+                caller = self.server.access.caller(self.headers.get("Authorization", ""), address)
+            except Locked:
+                self._answer(429, {"error": "too many wrong tries, wait a minute"}, Retry_After="60")
+                return None
+            if caller is None:
+                self._answer(401, {"error": "a key or the PIN is needed"}, WWW_Authenticate="Bearer")
+            return caller
+        return None
+
+    def _body(self) -> dict[str, Any]:
+        length = self.headers.get("Content-Length", "0")
+        if not length.isdecimal() or int(length) > MAX_BODY:
+            raise Wrong("the body is too long")
+        text = self.rfile.read(int(length))
+        if not text.strip():
+            return {}
+        try:
+            body = json.loads(text)
+        except ValueError as exc:
+            raise Wrong("the body is not JSON") from exc
+        if not isinstance(body, dict):
+            raise Wrong("the body is not a JSON object")
+        return body
+
+    def _serve(self) -> None:
+        if (caller := self._caller()) is None:
+            return
+        url = urllib.parse.urlsplit(self.path)
+        path = url.path.removeprefix("/api/v1")
+        found = [
+            (method, handler, match) for method, form, handler in self.server.routes if (match := form.fullmatch(path))
+        ]
+        if path == url.path or not found:
+            self._answer(404, {"error": "no such address"})
+            return
+        fitting = [(handler, match) for method, handler, match in found if method == self.command]
+        if not fitting:
+            self._answer(405, {"error": "not with this method"}, Allow=", ".join(method for method, _, _ in found))
+            return
+        ((handler, match),) = fitting
+        try:
+            body = self._body()
+            answer = handler(caller, dict(urllib.parse.parse_qsl(url.query)), body, *match.groups())
+        except NotFound as exc:
+            self._answer(404, {"error": str(exc)})
+        except Wrong as exc:
+            self._answer(400, {"error": str(exc)})
+        except Refused as exc:
+            self._answer(409, {"error": str(exc)})
+        except Exception as exc:  # the caller has to hear of it, and the service goes on
+            self.server.log(f"{self.command} {url.path} failed: {type(exc).__name__}: {exc}")
+            self._answer(500, {"error": "the service failed, its log says why"})
+        else:
+            if self.command != "GET":
+                self.server.log(f"{caller.name}: {self.command} {path}, order {answer['id']}")
+            self._answer(202 if self.command == "POST" else 200, answer)
+
+    do_GET = do_POST = do_DELETE = _serve

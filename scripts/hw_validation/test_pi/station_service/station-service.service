@@ -1,0 +1,14 @@
+# Installed by scripts/station-service.sh as a service of the user on the test Pi.
+[Unit]
+Description=OpenFollow station checks on request
+
+[Service]
+WorkingDirectory=%h/station-service
+ExecStart=/usr/bin/python3 -u -m station_service serve
+# A run goes on when the service restarts, and the next one takes it over.
+KillMode=process
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

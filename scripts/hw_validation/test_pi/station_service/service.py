@@ -1,0 +1,225 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 OpenFollow Project
+# Copyright (C) 2026 Paul Hermann and Michel Honold
+"""What the service can do. The API and every other way in calls these methods."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import time
+from collections.abc import Mapping
+from datetime import datetime
+from typing import Any
+
+from .access import Caller
+from .jobs import BUSY, RESTORE, RUN, RUNNING, WAITING, Jobs, Refused
+from .reports import Reports, compare, outcomes
+
+LIST_S, RIG_S = 30.0, 120.0
+AHEAD_S = 30 * 24 * 3600.0
+LATE_S = 60.0  # a time of the current minute is still meant for now
+MAX_REPEAT = 1000
+SHOWN = 20
+
+
+class Wrong(ValueError):
+    """The caller asked for something that does not exist or makes no sense."""
+
+
+class NotFound(Wrong):
+    pass
+
+
+def _names(order: Mapping[str, Any], key: str) -> list[str]:
+    names = order.get(key, [])
+    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+        raise Wrong(f"{key} is a list of names")
+    return list(dict.fromkeys(names))
+
+
+def _time(text: float | None) -> str | None:
+    return None if text is None else datetime.fromtimestamp(text).astimezone().isoformat(timespec="seconds")
+
+
+class Service:
+    def __init__(self, jobs: Jobs, reports: Reports) -> None:
+        self._jobs, self._reports = jobs, reports
+
+    def _ask(self, command: str, *arguments: str, wait_s: float) -> dict[str, Any]:
+        """The last line ``station_check`` prints."""
+        try:
+            done = subprocess.run(
+                [sys.executable, "-m", "station_check", command, *arguments],
+                cwd=self._jobs.checks,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=wait_s,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise Refused(f"the checks did not answer: {exc}") from exc
+        if done.returncode == BUSY:
+            raise Refused(done.stderr.strip())
+        if done.returncode:
+            raise Refused(f"the checks did not answer: {' '.join(done.stderr.splitlines()[-3:])}")
+        answer: dict[str, Any] = json.loads(done.stdout.splitlines()[-1])
+        return answer
+
+    # -- what there is ----------------------------------------------------------
+
+    def checks(self) -> dict[str, Any]:
+        """Every check with its area, and the profiles."""
+        return self._ask("list", "--json", wait_s=LIST_S)
+
+    def rig(self) -> dict[str, Any]:
+        """What of the test setup is there. During a run only that it goes on, which already shows most of it."""
+        if (job := self._jobs.running()) is not None:
+            return {"in_use": self._shown(job)}
+        return self._ask("rig", wait_s=RIG_S)
+
+    # -- runs ---------------------------------------------------------------------
+
+    def start(self, caller: Caller, order: Mapping[str, Any]) -> dict[str, Any]:
+        """Order a run of a profile, areas or single checks, now or at a time; the answer does not wait for it."""
+        if unknown := set(order) - {"profile", "scopes", "tests", "repeat", "at"}:
+            raise Wrong(f"no such field: {', '.join(sorted(unknown))}")
+        profile, repeat = order.get("profile"), order.get("repeat", 1)
+        scopes, tests = _names(order, "scopes"), _names(order, "tests")
+        if type(repeat) is not int or not 1 <= repeat <= MAX_REPEAT:
+            raise Wrong(f"repeat is a number from 1 to {MAX_REPEAT}")
+        at = self._at(order.get("at"))
+        known = self.checks()
+        if profile is not None and profile not in list(known["profiles"]):
+            raise Wrong(f"no such profile: {profile}; there are {', '.join(known['profiles'])}")
+        for names, there, what in (
+            (scopes, {check["area"] for check in known["checks"]}, "area"),
+            (tests, {check["name"] for check in known["checks"]}, "check"),
+        ):
+            if missing := [name for name in names if name not in there]:
+                raise Wrong(f"no such {what}: {', '.join(missing)}")
+        arguments = [f"--profile={profile}"] if profile else []
+        arguments += [f"--scope={name}" for name in scopes] + [f"--test={name}" for name in tests]
+        job = self._jobs.add(
+            RUN,
+            caller.name,
+            [*arguments, f"--repeat={repeat}"],
+            at=at,
+            profile=profile or (None if tests else "short"),
+            scopes=scopes,
+            tests=tests,
+            repeat=repeat,
+        )
+        return self._shown(job)
+
+    @staticmethod
+    def _at(text: Any) -> float | None:
+        if text is None:
+            return None
+        try:
+            at = datetime.fromisoformat(text).timestamp()  # without an offset in the time of the test Pi
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise Wrong("at is a time like 2030-01-31T02:00") from exc
+        if not -LATE_S <= at - time.time() <= AHEAD_S:
+            raise Wrong("at is a time in the next 30 days")
+        return at
+
+    def runs(self) -> dict[str, Any]:
+        """The run that goes on, the orders that wait and the last ones that are over."""
+        jobs = self._jobs.all()
+        over = [job for job in jobs if job["state"] not in (WAITING, RUNNING)]
+        return {
+            "running": [self._shown(job) for job in jobs if job["state"] == RUNNING],
+            "waiting": [self._shown(job) for job in jobs if job["state"] == WAITING],
+            "over": [self._shown(job) for job in reversed(over[-SHOWN:])],
+        }
+
+    def _job(self, number: int) -> dict[str, Any]:
+        job = self._jobs.get(number)
+        if job is None:
+            raise NotFound(f"no such order: {number}")
+        return job
+
+    def run(self, number: int) -> dict[str, Any]:
+        """How far an order is."""
+        return self._shown(self._job(number), results=True)
+
+    def stop(self, caller: Caller, number: int) -> dict[str, Any]:
+        """Take a waiting order from the list or stop its run."""
+        self._job(number)
+        return self._shown(self._jobs.end(number, caller.name))
+
+    def restore(self, caller: Caller) -> dict[str, Any]:
+        """Have the station get its own settings back after a run that could not do that."""
+        for job in self._jobs.all():
+            if job["kind"] == RESTORE and job["state"] in (WAITING, RUNNING):
+                return self._shown(job)
+        return self._shown(self._jobs.add(RESTORE, caller.name, []))
+
+    def _shown(self, job: dict[str, Any], *, results: bool = False) -> dict[str, Any]:
+        shown = {
+            "id": job["id"],
+            "kind": job["kind"],
+            "state": "stopping" if job["state"] == RUNNING and job["stopping"] else job["state"],
+            "by": job["by"],
+            "asked": _time(job["asked"]),
+            "at": _time(job["at"]),
+            "started": _time(job["started"]),
+            "ended": _time(job["ended"]),
+            "why": job["why"],
+            **job["wanted"],
+        }
+        report = self._reports.load(job["report"]) if job["report"] else None
+        if report is not None:
+            shown["report"] = job["report"]
+            shown["planned"], shown["done"] = report["planned"], len(report["results"])
+            shown["now"] = report["now"]
+            if results:
+                shown["results"] = outcomes(report)
+                shown["trouble"], shown["settings"] = report["trouble"], report["settings"]
+        if job["state"] == RUNNING and results:
+            shown["output"] = self._jobs.tail(job)
+        return shown
+
+    # -- reports --------------------------------------------------------------------
+
+    def reports(self) -> dict[str, Any]:
+        """The names of the reports, the newest first; the first ones with version and outcome."""
+        names = self._reports.names()
+        newest = []
+        for name in names[:SHOWN]:
+            if (run := self._reports.load(name)) is None:
+                continue
+            counts: dict[str, int] = {}
+            for result in run["results"]:
+                counts[result["outcome"]] = counts.get(result["outcome"], 0) + 1
+            newest.append(
+                {
+                    "name": name,
+                    "openfollow": run["about"].get("openfollow"),
+                    "by": run.get("by", ""),
+                    "finished": bool(run["ended"]),
+                    "outcomes": counts,
+                }
+            )
+        return {"newest": newest, "older": names[SHOWN:]}
+
+    def report(self, name: str, earlier: str | None = None) -> dict[str, Any]:
+        """What a run found; with the name of an ``earlier`` one also what differs."""
+        run = self._reports.shown(name)
+        if run is None:
+            raise NotFound(f"no such report: {name}")
+        if earlier is not None:
+            other = self._reports.shown(earlier)
+            if other is None:
+                raise NotFound(f"no such report: {earlier}")
+            run["compared"] = compare(run, other)
+        return run
+
+    def log(self, name: str, file: str) -> dict[str, Any]:
+        """The station's log during an attempt that did not pass."""
+        text = self._reports.log(name, file)
+        if text is None:
+            raise NotFound(f"no such log: {file}")
+        return {"log": text}

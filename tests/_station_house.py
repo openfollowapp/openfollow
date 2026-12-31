@@ -122,6 +122,9 @@ class House:
             return self.fault
         return "a recording" if set(self._running()) - {own_recording} else ""
 
+    def _own_recording(self, name: str) -> None:
+        assert name in self.recordings
+
     def _running(self) -> list[str]:
         others = ["another"] if self.fault == "someone records" else []
         return others + [name for name, each in self.recordings.items() if each["until"] is None]

@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
+from .receivers import OSC, RTTRPM, Receivers
 from .registry import Check
 from .station import CheckFailed, RigError, Station
 
@@ -90,10 +91,17 @@ class Pico:
 class Context:
     """What a check works with."""
 
-    def __init__(self, station: Station, picos: dict[int, Pico]) -> None:
-        self.station, self.picos = station, picos
+    def __init__(self, station: Station, picos: dict[int, Pico], receivers: Receivers | None = None) -> None:
+        self.station, self.picos, self._receivers = station, picos, receivers
         self.values: dict[str, Any] = {}
         self.fresh = True
+
+    @property
+    def receivers(self) -> Receivers:
+        """What the station sends to the network."""
+        if self._receivers is None:
+            raise RigError("nothing receives the outputs")
+        return self._receivers
 
     def spend_settings(self) -> None:
         """Say that the check changes the station's settings, so the next one needs them loaded again."""
@@ -187,10 +195,11 @@ class Runner:
         picos: dict[int, Pico],
         run: Run,
         *,
+        receivers: Receivers | None = None,
         picture: Callable[[Path], bool],
         log: Callable[[str], None],
     ) -> None:
-        self.station, self.picos, self.run = station, picos, run
+        self.station, self.picos, self.run, self.receivers = station, picos, run, receivers
         self.picture, self.log = picture, log
         # The same for every run from here: only one goes on at a time, and it follows one that died.
         self._busy_id = f"check-{socket.gethostname()}"
@@ -275,9 +284,25 @@ class Runner:
             {"slot": number, "key": sockets[pico.serial], "kind": DEVICE, "label": ""}
             for number, pico in self.picos.items()
         ]
+        if self.receivers is not None:
+            self._send_here(profile, self.receivers)
         self.station.load(profile)
         self._own_keyboards = self.station.keyboards()
         self._fresh = True
+
+    def _send_here(self, profile: dict[str, Any], receivers: Receivers) -> None:
+        """Have RTTrPM and OSC sent to this machine, and join the groups PSN and OTP go to."""
+        network = self.station.call("network")
+        here = network["test_pi"]
+        if network["elsewhere"]:
+            raise RigError("the station sends on another interface than the one the test Pi reaches it on")
+        try:
+            receivers.listen(here, network["station"], network["psn_group"], profile["otp_output"]["system_number"])
+        except OSError as exc:
+            raise RigError(f"the outputs of the station cannot be received: {exc}") from exc
+        profile["rttrpm_output"] |= {"host": here, "port": receivers.port(RTTRPM)}
+        (destination,) = profile["osc_destinations"]["destinations"]
+        destination |= {"host": here, "port": receivers.port(OSC)}
 
     def _end(self) -> None:
         with contextlib.suppress(OSError):
@@ -346,7 +371,7 @@ class Runner:
         self.log(f"{result.outcome:8} {check.name}{reason}")
 
     def _attempt(self, check: Check, result: Result) -> None:
-        context = Context(self.station, self.picos)
+        context = Context(self.station, self.picos, self.receivers)
         begun, clock = time.monotonic(), 0.0
         self.station.motions.clear()
         for pico in self.picos.values():
@@ -387,7 +412,7 @@ class Runner:
         self.station.call("osc", messages=[["/marker/2/park"]])
         time.sleep(0.1)
         self.station.call("osc", messages=[["/marker/2/unpark"]])
-        self.station.place((1, 2), HOME)
+        self.station.place({1: HOME, 2: HOME})
         return clock
 
     def _there(self, devices: dict[int, str]) -> bool:

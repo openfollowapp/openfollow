@@ -7,12 +7,17 @@ rtsp_url = ""
 controlled_marker_ids = [1, 2]
 viewer_marker_ids = [1, 2]
 parked_marker_ids = []
+psn_axes_up = "z"
+psn_axes_swap_xy = false
+psn_axes_flip_x = false
+psn_axes_flip_y = false
+psn_axes_flip_z = false
 marker_move_speeds = { 1 = 2.0, 2 = 2.0 }
 marker_prediction_profiles = {}
 surface_locked = false
 
 [ui]
-shown_features = ["zones", "midi", "psn_input", "otp", "output_prediction", "recording"]
+shown_features = ["zones", "midi", "psn_input", "otp", "rttrpm", "output_prediction", "recording"]
 
 [camera]
 pos_x = 0.0
@@ -155,7 +160,7 @@ faders = [
     { default_value = 0.5, source_kind = "midi", source_patch = 2, source_midi_channel = 1, source_midi_number = 1 },
 ]
 
-# Nothing but the simulated devices and the run itself moves a marker, and nothing but PSN leaves the station.
+# Nothing but the simulated devices and the run itself moves a marker.
 [osc]
 enabled = true
 allowed_sender_ips = ["127.0.0.1"]
@@ -173,11 +178,41 @@ enabled = false
 [paths]
 paths = []
 
+# The outputs reach the test Pi alone, except for PSN, which goes where the station sends it anyway. The runner
+# fills in the test Pi's address and ports. An empty interface is the one the station's network settings lead to.
 [otp_output]
-enabled = false
+enabled = true
+port = 5568
+source_iface = ""
+system_number = 200  # a group no other station uses
+axes_up = "z"
+axes_swap_xy = false
+axes_flip_x = false
+axes_flip_y = false
+axes_flip_z = false
 
 [rttrpm_output]
-enabled = false
+enabled = true
+host = "127.0.0.1"
+port = 36700
+source_iface = ""
+fps = 60
+axes_up = "z"
+axes_swap_xy = false
+axes_flip_x = false
+axes_flip_y = false
+axes_flip_z = false
 
-[osc_transmitters]
-transmitters = []
+[osc_destinations]
+destinations = [{ id = "station-check", name = "Station check", host = "127.0.0.1", port = 9000, protocol = "udp" }]
+
+[[osc_transmitters.transmitters]]
+id = "station-check"
+enabled = true
+name = "Station check"
+destination_id = "station-check"
+markers = ["1", "2"]
+template_id = ""
+address = "/station-check/[markerid]"
+args = ["[x]", "[y]", "[z]"]
+trigger = { kind = "stream", rate_hz = 30, mode = "always", min_change_m = 0.05 }

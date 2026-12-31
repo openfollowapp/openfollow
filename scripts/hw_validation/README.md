@@ -191,7 +191,7 @@ station: it moves the simulated devices and reads what the station makes of them
 
 ```sh
 make station-check                              # the short profile
-make station-check ARGS="run --scope input"     # and every check of one area: mouse3d, gamepad, input
+make station-check ARGS="run --scope input"     # and every check of one area: mouse3d, gamepad, input, psn
 make station-check ARGS="run --profile full"    # before a release
 make station-check ARGS="run --test base.mouse3d --repeat 20"
 make station-check ARGS=list
@@ -214,6 +214,10 @@ there, and a run waits for a gate or a recording that is going on.
   station itself puts the markers in place, which needs none of the devices.
 - **Markers**: the checks move markers 1 and 2. A run does not start when the station's
   catalog lacks one: OpenFollow would add it, there and on every station of the network.
+- **Outputs**: during a run the station also sends OTP (system 200), RTTrPM and OSC, the
+  last two to the test Pi alone. `receivers.py` reads the packets by the protocol
+  descriptions, without OpenFollow or `pypsn`, and refuses what a strict receiver could
+  not read.
 - **Result**: `report.md`, `report.json` and `summary.md` in `~/station-checks/<time>/` on
   the test Pi. A check that fails runs once more on a restarted OpenFollow and counts as
   `unstable` when it passes then; its picture from the capture card, OpenFollow's log and

@@ -28,6 +28,7 @@ from pico_command import PORTS
 from pico_command import Pico as SerialPort
 
 from . import capture, registry, report
+from .receivers import Receivers
 from .runner import Pico, Run, Runner, stop_on_signals
 from .station import CheckFailed, RigError, Station
 
@@ -118,11 +119,14 @@ def _run(options: argparse.Namespace) -> int:
     if card is None:
         log("No capture card: no pictures.")
     station = Station(options.station, options.data_dir, options.python)
-    runner = Runner(station, picos, run, picture=card.save if card else lambda _: False, log=log)
+    receivers = Receivers()
+    picture = card.save if card else lambda _: False
+    runner = Runner(station, picos, run, receivers=receivers, picture=picture, log=log)
     try:
         runner.execute(picked, wait_s=options.wait * 60)
     finally:
         report.write(run)
+        receivers.close()
         for pico in picos.values():
             pico.close()
         if card is not None:

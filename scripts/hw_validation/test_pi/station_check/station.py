@@ -13,7 +13,7 @@ import shlex
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -185,10 +185,17 @@ class Station:
     def is_at(self, marker: int, place: Sequence[float], within: float = 0.005) -> bool:
         return all(abs(is_ - wanted) <= within for is_, wanted in zip(self.position(marker), place, strict=True))
 
-    def place(self, markers: Sequence[int], place: Sequence[float]) -> None:
-        """Put the markers there over OSC, which needs none of the devices the checks are about."""
-        self.call("osc", messages=[[f"/marker/{marker}", *place] for marker in markers])
-        self.wait_until("the move over OSC", lambda: all(self.is_at(marker, place) for marker in markers), 3)
+    def place(self, places: Mapping[int, Sequence[float]]) -> None:
+        """Put each marker in its place over OSC, which needs none of the devices the checks are about."""
+        self.call("osc", messages=[[f"/marker/{marker}", *place] for marker, place in places.items()])
+        self.wait_until("the move over OSC", lambda: all(self.is_at(*item) for item in places.items()), 3)
+
+    def marker_names(self) -> dict[int, str]:
+        """What the outputs call each marker of the catalog; one without a name goes by its number."""
+        return {
+            entry["id"]: entry["name"] or f"Marker {entry['id']}"
+            for entry in self.get("/api/markers/catalog")["entries"]
+        }
 
     def slot(self, number: int) -> dict[str, Any]:
         """What is in controller slot ``number``, empty when there is none."""

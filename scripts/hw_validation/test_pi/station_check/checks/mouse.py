@@ -34,7 +34,7 @@ def _click(pico: Pico, button: str, times: int = 1) -> None:
 
 def _grab(ctx: Context, pico: Pico) -> None:
     """Take marker 1, which a check begins with on top of marker 2, out of the way first."""
-    ctx.station.place((2,), (-4.0, 0.0, 1.6))
+    ctx.station.place({2: (-4.0, 0.0, 1.6)})
     _point(ctx, pico, 0.0, 0.0)
     _click(pico, "left")
     time.sleep(0.3)
@@ -57,7 +57,7 @@ def _expect_at(ctx: Context, what: str, x: float, y: float) -> None:
 @check("input.mouse_drag", "Grab, drag and let go of a marker with the mouse", picos={2: "pointer"}, seconds=10)
 def drag(ctx: Context) -> None:
     pico = ctx.picos[2]
-    ctx.station.place((2,), (-4.0, 0.0, 1.6))
+    ctx.station.place({2: (-4.0, 0.0, 1.6)})
     _point(ctx, pico, 2.0, 2.0)
     _click(pico, "left")
     _point(ctx, pico, 3.0, 2.0)
@@ -119,7 +119,7 @@ def unplug(ctx: Context) -> None:
 @check("input.mouse_lock", "Surface Lock stops a mouse, both buttons held unlock", picos={2: "pointer"}, seconds=12)
 def lock(ctx: Context) -> None:
     pico = ctx.picos[2]
-    ctx.station.place((2,), (-4.0, 0.0, 1.6))
+    ctx.station.place({2: (-4.0, 0.0, 1.6)})
     _point(ctx, pico, 0.0, 0.0)
     ctx.station.lock(True)
     _click(pico, "left")

@@ -22,6 +22,7 @@ from .station import CheckFailed, RigError, Station
 
 PROFILE = Path(__file__).with_name("station_profile.toml")
 BUSY_MINUTES = 30  # renewed before every check, so a run that died frees the station by itself
+ANSWER_S = 60.0
 RESTORE_TRIES = 6
 RESTORE_PAUSE_S = 20.0
 DEVICE = "mouse3d"  # what every Pico is between two checks
@@ -221,8 +222,8 @@ class Runner:
             self.log("An earlier run did not finish: restoring the station's settings first.")
             self._let_go()
             self.station.restore(earlier=True)
-        try:
-            self.station.stats()
+        try:  # it may still be starting
+            self.station.wait_until("an answer", lambda: bool(self.station.stats()), ANSWER_S)
         except CheckFailed as exc:
             # Nor could it have said that it records.
             raise RigError(f"OpenFollow does not answer on 127.0.0.1 of the station: {exc}") from exc

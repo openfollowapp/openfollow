@@ -509,7 +509,10 @@ def test_restoring_keeps_what_was_set_since(station: _Station) -> None:
 
 
 @pytest.mark.integration
-def test_a_station_whose_openfollow_does_not_answer_is_left_alone(station: _Station) -> None:
+def test_a_station_whose_openfollow_does_not_answer_is_left_alone(
+    station: _Station, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(station.tool.runner, "ANSWER_S", 0.0)
     station.config.write_text(
         station.config.read_text(encoding="utf-8").replace(f"web_port = {station.web.server_port}", "web_port = 1")
     )

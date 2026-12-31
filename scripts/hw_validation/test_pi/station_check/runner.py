@@ -225,6 +225,7 @@ class Run:
     trouble: list[str] = field(default_factory=list)
     settings: str = "not changed"
     by: str = ""  # who started it
+    source: str = ""  # which version of the checks this is
     planned: int = 0  # how many checks it was to run
     now: str = ""  # the check that is going on
 

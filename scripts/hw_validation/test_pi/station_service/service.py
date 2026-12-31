@@ -11,11 +11,13 @@ import sys
 import time
 from collections.abc import Mapping
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from .access import Caller
 from .jobs import BUSY, RESTORE, RUN, RUNNING, WAITING, Jobs, Refused
 from .reports import Reports, compare, outcomes
+from .versions import MAIN, Version, Versions
 
 LIST_S, RIG_S = 30.0, 120.0
 AHEAD_S = 30 * 24 * 3600.0
@@ -44,15 +46,20 @@ def _time(text: float | None) -> str | None:
 
 
 class Service:
-    def __init__(self, jobs: Jobs, reports: Reports) -> None:
-        self._jobs, self._reports = jobs, reports
+    def __init__(self, jobs: Jobs, reports: Reports, versions: Versions) -> None:
+        self._jobs, self._reports, self._versions = jobs, reports, versions
 
-    def _ask(self, command: str, *arguments: str, wait_s: float) -> dict[str, Any]:
+    def _version(self, branch: Any) -> Version:
+        if not isinstance(branch, str):
+            raise Wrong("branch is a name")
+        return self._versions.get(branch, self._jobs.in_use())
+
+    def _ask(self, command: str, *arguments: str, wait_s: float, checks: Path | None = None) -> dict[str, Any]:
         """The last line ``station_check`` prints."""
         try:
             done = subprocess.run(
                 [sys.executable, "-m", "station_check", command, *arguments],
-                cwd=self._jobs.checks,
+                cwd=checks or self._jobs.checks,
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
@@ -69,9 +76,10 @@ class Service:
 
     # -- what there is ----------------------------------------------------------
 
-    def checks(self) -> dict[str, Any]:
-        """Every check with its area, and the profiles."""
-        return self._ask("list", "--json", wait_s=LIST_S)
+    def checks(self, branch: str = MAIN) -> dict[str, Any]:
+        """Every check of a branch with its area, and the profiles."""
+        version = self._version(branch)
+        return {"source": version.source} | self._ask("list", "--json", wait_s=LIST_S, checks=version.path)
 
     def rig(self) -> dict[str, Any]:
         """What of the test setup is there. During a run only that it goes on, which already shows most of it."""
@@ -83,14 +91,15 @@ class Service:
 
     def start(self, caller: Caller, order: Mapping[str, Any]) -> dict[str, Any]:
         """Order a run of a profile, areas or single checks, now or at a time; the answer does not wait for it."""
-        if unknown := set(order) - {"profile", "scopes", "tests", "repeat", "at"}:
+        if unknown := set(order) - {"profile", "scopes", "tests", "repeat", "at", "branch"}:
             raise Wrong(f"no such field: {', '.join(sorted(unknown))}")
         profile, repeat = order.get("profile"), order.get("repeat", 1)
         scopes, tests = _names(order, "scopes"), _names(order, "tests")
         if type(repeat) is not int or not 1 <= repeat <= MAX_REPEAT:
             raise Wrong(f"repeat is a number from 1 to {MAX_REPEAT}")
         at = self._at(order.get("at"))
-        known = self.checks()
+        version = self._version(order.get("branch", MAIN))
+        known = self._ask("list", "--json", wait_s=LIST_S, checks=version.path)
         if profile is not None and profile not in list(known["profiles"]):
             raise Wrong(f"no such profile: {profile}; there are {', '.join(known['profiles'])}")
         for names, there, what in (
@@ -104,8 +113,10 @@ class Service:
         job = self._jobs.add(
             RUN,
             caller.name,
-            [*arguments, f"--repeat={repeat}"],
+            [*arguments, f"--repeat={repeat}", f"--source={version.source}"],
             at=at,
+            checks=version.path,
+            source=version.source,
             profile=profile or (None if tests else "short"),
             scopes=scopes,
             tests=tests,

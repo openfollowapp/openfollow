@@ -93,7 +93,17 @@ class Jobs:
 
     # -- orders ---------------------------------------------------------------
 
-    def add(self, kind: str, by: str, arguments: list[str], *, at: float | None = None, **shown: Any) -> dict[str, Any]:
+    def add(
+        self,
+        kind: str,
+        by: str,
+        arguments: list[str],
+        *,
+        at: float | None = None,
+        checks: Path | None = None,
+        **shown: Any,
+    ) -> dict[str, Any]:
+        """``checks`` is the directory of those to run, without it the ones installed with the service."""
         with self._lock:
             if by != SERVICE and sum(job["state"] == WAITING for job in self._jobs) >= MAX_WAITING:
                 raise Refused(f"{MAX_WAITING} orders are waiting already")
@@ -106,6 +116,7 @@ class Jobs:
                 "due": at is None,
                 "state": WAITING,
                 "arguments": arguments,
+                "checks": str(checks or self.checks),
                 "wanted": shown,
                 "report": None,
                 "started": None,
@@ -125,6 +136,10 @@ class Jobs:
 
     def get(self, number: int) -> dict[str, Any] | None:
         return next((job for job in self.all() if job["id"] == number), None)
+
+    def in_use(self) -> set[str]:
+        """The directories of checks an order still needs."""
+        return {job["checks"] for job in self.all() if job["state"] in (WAITING, RUNNING)}
 
     def running(self) -> dict[str, Any] | None:
         return next((job for job in self.all() if job["state"] == RUNNING), None)
@@ -188,7 +203,7 @@ class Jobs:
             try:
                 self._child = subprocess.Popen(
                     [sys.executable, "-u", "-m", "station_check", *arguments],
-                    cwd=self.checks,
+                    cwd=job["checks"],
                     stdin=subprocess.DEVNULL,
                     stdout=output,
                     stderr=subprocess.STDOUT,

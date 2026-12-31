@@ -56,6 +56,7 @@ def summary(run: Run) -> str:
 def report(run: Run) -> str:
     lines = [*_heading(run), f"- the station's settings: {run.settings}"]
     lines += [f"- started by {run.by}"] * bool(run.by)
+    lines += [f"- the checks are {run.source}"] * bool(run.source)
     lines += [f"- **{trouble}**" for trouble in run.trouble]
     for result in run.results:
         lines += ["", f"## {result.name}: {result.outcome}", "", f"{result.title}, {_seconds(result)}"]

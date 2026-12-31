@@ -71,7 +71,7 @@ def no_deadzone(ctx: Context) -> None:
     """The simulated pad has 8-bit axes, which rest beside zero."""
     ctx.spend_settings()
     pico = ctx.picos[2]
-    ctx.station.submit("/section/gamepad", deadzone="0")
+    ctx.station.submit("/section/gamepad", enabled="on", deadzone="0")  # a checkbox left out is off
     time.sleep(2)  # OpenFollow does not say when it uses them
     pico.unplug()  # sticks are ignored from the plugging in until they were at rest
     ctx.station.wait_until("the missing gamepad", lambda: ctx.station.slot(2).get("state") == "missing", 5)

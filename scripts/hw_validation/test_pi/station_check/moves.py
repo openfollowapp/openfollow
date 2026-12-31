@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import itertools
 import time
 from collections.abc import Sequence
 
@@ -47,6 +48,13 @@ def expect_still(ctx: Context, motion: Motion, what: str, *markers: int) -> None
         begun, *later = motion.of(marker)
         way = max(abs(is_ - was) for sample in later for is_, was in zip(sample[1:], begun[1:], strict=True))
         ctx.expect(way < STILL_M, f"{what}: marker {marker} moved {way:.2f} m")
+
+
+def longest_halt(motion: Motion, marker: int) -> float:
+    """The longest time in seconds the marker stayed at one place, or its place was not known."""
+    way = motion.of(marker)
+    moved = [way[0][0], *(at for (_, *was), (at, *is_) in itertools.pairwise(way) if is_ != was), way[-1][0]]
+    return max(later - earlier for earlier, later in itertools.pairwise(moved))
 
 
 def rest(ctx: Context, seconds: float = 1.0) -> Motion:

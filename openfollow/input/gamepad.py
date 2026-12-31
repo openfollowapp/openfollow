@@ -472,8 +472,7 @@ class GamepadHandler:
         # hotplug re-detect doesn't re-warn on every cycle. Cleared in
         # ``apply_config`` when the calibration identity changes.
         self._calibration_warned: set[str] = set()
-        # Control-keys devices already logged, by device node (it survives an
-        # SDL re-init, an instance id does not), else by instance id.
+        # Control-keys devices already logged, by device node, else by instance id.
         self._not_gamepads: set[str | int | None] = set()
         # Threading: the main loop is the only writer, and every reader that
         # combines maps (get_controller_info, the HUD, the button wizard) runs
@@ -696,7 +695,7 @@ class GamepadHandler:
     def _detect_controllers(self, force: bool = False) -> None:
         """Open every attached controller from scratch.
 
-        Runs for the first enumeration, the no-controllers retry, and a hotplug
+        Runs for the first enumeration, and for a hotplug or the startup retry
         when the instance-id lookup is unavailable. A device that reopens keeps
         its per-device state (its instance id survives the reopen), a device
         that did not is pruned, and the new maps are published in one swap.
@@ -1442,6 +1441,32 @@ class GamepadHandler:
         for key in to_remove:
             self._close_device(key)
 
+    def _retry_startup_detection(self, dt: float) -> None:
+        """Try again to open a pad SDL lists but that did not open at startup.
+
+        A pad attached later needs no search: SDL announces it to ``_pump_events``.
+        Never restart SDL's joystick or controller subsystem here: that takes
+        many frames, and every marker stands still meanwhile.
+        """
+        if self.joysticks:
+            self._startup_retry_remaining = 0.0
+            return
+        self._startup_retry_timer += dt
+        if self._startup_retry_timer < self._STARTUP_RETRY_INTERVAL:
+            return
+        self._startup_retry_timer = 0.0
+        self._startup_retry_remaining -= self._STARTUP_RETRY_INTERVAL
+        logger.info("Retrying controller detection (%.0fs remaining)...", max(0, self._startup_retry_remaining))
+        self._apply_hotplug()
+        if self.joysticks:
+            logger.info("Controller(s) detected after retry!")
+            self._startup_retry_remaining = 0.0
+        elif self._startup_retry_remaining <= 0:
+            logger.warning(
+                "No controllers found after startup retry period. "
+                "Connect a controller and it will be detected via hotplug."
+            )
+
     def update(self, dt: float) -> GamepadUpdate:
         """
         Update controller state and return movements + reset signals.
@@ -1453,44 +1478,8 @@ class GamepadHandler:
         if not self.enabled:
             return GamepadUpdate()
 
-        # Startup retry: if no controllers and retry time remaining, periodically re-scan
-        # pragma: no branch – the False-arm of the retry-active guard
-        # is the steady-state hot loop that the existing update tests
-        # cover; the True arm is exercised by the explicit
-        # ``test_update_startup_retry_*`` cases.
-        if self._startup_retry_remaining > 0 and not self.joysticks:  # pragma: no branch
-            self._startup_retry_timer += dt
-            if self._startup_retry_timer >= self._STARTUP_RETRY_INTERVAL:
-                self._startup_retry_timer = 0.0
-                self._startup_retry_remaining -= self._STARTUP_RETRY_INTERVAL
-                logger.info(
-                    "Retrying controller detection (%.0fs remaining)...",
-                    max(0, self._startup_retry_remaining),
-                )
-                # Re-init pygame joystick subsystem to pick up devices that appeared late
-                pygame.joystick.quit()
-                pygame.joystick.init()
-                if sdl2_controller is not None:
-                    try:
-                        sdl2_controller.quit()
-                        # pragma: no cover – both ``quit()`` AND
-                        # ``init()`` succeeding inside the retry tick
-                        # is unreachable: the existing test forces ``quit``
-                        # to raise so the init is never reached; reaching it
-                        # requires both calls to succeed inside the retry tick,
-                        # a state the SDL2 reset doesn't reliably produce.
-                        sdl2_controller.init()  # pragma: no cover
-                    except pygame.error:
-                        pass
-                self._detect_controllers(force=True)
-                if self.joysticks:
-                    logger.info("Controller(s) detected after retry!")
-                    self._startup_retry_remaining = 0.0  # Stop retrying
-                elif self._startup_retry_remaining <= 0:
-                    logger.warning(
-                        "No controllers found after startup retry period. "
-                        "Connect a controller and it will be detected via hotplug."
-                    )
+        if self._startup_retry_remaining > 0:
+            self._retry_startup_detection(dt)
 
         self._pump_events()
 

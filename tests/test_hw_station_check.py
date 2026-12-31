@@ -1083,6 +1083,29 @@ def test_a_marker_has_to_go_where_it_is_pushed(tool: SimpleNamespace, speeds: An
 
 
 @pytest.mark.unit
+def test_a_halt_of_a_moving_marker_is_measured(tool: SimpleNamespace) -> None:
+    motion = _way(tool, m1=(2.0, 0.0, 0.0))
+    assert tool.moves.longest_halt(motion, 1) == pytest.approx(0.02)
+    assert tool.moves.longest_halt(motion, 2) == pytest.approx(1.0)
+    way = motion.samples[1]
+    stuck = [(at, *way[20][1:]) if 20 <= n < 32 else (at, *place) for n, (at, *place) in enumerate(way)]
+    motion.samples[1] = stuck
+    assert tool.moves.longest_halt(motion, 1) == pytest.approx(0.24)
+    motion.samples[1] = way[:20] + way[32:]  # the station did not say where it was
+    assert tool.moves.longest_halt(motion, 1) == pytest.approx(0.26)
+
+
+@pytest.mark.integration
+def test_a_check_can_start_openfollow_again_with_the_test_settings(station: _Station) -> None:
+    def restart(ctx: Any) -> None:
+        ctx.station.restart()
+
+    run = station.run(restart)
+    assert run.results[0].outcome == "passed"
+    assert station.services() == ["stop", "start", "restart", "stop", "start"]
+
+
+@pytest.mark.unit
 def test_a_marker_that_left_and_came_back_did_not_stand_still(tool: SimpleNamespace) -> None:
     context, motion = tool.runner.Context(None, {}), _way(tool)
     tool.moves.expect_still(context, motion, "while typing", 1, 2)

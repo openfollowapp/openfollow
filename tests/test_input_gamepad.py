@@ -1965,7 +1965,7 @@ class TestKeyboardControlKeys:
         assert list(handler.joysticks) == [0]
 
     def test_startup_retries_log_a_device_once(self, stubbed_pygame, caplog) -> None:
-        # Each retry re-inits SDL, which lists the same device node under a new id.
+        # The same device node can come back under a new id.
         name = "Raspberry Pi 500 System Control"
         path = {0: "/dev/input/event5"}
         self._attach(stubbed_pygame, {0: name}, [], paths=path)
@@ -2871,51 +2871,65 @@ class TestUpdateStartupRetry:
         assert handler._startup_retry_remaining == 0
         assert 0 in handler.joysticks
 
-    def test_retry_reinitialises_sdl2_controller_subsystem(
-        self,
-        monkeypatch,
-    ) -> None:
-        sdl2_calls = {"quit": 0, "init": 0}
+    def test_the_search_never_restarts_sdl(self, stubbed_pygame, monkeypatch) -> None:
+        # A restart takes many frames, and every marker stands still meanwhile.
+        restarts: list[str] = []
+        handler, _ = make_handler(stubbed_pygame)
+        subsystem = SimpleNamespace(
+            quit=lambda: restarts.append("controller quit"),
+            init=lambda: restarts.append("controller init"),
+        )
+        monkeypatch.setattr(gp, "sdl2_controller", subsystem)
+        monkeypatch.setattr(pygame.joystick, "quit", lambda: restarts.append("joystick quit"))
+        monkeypatch.setattr(pygame.joystick, "init", lambda: restarts.append("joystick init"))
+        for _ in range(10):
+            handler.update(GamepadHandler._STARTUP_RETRY_INTERVAL + 0.01)
+        assert handler._startup_retry_remaining <= 0
+        assert restarts == []
 
-        class _FakeSdl2:
-            @staticmethod
-            def get_init():
-                return True
+    def test_a_pad_attached_during_the_search_is_found_at_once(self, stubbed_pygame) -> None:
+        state = stubbed_pygame["state"]
+        state["lookup"] = True
+        handler, _ = make_handler(stubbed_pygame)
+        handler.update(0.016)
+        state["count"], state["instance_ids"] = 1, {0: 0}
+        stubbed_pygame["events"][:] = [pygame.event.Event(pygame.JOYDEVICEADDED, {"device_index": 0})]
+        handler.update(0.016)
+        assert list(handler.joysticks) == [0]
 
-            @staticmethod
-            def init():
-                sdl2_calls["init"] += 1
+    def test_a_pad_that_did_not_open_at_startup_is_tried_again(self, stubbed_pygame, caplog) -> None:
+        state = stubbed_pygame["state"]
+        state.update(lookup=True, count=1, instance_ids={0: 0})
 
-            @staticmethod
-            def quit():
-                sdl2_calls["quit"] += 1
-                # Force the except-arm on this very call so the
-                # error-swallow path also gets exercised.
-                raise pygame.error("sdl2 quit failed")
+        def refuse(_idx: int) -> FakeJoystick:
+            raise pygame.error("busy")
 
-            @staticmethod
-            def is_controller(_idx):
-                return False
+        state["factories"][0] = refuse
+        handler, _ = make_handler(stubbed_pygame)
+        assert handler.joysticks == {}
+        state["factories"][0] = lambda _idx: FakeJoystick()
+        with caplog.at_level(logging.INFO, logger="openfollow.input.gamepad"):
+            handler.update(GamepadHandler._STARTUP_RETRY_INTERVAL + 0.01)
+        assert list(handler.joysticks) == [0]
+        assert "Controller(s) detected after retry!" in caplog.messages
 
-        monkeypatch.setattr(pygame.display, "get_init", lambda: True)
-        monkeypatch.setattr(pygame.display, "init", lambda: None)
-        monkeypatch.setattr(pygame.joystick, "get_init", lambda: True)
-        monkeypatch.setattr(pygame.joystick, "init", lambda: None)
-        monkeypatch.setattr(pygame.joystick, "quit", lambda: None)
-        monkeypatch.setattr(pygame.joystick, "get_count", lambda: 0)
-        monkeypatch.setattr(pygame.joystick, "Joystick", lambda i: FakeJoystick())
-        monkeypatch.setattr(pygame.event, "get", lambda: [])
-        monkeypatch.setattr(pygame.event, "post", lambda e: None)
-        monkeypatch.setattr(gp, "sdl2_controller", _FakeSdl2)
-
-        handler = GamepadHandler(FakeApp())
-        # Retry must be active after the empty-startup detection.
-        assert handler._startup_retry_remaining > 0
-
-        handler.update(GamepadHandler._STARTUP_RETRY_INTERVAL + 0.01)
-        # SDL2 quit was attempted (raised), exception was swallowed, init
-        # was NOT called (because quit raised before reaching init).
-        assert sdl2_calls["quit"] == 1
+    def test_the_search_ends_with_the_first_pad_and_does_not_come_back(self, stubbed_pygame, caplog) -> None:
+        state = stubbed_pygame["state"]
+        state["lookup"] = True
+        handler, _ = make_handler(stubbed_pygame)
+        state["count"], state["instance_ids"] = 1, {0: 0}
+        stubbed_pygame["events"][:] = [pygame.event.Event(pygame.JOYDEVICEADDED, {"device_index": 0})]
+        handler.update(0.016)
+        stubbed_pygame["events"].clear()
+        handler.update(0.016)
+        state["count"], state["instance_ids"] = 0, {}
+        stubbed_pygame["events"][:] = [pygame.event.Event(pygame.JOYDEVICEREMOVED, {"instance_id": 0})]
+        handler.update(0.016)
+        assert handler.joysticks == {}
+        with caplog.at_level(logging.INFO, logger="openfollow.input.gamepad"):
+            for _ in range(10):
+                handler.update(GamepadHandler._STARTUP_RETRY_INTERVAL + 0.01)
+        assert not [m for m in caplog.messages if "Retrying" in m or "No controllers found" in m]
 
     def test_retry_warns_when_window_expires_with_no_devices(
         self,

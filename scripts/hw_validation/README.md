@@ -218,6 +218,10 @@ there, and a run waits for a gate or a recording that is going on.
   last two to the test Pi alone. `receivers.py` reads the packets by the protocol
   descriptions, without OpenFollow or `pypsn`, and refuses what a strict receiver could
   not read.
+- **Operator Screen**: a USB capture card on the station's HDMI output (1920 x 1080). The
+  picture has to match what `grim` reads from the station's compositor, the markers have to
+  be where the station says they are on the picture, and a movement has to be even, seen at
+  60 pictures a second. Without a card these checks are skipped.
 - **Result**: `report.md`, `report.json` and `summary.md` in `~/station-checks/<time>/` on
   the test Pi. A check that fails runs once more on a restarted OpenFollow and counts as
   `unstable` when it passes then; its picture from the capture card, OpenFollow's log and

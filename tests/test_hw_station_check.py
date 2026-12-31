@@ -159,6 +159,9 @@ class _Port:
         pass
 
 
+_CARD = SimpleNamespace(save=lambda path: bool(path.write_bytes(b"a picture")))
+
+
 @dataclasses.dataclass
 class _Station:
     tool: SimpleNamespace
@@ -197,6 +200,8 @@ class _Station:
         wait_s: float = 0.0,
         picos: dict[int, str] | None = None,
         receivers: Any = None,
+        card: Any = _CARD,
+        needs: tuple[str, ...] = (),
     ) -> Any:
         """Run the functions as checks called ``test.0``, ``test.1`` and so on."""
         run = self.tool.runner.Run(time.time(), self.runs)
@@ -204,12 +209,11 @@ class _Station:
             self.link(),
             {number: self.tool.runner.Pico(number, port) for number, port in self.ports.items()},
             run,
-            receivers=receivers,
-            picture=lambda path: bool(path.write_bytes(b"jpeg")),
+            rig=self.tool.runner.Rig(receivers, card),
             log=self.said.append,
         )
         picked = [
-            (self.tool.registry.Check(f"test.{n}", "test", "A check", check, picos or {}), 1)
+            (self.tool.registry.Check(f"test.{n}", "test", "A check", check, picos or {}, needs=needs), 1)
             for n, check in enumerate(checks)
         ]
         runner.execute(picked, wait_s=wait_s)
@@ -438,7 +442,7 @@ def test_the_pin_stays_on_the_station(station: _Station) -> None:
     run = station.run(fail)
 
     assert run.results[0].outcome == "failed"
-    written = [path.read_text(encoding="utf-8") for path in station.runs.iterdir() if path.suffix != ".jpg"]
+    written = [path.read_text(encoding="utf-8") for path in station.runs.iterdir() if path.suffix != ".png"]
     assert len(written) >= 4
     assert not [text for text in [*written, *station.said] if _PIN in text]
 
@@ -464,7 +468,7 @@ def test_a_failed_check_runs_again_and_leaves_its_evidence(station: _Station) ->
 
     assert [result.outcome for result in run.results] == ["unstable", "failed", "error", "passed"]
     assert [len(result.attempts) for result in run.results] == [2, 2, 2, 1]
-    assert run.results[0].attempts[0].files == [f"001-test.0-1.{kind}" for kind in ("jpg", "json", "log")]
+    assert run.results[0].attempts[0].files == [f"001-test.0-1.{kind}" for kind in ("png", "json", "log")]
     (motion,) = json.loads((station.runs / "001-test.0-1.json").read_text(encoding="utf-8"))
     assert all(sample[1:] == pytest.approx(_HOME) and 0 <= sample[0] < 5 for sample in motion["markers"]["2"])
     at, command = motion["picos"]["1"][-1]
@@ -494,6 +498,15 @@ def test_a_check_without_its_pico_is_skipped(station: _Station) -> None:
     assert run.results[0].outcome == "skipped"
     assert run.results[0].attempts[0].reason == "needs Pico 2"
     assert not run.clean()
+
+
+@pytest.mark.integration
+def test_a_check_without_the_part_of_the_rig_it_needs_is_skipped(station: _Station) -> None:
+    run = station.run(_pass, picos={1: "mouse3d"}, card=None, needs=("card",))
+    assert [(result.outcome, result.attempts[0].reason) for result in run.results] == [
+        ("skipped", "needs the capture card")
+    ]
+    assert not list(station.runs.glob("*.png"))
 
 
 @pytest.mark.integration
@@ -1230,8 +1243,10 @@ def test_every_check_belongs_to_an_area_and_needs_devices_a_pico_can_be(
     checks = tool.registry.load_checks()
     assert {check.area for check in checks.values()} <= {
         *("base", "gamepad", "input", "mouse3d"),
-        *("osc", "otp", "psn", "rttrpm"),
+        *("hud", "osc", "otp", "psn", "rttrpm"),
     }
+    assert {need for check in checks.values() for need in check.needs} <= set(tool.runner.PARTS)
+    assert set(tool.runner.PARTS) == {field.name for field in dataclasses.fields(tool.runner.Rig)}
     for check in checks.values():
         assert set(check.picos) <= {1, 2} and set(check.picos.values()) <= devices, check.name
     # OpenFollow lets a lone controller steer the selected marker instead of the one of its slot.
@@ -1366,37 +1381,6 @@ def test_a_wrong_command_line_starts_nothing(
 # --------------------------------------------------------------------------- #
 # Pictures
 # --------------------------------------------------------------------------- #
-
-
-@pytest.mark.integration
-def test_the_newest_whole_picture_is_saved(tool: SimpleNamespace, tmp_path: Path) -> None:
-    old, new = b"\xff\xd8\xff\xe0old\xff\xd9", b"\xff\xd8\xff\xe0" + b"new" * 100_000 + b"\xff\xd9"
-    (tmp_path / "stream").write_bytes(b"\0\0" + old + b"\0" * 7 + new + b"\0" + new[:5000])
-    script = (
-        "import sys,time; sys.stdout.buffer.write(open(sys.argv[1],'rb').read()); sys.stdout.flush(); time.sleep(60)"
-    )
-    card = tool.capture.Capture([sys.executable, "-c", script, str(tmp_path / "stream")])
-    target = tmp_path / "picture.jpg"
-    try:
-        deadline = time.monotonic() + 20
-        while not (card.save(target) and target.read_bytes() == new) and time.monotonic() < deadline:
-            time.sleep(0.01)
-        assert target.read_bytes() == new
-    finally:
-        card.close()
-
-
-@pytest.mark.unit
-def test_without_a_fresh_picture_nothing_is_saved(
-    tool: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    card = tool.capture.Capture([sys.executable, "-c", r"import os; os.write(1, b'\xff\xd8\xffx\xff\xd9')"])
-    card._thread.join()
-    later = time.monotonic() + 60
-    monkeypatch.setattr(tool.capture, "time", SimpleNamespace(monotonic=lambda: later))
-    assert not card.save(tmp_path / "picture.jpg")
-    card.close()
-    assert not (tmp_path / "picture.jpg").exists()
 
 
 @pytest.mark.unit

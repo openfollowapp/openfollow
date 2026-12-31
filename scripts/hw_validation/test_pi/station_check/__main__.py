@@ -29,7 +29,7 @@ from pico_command import Pico as SerialPort
 
 from . import capture, registry, report
 from .receivers import Receivers
-from .runner import Pico, Run, Runner, stop_on_signals
+from .runner import Pico, Rig, Run, Runner, stop_on_signals
 from .station import CheckFailed, RigError, Station
 
 RUNS = Path.home() / "station-checks"
@@ -117,11 +117,10 @@ def _run(options: argparse.Namespace) -> int:
     device = capture.find_device()
     card = capture.Capture.open(device) if device else None
     if card is None:
-        log("No capture card: no pictures.")
+        log("No capture card: no pictures, and no checks of the Operator Screen.")
     station = Station(options.station, options.data_dir, options.python)
     receivers = Receivers()
-    picture = card.save if card else lambda _: False
-    runner = Runner(station, picos, run, receivers=receivers, picture=picture, log=log)
+    runner = Runner(station, picos, run, rig=Rig(receivers, card), log=log)
     try:
         runner.execute(picked, wait_s=options.wait * 60)
     finally:
@@ -143,7 +142,7 @@ def _restore(options: argparse.Namespace) -> int:
         raise ValueError("a run is going on; end it with stop, it restores the settings")
     station = Station(options.station, options.data_dir, options.python)
     picos = _open_picos()
-    runner = Runner(station, picos, Run(time.time(), RUNS), picture=lambda _: False, log=log)
+    runner = Runner(station, picos, Run(time.time(), RUNS), log=log)
     with stop_on_signals() as signals:
         signals.shield()
         try:

@@ -138,11 +138,15 @@ def _restore(options: argparse.Namespace) -> int:
     if _running() is not None:
         raise ValueError("a run is going on; end it with stop, it restores the settings")
     station = Station(options.station, options.data_dir, options.python)
+    picos = _open_picos()
+    runner = Runner(station, picos, Run(time.time(), RUNS), picture=lambda _: False, log=log)
     with stop_on_signals() as signals:
         signals.shield()
-        station.connect()
-        restored = station.restore()
-        station.close()
+        try:
+            restored = runner.restore_earlier()
+        finally:
+            for pico in picos.values():
+                pico.close()
     log("The station has its own settings again." if restored else "Nothing to restore.")
     return 0
 

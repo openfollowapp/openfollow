@@ -208,6 +208,13 @@ class Agent:
         """Whether the settings of an earlier run still wait to be restored."""
         return self.backup.is_dir()
 
+    def op_missing_markers(self, markers: list[int]) -> list[int]:
+        """Which ids the marker catalog lacks. OpenFollow would add them, and the catalog reaches every station."""
+        own = tomllib.loads(self.config.read_text(encoding="utf-8"))
+        path = self.data_dir / (own.get("markers_catalog_path") or "markers.toml")
+        entries = tomllib.loads(path.read_text(encoding="utf-8")).get("marker", []) if path.exists() else []
+        return sorted(set(markers) - {entry["id"] for entry in entries if not entry.get("tombstone")})
+
     def op_load(self, profile: dict[str, Any]) -> None:
         """Save the station's settings and start OpenFollow with ``profile`` laid over them."""
         with self._alone():
@@ -236,12 +243,16 @@ class Agent:
         os.rename(part, self.backup)
         _sync_dir(self.data_dir)
 
-    def op_restore(self) -> bool:
-        """Put the saved settings back and compare them; ``False`` when none are saved."""
+    def op_restore(self, earlier: bool = False) -> bool:
+        """Put the saved settings back and compare them; ``False`` when none are saved. ``earlier``: by another run."""
         with self._alone():
-            return self.op_pending() and self._restore()
+            if self.op_pending():
+                self._restore(earlier)
+                return True
+            self._service("start")  # an attempt before this one may have failed at just that
+            return False
 
-    def _restore(self) -> bool:
+    def _restore(self, earlier: bool) -> None:
         digests = json.loads((self.backup / MANIFEST).read_text(encoding="utf-8"))
         saved = {name: (self.backup / name).read_bytes() for name in digests}
         damaged = [name for name, data in saved.items() if _digest(data) != digests[name]]
@@ -249,8 +260,9 @@ class Agent:
             raise RuntimeError(f"the saved {', '.join(damaged)} is damaged, nothing was restored; see {self.backup}")
         try:
             self._service("stop")
-            # An earlier run may have ended long ago: what was set since is kept beside the settings.
-            _write(self.data_dir / "config.toml.station-check-replaced", self.config.read_bytes())
+            # An earlier run may have ended long ago: what was set since stays beside the settings, under its own name.
+            since = time.strftime("-%Y%m%d-%H%M%S") if earlier else ""
+            _write(self.data_dir / f"config.toml.station-check-replaced{since}", self.config.read_bytes())
             for path in self.files:
                 if path.name in saved:
                     _write(path, saved[path.name])
@@ -265,7 +277,6 @@ class Agent:
             shutil.rmtree(done)
         finally:
             self._service("start")
-        return True
 
 
 def serve(agent: Agent) -> None:

@@ -204,7 +204,10 @@ there, and a run waits for a gate or a recording that is going on.
 - **Settings**: a run lays `station_profile.toml` over the station's own settings and puts
   those back at the end, compared byte by byte, also after Ctrl-C or an error. A run that died leaves them in
   `station-check-backup` beside the station's `config.toml`; the next run restores them
-  first, `ARGS=restore` does it by hand. OpenFollow restarts for both.
+  first, `ARGS=restore` does it by hand. What was set in between is then kept as
+  `config.toml.station-check-replaced-<time>`. OpenFollow restarts for both.
+- **Markers**: the checks move markers 1 and 2. A run does not start when the station's
+  catalog lacks one: OpenFollow would add it, there and on every station of the network.
 - **Result**: `report.md`, `report.json` and `summary.md` in `~/station-checks/<time>/` on
   the test Pi. A check that fails runs once more and counts as `unstable` when it passes
   then; its picture from the capture card, OpenFollow's log and the course of the markers

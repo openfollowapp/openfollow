@@ -120,12 +120,13 @@ pick_host() {
   for h in $HOSTS; do
     status=0
     HOST="$h"
-    holder="$(busy "$h" take "$BUSY_ID" "$BUSY_MINUTES" "$BUSY_WHO" 2>/dev/null)" || status=$?
+    holder="$(busy "$h" take "$BUSY_ID" "$BUSY_MINUTES" "$BUSY_WHO" 2>&1)" || status=$?
+    holder=${holder##*$'\n'}  # without what ssh says before it
     case "$status" in
       0) return 0 ;;
       255) ;;  # ssh's own: not reachable
       3) log "${h} is busy: ${holder}."; none=2 ;;
-      *) log "${h} could not be marked as busy (exit ${status})."; none=2 ;;
+      *) log "${h} could not be marked as busy (exit ${status}): ${holder}"; none=2 ;;
     esac
   done
   HOST=""
@@ -240,6 +241,7 @@ restore() {
   trap - EXIT
   if ! stop_run; then
     log "ERROR: the gate on ${HOST} could not be stopped, so ${REMOTE_DIR} was not restored – check it by hand."
+    log "${HOST} stays marked as busy for up to ${BUSY_MINUTES} min, as ${BUSY_ID} (scripts/station_busy.py)."
     return 1
   fi
   [ -z "$perf_dir" ] || remote "rm -rf '$perf_dir'" || log "Could not remove ${HOST}:${perf_dir}."

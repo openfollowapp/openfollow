@@ -275,6 +275,14 @@ VPN into it only. Every request needs `Authorization: Bearer <key>` or `Authoriz
 | `GET /reports`, `GET /reports/<name>?than=<name>` | what the runs found, also those from the command line, and what differs from an earlier one |
 | `GET /reports/<name>/<file>.log` | the station's log of an attempt that did not pass |
 
+An AI assistant gets the same functions as tools, over the Model Context Protocol under
+`/mcp` (`mcp.py`). For Claude Code, with the key in the environment:
+
+```sh
+claude mcp add --transport http station-checks http://openfollow-test-pi.local:8863/mcp \
+  --header "Authorization: Bearer $STATION_CHECKS_KEY"
+```
+
 - One run goes on at a time, also with those from the command line; the others wait. The
   list survives a restart, and a run goes on when only the service restarts.
 - An order whose time passed more than an hour ago while the test Pi was off lapses.

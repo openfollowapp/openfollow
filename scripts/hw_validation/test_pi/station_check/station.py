@@ -38,7 +38,7 @@ SSH = (
 )
 HELD = 3  # station_busy.py: someone else holds the station
 READY_S = 90.0
-# Without a gamepad OpenFollow looks for one every 2 s in its first 16 s, and each look halts the markers.
+# Without a gamepad OpenFollow 0.6.0 looks for one every 2 s in its first 16 s, and each look halts the markers.
 SETTLE_S = 20.0
 CLOSE_S = 120.0  # the station may be in the middle of changing its settings
 
@@ -254,6 +254,11 @@ class Station:
             return playback["frame_count_total"] > 0 and not playback["stalled"]
 
         self.wait_until("the start of OpenFollow", running, READY_S)
+
+    def restart(self) -> None:
+        """Start OpenFollow again with the settings it has; it answers when this returns, its start may go on."""
+        self.call("restart", timeout=100)
+        self.wait_ready()
 
     # -- its settings --------------------------------------------------------------
 

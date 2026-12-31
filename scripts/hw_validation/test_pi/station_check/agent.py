@@ -222,6 +222,9 @@ class Agent:
         if done.returncode:
             raise RuntimeError(f"systemctl {action} openfollow failed: {done.stderr.strip()}")
 
+    def op_restart(self) -> None:
+        self._service("restart")
+
     @contextlib.contextmanager
     def _alone(self) -> Iterator[None]:
         """Wait for an agent whose connection ended while it was still changing the settings."""

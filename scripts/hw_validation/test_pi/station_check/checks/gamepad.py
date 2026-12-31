@@ -10,9 +10,21 @@ from __future__ import annotations
 
 import time
 
-from ..moves import expect_left, expect_move, expect_still, lose_while, push, rest, unlock_and_expect
+from ..moves import (
+    expect_left,
+    expect_move,
+    expect_still,
+    longest_halt,
+    lose_while,
+    push,
+    rest,
+    unlock_and_expect,
+)
 from ..registry import check
 from ..runner import HOME, SPEED, Context, Pico
+
+HALT_S = 0.15  # samples come every 20 ms or so, frames too
+SEARCH_S = 16  # how long OpenFollow looks for a gamepad after its start
 
 TRIGGERS = {"gamepad": ("button lt 1", "button rt 1"), "xbox": ("axis lt 1000", "axis rt 1000")}
 
@@ -59,6 +71,49 @@ def controls(ctx: Context) -> None:
 )
 def xbox_controls(ctx: Context) -> None:
     _controls(ctx, "xbox")
+
+
+@check(
+    "gamepad.none_at_start",
+    "Without a gamepad the markers move evenly right after the start",
+    picos={1: "mouse3d", 2: "mouse3d"},
+    seconds=45,
+)
+def none_at_start(ctx: Context) -> None:
+    pico = ctx.picos[1]
+    ctx.station.restart()
+    ctx.station.wait_until("the 3D Mouse in slot 1", lambda: ctx.station.slot(1).get("state") == "connected", 8)
+    pico.do("axis x 1000")
+    time.sleep(0.3)
+    with ctx.station.track(1) as motion:
+        for turn in range(SEARCH_S):
+            time.sleep(1)
+            pico.do(f"axis x {1000 if turn % 2 else -1000}")
+    pico.do("release")
+    halt = longest_halt(motion, 1)
+    ctx.note("longest_halt_s", round(halt, 3))
+    ctx.expect(halt < HALT_S, f"marker 1 stood still for {halt:.2f} s while it was pushed")
+
+
+@check(
+    "gamepad.late",
+    "A gamepad plugged in just after the start is found",
+    picos={1: "mouse3d", 2: "gamepad"},
+    seconds=30,
+)
+def late(ctx: Context) -> None:
+    pico = ctx.picos[2]
+    pico.unplug()
+    ctx.station.restart()
+    ctx.expect(ctx.station.slot(2).get("state") != "connected", "the pulled gamepad is still there")
+    time.sleep(3)  # into the time OpenFollow looks for one
+    pico.plug("gamepad")
+    plugged = time.monotonic()
+    ctx.station.wait_until("the gamepad in slot 2", lambda: ctx.station.slot(2).get("state") == "connected", 8)
+    ctx.note("found_after_s", round(time.monotonic() - plugged, 1))
+    time.sleep(0.5)
+    ctx.station.place((1, 2), HOME)
+    expect_move(ctx, push(ctx, pico, "axis rx 1000"), "plugged in late", 2, (1, 0, 0))
 
 
 def _unplug(ctx: Context, pico: Pico, device: str) -> None:

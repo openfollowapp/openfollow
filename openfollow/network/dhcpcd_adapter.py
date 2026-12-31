@@ -79,6 +79,8 @@ _FQDN_ORPHAN_RE = re.compile(
 # Where the global part ends: the first section, or a managed block's marker above one.
 _GLOBAL_END_RE = re.compile(r"^(?:[ \t]*(?:interface|ssid|profile)\s|# >>> openfollow managed: )", re.MULTILINE)
 _DHCPCD_TIMEOUT = 8
+# Below what the diagnostics bundle waits for every interface together, so one that hangs loses only its own rows.
+_DIAGNOSTICS_TIMEOUT = 2
 # ``dhcpcd -n`` rebinds asynchronously, so the address read-back can still
 # report the old lease for a moment. Poll a few times with a short settle so
 # the verify doesn't false-positive a clean static apply on stale state.
@@ -107,13 +109,15 @@ class DhcpcdAdapter(NetworkAdapter):
 
     # ---- helpers --------------------------------------------------------
 
-    def _run(self, argv: Sequence[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
+    def _run(
+        self, argv: Sequence[str], *, check: bool = True, timeout: float = _DHCPCD_TIMEOUT
+    ) -> subprocess.CompletedProcess[str]:
         """Execute read-only subprocess call."""
         result = subprocess.run(
             list(argv),
             capture_output=True,
             text=True,
-            timeout=_DHCPCD_TIMEOUT,
+            timeout=timeout,
         )
         if check and result.returncode != 0:
             raise RuntimeError(f"{' '.join(argv)} failed (rc={result.returncode}): {result.stderr.strip()}")
@@ -353,10 +357,10 @@ class DhcpcdAdapter(NetworkAdapter):
         except BackendReadError:
             return None
 
-    def _lease_text(self, iface: str) -> str:
+    def _lease_text(self, iface: str, *, timeout: float = _DHCPCD_TIMEOUT) -> str:
         """``dhcpcd -U`` output, ``""`` when dhcpcd holds no lease; raises when it cannot be asked."""
         try:
-            res = self._run(["dhcpcd", "-U", iface], check=False)
+            res = self._run(["dhcpcd", "-U", iface], check=False, timeout=timeout)
         except (FileNotFoundError, subprocess.SubprocessError) as exc:
             raise BackendReadError(str(exc)) from exc
         return res.stdout if res.returncode == 0 else ""
@@ -429,7 +433,7 @@ class DhcpcdAdapter(NetworkAdapter):
         # A manual address still gets its servers from the DHCP server, unless the block names them.
         if method is Ipv4Method.DHCP or (method is Ipv4Method.DHCP_WITH_MANUAL_ADDRESS and not dns):
             try:
-                lease = self._parse_lease(self._lease_text(iface))
+                lease = self._parse_lease(self._lease_text(iface, timeout=_DIAGNOSTICS_TIMEOUT))
             except BackendReadError as exc:
                 failed = str(exc)
             if not dns:

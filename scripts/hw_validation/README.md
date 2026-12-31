@@ -186,8 +186,9 @@ python3 scripts/hw_validation/marker_catalog_two_station.py \
 ## Station checks
 
 The [OpenFollow Testbench](test_pi/README.md) is a test Pi wired to a station and to the
-simulating Picos below. [`test_pi/station_check/`](test_pi/station_check/) runs there and checks the OpenFollow version installed on a
-station: it moves the simulated devices and reads what the station makes of them.
+simulating Picos below. [`test_pi/station_check/`](test_pi/station_check/) runs there and
+checks the OpenFollow version installed on a station: it moves the simulated devices and
+reads what the station makes of them.
 
 ```sh
 make station-check                              # the short profile
@@ -240,9 +241,11 @@ there, and a run waits for a gate or a recording that is going on.
 - **A new check** is a function with `@check` in `station_check/checks/`. The first part of
   its name is its area: a commit scope, `power` or `long`. `profiles.toml` says which checks run how often.
 
-How the test Pi and all around it are built and set up is on the page of the
-[OpenFollow Testbench](test_pi/README.md). The test Pi needs Python 3.11, `v4l2-ctl` for the pictures, and an ssh host `station` whose key logs
-in as the user OpenFollow runs as, with `sudo` for `systemctl` without a password. The PIN of the web interface is read on the station and never leaves it.
+How the test Pi and all around it are built and set up is on the page of the [OpenFollow
+Testbench](test_pi/README.md). The test Pi needs Python 3.11, `v4l2-ctl` for the pictures,
+and an ssh host `station` whose key logs in as the user OpenFollow runs as, with `sudo` for
+`systemctl` without a password. The PIN of the web interface is read on the station and
+never leaves it.
 
 ### On request: the service
 

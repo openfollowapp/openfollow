@@ -193,6 +193,10 @@ def station(tool: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPat
     monkeypatch.setenv("PATH", f"{commands}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setattr(tool.runner, "RESTORE_PAUSE_S", 0.01)
     monkeypatch.setattr(tool.station, "SETTLE_S", 0.0)
+    # A loaded machine may take longer than a Pi to answer.
+    patient = tool.station.AGENT.replace("SLOW_ANSWER_S = 0.05", "SLOW_ANSWER_S = 60.0")
+    assert patient != tool.station.AGENT
+    monkeypatch.setattr(tool.station, "AGENT", patient)
     monkeypatch.setattr(tool.runner.Pico.press, "__defaults__", (0.0,))
 
     web = _Web(("127.0.0.1", 0), _OpenFollow)
@@ -676,6 +680,29 @@ def test_an_openfollow_that_does_not_come_up_ends_the_run(station: _Station, mon
     assert run.results == []
     assert "the start of OpenFollow did not happen" in run.trouble[0]
     assert station.files() == before
+
+
+@pytest.mark.integration
+def test_a_place_that_came_late_is_left_out(
+    tool: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock, asked, enough = [0.0], [0], threading.Event()
+
+    def answer(_path: str) -> dict[str, float]:
+        asked[0] += 1
+        clock[0] += 0.1 if asked[0] == 3 else 0.01
+        if asked[0] == 6:
+            enough.set()
+        return {"x": float(asked[0]), "y": 0.0, "z": 1.6}
+
+    monkeypatch.setattr(tool.agent, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    agent = tool.agent.Agent(tmp_path)
+    monkeypatch.setattr(agent, "op_http", answer)
+    agent.op_track([1], every=0.0)
+    assert enough.wait(10)
+    samples = agent.op_track_stop()
+    assert [sample[2] for sample in samples[:5]] == [1.0, 2.0, 4.0, 5.0, 6.0]
+    assert [round(sample[1], 3) for sample in samples[:3]] == [0.005, 0.015, 0.125]
 
 
 @pytest.mark.integration

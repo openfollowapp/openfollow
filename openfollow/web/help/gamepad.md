@@ -4,7 +4,7 @@
 
 - **Gamepad** – master toggle. Off ignores the controller and keeps its configuration.
 - **Stick Y axis** – forward/back sense of the movement stick. **Push up to move down the screen** is flight-sim style.
-- **Axis Deadzone (0–1)** – stick travel treated as zero. Default `0.05`. Raise it if the marker creeps at rest.
+- **Axis Deadzone (0–1)** – stick travel treated as zero. Default `0.05`; the innermost 1 % always is. Raise it if the marker creeps at rest.
 - **Response Curve** – how stick travel maps to speed. `Logarithmic` (default) is finer at small deflections.
 - **Button Names** – the pad family whose button names the station shows. Only the names change; every binding stays on its button.
 

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import json
 import queue
@@ -13,9 +14,12 @@ import shlex
 import subprocess
 import threading
 import time
+import zlib
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
+
+from . import picture
 
 # Read once: station-check.sh replaces the files, also for a command given while a run is going on.
 AGENT = Path(__file__).with_name("agent.py").read_text(encoding="utf-8")
@@ -189,6 +193,15 @@ class Station:
         """Put each marker in its place over OSC, which needs none of the devices the checks are about."""
         self.call("osc", messages=[[f"/marker/{marker}", *place] for marker, place in places.items()])
         self.wait_until("the move over OSC", lambda: all(self.is_at(*item) for item in places.items()), 3)
+
+    def screenshot(self) -> list[tuple[float, float, float]]:
+        """The Operator Screen as the station's compositor has it, in the blocks of ``Picture.blocks``."""
+        return picture.ppm_blocks(zlib.decompress(base64.b64decode(self.call("screenshot"))))
+
+    def project(self, *places: Sequence[float]) -> list[tuple[float, float]]:
+        """Where places on the stage are in the picture of the capture card."""
+        body = {"w": picture.WIDTH, "h": picture.HEIGHT, "points": [list(place) for place in places]}
+        return [(x, y) for x, y in self.post("/api/scene/project", body)["points"]]
 
     def marker_names(self) -> dict[int, str]:
         """What the outputs call each marker of the catalog; one without a name goes by its number."""

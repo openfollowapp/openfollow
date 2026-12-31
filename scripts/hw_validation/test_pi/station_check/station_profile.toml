@@ -48,6 +48,15 @@ control_frame = "stage"
 min_speed = 0.1
 max_speed = 5.0
 move_speed = 2.0
+# A marker is an opaque ball and nothing else, so its middle on HDMI is its place.
+marker_style = "crosshair"
+ball_visible = true
+ball_size = 0.15
+transparency = 1.0
+crosshair_visible = false
+z_line = false
+ground_circle = false
+predicted_position_visible = false
 
 [controller]
 enabled = true

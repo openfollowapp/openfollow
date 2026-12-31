@@ -10,6 +10,7 @@ settings, so the PIN never leaves the station.
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import fcntl
 import hashlib
@@ -28,6 +29,7 @@ import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -197,6 +199,16 @@ class Agent:
                 elsewhere = ""
         group = settings.get("psn_mcast_ip", "236.10.10.10")
         return {"test_pi": test_pi, "station": station, "psn_group": group, "elsewhere": elsewhere}
+
+    def op_screenshot(self) -> str:
+        """The Operator Screen as OpenFollow hands it to the display: a PPM picture, compressed, as text."""
+        runtime = Path(f"/run/user/{os.getuid()}")
+        display = next(iter(sorted(runtime.glob("wayland-*[0-9]"))), None)
+        if display is None:
+            raise RuntimeError("no Operator Screen is running")
+        environment = {**os.environ, "XDG_RUNTIME_DIR": str(runtime), "WAYLAND_DISPLAY": display.name}
+        done = subprocess.run(["grim", "-t", "ppm", "-"], env=environment, capture_output=True, timeout=20, check=True)
+        return base64.b64encode(zlib.compress(done.stdout, 1)).decode()
 
     def op_failed_services(self) -> list[str]:
         listed = subprocess.run(

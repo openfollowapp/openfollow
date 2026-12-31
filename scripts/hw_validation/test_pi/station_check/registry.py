@@ -28,20 +28,21 @@ class Check:
     run: Callable[[Context], None]
     picos: Mapping[int, str] = field(default_factory=dict)  # what each Pico the check needs is
     seconds: int = 10
+    needs: tuple[str, ...] = ()  # the parts of the ``Rig`` it cannot do without
 
 
 CHECKS: dict[str, Check] = {}
 
 
 def check(
-    name: str, title: str, *, picos: Mapping[int, str] | None = None, seconds: int = 10
+    name: str, title: str, *, picos: Mapping[int, str] | None = None, seconds: int = 10, needs: tuple[str, ...] = ()
 ) -> Callable[[Callable[[Context], None]], Callable[[Context], None]]:
     """Register a check. ``name`` starts with its area, a commit scope or ``base``: ``input.midi_fader``."""
 
     def register(run: Callable[[Context], None]) -> Callable[[Context], None]:
         if name in CHECKS:
             raise ValueError(f"two checks are named {name}")
-        CHECKS[name] = Check(name, name.partition(".")[0], title, run, picos or {}, seconds)
+        CHECKS[name] = Check(name, name.partition(".")[0], title, run, picos or {}, seconds, needs)
         return run
 
     return register

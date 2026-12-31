@@ -354,6 +354,9 @@ class Runner:
                 self._end()
 
     def _begin(self) -> None:
+        if self.rig.camera_plug is not None:
+            with contextlib.suppress(RigError):  # somebody may have switched it off by hand
+                self.rig.camera_plug.restore()
         self.run.about = self.station.call("about")
         self.log(f"OpenFollow {self.run.about.get('openfollow') or 'of an unknown version'}")
         if self.station.call("pending"):

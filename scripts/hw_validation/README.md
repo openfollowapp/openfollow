@@ -273,6 +273,8 @@ VPN into it only. Every request needs `Authorization: Bearer <key>` or `Authoriz
 | `POST /runs` | order a run: `profile`, `scopes`, `tests`, `repeat`, `branch`, and `at` for later (`2030-01-31T02:00`, the test Pi's own time without an offset). Answers at once with its `id` |
 | `GET /runs`, `GET /runs/<id>` | what goes on, waits and is over; how far one is |
 | `DELETE /runs/<id>` | take an order from the list or stop its run, which still restores the settings |
+| `POST /plugs/station`, `/plugs/camera` | switch a plug: `on`, and `seconds` (5 to 600) after which one that is off comes on again by itself |
+| `POST /picos/1`, `/picos/2` | use a simulated device: `commands` as in [`pico/main.py`](test_pi/pico/main.py) or `wait <ms>`, and `hold` to leave pressed what is pressed |
 | `POST /restore` | have the station get its settings back after a run that died |
 | `GET /reports`, `GET /reports/<name>?than=<name>` | what the runs found, also those from the command line, and what differs from an earlier one |
 | `GET /reports/<name>/<file>.log` | the station's log of an attempt that did not pass |
@@ -288,6 +290,12 @@ claude mcp add --transport http station-checks http://openfollow-test-pi.local:8
 - One run goes on at a time, also with those from the command line; the others wait. The
   list survives a restart, and a run goes on when only the service restarts.
 - An order whose time passed more than an hour ago while the test Pi was off lapses.
+- By hand nothing is switched or pressed during a run or while a gate or a recording goes on;
+  the station also keeps its power during an update and while somebody is logged in.
+- A station that does not say what it is doing keeps its power until a person agrees: with the
+  PIN in the request, or with `python3 -m station_service allow-cut` on the test Pi, which
+  lets an assistant try it once in the next ten minutes (`although_silent`). The same goes for
+  the camera. The Picos are not used then at all.
 - After a run that died the service has the station's settings restored first, and tries
   again every minute while the station does not answer.
 - Whatever it hands out is free of addresses, stream URLs and passwords, and of the host

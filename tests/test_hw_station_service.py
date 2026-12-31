@@ -12,6 +12,7 @@ import http.client
 import importlib
 import io
 import json
+import re
 import tarfile
 import threading
 import time
@@ -39,6 +40,17 @@ if command == "list":
 elif command == "rig":
     print("12:00:00 Pico 2 is not used: no answer")
     print(json.dumps({"picos": [1], "station": {"answers": True}}))
+elif command in ("plug", "pico"):
+    if how.get("dead") and "--although-silent" in arguments:
+        print("the plug does not answer", file=sys.stderr)
+        sys.exit(1)
+    if how.get("silent") and "--although-silent" not in arguments:
+        print("the station does not say what it is doing", file=sys.stderr)
+        sys.exit(3)
+    if how.get("exit"):
+        print("the station is in use: a gate", file=sys.stderr)
+        sys.exit(how["exit"])
+    print(json.dumps({command: arguments}))
 elif command == "restore":
     while pathlib.Path("hold").exists():
         time.sleep(0.01)
@@ -161,7 +173,7 @@ class _Rig:
         versions = self.tool.versions.Versions(
             self.state, self.checks, fetch=self.github, clock=lambda: time.time() + self.later
         )
-        service = self.tool.service.Service(self.jobs, self.tool.reports.Reports(self.runs), versions)
+        service = self.tool.service.Service(self.jobs, self.tool.reports.Reports(self.runs), versions, self.access)
         self.server = self.tool.api.Server(("127.0.0.1", 0), service, self.access, self.said.append)
         threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
 
@@ -638,6 +650,124 @@ def test_a_fault_of_the_service_is_an_answer(rig: _Rig, monkeypatch: pytest.Monk
     assert "ZeroDivisionError" in rig.said[-1]
 
 
+# -- by hand ---------------------------------------------------------------------------
+
+
+@pytest.mark.integration
+def test_a_plug_is_switched(rig: _Rig) -> None:
+    assert rig.ask("POST", "/plugs/station", {"on": False}) == (200, {"plug": ["station", "off", "--seconds=10"]})
+    assert rig.ask("POST", "/plugs/camera", {"on": True}) == (200, {"plug": ["camera", "on"]})
+    assert _use(rig, "switch_plug", plug="camera", on=False, seconds=30)[1] == {
+        "plug": ["camera", "off", "--seconds=30"]
+    }
+    assert sum("laptop: " in line for line in rig.said) == 3
+
+
+@pytest.mark.integration
+def test_a_device_is_used(rig: _Rig) -> None:
+    order = {"commands": ["plug xbox", "axis lx -500"], "hold": True}
+    assert rig.ask("POST", "/picos/2", order)[1] == {"pico": ["--hold", "--", "2", "plug xbox", "axis lx -500"]}
+    assert _use(rig, "use_device", pico=1, commands=["status"])[1] == {"pico": ["--", "1", "status"]}
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("status", [1, 4])
+def test_nothing_is_done_by_hand_while_the_station_is_in_use(rig: _Rig, status: int) -> None:
+    rig.how(exit=status)
+    for path, order in (("/plugs/station", {"on": False}), ("/picos/1", {"commands": ["status"]})):
+        answer, said = rig.ask("POST", path, order)
+        assert answer == 409 and "a gate" in said["error"]
+    assert len(rig.calls()) == 2
+
+
+@pytest.mark.integration
+def test_a_silent_station_keeps_its_power_until_a_person_agrees(rig: _Rig) -> None:
+    rig.how(silent=True)
+    order = {"on": False, "although_silent": True}
+    assert "allow-cut" in rig.ask("POST", "/plugs/station", {"on": False})[1]["error"]
+    status, said = rig.ask("POST", "/plugs/station", order)
+    assert status == 409 and "nobody has agreed" in said["error"]
+    assert not any("--although-silent" in call for call in rig.calls())
+    rig.access.permit_cut()
+    assert [rig.ask("POST", "/plugs/station", order)[0] for _ in range(2)] == [200, 409]  # once
+    assert rig.ask("POST", "/plugs/station", order, Authorization=f"PIN {_PIN}")[0] == 200
+
+
+@pytest.mark.integration
+def test_consent_is_good_for_one_attempt(rig: _Rig) -> None:
+    order = {"on": False, "although_silent": True}
+    rig.how(silent=True, dead=True)
+    rig.access.permit_cut()
+    assert "the plug does not answer" in rig.ask("POST", "/plugs/station", order)[1]["error"]
+    rig.how(silent=True)
+    status, said = rig.ask("POST", "/plugs/station", order)
+    assert status == 409 and "nobody has agreed" in said["error"]
+
+
+@pytest.mark.unit
+def test_an_assistant_is_told_the_names_the_devices_know(
+    tool: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.syspath_prepend(str(_TEST_PI / "pico"))
+    roles = {role.NAME: role for role in importlib.import_module("roles").ROLES}
+    text = tool.mcp.TOOLS["use_device"].description.replace("also ", "")
+    assert set(re.search("plug (.*?);", text)[1].split(" | ")) == set(roles)
+    axes, buttons = (re.search(f"{kind}: (.*?)\\.", text)[1].split("; ") for kind in ("Axes", "Buttons"))
+    for kind, listed in (("AXES", axes), ("BUTTONS", buttons)):
+        told: dict[str, set[str]] = {}
+        for part in listed:
+            if part.startswith("of keyboard"):
+                continue
+            for names, devices in re.findall(r"([a-z ]+?) of ([a-z0-9 ]+)", part.replace(", ", " ; ")):
+                for device in devices.split(" and "):
+                    told.setdefault(device.strip(), set()).update(names.split())
+        for device, names in told.items():
+            assert names <= set(getattr(roles[device], kind)), device
+            assert set(getattr(roles[device], kind)) - names <= {"guide"}, device
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(("later", "valid"), [(0.0, True), (601.0, False), (-3600.0, False)])
+def test_a_consent_lasts_ten_minutes(
+    tool: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, later: float, valid: bool
+) -> None:
+    access = tool.access.Access(tmp_path / "access.json")
+    access.permit_cut()
+    now = time.time() + later
+    monkeypatch.setattr(tool.access, "time", SimpleNamespace(time=lambda: now))
+    assert [access.use_permit(), access.use_permit()] == [valid, False]
+
+
+@pytest.mark.unit
+def test_consent_needs_the_pin(tool: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tool.main, "STATE", tmp_path)
+    access = tool.access.Access(tmp_path / "access.json")
+    access.set_pin(_PIN)
+    typed = iter(["000000", _PIN])
+    monkeypatch.setattr(tool.main.getpass, "getpass", lambda _prompt: next(typed))
+    assert tool.main.main(["allow-cut"]) == 2 and not access.use_permit()
+    assert tool.main.main(["allow-cut"]) == 0 and access.use_permit()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("path", "order", "status"),
+    [
+        *(("/plugs/none", {"on": True}, 404), ("/plugs/camera", {}, 400), ("/plugs/camera", {"on": 0}, 400)),
+        *(("/plugs/camera", {"on": False, "seconds": value}, 400) for value in (4, 601, True, "10", None)),
+        ("/plugs/camera", {"on": False, "although_silent": "yes"}, 400),
+        ("/plugs/camera", {"on": False, "force": True}, 400),
+        *(("/picos/3", {"commands": ["status"]}, 404), ("/picos/1", {}, 400), ("/picos/1", {"commands": []}, 400)),
+        *(("/picos/1", {"commands": "status"}, 400), ("/picos/1", {"commands": [1]}, 400)),
+        ("/picos/1", {"commands": ["status"], "hold": 1}, 400),
+        ("/picos/1", {"commands": ["status"], "keep": True}, 400),
+    ],
+)
+def test_an_order_by_hand_that_makes_no_sense(rig: _Rig, path: str, order: Any, status: int) -> None:
+    assert rig.ask("POST", path, order)[0] == status
+    assert not (rig.checks / "calls").exists()
+
+
 # -- which checks --------------------------------------------------------------------------
 
 
@@ -953,6 +1083,8 @@ def test_the_other_tools(rig: _Rig) -> None:
         ("get_run", {}, "needs id"),
         ("get_run", {"id": 0}, "id does not fit"),
         ("get_run", {"id": 9}, "no such order"),
+        ("switch_plug", {"plug": "oven", "on": True}, "plug does not fit"),
+        ("switch_plug", {"plug": "camera", "on": 1}, "on does not fit"),
         ("get_run", [], "not an object"),
         ("get_log", {"report": "20300101-000000", "file": "x.log", "last_lines": 9999}, "last_lines does not fit"),
         ("get_report", {"report": "../state"}, "no such report"),
@@ -990,7 +1122,7 @@ def test_a_client_that_begins_with_initialize(rig: _Rig, wanted: Any, given: str
     assert "tools" in answer["result"]["capabilities"] and "resultType" not in answer["result"]
     assert _mcp(rig, {"jsonrpc": "2.0", "method": "notifications/initialized"}) == (202, None)
     status, answer = _mcp(rig, _request("tools/list"), MCP_Protocol_Version=given)
-    assert status == 200 and len(answer["result"]["tools"]) == 11
+    assert status == 200 and len(answer["result"]["tools"]) == len(rig.tool.mcp.TOOLS)
     assert _mcp(rig, _request("ping"), MCP_Protocol_Version=given)[1]["result"] == {}
 
 
@@ -1072,7 +1204,7 @@ def test_the_real_checks_are_listed(tmp_path: Path, tool: SimpleNamespace) -> No
     offline = _GitHub(tmp_path)
     offline.offline = True
     versions = tool.versions.Versions(tmp_path, _TEST_PI, fetch=offline)
-    listed = tool.service.Service(jobs, tool.reports.Reports(tmp_path), versions).checks()
+    listed = tool.service.Service(jobs, tool.reports.Reports(tmp_path), versions, None).checks()
     assert {"name", "area", "title", "seconds", "picos", "needs"} <= set(listed["checks"][0])
     assert set(listed["profiles"]) == {"short", "full", "long"}
     assert listed["profiles"]["short"]["checks"]["base.health"] == 1

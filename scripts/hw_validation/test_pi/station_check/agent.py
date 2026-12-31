@@ -348,9 +348,6 @@ class Agent:
         """
         if self._gate():
             return "a gate"
-        recording = self.op_http("/api/recording")
-        if recording["state"] != "idle" and recording["name"] != own_recording:
-            return "a recording"
         if subprocess.run(["systemctl", "is-active", "--quiet", UPDATE_UNIT], timeout=10).returncode == 0:
             return "an update"
         listed = subprocess.run(
@@ -364,7 +361,9 @@ class Agent:
             about = asked.stdout.split()
             if session != os.environ.get("XDG_SESSION_ID") and "Remote=yes" in about and "State=closing" not in about:
                 return "someone logged in"
-        return ""
+        # Last, since OpenFollow does not answer during an update or a repair.
+        recording = self.op_http("/api/recording")
+        return "a recording" if recording["state"] != "idle" and recording["name"] != own_recording else ""
 
     def _gate(self) -> bool:
         try:

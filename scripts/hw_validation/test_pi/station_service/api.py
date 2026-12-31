@@ -16,7 +16,7 @@ from .access import Access, Caller, Locked, is_local
 from .jobs import Refused
 from .mcp import Protocol
 from .redact import clean
-from .service import NotFound, Service, Wrong
+from .service import NotFound, Service, Wrong, told
 from .versions import MAIN
 
 PORT = 8863
@@ -35,6 +35,12 @@ def _routes(service: Service) -> list[tuple[str, re.Pattern[str], Handler]]:
         ("POST", re.compile(r"/runs"), lambda caller, _q, body: service.start(caller, body)),
         ("GET", re.compile(r"/runs/(\d{1,9})"), lambda _c, _q, _b, number: service.run(int(number))),
         ("DELETE", re.compile(r"/runs/(\d{1,9})"), lambda caller, _q, _b, number: service.stop(caller, int(number))),
+        (
+            "POST",
+            re.compile(r"/plugs/(station|camera)"),
+            lambda caller, _q, body, plug: service.switch(caller, plug, body),
+        ),
+        ("POST", re.compile(r"/picos/([12])"), lambda caller, _q, body, n: service.use_device(caller, int(n), body)),
         ("POST", re.compile(r"/restore"), lambda caller, _q, _b: service.restore(caller)),
         ("GET", re.compile(r"/reports"), lambda _c, _q, _b: service.reports()),
         ("GET", re.compile(r"/reports/([\d-]+)"), lambda _c, query, _b, name: service.report(name, query.get("than"))),
@@ -146,8 +152,8 @@ class _Request(BaseHTTPRequestHandler):
             self._answer(500, {"error": "the service failed, its log says why"})
         else:
             if self.command != "GET":
-                self.server.log(f"{caller.name}: {self.command} {path}, order {answer['id']}")
-            self._answer(202 if self.command == "POST" else 200, answer)
+                self.server.log(f"{caller.name}: {self.command} {path}, {told(answer)}")
+            self._answer(202 if self.command == "POST" and "id" in answer else 200, answer)
 
     def _mcp(self, caller: Caller) -> None:
         if self.command != "POST":

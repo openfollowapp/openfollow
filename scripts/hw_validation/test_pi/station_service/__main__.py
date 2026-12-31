@@ -8,8 +8,10 @@
     python3 -m station_service key add "laptop"
     python3 -m station_service key list
     python3 -m station_service key remove "laptop"
+    python3 -m station_service allow-cut
 
-``pin`` asks for the PIN people use. ``key add`` prints a key for an assistant, once.
+``pin`` asks for the PIN people use. ``key add`` prints a key for an assistant, once. ``allow-cut`` lets an assistant
+take the power from a station that does not say what it is doing, once in the next ten minutes.
 """
 
 from __future__ import annotations
@@ -49,6 +51,7 @@ def _parser() -> argparse.ArgumentParser:
     serve = commands.add_parser("serve", help="take orders until stopped")
     serve.add_argument("--port", type=int, default=PORT)
     commands.add_parser("pin", help="set the PIN")
+    commands.add_parser("allow-cut", help="agree to cut the power of a silent station")
     key = commands.add_parser("key", help="the keys of assistants").add_subparsers(dest="action", required=True)
     key.add_parser("list", help="show their names")
     for action, title in (("add", "make a key"), ("remove", "take a key away")):
@@ -59,7 +62,7 @@ def _parser() -> argparse.ArgumentParser:
 def _serve(access: Access, port: int) -> None:
     RUNS.mkdir(parents=True, exist_ok=True)
     jobs = Jobs(STATE, CHECKS, RUNS, log=log)
-    server = Server(("0.0.0.0", port), Service(jobs, Reports(RUNS), Versions(STATE, CHECKS)), access, log)
+    server = Server(("0.0.0.0", port), Service(jobs, Reports(RUNS), Versions(STATE, CHECKS), access), access, log)
     stop = threading.Event()
     worker = threading.Thread(target=jobs.work, args=(stop,))
 
@@ -103,6 +106,12 @@ def main(arguments: Sequence[str] | None = None) -> int:
                 raise ValueError("these were two different ones")
             access.set_pin(pin)
             print("The PIN is set.")
+        elif options.command == "allow-cut":
+            caller = access.caller(f"PIN {getpass.getpass('PIN: ')}", "127.0.0.1")
+            if caller is None or not caller.person:
+                raise ValueError("that is not the PIN")
+            access.permit_cut()
+            print("Once in the next ten minutes.")
         else:
             _key(access, options.action, getattr(options, "name", ""))
     except ValueError as exc:

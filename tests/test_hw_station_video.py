@@ -5,21 +5,19 @@
 
 from __future__ import annotations
 
-import contextlib
 import importlib
 import io
 import json
 import subprocess
 import urllib.parse
-from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-import numpy as np
 import pytest
 
-from tests.test_hw_station_picture import _TEST_PI, HEIGHT, WIDTH, ball, yuyv
+from tests._station_house import House
+from tests.test_hw_station_picture import _TEST_PI
 
 
 @pytest.fixture
@@ -76,6 +74,20 @@ def test_a_cut_brings_its_own_end(tool: SimpleNamespace, monkeypatch: pytest.Mon
 
 
 @pytest.mark.unit
+def test_a_cut_of_the_station_lasts_as_long_as_it_was_meant_to(
+    tool: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shelly = _Shelly(tool, monkeypatch)
+    plug = tool.plug.Plug("station", "192.0.2.10")
+    plug.finish_cut()  # there was none
+    assert shelly.now == 0
+    plug.cut(8)
+    shelly.now += 3
+    plug.finish_cut()
+    assert (shelly.now, shelly.on) == (8, True)
+
+
+@pytest.mark.unit
 def test_a_lost_answer_of_a_plug_is_asked_for_again(tool: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
     shelly = _Shelly(tool, monkeypatch, "gone once")
     tool.plug.Plug("camera", "192.0.2.11").cut(5)
@@ -118,115 +130,6 @@ def test_the_plugs_are_named_in_a_file_of_the_test_pi(tool: SimpleNamespace, tmp
 # --------------------------------------------------------------------------- #
 
 
-class _House:
-    """A station with a camera behind a plug, on a clock of its own. ``fault`` is what is wrong with it."""
-
-    def __init__(self, tool: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, fault: str = "") -> None:
-        self.tool, self.fault, self.now = tool, fault, 100.0
-        self.off_from, self.off_until, self.started, self.pushed = 1e9, 1e9, 0.0, False
-        self.place_ = {1: [0.0, 0.0, 1.6], 2: [0.0, 0.0, 1.6]}
-        self._motion: Any = None
-        clock = SimpleNamespace(monotonic=lambda: self.now, sleep=self.sleep)
-        for module in (tool.video, tool.moves):
-            monkeypatch.setattr(module, "time", clock)
-        rig = tool.runner.Rig(card=self, camera_plug=self)
-        self.context = tool.runner.Context(self, {1: self}, rig)
-
-    # -- the plug
-
-    def cut(self, seconds: float) -> None:
-        self.off_from, self.off_until = self.now, self.now + seconds
-
-    def restore(self) -> None:
-        self.off_until = min(self.off_until, self.now)
-
-    def is_on(self) -> bool:
-        return not self.off_from <= self.now < self.off_until
-
-    # -- the station
-
-    def call(self, op: str, timeout: float) -> float | None:
-        assert op == "camera_light"
-        return {"a dark room": 3.0, "a silent camera": None}.get(self.fault, 90.0)
-
-    def get(self, path: str) -> dict[str, Any]:
-        assert path == "/api/recording"
-        return {"state": "recording" if self.fault == "someone records" else "idle"}
-
-    def _video(self) -> bool:
-        lost = self.off_from + (60 if self.fault == "the loss is reported late" else 4)
-        back = self.off_until + (500 if self.fault == "the camera stays lost" else 15)
-        return not lost <= self.now < back
-
-    def _menu(self) -> bool:
-        late = self.fault == "the settings stay closed"
-        return self.started > self.off_from and self.now > self.started + 5 and not self._video() and not late
-
-    def stats(self) -> dict[str, Any]:
-        reason = "lost" if self.fault == "a failure is reported" else ""
-        size = 0 if self.fault == "the video has no size" else 1920
-        video = {"connected": self._video(), "phase": "decoding", "failure_text": reason, "source_fps": 30.0}
-        return {"video": video | {"resolution": {"width": size}}}
-
-    def wait_until(self, what: str, true: Any, seconds: float) -> None:
-        end = self.now + seconds
-        while not true():
-            if self.now >= end:
-                raise self.tool.station.StationError(f"{what} did not happen within {seconds:.0f} s")
-            self.sleep(0.1)
-
-    def restart(self) -> None:
-        self.started = self.now
-
-    def place(self, places: dict[int, Any]) -> None:
-        self.place_ |= {marker: list(place) for marker, place in places.items()}
-
-    def position(self, marker: int) -> tuple[float, ...]:
-        return tuple(self.place_[marker])
-
-    def project(self, *places: Any) -> list[tuple[float, float]]:
-        return [(960.0 - 90 * x, 700.0 - 60 * y - 80 * z) for x, y, z in places]
-
-    @contextlib.contextmanager
-    def track(self, *markers: int) -> Iterator[Any]:
-        self._motion = self.tool.station.Motion()
-        self._motion.samples = {marker: [(self.now, *self.place_[marker])] for marker in markers}
-        yield self._motion
-        self._motion = None
-
-    # -- the 3D Mouse
-
-    def do(self, command: str) -> None:
-        stuck = self.fault == "the marker does not follow" and not self._video()
-        self.pushed = command != "release" and not stuck and not self._menu()
-
-    def sleep(self, seconds: float) -> None:
-        for _ in range(round(seconds / 0.02)):
-            self.now += 0.02
-            self.place_[1][0] += 0.04 * self.pushed
-            for marker, samples in (self._motion.samples if self._motion else {}).items():
-                samples.append((self.now, *self.place_[marker]))
-
-    # -- the capture card
-
-    def next(self) -> Any:
-        image = np.full((HEIGHT, WIDTH, 3), 90, dtype=np.uint8)
-        lost = not self._video()
-        if (
-            (lost and (self.started > self.off_from or self.fault == "the picture is gone"))
-            or (not lost and self.off_until < self.now and self.fault == "the picture stays black")
-            or self.fault in ("a dark room", "a silent camera")
-        ):
-            image[:] = 0
-        if lost and not self.started > self.off_from and self.fault != "nothing says so":
-            image[440:640, 660:1260] = 30
-        if self._menu():
-            image[340:400, 540:1380] = (92, 18, 22)
-        elif self.fault != "no marker on HDMI":
-            ball(image, *self.project(self.place_[1])[0], (255, 255, 0), 16)
-        return self.tool.picture.Picture(yuyv(image))
-
-
 _CHECKS = {
     "camera": lambda tool, ctx: tool.video.camera(ctx),
     "outage": lambda tool, ctx: tool.video.outage(ctx, 60),
@@ -240,9 +143,9 @@ _CHECKS = {
 def test_a_station_that_gets_over_the_loss_passes(
     tool: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
-    house = _House(tool, monkeypatch)
+    house = House(tool, monkeypatch)
     _CHECKS[name](tool, house.context)
-    assert house.context.values and house.is_on()
+    assert house.context.values and house.camera.is_on()
 
 
 @pytest.mark.unit
@@ -266,7 +169,7 @@ def test_a_station_that_gets_over_the_loss_passes(
 def test_a_camera_check_finds(
     tool: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, name: str, fault: str, reason: str
 ) -> None:
-    house = _House(tool, monkeypatch, fault)
+    house = House(tool, monkeypatch, fault)
     with pytest.raises(tool.station.CheckFailed, match=reason):
         _CHECKS[name](tool, house.context)
 
@@ -276,10 +179,10 @@ def test_a_camera_check_finds(
 def test_a_camera_someone_records_keeps_its_power(
     tool: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
-    house = _House(tool, monkeypatch, "someone records")
+    house = House(tool, monkeypatch, "someone records")
     with pytest.raises(tool.station.RigError, match="the station is recording"):
         _CHECKS[name](tool, house.context)
-    assert house.is_on()
+    assert house.camera.is_on()
 
 
 @pytest.mark.unit
@@ -288,7 +191,7 @@ def test_a_camera_someone_records_keeps_its_power(
 def test_a_camera_in_the_dark_says_nothing_about_openfollow(
     tool: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, name: str, fault: str
 ) -> None:
-    house = _House(tool, monkeypatch, fault)
+    house = House(tool, monkeypatch, fault)
     with pytest.raises(tool.station.RigError, match="light what it looks at"):
         _CHECKS[name](tool, house.context)
 

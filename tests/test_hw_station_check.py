@@ -79,7 +79,10 @@ class _OpenFollow(BaseHTTPRequestHandler):
                 }
             )
         elif self.path == "/api/recording":
-            self._answer({"state": self.server.recording})
+            name, state = self.server.recorded, self.server.recording
+            self._answer(
+                {"state": state, "name": name, "elapsed_s": 0.0, "can_start": state == "idle", "reason": "busy"}
+            )
         elif self.path.startswith("/api/paths/marker/"):
             self._answer(dict(zip("xyz", self.server.places[int(self.path.rpartition("/")[2])], strict=True)))
         elif self.path == "/page":
@@ -97,6 +100,24 @@ class _OpenFollow(BaseHTTPRequestHandler):
         elif self.path == "/api/surface-lock":
             self.server.locked = json.loads(body)["locked"]
             self._answer({})
+        elif self.path == "/api/recording/start":
+            self.server.recording, self.server.recorded = "recording", f"recording {len(self.server.kept) + 1}"
+            self.server.kept.append(self.server.recorded)
+            self._answer({"name": self.server.recorded})
+        elif self.path == "/api/recording/stop":
+            self.server.stops += 1
+            self._answer({}, 409 if self.server.recording == "idle" else 200)
+            self.server.recording, self.server.recorded = "idle", None
+        elif self.path == "/section/recording/delete":
+            (name,) = parse_qs(body)["name"]
+            status = 200 if name in self.server.kept else 404
+            if name in self.server.undeletable or name == self.server.recorded:
+                status = 409
+            if not self.server.may_record():
+                status = 403
+            if status == 200:
+                self.server.kept.remove(name)
+            self._answer({}, status)
         else:
             self._answer(parse_qs(body))
 
@@ -108,15 +129,23 @@ class _Web(ThreadingHTTPServer):
     recording = "idle"
     stalled = locked = False
     own_keyboards = 0
+    recorded: str | None = None
+    undeletable: tuple[str, ...] = ()
+    stops = 0
 
     def __init__(self, ports: dict[int, _Port]) -> None:
         super().__init__(("127.0.0.1", 0), _OpenFollow)
         self.ports = ports
         self.places = {1: (0.0, 0.0, 0.0), 2: (0.0, 0.0, 0.0)}
         self.messages: list[tuple[Any, ...]] = []
+        self.kept: list[str] = ["one of the station"]
         self.osc = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.osc.bind(("127.0.0.1", 0))
         threading.Thread(target=self._listen, daemon=True).start()
+
+    @staticmethod
+    def may_record() -> bool:
+        return True
 
     def slots(self) -> list[dict[str, Any]]:
         names = {"mouse3d": "SpaceNavigator", "gamepad": "Logitech Dual Action", "xbox": "Xbox 360 Controller"}
@@ -202,6 +231,7 @@ class _Station:
         receivers: Any = None,
         card: Any = _CARD,
         camera_plug: Any = None,
+        station_plug: Any = None,
         needs: tuple[str, ...] = (),
         own_video: tuple[int, ...] = (),
     ) -> Any:
@@ -211,7 +241,7 @@ class _Station:
             self.link(),
             {number: self.tool.runner.Pico(number, port) for number, port in self.ports.items()},
             run,
-            rig=self.tool.runner.Rig(receivers, card, camera_plug),
+            rig=self.tool.runner.Rig(receivers, card, camera_plug, station_plug),
             log=self.said.append,
         )
         picked = [
@@ -261,6 +291,8 @@ def station(tool: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPat
     # A loaded machine may take longer than a Pi to answer.
     patient = tool.station.AGENT.replace("SLOW_ANSWER_S = 0.05", "SLOW_ANSWER_S = 60.0")
     assert patient != tool.station.AGENT
+    (home / "boot_id").write_text("one\n", encoding="utf-8")
+    patient = patient.replace("/proc/sys/kernel/random/boot_id", str(home / "boot_id"))
     monkeypatch.setattr(tool.station, "AGENT", patient)
     monkeypatch.setattr(tool.runner.Pico.press, "__defaults__", (0.0,))
 
@@ -627,6 +659,122 @@ def test_a_check_of_the_video_gets_the_stations_own_source(station: _Station) ->
     assert sources[3][0] == "rtsp"  # the station's own settings again
     assert said == [6]  # the camera has power before the station gets its own settings back
     assert station.files() == before
+
+
+@pytest.mark.integration
+def test_a_station_that_restarted_is_found_again(station: _Station) -> None:
+    boot_id = station.home / "boot_id"
+    link = station.link()
+    link.connect()
+    earlier = link.call("boot_id")
+    link.drop()
+    assert not link.connected
+    with pytest.raises(station.tool.station.StationLost):
+        link.call("boot_id")
+    with pytest.raises(station.tool.station.StationError, match="the station did not start within 1 s"):
+        link.wait_boot(earlier, 1)  # it answers, but never went off
+    boot_id.write_text("two\n", encoding="utf-8")
+    link.wait_boot(earlier, 60)
+    assert link.call("boot_id") != earlier
+    link.close()
+
+
+@pytest.mark.integration
+def test_the_check_after_a_restart_connects_by_itself(station: _Station) -> None:
+    before = station.files()
+    assert station.run(lambda ctx: ctx.station.drop(), _pass).clean()
+    assert station.files() == before
+
+
+@pytest.mark.integration
+def test_every_attempt_keeps_the_pictures_a_check_takes(station: _Station) -> None:
+    card = SimpleNamespace(newest=lambda: SimpleNamespace(png=lambda: b"a picture"), save=lambda _path: False)
+
+    def check(ctx: Any) -> None:
+        ctx.keep_picture("start")
+
+    def fail(ctx: Any) -> None:
+        ctx.keep_picture("start")
+        ctx.expect(False, "broken")
+
+    run = station.run(check, fail, card=card)
+
+    names = ["001-test.0-1-start.png", "002-test.1-1-start.png", "002-test.1-2-start.png"]
+    kept = [name for result in run.results for attempt in result.attempts for name in attempt.files if "start" in name]
+    assert kept == names
+    assert all((run.directory / name).read_bytes() == b"a picture" for name in names)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("ends", ["passes", "fails", "is stopped"])
+def test_the_recordings_of_a_check_are_deleted_and_no_others(station: _Station, ends: str) -> None:
+    def check(ctx: Any) -> None:
+        ctx.record()
+        station.web.recording = "idle"  # the power went
+        station.web.recorded = None
+        ctx.record()
+        ctx.expect(ends != "fails", "broken")
+        if ends == "is stopped":
+            raise KeyboardInterrupt
+
+    with contextlib.suppress(KeyboardInterrupt):
+        assert station.run(check).trouble == []
+    assert station.web.kept == ["one of the station"]
+    assert station.web.recording == "idle"
+
+
+@pytest.mark.integration
+def test_a_recording_of_someone_else_goes_on(station: _Station) -> None:
+    def check(ctx: Any) -> None:
+        ctx.record()
+        station.web.recording, station.web.recorded = "recording", "one of the station"
+
+    station.run(check)
+    assert (station.web.kept, station.web.stops, station.web.recording) == (["one of the station"], 0, "recording")
+
+
+@pytest.mark.integration
+def test_a_recording_that_stays_is_reported(station: _Station, monkeypatch: pytest.MonkeyPatch) -> None:
+    station.web.undeletable = ("recording 3",)
+    monkeypatch.setattr(station.tool.runner, "DELETE_S", 0.1)
+
+    def check(ctx: Any) -> None:
+        for _ in range(3):
+            ctx.record()
+            ctx.station.post("/api/recording/stop", {})
+        station.web.kept.remove("recording 4")  # gone already
+
+    run = station.run(check)
+    assert not run.clean()
+    assert "still on the station: recording 3:" in run.trouble[0]
+    assert station.web.kept == ["one of the station", "recording 3"]
+
+
+@pytest.mark.integration
+def test_recordings_are_deleted_while_the_test_settings_allow_it(station: _Station) -> None:
+    # The station's own settings, put back at the end, have recording off.
+    station.web.may_record = lambda: (
+        tomllib.loads(station.config.read_text(encoding="utf-8")).get("web_pin")
+        and (tomllib.loads(station.config.read_text(encoding="utf-8"))["controlled_marker_ids"] != [7])
+    )
+    assert station.run(lambda ctx: ctx.record()).trouble == []
+    assert station.web.kept == ["one of the station"]
+
+
+@pytest.mark.integration
+def test_both_plugs_are_on_at_the_end_even_when_one_does_not_answer(station: _Station) -> None:
+    restored = []
+
+    def silent() -> None:
+        restored.append("station")
+        raise station.tool.station.RigError("no answer from the plug")
+
+    run = station.run(
+        _pass,
+        station_plug=SimpleNamespace(finish_cut=silent),
+        camera_plug=SimpleNamespace(restore=lambda: restored.append("camera")),
+    )
+    assert run.settings == "restored" and restored == ["camera", "station"]
 
 
 @pytest.mark.integration
@@ -1273,6 +1421,7 @@ def test_every_check_belongs_to_an_area_and_needs_devices_a_pico_can_be(
     assert {check.area for check in checks.values()} <= {
         *("base", "gamepad", "input", "mouse3d"),
         *("hud", "osc", "otp", "psn", "rttrpm", "video"),
+        "power",
     }
     assert {need for check in checks.values() for need in check.needs} <= set(tool.runner.PARTS)
     assert set(tool.runner.PARTS) == {field.name for field in dataclasses.fields(tool.runner.Rig)}
@@ -1282,7 +1431,10 @@ def test_every_check_belongs_to_an_area_and_needs_devices_a_pico_can_be(
     lone = [name for name, check in checks.items() if check.area == "gamepad" and set(check.picos) == {2}]
     assert not lone
     assert set(checks["input.keyboard_layout"].picos) == {1, 2}
-    assert len(tool.registry.select(checks, tool.registry.load_profiles()["full"])) == len(checks)
+    full = [check.name for check, _count in tool.registry.select(checks, tool.registry.load_profiles()["full"])]
+    assert set(full) == set(checks)
+    # Nothing runs on a station that lost its power but the checks that take it away.
+    assert {name.partition(".")[0] for name in full[-6:]} == {"power"}
 
 
 def _stats(frames: int = 5, **changed: Any) -> dict[str, Any]:
@@ -1390,7 +1542,7 @@ def test_the_profiles_name_existing_checks(tool: SimpleNamespace) -> None:
         ([], {"base": 1}),
         (["--scope", "midi", "--repeat", "2"], {"base": 1, "midi": 2}),
         (["--test", "midi.fader"], {"midi.fader": 1}),
-        (["--test", "midi.fader", "--profile", "full"], {"*": 1, "midi.fader": 1}),
+        (["--test", "midi.fader", "--profile", "short"], {"base": 1, "midi.fader": 1}),
     ],
 )
 def test_the_command_line_picks_checks(tool: SimpleNamespace, arguments: list[str], wanted: dict[str, int]) -> None:

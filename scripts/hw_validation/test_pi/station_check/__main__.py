@@ -122,7 +122,7 @@ def _run(options: argparse.Namespace) -> int:
         log("No capture card: no pictures, and no checks of the Operator Screen.")
     station = Station(options.station, options.data_dir, options.python)
     receivers = Receivers()
-    runner = Runner(station, picos, run, rig=Rig(receivers, card, plugs.get("camera")), log=log)
+    runner = Runner(station, picos, run, rig=Rig(receivers, card, plugs.get("camera"), plugs.get("station")), log=log)
     try:
         runner.execute(picked, wait_s=options.wait * 60)
     finally:

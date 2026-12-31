@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import time
 
-from ..moves import expect_move, expect_still, lose_while, push, rest, unlock_and_expect
+from ..moves import expect_left, expect_move, expect_still, lose_while, push, rest, unlock_and_expect
 from ..registry import check
 from ..runner import HOME, SPEED, Context
 
@@ -45,11 +45,12 @@ def buttons(ctx: Context) -> None:
 @check("mouse3d.unplug", "A 3D Mouse pulled while deflected leaves its marker alone", picos={1: "mouse3d"}, seconds=12)
 def unplug(ctx: Context) -> None:
     pico = ctx.picos[1]
-    lose_while(ctx, pico, 1, "axis x 1000")
+    place = lose_while(ctx, pico, 1, "axis x 1000")
     ctx.station.wait_until("the missing 3D Mouse", lambda: ctx.station.slot(1).get("state") == "missing", 5)
     ctx.expect(ctx.station.slot(1)["marker_id"] == 1, "the missing 3D Mouse lost its marker")
     pico.plug("mouse3d")
     ctx.station.wait_until("the return to slot 1", lambda: ctx.station.slot(1).get("state") == "connected", 8)
+    expect_left(ctx, 1, place)
     expect_still(ctx, rest(ctx), "after the return", 1, 2)
     expect_move(ctx, push(ctx, pico, "axis y 1000"), "after the return", 1, (0, -1, 0))
 

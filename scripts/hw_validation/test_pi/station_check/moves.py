@@ -56,8 +56,8 @@ def rest(ctx: Context, seconds: float = 1.0) -> Motion:
     return motion
 
 
-def lose_while(ctx: Context, pico: Pico, marker: int, *commands: str) -> None:
-    """Pull the device while ``commands`` move the marker: it stops, and the returned device starts from rest."""
+def lose_while(ctx: Context, pico: Pico, marker: int, *commands: str) -> tuple[float, ...]:
+    """Pull the device while ``commands`` move the marker: it stops. Where it then is, for ``expect_left``."""
     pico.do(*commands)
     time.sleep(0.4)
     ctx.expect(not ctx.station.is_at(marker, (0.0, 0.0, 1.6)), f"{commands[0]}: marker {marker} did not move")
@@ -69,6 +69,12 @@ def lose_while(ctx: Context, pico: Pico, marker: int, *commands: str) -> None:
     moving = [at for at, *place in way if place != list(last[1:])]
     ctx.note("stops_after_s", round(max(moving, default=0.0), 2))
     ctx.expect(max(moving, default=0.0) < 0.6, f"marker {marker} still moved after its device was pulled")
+    return last[1:]
+
+
+def expect_left(ctx: Context, marker: int, place: Sequence[float]) -> None:
+    """The marker is where it stopped: its device did not move it while it came back."""
+    ctx.expect(ctx.station.is_at(marker, place), f"marker {marker} moved while its device came back")
 
 
 def unlock_and_expect(ctx: Context, pico: Pico, buttons: Sequence[str], held_s: float) -> None:

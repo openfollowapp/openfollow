@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 import time
 
-from ..moves import expect_move, expect_still, lose_while, push, rest, unlock_and_expect
+from ..moves import expect_left, expect_move, expect_still, lose_while, push, rest, unlock_and_expect
 from ..registry import check
 from ..runner import HOME, SPEED, Context, Pico
 
@@ -75,6 +75,7 @@ def _pick(ctx: Context, pico: Pico, label: str) -> None:
 def text(ctx: Context) -> None:
     ctx.spend_settings()
     pico = ctx.picos[2]
+    ctx.station.place((1,), (1.0, 1.0, 1.6))  # away from where X, the key for the reset, would take it
     _pick(ctx, pico, "RTSP")
     with ctx.station.track(1, 2) as motion:
         for key in "wasdqexy":
@@ -94,9 +95,10 @@ def text(ctx: Context) -> None:
 def unplug(ctx: Context) -> None:
     pico = ctx.picos[2]
     keyboards = ctx.station.keyboards()
-    lose_while(ctx, pico, 1, "button d 1")
+    place = lose_while(ctx, pico, 1, "button d 1")
     pico.plug("keyboard")
     ctx.station.wait_until("the return of the keyboard", lambda: ctx.station.keyboards() == keyboards, 8)
+    expect_left(ctx, 1, place)
     expect_still(ctx, rest(ctx), "after the return", 1, 2)
     expect_move(ctx, push(ctx, pico, "button w 1"), "after the return", 1, (0, 1, 0))
 
@@ -108,5 +110,5 @@ def lock(ctx: Context) -> None:
     expect_still(ctx, push(ctx, pico, "button d 1"), "locked", 1, 2)
     unlock_and_expect(ctx, pico, ("a", "b"), 0.0)
     time.sleep(0.2)
-    ctx.station.place((1,), HOME)
+    ctx.expect(ctx.station.is_at(1, HOME), "the unlocking keys moved marker 1")
     expect_move(ctx, push(ctx, pico, "button d 1"), "unlocked", 1, (1, 0, 0))

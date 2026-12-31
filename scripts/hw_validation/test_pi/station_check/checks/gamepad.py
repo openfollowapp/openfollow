@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import time
 
-from ..moves import expect_move, expect_still, lose_while, push, rest, unlock_and_expect
+from ..moves import expect_left, expect_move, expect_still, lose_while, push, rest, unlock_and_expect
 from ..registry import check
 from ..runner import HOME, SPEED, Context, Pico
 
@@ -62,11 +62,12 @@ def xbox_controls(ctx: Context) -> None:
 
 
 def _unplug(ctx: Context, pico: Pico, device: str) -> None:
-    lose_while(ctx, pico, 2, "axis rx 1000", TRIGGERS[device][1], "button rb 1")
+    place = lose_while(ctx, pico, 2, "axis rx 1000", TRIGGERS[device][1], "button rb 1")
     ctx.station.wait_until("the missing gamepad", lambda: ctx.station.slot(2).get("state") == "missing", 5)
     ctx.expect(ctx.station.slot(2)["marker_id"] == 2, "the missing gamepad lost its marker")
     pico.plug(device)
     ctx.station.wait_until("the return to slot 2", lambda: ctx.station.slot(2).get("state") == "connected", 8)
+    expect_left(ctx, 2, place)
     expect_still(ctx, rest(ctx), "after the return", 1, 2)
     speed = ctx.station.speed(2)
     ctx.expect(speed == round(SPEED + 0.1, 3), f"one press of rb made the speed {speed}")
@@ -142,7 +143,11 @@ def lock(ctx: Context) -> None:
     pico = ctx.picos[2]
     ctx.station.lock(True)
     expect_still(ctx, push(ctx, pico, "axis rx 1000", "button rt 1"), "locked", 1, 2)
+    pico.do("axis rx 1000")
     unlock_and_expect(ctx, pico, ("a", "b"), 0.0)
+    expect_still(ctx, rest(ctx, 0.5), "still deflected from before the unlocking", 1, 2)
+    pico.do("release")
+    time.sleep(0.3)
     expect_move(ctx, push(ctx, pico, "axis rx 1000"), "unlocked", 2, (1, 0, 0))
 
 

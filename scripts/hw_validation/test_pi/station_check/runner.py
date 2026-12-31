@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
+from .capture import Capture
+from .picture import Picture
 from .receivers import OSC, RTTRPM, Receivers
 from .registry import Check
 from .station import CheckFailed, RigError, Station
@@ -88,20 +90,44 @@ class Pico:
         self._port.close()
 
 
+@dataclass
+class Rig:
+    """What is there besides the Picos. A check that needs a missing part is skipped."""
+
+    receivers: Receivers | None = None
+    card: Capture | None = None
+
+
+PARTS = {"receivers": "the receivers", "card": "the capture card"}
+
+
 class Context:
     """What a check works with."""
 
-    def __init__(self, station: Station, picos: dict[int, Pico], receivers: Receivers | None = None) -> None:
-        self.station, self.picos, self._receivers = station, picos, receivers
+    def __init__(self, station: Station, picos: dict[int, Pico], rig: Rig | None = None) -> None:
+        self.station, self.picos, self._rig = station, picos, rig or Rig()
         self.values: dict[str, Any] = {}
         self.fresh = True
 
     @property
     def receivers(self) -> Receivers:
         """What the station sends to the network."""
-        if self._receivers is None:
+        if self._rig.receivers is None:
             raise RigError("nothing receives the outputs")
-        return self._receivers
+        return self._rig.receivers
+
+    @property
+    def card(self) -> Capture:
+        if self._rig.card is None:
+            raise RigError("there is no capture card")
+        return self._rig.card
+
+    def picture(self) -> Picture:
+        """What the station shows from now on."""
+        picture = self.card.next()
+        if picture is None:
+            raise RigError("the capture card delivers no picture")
+        return picture
 
     def spend_settings(self) -> None:
         """Say that the check changes the station's settings, so the next one needs them loaded again."""
@@ -195,12 +221,11 @@ class Runner:
         picos: dict[int, Pico],
         run: Run,
         *,
-        receivers: Receivers | None = None,
-        picture: Callable[[Path], bool],
+        rig: Rig | None = None,
         log: Callable[[str], None],
     ) -> None:
-        self.station, self.picos, self.run, self.receivers = station, picos, run, receivers
-        self.picture, self.log = picture, log
+        self.station, self.picos, self.run, self.log = station, picos, run, log
+        self.rig = rig or Rig()
         # The same for every run from here: only one goes on at a time, and it follows one that died.
         self._busy_id = f"check-{socket.gethostname()}"
         self._fresh = False  # whether OpenFollow runs with the test settings as they are in the file
@@ -284,8 +309,8 @@ class Runner:
             {"slot": number, "key": sockets[pico.serial], "kind": DEVICE, "label": ""}
             for number, pico in self.picos.items()
         ]
-        if self.receivers is not None:
-            self._send_here(profile, self.receivers)
+        if self.rig.receivers is not None:
+            self._send_here(profile, self.rig.receivers)
         self.station.load(profile)
         self._own_keyboards = self.station.keyboards()
         self._fresh = True
@@ -306,7 +331,7 @@ class Runner:
 
     def _end(self) -> None:
         with contextlib.suppress(OSError):
-            self.picture(self.run.directory / "last.jpg")
+            self._picture("last")
         self._let_go()
         if self.run.settings == "not restored":
             self.log("Restoring the station's settings.")
@@ -355,9 +380,10 @@ class Runner:
 
     def _one(self, check: Check, signals: Signals) -> None:
         result = Result(check.name, check.area, check.title, SKIPPED)
-        missing = [number for number in check.picos if number not in self.picos]
+        missing = [f"Pico {number}" for number in check.picos if number not in self.picos]
+        missing += [PARTS[part] for part in check.needs if getattr(self.rig, part) is None]
         if missing:
-            result.attempts.append(Attempt(SKIPPED, f"needs Pico {' and '.join(map(str, missing))}", 0.0, {}))
+            result.attempts.append(Attempt(SKIPPED, f"needs {' and '.join(missing)}", 0.0, {}))
         else:
             self._attempt(check, result)
             signals.check()
@@ -371,7 +397,7 @@ class Runner:
         self.log(f"{result.outcome:8} {check.name}{reason}")
 
     def _attempt(self, check: Check, result: Result) -> None:
-        context = Context(self.station, self.picos, self.receivers)
+        context = Context(self.station, self.picos, self.rig)
         begun, clock = time.monotonic(), 0.0
         self.station.motions.clear()
         for pico in self.picos.values():
@@ -424,9 +450,12 @@ class Runner:
             slots.get(number, {}).get("name") == CONTROLLERS.get(device) for number, device in devices.items()
         )
 
+    def _picture(self, name: str) -> bool:
+        return self.rig.card is not None and self.rig.card.save(self.run.directory / f"{name}.png")
+
     def _keep_evidence(self, name: str, clock: float, attempt: Attempt) -> None:
-        if self.picture(self.run.directory / f"{name}.jpg"):
-            attempt.files.append(f"{name}.jpg")
+        if self._picture(name):
+            attempt.files.append(f"{name}.png")
         if self.station.motions:
             motions = [
                 {

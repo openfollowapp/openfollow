@@ -282,7 +282,7 @@ class _Wire:
         self.names_due = 0.0
         monkeypatch.setattr(tool.outputs, "time", SimpleNamespace(sleep=self.sleep))
         monkeypatch.setattr(tool.outputs, "push", self.push)
-        self.context = tool.runner.Context(self, {1: None}, self)
+        self.context = tool.runner.Context(self, {1: None}, tool.runner.Rig(receivers=self))
 
     # -- the station
 

@@ -56,7 +56,7 @@ else:
         whole = directory / "new"
         whole.write_text(json.dumps({
             "started": 1.0, "ended": ended, "directory": str(directory), "about": {"openfollow": "9.8.7"},
-            "by": values["by"], "planned": 2, "now": "" if ended else "base.health",
+            "by": values["by"], "planned": how.get("planned", 1 if ended else 2), "now": "" if ended else "base.health",
             "trouble": how.get("trouble", []), "settings": how.get("settings", "restored"),
             "results": [{"name": "psn.rate", "area": "psn", "title": "Rate",
             "outcome": how.get("outcome", "failed"), "attempts": [attempt]}]}))
@@ -401,6 +401,28 @@ def test_a_run_that_could_not_put_the_settings_back(rig: _Rig) -> None:
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize(("planned", "state"), [(1, "finished"), (2, "broken off")])
+def test_trouble_after_the_last_check_leaves_the_run_whole(rig: _Rig, planned: int, state: str) -> None:
+    rig.how(planned=planned, trouble=["a recording is still there"])
+    assert rig.until(rig.order(), "finished", "broken off")["state"] == state
+    job = rig.ask("GET", "/runs/1")[1]
+    assert job["why"] == "a recording is still there"
+    assert len(rig.jobs.all()) == 1
+
+
+@pytest.mark.integration
+def test_a_restore_somebody_ordered_does_not_replace_that_of_the_service(rig: _Rig) -> None:
+    rig.how(dies=True, restore=1)
+    rig.held.touch()
+    number = rig.order()
+    rig.until(number, "running")
+    assert rig.ask("POST", "/restore")[0] == 202
+    rig.held.unlink()
+    rig.until(number, "broken off")
+    assert [job["by"] for job in rig.jobs.all() if job["kind"] == "restore"] == ["laptop", "the service"]
+
+
+@pytest.mark.integration
 def test_a_full_disk_does_not_lose_the_restore(rig: _Rig, monkeypatch: pytest.MonkeyPatch) -> None:
     rig.how(dies=True)
     number = rig.order()
@@ -619,9 +641,12 @@ def test_the_rig(rig: _Rig) -> None:
         ("IP 192.0.2.7.554 >", "IP [address].554 >"),
         (r"'one\n192.0.2.7'", r"'one\n[address]'"),
         ("rtsp://user:pa'ss@cam/live", "rtsp://[address]"),
-        ("password=hunter2 passphrase: 'x'", "password=[secret] passphrase: '[secret]'"),
-        ('"token": "abc", "a": 1', '"token": "[secret]", "a": 1'),
-        ("Discovered peer: stage-left at 192.0.2.7", "Discovered peer: [name] at [address]"),
+        ("password=hunter2 passphrase: 'x'", "password=[secret] passphrase: [secret]"),
+        ('"token": "abc d", "a": 1', '"token": [secret], "a": 1'),
+        ("rtsp_password=hunter2, web_pin = '1234'", "rtsp_password=[secret], web_pin = [secret]"),
+        ("needs its pin: two distances", "needs its pin: two distances"),
+        ("token: end of stream", "token: end of stream"),
+        ("Discovered peer: Stage Left at 192.0.2.7", "Discovered peer: [name] at [address]"),
         ("ssh: connect to host of-1 port 22", "ssh: connect to host [name] port 22"),
         ("20:15:01 passed psn.rate at 0.6.1~dev1", "20:15:01 passed psn.rate at 0.6.1~dev1"),
         ("2030-01-31T02:00:00+01:00", "2030-01-31T02:00:00+01:00"),

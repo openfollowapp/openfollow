@@ -11,8 +11,14 @@ from typing import Any
 
 START = r"(?:(?<=\\[nrt])|(?<![\w.]))"  # also after an escaped line end
 URL = re.compile(r"\b[a-z][a-z0-9+.-]*://(?:[^\s/@]*@)?[^\s\"'<>]+", re.IGNORECASE)
-SECRET = re.compile(r"\b(password|passphrase|passwd|pwd|token|streamid|pin)(\"?\s*[=:]\s*[\"']?)[^\s\"',;&]+", re.I)
-HOST = re.compile(r"(Discovered peer: |hostname to |connect to host |_HOSTNAME\"?[=:]\s*\"?)[^\s\",]+")
+# "pin" and "token" are ordinary words too, so after a colon only a quoted value of theirs counts.
+SECRET = re.compile(
+    r"((?:\b|_)(?:(?:password|passphrase|passwd|pwd|streamid)[\"']?\s*[=:]\s*"
+    r"|(?:token|pin)[\"']?\s*(?:=\s*|:\s*(?=[\"']))))(?:\"[^\"]*\"?|'[^']*'?|[^\s\"',;&]+)",
+    re.IGNORECASE,
+)
+HOST = re.compile(r"(hostname to |connect to host |_HOSTNAME\"?[=:]\s*\"?)[^\s\",]+")
+PEER = re.compile(r"(Discovered peer: ).+?(?= at |$)", re.MULTILINE)
 MAC = re.compile(r"\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b", re.IGNORECASE)
 IPV4 = re.compile(START + r"(?:\d{1,3}\.){3}\d{1,3}(?!\d)")
 IPV6 = re.compile(START + r"[0-9a-f]*:[0-9a-f:]*:[0-9a-f:.]*(?:%\w+)?", re.IGNORECASE)
@@ -39,8 +45,8 @@ def clean(value: Any) -> Any:
         return value
     text = JOURNAL_HOST.sub(r"\1 station ", value)
     text = URL.sub(lambda found: f"{found[0].partition(':')[0]}://[address]", text)
-    text = SECRET.sub(r"\1\2[secret]", text)
-    text = HOST.sub(r"\1[name]", text)
+    text = SECRET.sub(r"\1[secret]", text)
+    text = PEER.sub(r"\1[name]", HOST.sub(r"\1[name]", text))
     text = MAC.sub("[address]", text)
     text = IPV6.sub(_address, IPV4.sub(_address, text))
     return LOCAL_NAME.sub("[name]", text)

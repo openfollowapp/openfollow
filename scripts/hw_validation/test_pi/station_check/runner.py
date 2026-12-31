@@ -181,6 +181,7 @@ class Context:
         if not state["can_start"]:
             raise RigError(f"the station cannot record: {state['reason']}")
         self.recordings.append(self.station.post("/api/recording/start", {})["name"])
+        self.station.call("own_recording", name=self.recordings[-1])
         return self.recordings[-1]
 
     def spend_settings(self) -> None:
@@ -357,6 +358,7 @@ class Runner:
         if self.station.call("pending"):
             self.log("An earlier run did not finish: restoring the station's settings first.")
             self._let_go()
+            self._delete_earlier_recordings()
             self.station.restore(earlier=True)
         try:  # it may still be starting
             self.station.wait_until("an answer", lambda: bool(self.station.stats()), ANSWER_S)
@@ -454,6 +456,7 @@ class Runner:
             self.station.connect()
             self.hold(0.0)
             self._let_go()
+            self._delete_earlier_recordings()
             return self.station.restore(earlier=True)
         finally:
             with contextlib.suppress(RigError):
@@ -484,6 +487,12 @@ class Runner:
                 failed = exc
         if failed is not None:
             raise failed
+
+    def _delete_earlier_recordings(self) -> None:
+        """Those of a run that died, one of which may still go on."""
+        with contextlib.suppress(CheckFailed, RigError):  # the settings matter more
+            self._recordings += self.station.call("own_recordings")
+            self._delete_recordings()
 
     def _delete(self, name: str) -> bool:
         state = self.station.get("/api/recording")

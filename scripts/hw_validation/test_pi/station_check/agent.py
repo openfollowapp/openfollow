@@ -38,6 +38,7 @@ from typing import Any
 import tomli_w
 
 BACKUP = "station-check-backup"
+RECORDINGS = "recordings"  # in it
 # Looks at the camera without OpenFollow and says how bright its picture is, 0 to 255.
 LIGHT = """
 import json, sys, gi
@@ -380,10 +381,25 @@ class Agent:
         if self._gate():
             return "a gate"
         try:
-            state = self.op_http("/api/recording")["state"]
+            recording = self.op_http("/api/recording")
+            ours = recording["state"] == "idle" or recording["name"] in self.op_own_recordings()
         except (OSError, ValueError, KeyError, TypeError):
             return ""  # OpenFollow is not running or has no recorder
-        return "" if state == "idle" else "a recording"
+        return "" if ours else "a recording"
+
+    def op_own_recording(self, name: str) -> None:
+        """Remember a recording of the checks beside the saved settings, for the case that the run dies."""
+        if self.op_pending():
+            with (self.backup / RECORDINGS).open("a", encoding="utf-8") as file:
+                file.write(name + "\n")
+                file.flush()
+                os.fsync(file.fileno())
+
+    def op_own_recordings(self) -> list[str]:
+        try:
+            return (self.backup / RECORDINGS).read_text(encoding="utf-8").splitlines()
+        except FileNotFoundError:
+            return []
 
     # -- the settings ----------------------------------------------------------
 

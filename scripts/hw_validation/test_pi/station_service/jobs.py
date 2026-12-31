@@ -222,23 +222,25 @@ class Jobs:
         if status == 2:
             self._close(job, REFUSED, self.tail(job))
             return
-        ended, trouble, restored = self._result(job)
-        if not restored and not any(other["kind"] == RESTORE and other["state"] == WAITING for other in self._jobs):
+        done, trouble, restored = self._result(job)
+        due = (other for other in self._jobs if other["state"] == WAITING and other["kind"] == RESTORE)
+        if not restored and not any(other["by"] == SERVICE for other in due):  # those of others are tried only once
             self.add(RESTORE, SERVICE, [])  # first, so a full disk cannot lose it
         if job["stopping"]:
             self._close(job, STOPPED, job["why"])
-        elif ended and not trouble:
-            self._close(job, FINISHED, "")
+        elif done and restored:
+            self._close(job, FINISHED, trouble)
         else:
             self._close(job, BROKEN_OFF, trouble or self.tail(job))
 
     def _result(self, job: dict[str, Any]) -> tuple[bool, str, bool]:
-        """Whether the run came to its end, what went wrong besides the checks, and whether the settings are back."""
+        """Whether every check ran, what went wrong besides the checks, and whether the settings are back."""
         try:
             report = read_json(self.runs / str(job["report"]) / "report.json")
             if not report["ended"]:
                 return False, "", False
-            return True, "\n".join(report["trouble"]), report["settings"] != "not restored"
+            done = len(report["results"]) >= report["planned"]
+            return done, "\n".join(report["trouble"]), report["settings"] != "not restored"
         except (OSError, ValueError, KeyError, TypeError):
             return False, "", False
 

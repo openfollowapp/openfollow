@@ -725,6 +725,25 @@ def test_the_recordings_of_a_check_are_deleted_and_no_others(station: _Station, 
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("by", ["the restore command", "the next run"])
+def test_a_recording_of_a_run_that_died_does_not_keep_the_settings_away(
+    station: _Station, monkeypatch: pytest.MonkeyPatch, by: str
+) -> None:
+    before = station.files()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(station.tool.runner.Runner, "_end", lambda _self: None)  # as if it were killed
+        station.run(lambda ctx: ctx.record())
+    assert station.web.recording == "recording" and station.files() != before
+    if by == "the next run":
+        assert station.run(_pass).clean()
+    else:
+        assert station.tool.runner.Runner(station.link(), {}, None, log=station.said.append).restore_earlier()
+    assert (station.web.recording, station.web.kept) == ("idle", ["one of the station"])
+    assert station.files() == before
+
+
+@pytest.mark.integration
 def test_a_recording_of_someone_else_goes_on(station: _Station) -> None:
     def check(ctx: Any) -> None:
         ctx.record()

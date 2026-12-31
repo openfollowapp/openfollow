@@ -147,7 +147,7 @@ class _Rig:
 @pytest.fixture
 def tool(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.syspath_prepend(str(_TEST_PI))
-    names = ("access", "api", "jobs", "redact", "reports", "service", "__main__")
+    names = ("access", "api", "jobs", "mcp", "redact", "reports", "service", "__main__")
     return SimpleNamespace(**{name.strip("_"): importlib.import_module(f"station_service.{name}") for name in names})
 
 
@@ -655,6 +655,193 @@ def test_the_rig(rig: _Rig) -> None:
 )
 def test_cleaned_text(tool: SimpleNamespace, text: str, cleaned: str) -> None:
     assert tool.redact.clean({"a": [text, 7, None]}) == {"a": [cleaned, 7, None]}
+
+
+# -- MCP ------------------------------------------------------------------------------
+
+
+_META = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}
+
+
+def _mcp(rig: _Rig, body: Any, **headers: str) -> tuple[int, Any]:
+    link = http.client.HTTPConnection("127.0.0.1", rig.server.server_port, timeout=10)
+    sent = {"Authorization": f"Bearer {rig.key}"} | {name.replace("_", "-"): value for name, value in headers.items()}
+    link.request("POST", "/mcp", body if isinstance(body, str) else json.dumps(body), sent)
+    answer = link.getresponse()
+    text = answer.read()
+    link.close()
+    return answer.status, json.loads(text) if text else None
+
+
+def _request(method: str, **params: Any) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": 7, "method": method, "params": params}
+
+
+def _use(rig: _Rig, tool: str, **arguments: Any) -> tuple[bool, Any]:
+    """Whether the tool worked, and what it said."""
+    status, answer = _mcp(rig, _request("tools/call", name=tool, arguments=arguments))
+    assert (status, answer["id"]) == (200, 7), answer
+    (content,) = answer["result"]["content"]
+    failed = answer["result"]["isError"]
+    return not failed, content["text"] if failed else json.loads(content["text"])
+
+
+@pytest.mark.integration
+def test_a_run_by_an_assistant(rig: _Rig) -> None:
+    worked, job = _use(rig, "start_run", scopes=["psn"])
+    assert worked and job["state"] == "waiting" and job["by"] == "laptop"
+    rig.until(job["id"], "finished")
+    _, job = _use(rig, "get_run", id=job["id"])
+    _, report = _use(rig, "get_report", report=job["report"])
+    assert report["passed"] == [] and report["others"][0]["attempts"][0]["reason"] == "no answer from [address]"
+    file = report["others"][0]["attempts"][0]["files"][0]
+    assert "rtsp://[address]" in _use(rig, "get_log", report=job["report"], file=file)[1]["log"]
+    assert _use(rig, "get_log", report=job["report"], file=file, contains="nowhere")[1]["log"] == ""
+    _, result = _use(rig, "get_result", report=job["report"], check="psn.rate")
+    assert result["results"][0]["attempts"][0]["values"] == {"rate_hz": 60}
+    assert _use(rig, "list_reports")[1]["newest"][0]["name"] == job["report"]
+    assert "laptop: start_run, order 1" in rig.said
+
+
+@pytest.mark.integration
+def test_what_passed_is_only_named(rig: _Rig) -> None:
+    rig.how(outcome="passed")
+    report = rig.until(rig.order(), "finished")["report"]
+    _, shown = _use(rig, "get_report", report=report, earlier=report)
+    assert (shown["passed"], shown["others"]) == (["psn.rate"], [])
+    assert shown["compared"]["different_outcome"] == {}
+
+
+@pytest.mark.integration
+def test_the_other_tools(rig: _Rig) -> None:
+    rig.held.touch()
+    assert _use(rig, "list_checks")[1]["checks"][0]["name"] == "base.health"
+    assert _use(rig, "get_rig")[1]["picos"] == [1]
+    first, second = (_use(rig, "start_run")[1]["id"] for _ in range(2))
+    assert _use(rig, "stop_run", id=second)[1]["state"] == "cancelled"
+    assert [job["id"] for job in _use(rig, "list_runs")[1]["waiting"]] == [first]
+    assert _use(rig, "restore_settings")[1]["kind"] == "restore"
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("called", "arguments", "reason"),
+    [
+        ("start_run", {"profile": "none"}, "no such profile"),
+        ("start_run", {"by": "me"}, "no such argument: by"),
+        ("start_run", {"repeat": True}, "repeat does not fit"),
+        ("start_run", {"tests": "psn.rate"}, "tests does not fit"),
+        ("get_run", {}, "needs id"),
+        ("get_run", {"id": 0}, "id does not fit"),
+        ("get_run", {"id": 9}, "no such order"),
+        ("get_run", [], "not an object"),
+        ("get_log", {"report": "20300101-000000", "file": "x.log", "last_lines": 9999}, "last_lines does not fit"),
+        ("get_report", {"report": "../state"}, "no such report"),
+    ],
+)
+def test_a_tool_says_what_was_wrong(rig: _Rig, called: str, arguments: Any, reason: str) -> None:
+    status, answer = _mcp(rig, _request("tools/call", name=called, arguments=arguments))
+    assert status == 200 and answer["result"]["isError"]
+    assert reason in answer["result"]["content"][0]["text"]
+
+
+@pytest.mark.integration
+def test_a_result_of_a_check_that_did_not_run(rig: _Rig) -> None:
+    report = rig.until(rig.order(), "finished")["report"]
+    assert _use(rig, "get_result", report=report, check="osc.rate") == (False, "osc.rate was not in this run")
+
+
+@pytest.mark.unit
+def test_the_tools_describe_themselves(tool: SimpleNamespace) -> None:
+    for name, entry in tool.mcp.TOOLS.items():
+        shown = entry.shown(name)
+        assert shown["inputSchema"]["type"] == "object" and set(entry.required) <= set(entry.properties)
+        assert all(form["type"] in tool.mcp.TYPES for form in entry.properties.values())
+        assert shown["annotations"]["readOnlyHint"] is name.startswith(("get_", "list_"))
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("wanted", "given"),
+    [("2025-06-18", "2025-06-18"), ("2025-03-26", "2025-03-26"), ("1900-01-01", "2025-11-25"), (None, "2025-11-25")],
+)
+def test_a_client_that_begins_with_initialize(rig: _Rig, wanted: Any, given: str) -> None:
+    status, answer = _mcp(rig, _request("initialize", protocolVersion=wanted, capabilities={}))
+    assert (status, answer["result"]["protocolVersion"]) == (200, given)
+    assert "tools" in answer["result"]["capabilities"] and "resultType" not in answer["result"]
+    assert _mcp(rig, {"jsonrpc": "2.0", "method": "notifications/initialized"}) == (202, None)
+    status, answer = _mcp(rig, _request("tools/list"), MCP_Protocol_Version=given)
+    assert status == 200 and len(answer["result"]["tools"]) == 11
+    assert _mcp(rig, _request("ping"), MCP_Protocol_Version=given)[1]["result"] == {}
+
+
+@pytest.mark.integration
+def test_a_client_that_sends_its_version_with_each_request(rig: _Rig) -> None:
+    def ask(method: str, called: str = "", **params: Any) -> Any:
+        headers = {"MCP_Protocol_Version": "2026-07-28", "Mcp_Method": method} | (
+            {"Mcp_Name": called} if called else {}
+        )
+        status, answer = _mcp(rig, _request(method, _meta=_META, **params), **headers)
+        assert status == 200 and answer["result"]["resultType"] == "complete"
+        assert answer["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"]
+        return answer["result"]
+
+    found = ask("server/discover")
+    assert found["supportedVersions"][0] == "2026-07-28" and found["cacheScope"] == "private" and found["ttlMs"]
+    assert ask("tools/list")["ttlMs"]
+    assert not ask("tools/call", "get_rig", name="get_rig")["isError"]
+    assert not ask("tools/call", "=?base64?Z2V0X3JpZw==?=", name="get_rig")["isError"]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("body", "headers", "status", "code"),
+    [
+        ("{", {}, 400, -32700),
+        ([], {}, 400, -32600),
+        ({"jsonrpc": "2.0", "id": 1}, {}, 400, -32600),
+        (_request("tools/list") | {"id": None}, {}, 400, -32600),
+        (_request("tools/list") | {"params": []}, {}, 400, -32600),
+        (_request("resources/list"), {}, 404, -32601),
+        (_request("tools/call", name="none"), {}, 400, -32602),
+        (_request("tools/call", name=["get_rig"]), {}, 400, -32602),
+        (_request("tools/list"), {"MCP_Protocol_Version": "1900-01-01"}, 400, -32022),
+        (_request("tools/list"), {"MCP_Protocol_Version": "2026-07-28"}, 400, -32602),
+        (_request("tools/list", _meta=_META), {}, 400, -32020),
+        (_request("tools/list", _meta=_META), {"MCP_Protocol_Version": "2025-11-25"}, 400, -32020),
+        (
+            _request("tools/list", _meta=_META),
+            {"MCP_Protocol_Version": "2026-07-28", "Mcp_Method": "tools/call"},
+            400,
+            -32020,
+        ),
+        (
+            _request("tools/call", name="get_rig", _meta=_META),
+            {"MCP_Protocol_Version": "2026-07-28", "Mcp_Method": "tools/call", "Mcp_Name": "=?base64?x?="},
+            400,
+            -32020,
+        ),
+    ],
+)
+def test_a_message_that_is_refused(rig: _Rig, body: Any, headers: dict[str, str], status: int, code: int) -> None:
+    given, answer = _mcp(rig, body, **headers)
+    assert (given, answer["error"]["code"]) == (status, code)
+
+
+@pytest.mark.integration
+def test_mcp_needs_a_key_and_a_post(rig: _Rig) -> None:
+    assert _mcp(rig, _request("tools/list"), Authorization="Bearer wrong")[0] == 401
+    link = http.client.HTTPConnection("127.0.0.1", rig.server.server_port, timeout=10)
+    link.request("GET", "/mcp", headers={"Authorization": f"Bearer {rig.key}"})
+    assert link.getresponse().status == 405
+    link.close()
+
+
+@pytest.mark.integration
+def test_a_fault_of_the_service_reaches_the_assistant(rig: _Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rig.jobs, "all", lambda: 1 / 0)
+    status, answer = _mcp(rig, _request("tools/call", name="list_runs"))
+    assert (status, answer["error"]["code"]) == (500, -32603)
 
 
 # -- the program ------------------------------------------------------------------------

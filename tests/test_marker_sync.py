@@ -2101,6 +2101,87 @@ class TestADarkInterfaceStaysQuiet:
         own = [r for r in caplog.records if r.name == marker_sync.logger.name]
         assert len(own) == 1, "every retry reported itself instead of only the first"
 
+    def _pinned_sync(self, monkeypatch) -> MarkerCatalogSync:
+        """A sync pinned to ``eth1``, which is present whether or not it holds the address."""
+        monkeypatch.setattr(_socket, "if_nametoindex", lambda _name: 3)
+        sync = self._sync("192.0.2.10")
+        sync.update_iface_ip("192.0.2.10", iface="eth1")
+        return sync
+
+    def _send_loop_records(self, monkeypatch, caplog, bind_error: OSError) -> list[logging.LogRecord]:
+        """What three tries of the send loop log while the pinned interface is selected but the bind fails."""
+        monkeypatch.setattr(marker_sync, "HEARTBEAT_INTERVAL", 0.0)
+        sync = self._pinned_sync(monkeypatch)
+        sock = MagicMock()
+
+        def refuse(_address) -> None:
+            if sock.bind.call_count >= 3:
+                sync._stop_event.set()
+            raise bind_error
+
+        sock.bind.side_effect = refuse
+        with caplog.at_level("WARNING", logger=marker_sync.logger.name):
+            with patch.object(_socket, "socket", return_value=sock):
+                sync._send_loop()
+
+        assert sock.bind.call_count == 3, "the send loop stopped retrying"
+        assert sock.close.call_count == 3, "a socket that could not bind was left open"
+        return [r for r in caplog.records if r.name == marker_sync.logger.name]
+
+    def test_an_address_that_just_left_is_an_interface_without_one(self, monkeypatch, caplog) -> None:
+        """The interface is selected by index, so only the bind notices that the address is gone."""
+        own = self._send_loop_records(monkeypatch, caplog, OSError(errno.EADDRNOTAVAIL, "cannot assign"))
+
+        assert [(r.levelname, r.exc_info) for r in own] == [("WARNING", None)]
+        assert "192.0.2.10" in own[0].getMessage()
+
+    def test_the_row_for_an_address_that_left_is_one_short_line(self, monkeypatch) -> None:
+        monkeypatch.setattr(marker_sync, "HEARTBEAT_INTERVAL", 0.0)
+        monkeypatch.setattr("openfollow.send_health.FAILING_AFTER_S", 0.0)
+        sync = self._pinned_sync(monkeypatch)
+        sock = MagicMock()
+
+        def refuse(_address) -> None:
+            if sock.bind.call_count >= 2:
+                sync._stop_event.set()
+            raise OSError(errno.EADDRNOTAVAIL, "cannot assign")
+
+        sock.bind.side_effect = refuse
+        with patch.object(_socket, "socket", return_value=sock):
+            sync._send_loop()
+
+        status = sync.send_health.status()
+        assert (status.state, status.error) == ("failing", "interface address 192.0.2.10 is unavailable")
+
+    def test_any_other_bind_failure_keeps_its_traceback(self, monkeypatch, caplog) -> None:
+        own = self._send_loop_records(monkeypatch, caplog, OSError(errno.EACCES, "denied"))
+
+        assert [r.levelname for r in own] == ["ERROR"] * 3
+        assert all(r.exc_info for r in own)
+
+    @pytest.mark.parametrize("step", ["setsockopt", "bind"])
+    def test_an_open_keeps_to_the_address_it_began_with(self, monkeypatch, step: str) -> None:
+        """The station can drop the address from another thread at any point of the open."""
+        sync = self._pinned_sync(monkeypatch)
+        sock = MagicMock()
+
+        def refuse(address) -> None:
+            if address != ("192.0.2.10", 0):
+                raise TypeError(f"bound to {address}")
+            if step == "bind":
+                sync.update_iface_ip(None)
+            raise OSError(errno.EADDRNOTAVAIL, "cannot assign")
+
+        if step == "setsockopt":
+            sock.setsockopt.side_effect = lambda *_args: (
+                sync.update_iface_ip(None) if sock.setsockopt.call_count == 2 else None
+            )
+        sock.bind.side_effect = refuse
+        with patch.object(_socket, "socket", return_value=sock):
+            with pytest.raises(marker_sync.InterfaceUnavailable, match=r"192\.0\.2\.10"):
+                sync._open_tx_socket()
+        sock.close.assert_called_once()
+
     @pytest.mark.parametrize(
         "refusal",
         [

@@ -4270,6 +4270,99 @@ class TestStickPrimingAfterDetection:
         handler.update(0.016)
         assert bus.calls and bus.calls[-1][0] == 1
 
+    @pytest.mark.parametrize("rest", [0.004, -0.004, 0.03])
+    @pytest.mark.parametrize("curve", ["linear", "quadratic"])
+    def test_a_stick_that_never_rests_at_zero_works_without_a_deadzone(self, stubbed_pygame, rest, curve) -> None:
+        # An 8-bit axis has no exact centre.
+        app = FakeApp(controller_cfg=_cfg(deadzone=0.0, curve=curve))
+        joy = FakeJoystick(num_buttons=12, num_axes=6)
+        joy.set_axis(0, -0.9)
+        joy.set_axis(1, rest)
+        handler = self._detect(stubbed_pygame, joy, app=app)
+        assert handler.update(0.016).movements == {}  # stale value: nothing
+        joy.set_axis(0, rest)
+        handler.update(0.016)
+        joy.set_axis(0, -0.9)
+        dx, _dy, _dz = handler.update(0.016).movements[0]
+        assert dx == pytest.approx(app._config.marker.move_speed * handler._apply_deadzone(-0.9))
+
+    def test_a_controller_that_never_rests_at_zero_works_without_a_deadzone(self, stubbed_pygame) -> None:
+        joy = FakeJoystick(num_buttons=12, num_axes=6)
+        handler = self._detect(stubbed_pygame, joy, app=FakeApp(controller_cfg=_cfg(deadzone=0.0)))
+        ctrl = FakeController()
+        handler.controllers = {0: ctrl}
+        ctrl.set_axis(CONTROLLER_AXIS_LEFTX, -30000)
+        assert handler.update(0.016).movements == {}
+        ctrl.set_axis(CONTROLLER_AXIS_LEFTX, 128)
+        handler.update(0.016)
+        ctrl.set_axis(CONTROLLER_AXIS_LEFTX, 30000)
+        assert handler.update(0.016).movements[0][0] > 0
+
+    def test_a_fader_stick_that_never_rests_at_zero_works_without_a_deadzone(self, stubbed_pygame) -> None:
+        bus = _FakeFaderBus()
+        cfg = _cfg(
+            deadzone=0.0,
+            curve="linear",
+            move_xy_stick="right",
+            marker_fader_stick="left_y",
+            marker_fader_max_speed_s=1.0,
+        )
+        joy = FakeJoystick(num_buttons=12, num_axes=6)
+        joy.set_axis(1, -0.8)
+        handler = self._detect(
+            stubbed_pygame, joy, app=FakeApp(controller_cfg=cfg), virtual_faders=bus, marker_resolver=_resolve_to(1)
+        )
+        handler.update(0.016)
+        assert bus.calls == []  # stale value: fader untouched
+        joy.set_axis(1, 0.004)
+        handler.update(0.016)
+        joy.set_axis(1, -0.8)
+        handler.update(0.016)
+        assert bus.calls[-1] == (1, pytest.approx(0.8 * 0.016, rel=0.01))
+
+    @pytest.mark.parametrize("rest", [0.0, 0.004, -0.004])
+    def test_a_released_stick_reads_as_zero_without_a_deadzone(self, stubbed_pygame, rest) -> None:
+        # Anything else creeps, counts as use and holds the control frame's latch.
+        bus = _FakeFaderBus()
+        cfg = _cfg(deadzone=0.0, marker_fader_stick="right_y")
+        joy = FakeJoystick(num_buttons=12, num_axes=6)
+        for axis in range(4):
+            joy.set_axis(axis, rest)
+        handler = self._detect(
+            stubbed_pygame, joy, app=FakeApp(controller_cfg=cfg), virtual_faders=bus, marker_resolver=_resolve_to(1)
+        )
+        for _ in range(3):
+            assert handler.update(0.016).movements == {}
+        assert bus.calls == []
+        assert handler.last_input() == {}
+
+    def test_a_small_push_moves_the_marker_without_a_deadzone(self, stubbed_pygame) -> None:
+        joy = FakeJoystick(num_buttons=12, num_axes=6)
+        handler = self._detect(stubbed_pygame, joy, app=FakeApp(controller_cfg=_cfg(deadzone=0.0)))
+        handler.update(0.016)
+        joy.set_axis(0, 0.02)
+        assert handler.update(0.016).movements[0][0] > 0
+
+    def test_a_deadzone_wider_than_the_rest_band_decides_what_rest_is(self, stubbed_pygame) -> None:
+        joy = FakeJoystick(num_buttons=12, num_axes=6)
+        joy.set_axis(0, 0.2)
+        handler = self._detect(stubbed_pygame, joy, app=FakeApp(controller_cfg=_cfg(deadzone=0.3)))
+        handler.update(0.016)
+        joy.set_axis(0, 0.9)
+        assert handler.update(0.016).movements[0][0] > 0
+
+    def test_a_stick_held_through_the_surface_lock_waits_for_rest_without_a_deadzone(self, stubbed_pygame) -> None:
+        joy = FakeJoystick(num_buttons=12, num_axes=6)
+        handler = self._detect(stubbed_pygame, joy, app=FakeApp(controller_cfg=_cfg(deadzone=0.0)))
+        handler.update(0.016)
+        joy.set_axis(0, 0.9)
+        handler.resume_after_lock()
+        assert handler.update(0.016).movements == {}
+        joy.set_axis(0, 0.004)
+        handler.update(0.016)
+        joy.set_axis(0, 0.9)
+        assert handler.update(0.016).movements[0][0] > 0
+
     def test_directly_injected_pad_is_primed(self, stubbed_pygame) -> None:
         # Pads attached without going through detection (the existing test
         # harness path) are treated as primed, so first-frame movement works.

@@ -221,6 +221,12 @@ RT_DIGITAL_BUTTON_INDICES: tuple[int, ...] = (7,)
 # Trigger deadzone for analog height control
 TRIGGER_DEADZONE = 0.05
 
+# The narrowest deadzone in effect: an 8-bit axis has no exact centre and rests
+# at about 0.004, which must read as zero or the pad never counts as let go.
+MIN_STICK_DEADZONE = 0.01
+# A stick this close to zero has been at rest, whatever the deadzone.
+STICK_REST_BAND = 0.05
+
 CONTROLLER_AXIS_LEFTX = getattr(pygame, "CONTROLLER_AXIS_LEFTX", 0)
 CONTROLLER_AXIS_LEFTY = getattr(pygame, "CONTROLLER_AXIS_LEFTY", 1)
 CONTROLLER_AXIS_RIGHTX = getattr(pygame, "CONTROLLER_AXIS_RIGHTX", 2)
@@ -443,7 +449,7 @@ class GamepadHandler:
         # Pads whose movement stick hasn't been seen at rest yet. A pad opened
         # after a restart can report a stale axis value before the OS delivers
         # its first centering event; stick deflection is discarded until the
-        # stick reads inside the deadzone once (see _update_stick_priming).
+        # stick reads at rest once (see _update_stick_priming).
         self._stick_unprimed: set[int] = set()
         # Pads whose Z input was held through a Surface Lock unlock: no height until it reads zero.
         self._z_held_through_lock: set[int] = set()
@@ -530,7 +536,7 @@ class GamepadHandler:
     def apply_config(self) -> None:
         """Refresh runtime controller settings from app config."""
         cfg = self.app._config.controller
-        self.deadzone = cfg.deadzone
+        self.deadzone = max(cfg.deadzone, MIN_STICK_DEADZONE)
         self.enabled = cfg.enabled
         self.invert_y = cfg.invert_y
         self.curve = cfg.curve
@@ -913,9 +919,9 @@ class GamepadHandler:
         except pygame.error as e:
             logger.error("Error applying controller hotplug: %s", e)
 
-    def _apply_deadzone(self, value: float) -> float:
-        """Deadzone + response curve for a raw stick value (shared with the 3D mouse)."""
-        return shape_axis(value, self.deadzone, self.curve)
+    def _apply_deadzone(self, value: float, deadzone: float | None = None) -> float:
+        """Deadzone (the configured one unless given) + response curve for a raw stick value."""
+        return shape_axis(value, self.deadzone if deadzone is None else deadzone, self.curve)
 
     def _apply_curve(self, value: float) -> float:
         """Response curve for a normalised magnitude in [0, 1] (shared helper)."""
@@ -928,7 +934,9 @@ class GamepadHandler:
             return max(0.0, min(1.0, float(value) / 32768.0))
         return max(-1.0, min(1.0, float(value) / 32768.0))
 
-    def _read_axes_from_controller(self, controller: ControllerProtocol) -> tuple[float, float, float]:
+    def _read_axes_from_controller(
+        self, controller: ControllerProtocol, deadzone: float | None = None
+    ) -> tuple[float, float, float]:
         """
         Read standardized SDL controller axes and return (dx, dy, dz) movement deltas.
 
@@ -938,14 +946,16 @@ class GamepadHandler:
             ax_x, ax_y = CONTROLLER_AXIS_RIGHTX, CONTROLLER_AXIS_RIGHTY
         else:
             ax_x, ax_y = CONTROLLER_AXIS_LEFTX, CONTROLLER_AXIS_LEFTY
-        stick_x = self._apply_deadzone(self._normalize_controller_axis(controller.get_axis(ax_x)))
-        stick_y = self._apply_deadzone(self._normalize_controller_axis(controller.get_axis(ax_y)))
+        stick_x = self._apply_deadzone(self._normalize_controller_axis(controller.get_axis(ax_x)), deadzone)
+        stick_y = self._apply_deadzone(self._normalize_controller_axis(controller.get_axis(ax_y)), deadzone)
 
         if self.invert_y:
             return (stick_x, stick_y, 0.0)
         return (stick_x, -stick_y, 0.0)
 
-    def _read_axes_from_joystick(self, joystick: JoystickProtocol) -> tuple[float, float, float]:
+    def _read_axes_from_joystick(
+        self, joystick: JoystickProtocol, deadzone: float | None = None
+    ) -> tuple[float, float, float]:
         """
         Read raw joystick axes and return (dx, dy, dz) movement deltas.
 
@@ -959,47 +969,54 @@ class GamepadHandler:
         if num_axes <= max(x_idx, y_idx):
             return (0.0, 0.0, 0.0)
 
-        stick_x = self._apply_deadzone(joystick.get_axis(x_idx))
-        stick_y = self._apply_deadzone(joystick.get_axis(y_idx))
+        stick_x = self._apply_deadzone(joystick.get_axis(x_idx), deadzone)
+        stick_y = self._apply_deadzone(joystick.get_axis(y_idx), deadzone)
 
         if self.invert_y:
             return (stick_x, stick_y, 0.0)
         return (stick_x, -stick_y, 0.0)
 
-    def _read_axes(self, controller_idx: int, joystick: JoystickProtocol) -> tuple[float, float, float]:
+    def _read_axes(
+        self, controller_idx: int, joystick: JoystickProtocol, deadzone: float | None = None
+    ) -> tuple[float, float, float]:
         """Read movement axes from the best available backend for a controller."""
         try:
             controller = self.controllers.get(controller_idx)
             if controller is not None:
-                return self._read_axes_from_controller(controller)
-            return self._read_axes_from_joystick(joystick)
+                return self._read_axes_from_controller(controller, deadzone)
+            return self._read_axes_from_joystick(joystick, deadzone)
         except pygame.error as e:
             logger.warning("Error reading axes from gamepad instance %s: %s", controller_idx, e)
             return (0.0, 0.0, 0.0)
 
-    def _update_stick_priming(self, controller_idx: int, dx: float, dy: float, fader: float = 0.0) -> bool:
+    def _update_stick_priming(self, controller_idx: int, joystick: JoystickProtocol) -> bool:
         """Return whether this pad's stick deflection is trustworthy yet.
 
         A pad opened after a restart can report a stale axis value before the OS
         delivers its first centering event; without a rest reference that phantom
-        slides the marker into a corner. The first in-deadzone reading proves the
-        axis is live and centered, so deflection before that is discarded. A
+        slides the marker into a corner. The first reading at rest (inside the
+        deadzone or ``STICK_REST_BAND``, the wider one) proves the axis is live
+        and centered, so deflection before that is discarded. A
         trigger-style ``current - baseline`` delta is unsuitable here because a
         spring-centered stick would then mis-zero a held position. Pads injected
-        directly (no ``_detect_controllers``) default to primed. ``fader`` is the
-        marker-fader stick, which is never the movement stick.
+        directly (no ``_detect_controllers``) default to primed. The
+        marker-fader stick, never the movement stick, has to rest too.
         """
         if controller_idx not in self._stick_unprimed:
             return True
-        if dx == 0.0 and dy == 0.0 and fader == 0.0:
-            self._stick_unprimed.discard(controller_idx)
-            return True
-        return False
+        rest = max(self.deadzone, STICK_REST_BAND)
+        if any(self._read_axes(controller_idx, joystick, rest)):
+            return False
+        if self._read_marker_fader_deflection(controller_idx, joystick, rest):
+            return False
+        self._stick_unprimed.discard(controller_idx)
+        return True
 
     def _read_marker_fader_deflection(
         self,
         controller_idx: int,
         joystick: JoystickProtocol,
+        deadzone: float | None = None,
     ) -> float:
         """Read the configured marker-fader stick Y axis.
 
@@ -1039,7 +1056,7 @@ class GamepadHandler:
                 e,
             )
             return 0.0
-        return -self._apply_deadzone(raw)
+        return -self._apply_deadzone(raw, deadzone)
 
     @staticmethod
     def _read_button_state(joystick: JoystickProtocol, button_idx: int) -> bool:
@@ -1550,7 +1567,7 @@ class GamepadHandler:
                 # Discard a stale stick reading from a pad that hasn't centered
                 # since (re)detection, so a restart can't fling the marker.
                 fader_deflection = self._read_marker_fader_deflection(controller_idx, joystick)
-                stick_primed = self._update_stick_priming(controller_idx, dx, dy, fader_deflection)
+                stick_primed = self._update_stick_priming(controller_idx, joystick)
                 if not stick_primed:
                     dx = dy = 0.0
                 # Counted as use only once it can reach the marker.

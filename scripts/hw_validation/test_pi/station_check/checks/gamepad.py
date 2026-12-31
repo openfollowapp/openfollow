@@ -61,6 +61,28 @@ def xbox_controls(ctx: Context) -> None:
     _controls(ctx, "xbox")
 
 
+@check(
+    "gamepad.no_deadzone",
+    "The sticks of a USB gamepad work with a deadzone of 0",
+    picos={1: "mouse3d", 2: "gamepad"},
+    seconds=12,
+)
+def no_deadzone(ctx: Context) -> None:
+    """The simulated pad has 8-bit axes, which rest beside zero."""
+    ctx.spend_settings()
+    pico = ctx.picos[2]
+    ctx.station.submit("/section/gamepad", enabled="on", deadzone="0")  # a checkbox left out is off
+    time.sleep(2)  # OpenFollow does not say when it uses them
+    pico.unplug()  # sticks are ignored from the plugging in until they were at rest
+    ctx.station.wait_until("the missing gamepad", lambda: ctx.station.slot(2).get("state") == "missing", 5)
+    pico.plug("gamepad")
+    ctx.station.wait_until("the return to slot 2", lambda: ctx.station.slot(2).get("state") == "connected", 8)
+    time.sleep(0.5)
+    for command, direction in (("axis rx 1000", (1, 0, 0)), ("axis ry -1000", (0, -1, 0))):
+        expect_move(ctx, push(ctx, pico, command), command, 2, direction)
+    expect_still(ctx, rest(ctx, 3), "with the stick released", 1, 2)
+
+
 def _unplug(ctx: Context, pico: Pico, device: str) -> None:
     place = lose_while(ctx, pico, 2, "axis rx 1000", TRIGGERS[device][1], "button rb 1")
     ctx.station.wait_until("the missing gamepad", lambda: ctx.station.slot(2).get("state") == "missing", 5)

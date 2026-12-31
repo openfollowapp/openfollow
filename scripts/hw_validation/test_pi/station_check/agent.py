@@ -38,6 +38,7 @@ BACKUP = "station-check-backup"
 MANIFEST = "manifest.json"
 HTTP_TIMEOUT_S = 5
 SYSFS = Path("/sys")
+SLOW_ANSWER_S = 0.05  # a few milliseconds are usual
 
 
 def merged(own: dict[str, Any], profile: dict[str, Any]) -> dict[str, Any]:
@@ -143,8 +144,11 @@ class Agent:
             while not stop.is_set():
                 for marker in markers:
                     try:
+                        asked = time.monotonic()
                         place = self.op_http(f"/api/paths/marker/{marker}")
-                        samples.append([marker, time.monotonic() - begun, place["x"], place["y"], place["z"]])
+                        took = time.monotonic() - asked
+                        if took <= SLOW_ANSWER_S:  # one that took longer does not say when the marker was there
+                            samples.append([marker, asked + took / 2 - begun, place["x"], place["y"], place["z"]])
                     except (OSError, ValueError, KeyError, TypeError):
                         pass  # a gap in the samples, which the check sees
                 stop.wait(every)

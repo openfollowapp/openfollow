@@ -4,9 +4,10 @@
 """Send commands to a simulating Pico from the test Pi, standard library only.
 
     python3 pico_command.py 1 "plug xbox" "axis lx 500" "release"
-    python3 pico_command.py 2 status
+    python3 pico_command.py 2 "button w 1" "wait 300" "button w 0"
 
-Commands are listed in pico/main.py. The exit status is 1 when a Pico refuses one or does not answer.
+Commands are listed in pico/main.py; ``wait <ms>`` pauses in between. The exit status is 1
+when a Pico refuses one or does not answer.
 """
 
 import os
@@ -37,16 +38,19 @@ class Pico:
 
     def send(self, command: str, timeout: float = TIMEOUT_S) -> str:
         """The Pico's reply line; raises ``TimeoutError`` without one."""
-        termios.tcflush(self.fd, termios.TCIFLUSH)  # a late reply to an earlier command
-        os.write(self.fd, command.encode() + b"\n")
-        reply = b""
+        # Tells the reply from one a sender that was stopped did not wait for.
+        tag = f"#{os.urandom(3).hex()} ".encode()
+        os.write(self.fd, tag + command.encode() + b"\n")
+        received = b""
         deadline = time.monotonic() + timeout
-        while not reply.endswith(b"\n"):
+        while True:
             left = deadline - time.monotonic()
             if left <= 0 or not select.select([self.fd], [], [], left)[0]:
-                raise TimeoutError(f"no answer to {command!r}, got {reply!r}")
-            reply += os.read(self.fd, 256)
-        return reply.decode(errors="replace").strip()
+                raise TimeoutError(f"no answer to {command!r}, got {received!r}")
+            received += os.read(self.fd, 256)
+            for line in received.splitlines(keepends=True):
+                if line.startswith(tag) and line.endswith(b"\n"):
+                    return line[len(tag) :].decode(errors="replace").strip()
 
 
 def main() -> int:
@@ -56,6 +60,9 @@ def main() -> int:
     pico = Pico(PORTS[sys.argv[1]])
     failed = False
     for command in sys.argv[2:]:
+        if command.startswith("wait "):
+            time.sleep(int(command[5:]) / 1000)
+            continue
         try:
             reply = pico.send(command)
         except TimeoutError as exc:

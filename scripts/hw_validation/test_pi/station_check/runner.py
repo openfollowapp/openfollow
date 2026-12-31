@@ -18,6 +18,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
 
+from . import testdata
 from .capture import Capture
 from .picture import Picture
 from .plug import Plug
@@ -115,7 +116,14 @@ PARTS = {
 class Context:
     """What a check works with."""
 
-    def __init__(self, station: Station, picos: dict[int, Pico], rig: Rig | None = None) -> None:
+    def __init__(
+        self,
+        station: Station,
+        picos: dict[int, Pico],
+        rig: Rig | None = None,
+        renew: Callable[[], None] = lambda: None,
+    ) -> None:
+        self.renew = renew  # to be called every few minutes, so the station does not count as free
         self.station, self.picos, self._rig = station, picos, rig or Rig()
         self.values: dict[str, Any] = {}
         self.pictures: dict[str, Picture] = {}
@@ -283,6 +291,10 @@ class Runner:
         """Hold the station; the text says who else does, empty once it is held."""
         status, holder = self.station.busy("take", self._busy_id, str(BUSY_MINUTES), "a station check")
         return holder if status else ""
+
+    def _renew(self) -> None:
+        if holder := self._take():
+            raise RigError(f"the station was taken by {holder}")
 
     def hold(self, wait_s: float) -> None:
         deadline = time.monotonic() + wait_s
@@ -467,6 +479,8 @@ class Runner:
         result = Result(check.name, check.area, check.title, SKIPPED)
         missing = [f"Pico {number}" for number in check.picos if number not in self.picos]
         missing += [PARTS[part] for part in check.needs if getattr(self.rig, part) is None]
+        if check.data and (absent := testdata.missing(check.data)):
+            missing.append(absent)
         if missing:
             result.attempts.append(Attempt(SKIPPED, f"needs {' and '.join(missing)}", 0.0, {}))
         else:
@@ -482,7 +496,7 @@ class Runner:
         self.log(f"{result.outcome:8} {check.name}{reason}")
 
     def _attempt(self, check: Check, result: Result) -> None:
-        context = Context(self.station, self.picos, self.rig)
+        context = Context(self.station, self.picos, self.rig, self._renew)
         context.recordings = self._recordings
         begun, clock = time.monotonic(), 0.0
         self.station.motions.clear()
@@ -516,9 +530,7 @@ class Runner:
         clock: float = self.station.call("time")
         with contextlib.suppress(CheckFailed, RigError):  # tried again at the end
             self._delete_recordings()
-        holder = self._take()
-        if holder:
-            raise RigError(f"the station was taken by {holder}")
+        self._renew()
         if not self._fresh or self._own_video != check.own_video:
             self._own_video = check.own_video
             self._load()

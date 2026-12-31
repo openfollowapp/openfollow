@@ -29,6 +29,7 @@ class Check:
     picos: Mapping[int, str] = field(default_factory=dict)  # what each Pico the check needs is
     seconds: int = 10
     needs: tuple[str, ...] = ()  # the parts of the ``Rig`` it cannot do without
+    data: str = ""  # a data set of ``testdata.toml`` it cannot do without
     own_video: bool = False  # with the station's own video source instead of the still picture
 
 
@@ -42,6 +43,7 @@ def check(
     picos: Mapping[int, str] | None = None,
     seconds: int = 10,
     needs: tuple[str, ...] = (),
+    data: str = "",
     own_video: bool = False,
 ) -> Callable[[Callable[[Context], None]], Callable[[Context], None]]:
     """Register a check. ``name`` starts with its area, a commit scope or ``base``: ``input.midi_fader``."""
@@ -49,7 +51,7 @@ def check(
     def register(run: Callable[[Context], None]) -> Callable[[Context], None]:
         if name in CHECKS:
             raise ValueError(f"two checks are named {name}")
-        CHECKS[name] = Check(name, name.partition(".")[0], title, run, picos or {}, seconds, needs, own_video)
+        CHECKS[name] = Check(name, name.partition(".")[0], title, run, picos or {}, seconds, needs, data, own_video)
         return run
 
     return register

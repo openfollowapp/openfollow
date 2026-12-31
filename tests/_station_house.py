@@ -58,12 +58,13 @@ class House:
         self.settings, self.saving = {"psn.port": "a", "marker catalog": "c"}, False
         self.recordings: dict[str, dict[str, Any]] = {}
         self.motions: list[Any] = []
+        self.played, self.unplugged = "", FAR
         self.picos = {1: self}
         self._motion: Any = None
         clock = SimpleNamespace(monotonic=lambda: self.now, sleep=self.sleep)
         for module in (
             tool.moves,
-            *(getattr(tool, name) for name in ("video", "power", "base") if name in vars(tool)),
+            *(getattr(tool, name) for name in ("video", "power", "base", "long") if name in vars(tool)),
         ):
             monkeypatch.setattr(module, "time", clock)
         rig = tool.runner.Rig(receivers=self, card=self, camera_plug=self.camera, station_plug=self.mains)
@@ -146,6 +147,47 @@ class House:
         state = "recording" if self.fault == "the recording still counts as running" else each["state"]
         files = [{"started_s": 1.5}, {"started_s": None}]
         return {"about": {"state": state, "files": files}, "videos": [[100, plays - 11.5], [300, 10.0]]}
+
+    def _time(self) -> float:
+        return self.now
+
+    def _play(self, rows: str) -> None:
+        self.played = rows
+
+    def _play_stop(self) -> bool:
+        self.played = ""
+        return self.fault != "the movement ends"
+
+    def _memory(self) -> float:
+        growth = 60 if self.fault == "the memory grows" else 5
+        return 400 + 100 * min(1.0, self.now / 1200) + growth * self.now / 3600
+
+    def _log_errors(self, since: float) -> list[str]:
+        outage = since <= self.camera.off_from < self.now
+        lines = ["[ERROR] cannot reach the camera"] if outage else []
+        if self.fault == "a crash without the camera" and outage:
+            lines.append("Traceback of a crash")
+        if self.fault == "an error without the 3D Mouse" and since <= self.unplugged < self.now:
+            lines.append("[ERROR] no mouse")
+        if self.fault == "the log has errors" and since <= 9000 < self.now:
+            lines.append("[ERROR] broken")
+        return lines
+
+    # -- the receivers
+
+    @contextlib.contextmanager
+    def record(self) -> Iterator[Any]:
+        begun, last = self.now, SimpleNamespace(until=0.0)
+        rate = 58.0
+
+        def frames(output: str) -> list[Any]:
+            if self.fault == f"{output} is unreadable":
+                raise self.tool.outputs.Unreadable("a bit is wrong")
+            slow = self.fault == f"{output} is slow" and begun > 5000
+            return [SimpleNamespace(systems=set())] * round((last.until - begun) * (20.0 if slow else rate))
+
+        yield SimpleNamespace(frames=frames)
+        last.until = self.now
 
     # -- the web interface
 
@@ -237,6 +279,7 @@ class House:
         self.pushed = command != "release" and not stuck and not self._menu()
 
     def unplug(self) -> None:
+        self.unplugged = self.now
         self.plugged = False
 
     def plug(self, _device: str) -> None:

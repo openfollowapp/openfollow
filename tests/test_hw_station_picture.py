@@ -17,8 +17,9 @@ from typing import Any
 import numpy as np
 import pytest
 
+from tests._station_screen import HEIGHT, WIDTH, ball, ppm, stage, yuyv
+
 _TEST_PI = Path(__file__).resolve().parents[1] / "scripts" / "hw_validation" / "test_pi"
-_W, _H = 1920, 1080
 
 
 @pytest.fixture
@@ -30,34 +31,6 @@ def tool(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     )
 
 
-def _stage() -> Any:
-    """An RGB picture, bright to the right, red at the top left and blue at the bottom."""
-    image = np.zeros((_H, _W, 3), dtype=np.uint8)
-    image[:, :] = np.linspace(20, 200, _W, dtype=np.uint8)[None, :, None]
-    image[:200, :400] = (220, 30, 40)
-    image[900:, :] = (10, 20, 180)
-    return image
-
-
-def _yuyv(image: Any) -> bytes:
-    red, green, blue = (image[:, :, n].astype(float) for n in range(3))
-    y = 0.299 * red + 0.587 * green + 0.114 * blue
-    data = np.empty((_H, _W * 2), dtype=np.uint8)
-    data[:, 0::2] = np.round(7 + y * 248 / 255)  # its black is not quite 0
-    data[:, 1::4] = np.clip(np.round(128 + 0.564 * (blue - y)[:, ::2]), 0, 255)
-    data[:, 3::4] = np.clip(np.round(128 + 0.713 * (red - y)[:, ::2]), 0, 255)
-    return data.tobytes()
-
-
-def _ppm(image: Any) -> bytes:
-    return b"P6\n1920 1080\n255\n" + bytes(image.tobytes())
-
-
-def _ball(image: Any, x: float, y: float, colour: tuple[int, int, int], radius: int) -> None:
-    rows, columns = np.ogrid[:_H, :_W]
-    image[(columns - x) ** 2 + (rows - y) ** 2 <= radius**2] = colour
-
-
 # --------------------------------------------------------------------------- #
 # Pictures
 # --------------------------------------------------------------------------- #
@@ -65,8 +38,8 @@ def _ball(image: Any, x: float, y: float, colour: tuple[int, int, int], radius: 
 
 @pytest.mark.unit
 def test_the_blocks_of_the_card_and_of_a_screenshot_agree(tool: SimpleNamespace) -> None:
-    image = _stage()
-    seen, drawn = tool.picture.Picture(_yuyv(image)).blocks(), tool.picture.ppm_blocks(_ppm(image))
+    image = stage()
+    seen, drawn = tool.picture.Picture(yuyv(image)).blocks(), tool.picture.ppm_blocks(ppm(image))
     assert len(seen) == len(drawn) == 96 * 54
     for there, here in zip(seen, drawn, strict=True):
         assert there == pytest.approx(here, abs=1.0)
@@ -85,9 +58,9 @@ def test_a_screenshot_of_another_size_is_refused(tool: SimpleNamespace, data: by
 @pytest.mark.unit
 def test_a_saved_picture_has_the_colours_of_the_card(tool: SimpleNamespace, tmp_path: Path) -> None:
     cv2 = pytest.importorskip("cv2")
-    image = _stage()
+    image = stage()
     path = tmp_path / "picture.png"
-    path.write_bytes(tool.picture.Picture(_yuyv(image)).png())
+    path.write_bytes(tool.picture.Picture(yuyv(image)).png())
     saved = cv2.imread(str(path))[:, :, ::-1]
     assert saved.shape == image.shape
     assert np.abs(saved.astype(int) - image).max() <= 10  # with the black of the card
@@ -95,12 +68,12 @@ def test_a_saved_picture_has_the_colours_of_the_card(tool: SimpleNamespace, tmp_
 
 @pytest.mark.unit
 def test_only_pixels_inside_the_box_that_changed_enough_count(tool: SimpleNamespace) -> None:
-    before, after = np.full((_H, _W, 3), 100, dtype=np.uint8), np.full((_H, _W, 3), 100, dtype=np.uint8)
+    before, after = np.full((HEIGHT, WIDTH, 3), 100, dtype=np.uint8), np.full((HEIGHT, WIDTH, 3), 100, dtype=np.uint8)
     after[10:12, 1910:1914] = 160
     after[10:12, 1915] = 110
     after[40, 1911] = 255
     after[1070:, 1912:] = 255  # rows above the picture are not its last ones
-    pictures = [tool.picture.Picture(_yuyv(image)) for image in (before, after)]
+    pictures = [tool.picture.Picture(yuyv(image)) for image in (before, after)]
     pixels = tool.picture.changed(*pictures, (1912, -5, 2000, 30), 40)
     assert pixels == [(1912, 10), (1913, 10), (1912, 11), (1913, 11)]
     assert tool.picture.centre(pixels) == (1912.5, 10.5)
@@ -111,9 +84,9 @@ def test_only_pixels_inside_the_box_that_changed_enough_count(tool: SimpleNamesp
 def test_a_pixel_as_bright_as_before_in_another_colour_counts(
     tool: SimpleNamespace, colour: tuple[int, int, int]
 ) -> None:
-    before, after = np.full((_H, _W, 3), 100, dtype=np.uint8), np.full((_H, _W, 3), 100, dtype=np.uint8)
+    before, after = np.full((HEIGHT, WIDTH, 3), 100, dtype=np.uint8), np.full((HEIGHT, WIDTH, 3), 100, dtype=np.uint8)
     after[20, 100:104] = colour
-    pictures = [tool.picture.Picture(_yuyv(image)) for image in (before, after)]
+    pictures = [tool.picture.Picture(yuyv(image)) for image in (before, after)]
     assert tool.picture.changed(*pictures, (91, 10, 131, 30), 40) == [(x, 20) for x in range(100, 104)]
 
 
@@ -153,7 +126,9 @@ def _wait(true: Any) -> None:
 
 @pytest.mark.integration
 def test_the_newest_whole_picture_is_kept(tool: SimpleNamespace, card: Any, tmp_path: Path) -> None:
-    old, new, part = (bytes([level]) * size for level, size in ((10, _W * _H * 2), (90, _W * _H * 2), (200, 5000)))
+    old, new, part = (
+        bytes([level]) * size for level, size in ((10, WIDTH * HEIGHT * 2), (90, WIDTH * HEIGHT * 2), (200, 5000))
+    )
     opened = card(old, new, part)
     _wait(lambda: (picture := opened.newest()) is not None and picture.data == new)
     assert opened.save(tmp_path / "picture.png")
@@ -162,7 +137,7 @@ def test_the_newest_whole_picture_is_kept(tool: SimpleNamespace, card: Any, tmp_
 
 @pytest.mark.integration
 def test_what_is_no_picture_ends_the_reading(card: Any) -> None:
-    opened = card(bytes(_W * _H * 2), magic=b"what")
+    opened = card(bytes(WIDTH * HEIGHT * 2), magic=b"what")
     opened._thread.join(30)
     assert not opened._thread.is_alive() and opened.newest() is None
 
@@ -174,7 +149,7 @@ def test_the_fluent_pictures_come_between_the_others(
 ) -> None:
     monkeypatch.setattr(tool.capture, "LOGO_S", 0.0)
     monkeypatch.setattr(tool.capture, "CLOSED_S", 0.0)
-    whole = bytes(_W * _H * 2)
+    whole = bytes(WIDTH * HEIGHT * 2)
     opened = card(whole, fluent=(b"one", b"one", b"other"))
     seen: list[Any] = []
 
@@ -229,7 +204,7 @@ class _Screen:
         return [(960.3 - 90 * x, 700.6 - 60 * y - 80 * z) for x, y, z in places]
 
     def _draw(self) -> Any:
-        image = _stage()
+        image = stage()
         for marker, place in self.places.items():
             x, y = self.project(place)[0]
             if self.fault == "a marker is missing" and marker == 2:
@@ -239,7 +214,7 @@ class _Screen:
             if self.fault == "markers do not move":
                 x, y = 960, 540
             radius = 3 if self.fault == "markers are dots" else 14
-            _ball(image, x, y, {1: (255, 255, 0), 2: (0, 40, 0)}[marker], radius)
+            ball(image, x, y, {1: (255, 255, 0), 2: (0, 40, 0)}[marker], radius)
         return image
 
     def next(self) -> Any:
@@ -249,11 +224,11 @@ class _Screen:
         if self.fault == "colours are swapped":
             image = image[:, :, ::-1]
         image[10:30, 1700:1800] = 255  # the load of the station, which changes
-        return self.tool.picture.Picture(_yuyv(image)) if self.fault != "no picture" else None
+        return self.tool.picture.Picture(yuyv(image)) if self.fault != "no picture" else None
 
     def screenshot(self) -> Any:
-        image = np.full((_H, _W, 3), 90, dtype=np.uint8) if self.fault == "nothing is drawn" else self._draw()
-        return self.tool.picture.ppm_blocks(_ppm(image))
+        image = np.full((HEIGHT, WIDTH, 3), 90, dtype=np.uint8) if self.fault == "nothing is drawn" else self._draw()
+        return self.tool.picture.ppm_blocks(ppm(image))
 
 
 @pytest.mark.unit

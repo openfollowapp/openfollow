@@ -222,6 +222,12 @@ there, and a run waits for a gate or a recording that is going on.
   picture has to match what `grim` reads from the station's compositor, the markers have to
   be where the station says they are on the picture, and a movement has to be even, seen at
   60 pictures a second. Without a card these checks are skipped.
+- **Plugs**: Shelly plugs switch the power of the camera. `~/station-check.toml` on the test
+  Pi says where they are (`plug.py`); without it these checks are skipped. A plug that is
+  switched off gets the time after which it switches on again by itself. The checks of the
+  camera (`own_video=True`) run with the station's own video source, all others with a
+  still picture of the Media Gallery.
+  What the camera looks at needs light: in the dark two of them end with `error`.
 - **Result**: `report.md`, `report.json` and `summary.md` in `~/station-checks/<time>/` on
   the test Pi. A check that fails runs once more on a restarted OpenFollow and counts as
   `unstable` when it passes then; its picture from the capture card, OpenFollow's log and

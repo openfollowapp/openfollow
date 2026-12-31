@@ -19,6 +19,7 @@ from typing import Any, Protocol
 
 from .capture import Capture
 from .picture import Picture
+from .plug import Plug
 from .receivers import OSC, RTTRPM, Receivers
 from .registry import Check
 from .station import CheckFailed, RigError, Station
@@ -28,6 +29,7 @@ BUSY_MINUTES = 30  # renewed before every check, so a run that died frees the st
 ANSWER_S = 60.0
 RESTORE_TRIES = 6
 RESTORE_PAUSE_S = 20.0
+VIDEO = ("video_source_type", "testpattern_selected_media", "rtsp_url")  # the still picture in station_profile.toml
 DEVICE = "mouse3d"  # what a Pico is that a check does not need
 # What OpenFollow calls the controllers among the devices.
 CONTROLLERS = {"mouse3d": "SpaceNavigator", "gamepad": "Logitech Dual Action", "xbox": "Xbox 360 Controller"}
@@ -96,9 +98,10 @@ class Rig:
 
     receivers: Receivers | None = None
     card: Capture | None = None
+    camera_plug: Plug | None = None
 
 
-PARTS = {"receivers": "the receivers", "card": "the capture card"}
+PARTS = {"receivers": "the receivers", "card": "the capture card", "camera_plug": "the plug of the camera"}
 
 
 class Context:
@@ -115,6 +118,18 @@ class Context:
         if self._rig.receivers is None:
             raise RigError("nothing receives the outputs")
         return self._rig.receivers
+
+    @property
+    def camera_plug(self) -> Plug:
+        if self._rig.camera_plug is None:
+            raise RigError("the camera has no plug")
+        return self._rig.camera_plug
+
+    def cut_camera(self, seconds: float) -> None:
+        """Take the camera's power away, unless someone records what it shows."""
+        if self.station.get("/api/recording")["state"] != "idle":
+            raise RigError("the camera keeps its power: the station is recording")
+        self.camera_plug.cut(seconds)
 
     @property
     def card(self) -> Capture:
@@ -229,6 +244,7 @@ class Runner:
         # The same for every run from here: only one goes on at a time, and it follows one that died.
         self._busy_id = f"check-{socket.gethostname()}"
         self._fresh = False  # whether OpenFollow runs with the test settings as they are in the file
+        self._own_video = False  # which settings those are
         self._own_keyboards = 0  # plugged into the station besides the Picos
 
     # -- holding the station ------------------------------------------------------
@@ -305,6 +321,9 @@ class Runner:
             raise RigError(f"the station's USB: {exc}") from exc
         sockets = self.station.sockets()
         profile = tomllib.loads(PROFILE)
+        if self._own_video:
+            for name in VIDEO:
+                del profile[name]
         profile["controller"]["slot_pins"] = [
             {"slot": number, "key": sockets[pico.serial], "kind": DEVICE, "label": ""}
             for number, pico in self.picos.items()
@@ -333,6 +352,9 @@ class Runner:
         with contextlib.suppress(OSError):
             self._picture("last")
         self._let_go()
+        if self.rig.camera_plug is not None:
+            with contextlib.suppress(RigError):
+                self.rig.camera_plug.restore()
         if self.run.settings == "not restored":
             self.log("Restoring the station's settings.")
             self._restore()
@@ -427,7 +449,8 @@ class Runner:
         holder = self._take()
         if holder:
             raise RigError(f"the station was taken by {holder}")
-        if not self._fresh:
+        if not self._fresh or self._own_video != check.own_video:
+            self._own_video = check.own_video
             self._load()
         devices = {number: check.picos.get(number, DEVICE) for number in self.picos}
         plugged = [devices[number] for number, pico in self.picos.items() if pico.plug(devices[number])]

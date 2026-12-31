@@ -1,0 +1,480 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 OpenFollow Project
+# Copyright (C) 2026 Paul Hermann and Michel Honold
+"""How the station checks read PSN, OTP, RTTrPM and OSC, and what they object to.
+
+OTP, RTTrPM and OSC packets come from OpenFollow's encoders and ``pythonosc``; PSN ones are put together here by the
+protocol description, since ``pypsn`` marks every chunk as one that holds chunks.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import importlib
+import itertools
+import socket
+import struct
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from pythonosc.osc_message_builder import OscMessageBuilder
+
+from openfollow.axes import AxisMap
+from openfollow.otp.server import (
+    encode_otp_module_advertisement_packet,
+    encode_otp_name_advertisement_packet,
+    encode_otp_transform_packet,
+)
+from openfollow.psn.marker import Marker
+from openfollow.rttrpm.server import encode_rttrpm_packet
+
+_TEST_PI = Path(__file__).resolve().parents[1] / "scripts" / "hw_validation" / "test_pi"
+# The second is longer than an OTP name can be, which ends inside its "ø".
+_NAMES = {1: "Søren", 2: "Followspot stage right, front tøss"}
+_CID = bytes(range(16))
+
+
+@pytest.fixture
+def tool(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    monkeypatch.syspath_prepend(str(_TEST_PI))
+    names = ("registry", "runner", "station", "receivers", "moves", "checks.outputs")
+    return SimpleNamespace(
+        **{name.rpartition(".")[2]: importlib.import_module(f"station_check.{name}") for name in names}
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Packets
+# --------------------------------------------------------------------------- #
+
+
+def _chunk(number: int, body: bytes, holds_chunks: bool = False) -> bytes:
+    return struct.pack("<HH", number, len(body) | holds_chunks << 15) + body
+
+
+def _psn_header(frame: int, version: int = 2) -> bytes:
+    return _chunk(0, struct.pack("<QBBBB", 12345, version, 2, frame, 1))
+
+
+def _psn(frame: int, places: dict[int, Any], speeds: dict[int, Any], status: float = 1.0) -> bytes:
+    trackers = b"".join(
+        _chunk(
+            number,
+            _chunk(0, struct.pack("<3f", *place))
+            + _chunk(1, struct.pack("<3f", *speeds[number]))
+            + _chunk(3, struct.pack("<f", status))
+            + _chunk(6, struct.pack("<Q", 99)),
+            True,
+        )
+        for number, place in places.items()
+    )
+    return _chunk(0x6755, _psn_header(frame) + _chunk(1, trackers, True), True)
+
+
+def _psn_info(frame: int, names: dict[int, str]) -> bytes:
+    trackers = b"".join(_chunk(number, _chunk(0, name.encode()), True) for number, name in names.items())
+    return _chunk(0x6756, _psn_header(frame) + _chunk(1, b"A station") + _chunk(2, trackers, True), True)
+
+
+def _markers(places: dict[int, Any], names: dict[int, str]) -> list[Marker]:
+    markers = [Marker(number, names[number]) for number in places]
+    for marker in markers:
+        marker.set_pos(*places[marker.marker_id])
+    return markers
+
+
+def _otp(folio: int, places: dict[int, Any], names: dict[int, str] = _NAMES, system: int = 200) -> bytes:
+    return encode_otp_transform_packet(
+        cid=_CID,
+        component_name="A",
+        folio=folio,
+        system_number=system,
+        timestamp_us=5,
+        markers=_markers(places, names),
+        priority=9,
+    )
+
+
+def _otp_names(folio: int, names: dict[int, str], system: int = 200) -> bytes:
+    markers = [Marker(number, name) for number, name in names.items()]
+    return encode_otp_name_advertisement_packet(
+        cid=_CID, component_name="A", folio=folio, system_number=system, markers=markers
+    )
+
+
+def _rttrpm(number: int, places: dict[int, Any], names: dict[int, str] = _NAMES) -> bytes:
+    return encode_rttrpm_packet(number, [SimpleNamespace(name=names[n], pos=p) for n, p in places.items()])  # type: ignore[misc]
+
+
+def _osc(marker: int, place: Any, address: str = "/station-check/") -> bytes:
+    message = OscMessageBuilder(f"{address}{marker}")
+    for value in place:
+        message.add_arg(value, "f")
+    data: bytes = message.build().dgram
+    return data
+
+
+_PLACES = {1: (-4.123, 5.75, 2.5), 2: (0.0, -0.001, 0.0)}
+_SPEEDS = {1: (2.0, 0.0, -0.5), 2: (0.0, 0.0, 0.0)}
+
+
+@pytest.mark.unit
+def test_the_packets_of_every_output_are_read(tool: SimpleNamespace) -> None:
+    read = tool.receivers
+    psn = read.read_psn(_psn(7, _PLACES, _SPEEDS))
+    assert (psn.output, psn.sequence, psn.valid) == ("psn", 7, {1: 1.0, 2: 1.0})
+    assert psn.speeds == _SPEEDS
+    otp = read.read_otp(_otp(70000, _PLACES))
+    rttrpm = read.read_rttrpm(_rttrpm(9, _PLACES))
+    assert (otp.output, otp.sequence, rttrpm.sequence) == ("otp", 70000, 9)
+    assert rttrpm.places == {_NAMES[number]: place for number, place in _PLACES.items()}
+    for places in (psn.places, otp.places, read.read_osc(_osc(1, _PLACES[1])).places):
+        for number, place in places.items():
+            assert place == pytest.approx(_PLACES[number], abs=1e-6)
+    names = [read.read_psn(_psn_info(3, _NAMES)), read.read_otp(_otp_names(1, _NAMES))]
+    in_otp = {1: "Søren", 2: "Followspot stage right, front t"}
+    assert [(frame.output, frame.names) for frame in names] == [("psn info", _NAMES), ("otp names", in_otp)]
+    modules = encode_otp_module_advertisement_packet(cid=_CID, component_name="A", folio=2)
+    assert read.read_otp(modules).names == {}
+
+
+@pytest.mark.unit
+def test_an_otp_position_in_millimetres_is_read_as_such(tool: SimpleNamespace) -> None:
+    data = bytearray(_otp(1, {1: (0.002, 0.0, 0.0)}))
+    data[-13] = 0x80
+    assert tool.receivers.read_otp(bytes(data)).places == {1: (2.0, 0.0, 0.0)}
+
+
+# What pypsn sends for a position.
+_PSN_POSITION_MARKED_AS_CHUNKS = _chunk(
+    0x6755, _psn_header(1) + _chunk(1, _chunk(4, _chunk(0, bytes(12), True), True), True), True
+)
+
+
+def _flip(data: bytes, at: int) -> bytes:
+    return data[:at] + bytes([data[at] ^ 0xFF]) + data[at + 1 :]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("output", "data", "reason"),
+    [
+        ("psn", _PSN_POSITION_MARKED_AS_CHUNKS, "value 0"),
+        ("psn", _chunk(0x6755, _chunk(0, bytes(12), True), True), "the header"),
+        ("psn", _chunk(0x6755, _psn_header(1) + _chunk(1, b"")), "the packet"),
+        ("psn", _chunk(0x6755, _chunk(1, b"", True), True), "no header"),
+        ("psn", _chunk(0x6755, _psn_header(1, version=1), True), "version 1"),
+        ("psn", _chunk(0x503C, b"", True), "not one data or info packet"),
+        ("psn", b"", "not one data or info packet"),
+        ("psn", _psn(1, _PLACES, _SPEEDS)[:-1], "bytes expected"),
+        ("psn", _psn(1, _PLACES, _SPEEDS) + b"\0", "bytes expected"),
+        ("psn", _chunk(0x6756, _psn_header(1) + _chunk(2, _chunk(1, _chunk(0, b"\xff"), True), True), True), "UTF-8"),
+        ("otp", _flip(_otp(1, _PLACES), 0), "identifier"),
+        ("otp", _flip(_otp(1, _PLACES), 13), "message type"),
+        ("otp", _flip(_otp(1, _PLACES), 16), "footer"),
+        ("otp", _otp(1, _PLACES) + b"\0", "1 bytes too many"),
+        ("otp", _otp(1, _PLACES)[:-1], "bytes expected"),
+        ("otp", _flip(_otp(1, _PLACES), 80), "transform layer"),
+        ("otp", _flip(_otp_names(1, _NAMES), 80), "advertisement"),
+        ("rttrpm", _flip(_rttrpm(1, _PLACES), 0), "integer signature"),
+        ("rttrpm", _flip(_rttrpm(1, _PLACES), 12), "packet size"),
+        ("rttrpm", _rttrpm(1, _PLACES)[:-1], "packet size"),
+        ("rttrpm", _flip(_rttrpm(1, _PLACES), 18), "module type"),
+        ("osc", _osc(1, _PLACES[1], "/other/"), "address"),
+        ("osc", _osc(1, _PLACES[1]).replace(b",fff", b",ffi"), "type tags ,ffi"),
+        ("osc", _osc(1, _PLACES[1])[:-1], "bytes expected"),
+        ("osc", _osc(1, _PLACES[1]) + b"\0\0\0\0", "4 bytes too many"),
+        ("osc", b"/station-check/1", "without an end"),
+        ("osc", b"/station-check/1\0x\0\0", "filled up"),
+    ],
+)  # fmt: skip
+def test_a_packet_a_strict_receiver_could_not_read_is_refused(
+    tool: SimpleNamespace, output: str, data: bytes, reason: str
+) -> None:
+    with pytest.raises(tool.receivers.Unreadable, match=reason):
+        tool.receivers.READERS[output](data)
+
+
+# --------------------------------------------------------------------------- #
+# Receiving
+# --------------------------------------------------------------------------- #
+
+
+class _GroupSocket:
+    """A socket that writes down the groups it is to join, which this machine may not be able to."""
+
+    def __init__(self, receiver: socket.socket, port: int, joined: list[tuple[int, bytes]]) -> None:
+        self._receiver, self._port, self._joined = receiver, port, joined
+        self.fileno, self.recvfrom, self.close = receiver.fileno, receiver.recvfrom, receiver.close
+
+    def setsockopt(self, _level: int, _option: int, member: bytes) -> None:
+        if member.startswith(socket.inet_aton("236.0.0.1")):
+            raise OSError("no such device")
+        self._joined.append((self._port, member))
+
+
+@pytest.mark.integration
+def test_only_what_the_station_sends_during_a_recording_is_kept(
+    tool: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    receivers = tool.receivers.Receivers()
+    joined: list[tuple[int, bytes]] = []
+
+    def group_socket(_address: str, port: int) -> Any:
+        opened.append(open_(_address, 0))
+        return _GroupSocket(opened[-1], port, joined)
+
+    open_ = receivers._open
+    monkeypatch.setattr(receivers, "_open", group_socket)
+    opened: list[socket.socket] = []
+    try:
+        with pytest.raises(OSError, match="no such device"):
+            receivers.listen("192.0.2.1", "127.0.0.1", "236.0.0.1", 200)
+        assert [receiver.fileno() for receiver in opened] == [-1, -1]
+        for _ in range(2):  # the settings are loaded several times in a run
+            receivers.listen("192.0.2.1", "127.0.0.1", "236.10.10.10", 200)
+        here = socket.inet_aton("192.0.2.1")
+        groups = [(56565, "236.10.10.10"), (5568, "239.159.1.200"), (5568, "239.159.2.1")]
+        assert joined == [(port, socket.inet_aton(group) + here) for port, group in groups]
+
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+
+            def send(data: bytes, output: str = "osc") -> None:
+                sender.sendto(data, ("127.0.0.1", receivers.port(output)))
+                time.sleep(0.1)
+
+            send(_osc(1, (9.0, 9.0, 9.0)))
+            with receivers.record() as recording:
+                send(_osc(2, (1.0, 2.0, 3.0)))
+                send(_rttrpm(5, _PLACES), "rttrpm")
+                receivers._station = "192.0.2.7"
+                send(_osc(1, (8.0, 8.0, 8.0)))
+                receivers._station = "127.0.0.1"
+            send(_osc(1, (7.0, 7.0, 7.0)))
+        assert [frame.places for frame in recording.frames("osc")] == [{2: (1.0, 2.0, 3.0)}]
+        assert [frame.sequence for frame in recording.frames("rttrpm")] == [5]
+        assert 0 <= recording.frames("osc")[0].at < 60
+    finally:
+        receivers.close()
+
+
+# --------------------------------------------------------------------------- #
+# The checks against a simulated station, in simulated time
+# --------------------------------------------------------------------------- #
+
+
+class _Wire:
+    """The station with its four outputs, and what receives them. ``fault`` is what it does wrong."""
+
+    def __init__(self, tool: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, fault: str = "") -> None:
+        self.tool, self.fault, self.now = tool, fault, 0.0
+        self.places: dict[int, tuple[float, ...]] = {1: (0.0, 0.0, 1.6), 2: (0.0, 0.0, 1.6)}
+        self.speed = (0.0, 0.0, 0.0)
+        self.axes = dict.fromkeys(("psn", "otp", "rttrpm"), AxisMap())
+        self.on = dict.fromkeys(("psn", "otp", "rttrpm", "osc"), True)
+        self.recording: Any = None
+        self.counters = dict.fromkeys(self.on, 0)
+        self.due = dict.fromkeys(self.on, 0.0)
+        self.names_due = 0.0
+        monkeypatch.setattr(tool.outputs, "time", SimpleNamespace(sleep=self.sleep))
+        monkeypatch.setattr(tool.outputs, "push", self.push)
+        self.context = tool.runner.Context(self, {1: None}, self)
+
+    # -- the station
+
+    def place(self, places: dict[int, Any]) -> None:
+        self.places |= places
+
+    def marker_names(self) -> dict[int, str]:
+        return {**_NAMES, 7: _NAMES[1], **({2: _NAMES[1]} if self.fault == "same names" else {})}
+
+    def post(self, path: str, body: dict[str, Any]) -> None:
+        output = {"psn": "psn", "otp_output": "otp", "rttrpm_output": "rttrpm"}[path.rpartition("/")[2]]
+        if "enabled" in body:
+            self.on[output] = body["enabled"] or self.fault == "stays on"
+            if self.fault == "stays off":
+                self.on[output] = False
+            return
+        prefix = "psn_axes_" if output == "psn" else "axes_"
+        changed = [AxisMap.from_settings(*(body[prefix + n] for n in ("up", "swap_xy", "flip_x", "flip_y", "flip_z")))]
+        if self.fault == "axes ignored":
+            changed = [AxisMap()]
+        for name in self.axes if self.fault == "axes everywhere" else (output,):
+            self.axes[name] = changed[0]
+
+    def submit(self, path: str, **form: str) -> None:
+        assert path == "/section/osc_binding/station-check"
+        self.on["osc"] = (form == {"enabled": "on"} or self.fault == "stays on") and self.fault != "stays off"
+
+    def push(self, _ctx: Any, _pico: Any, command: str) -> None:
+        _, axis, value = command.split()
+        index, way = {"x": (0, 1), "y": (1, -1), "z": (2, -1)}[axis]
+        self.speed = tuple(2.0 * way * int(value) / 1000 if n == index else 0.0 for n in range(3))  # type: ignore[assignment]
+        if self.fault == "does not move":
+            self.speed = (0.0, 0.0, 0.0)
+        self.sleep(0.8)
+        self.speed = (0.0, 0.0, 0.0)
+        self.sleep(0.3)
+
+    # -- the wire
+
+    def sleep(self, seconds: float) -> None:
+        for _ in range(round(seconds * 1000)):
+            self.now += 0.001
+            if self.fault == "still advertises" and not self.on["otp"] and self.now >= self.due["otp"]:
+                self.due["otp"] = self.now + 10
+                self._arrive("otp", _otp_names(1, _NAMES))
+            self.places[1] = tuple(p + s * 0.001 for p, s in zip(self.places[1], self.speed, strict=True))
+            for output, on in self.on.items():
+                rate = (30 if output == "osc" else 60) * (0.8 if self.fault == "slow" else 1)
+                if on and self.now >= self.due[output]:
+                    self.due[output] = self.now + 1 / rate
+                    paused = self.fault == "pause" and 5.0 < self.now < 5.2
+                    if not paused:
+                        self._send(output)
+
+    def _send(self, output: str) -> None:
+        self.counters[output] += 1
+        count = self.counters[output]
+        if self.fault == "loses packets" and count % 50 == 0:
+            return
+        places = dict(self.places)
+        if self.fault == "a centimetre off":
+            places[2] = (places[2][0], places[2][1], places[2][2] + 0.01)
+        if self.fault == "lacks marker 2":
+            del places[2]
+        if self.fault == "marker 2 as 3":
+            places[3] = places.pop(2)
+        if output != "osc":
+            places = {number: self.axes[output].to_wire(place) for number, place in places.items()}  # type: ignore[arg-type]
+        names = {**_NAMES, 3: "Another", **({2: "Wrong"} if self.fault == "wrong name" else {})}
+        if output == "osc":
+            for number, place in places.items():
+                self._arrive(output, _osc(number, place))
+        elif output == "rttrpm":
+            self._arrive(output, _rttrpm(count, places, names))
+        elif output == "otp":
+            self._arrive(output, _otp(count, places, names, 7 if self.fault == "another system" else 200))
+        else:
+            shown = {"no speed": (0.0, 0.0, 0.0), "half the speed": tuple(s / 2 for s in self.speed)}
+            speed = (2.0, 0.0, 0.0) if self.fault == "never at rest" else shown.get(self.fault, self.speed)
+            other = (0.5, 0.0, 0.0) if self.fault == "speed on both" else (0.0, 0.0, 0.0)
+            speeds = {1: speed, 2: other, 3: other}
+            data = _psn(count % 256, places, speeds, 0.0 if self.fault == "not valid" else 1.0)
+            self._arrive(output, data[:-1] if self.fault == "unreadable" else data)
+        if output in ("psn", "otp") and self.now >= self.names_due and self.fault != "no names":
+            shown_names = {number: names[number] for number in (1, 2)}
+            self._arrive("psn", _psn_info(count % 256, shown_names))
+            if self.on["otp"]:
+                system = 7 if self.fault == "another system in the names" else 200
+                self._arrive("otp", _otp_names(count, shown_names, system))
+            self.names_due = self.now + 1
+
+    def _arrive(self, output: str, data: bytes) -> None:
+        if self.recording is not None:
+            self.recording.datagrams.append((self.recording.begun + self.now, output, data))
+
+    @contextlib.contextmanager
+    def record(self) -> Iterator[Any]:
+        self.recording = recording = self.tool.receivers.Recording()
+        recording.datagrams = []
+        yield recording
+        self.recording = None
+
+
+_OUTPUTS = ("psn", "otp", "rttrpm", "osc")
+
+
+def _checks(tool: SimpleNamespace) -> dict[str, Any]:
+    return {name: item for name, item in tool.registry.load_checks().items() if item.area in _OUTPUTS}
+
+
+@pytest.mark.unit
+def test_every_output_check_passes_a_station_that_sends_right(
+    tool: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checks = _checks(tool)
+    assert len(checks) == 4 + 4 + 3 + 3 + 1
+    for item in checks.values():
+        wire = _Wire(tool, monkeypatch)
+        item.run(wire.context)
+        assert (wire.on, wire.axes) == (
+            dict.fromkeys(_OUTPUTS, True),
+            dict.fromkeys(("psn", "otp", "rttrpm"), AxisMap()),
+        )
+
+
+_FAULTS: tuple[tuple[str, tuple[str, ...], str, str], ...] = (
+    ("position", _OUTPUTS, "a centimetre off", "place 1: .* has marker 2 at"),
+    ("position", _OUTPUTS, "lacks marker 2", "carries only marker 1"),
+    ("position", ("psn", "otp", "osc"), "marker 2 as 3", "carries marker 3"),
+    ("position", ("rttrpm",), "wrong name", "a name that neither marker has"),
+    ("position", ("psn",), "unreadable", "a packet cannot be read: "),
+    ("rate", _OUTPUTS, "slow", "arrives at .* packets/s, not"),
+    ("rate", _OUTPUTS, "pause", "paused for 2.. ms"),
+    ("rate", ("psn", "otp", "rttrpm"), "loses packets", "packets are missing"),
+    ("rate", ("psn", "otp"), "wrong name", "names are not those"),
+    ("rate", ("psn", "otp"), "no names", "no names arrived over"),
+    ("axes", ("psn", "otp", "rttrpm"), "axes ignored", "with up y_toward_audience: .* has marker 1 at"),
+    ("axes", ("psn", "otp", "rttrpm"), "axes everywhere", "with up y_toward_audience: .* has marker 1 at"),
+    ("off", ("otp", "rttrpm", "osc"), "stays on", "packets arrived over .* while it was off"),
+    ("position", ("otp",), "another system", "OTP speaks of system .7., not 200"),
+    ("rate", ("otp",), "another system in the names", "OTP speaks of system .7., not 200"),
+    ("off", ("otp",), "still advertises", "packets arrived over OTP while it was off"),
+    ("off", ("otp", "rttrpm", "osc"), "stays off", "nothing arrived over"),
+    ("speed", ("psn",), "no speed", "x \\+1: PSN carries the speed 0.000"),
+    ("speed", ("psn",), "half the speed", "x \\+1: PSN carries the speed 1.000"),
+    ("speed", ("psn",), "never at rest", "at rest: PSN carries the speed 2.000"),
+    ("speed", ("psn",), "speed on both", "marker 2: PSN carries the speed 0.500"),
+    ("speed", ("psn",), "not valid", "marker 1 as not valid"),
+    ("speed", ("psn",), "lacks marker 2", "lacks the place or the speed"),
+    ("speed", ("psn",), "does not move", "marker 1 moved 0.00 m"),
+)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("name", "fault", "reason"),
+    [(f"{output}.{kind}", fault, reason) for kind, outputs, fault, reason in _FAULTS for output in outputs],
+)
+def test_an_output_check_finds(
+    tool: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, name: str, fault: str, reason: str
+) -> None:
+    wire = _Wire(tool, monkeypatch, fault)
+    with pytest.raises(tool.station.CheckFailed, match=reason):
+        _checks(tool)[name].run(wire.context)
+
+
+@pytest.mark.unit
+def test_an_axes_check_expects_each_setting_to_change_something(tool: SimpleNamespace) -> None:
+    carried = [case[1] for case in tool.outputs.AXES_CASES] + [(1, 2, 3)]
+    assert len(set(carried)) == len(carried)
+    for settings, wanted in tool.outputs.AXES_CASES:
+        chosen = tool.outputs.AXES | settings
+        x, y, z = AxisMap.from_settings(*chosen.values()).to_wire((1.0, 2.0, 3.0))
+        assert (x, y, z) == wanted
+
+    def used(name: str) -> set[Any]:
+        return {(tool.outputs.AXES | case[0])[name] for case in tool.outputs.AXES_CASES}
+
+    assert all(len(used(name)) > 1 for name in tool.outputs.AXES)
+    assert len(set(itertools.chain.from_iterable(tool.outputs.PLACES))) > 10
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("name", ["rttrpm.position", "psn.rate"])
+def test_markers_with_one_name_are_no_fault_of_openfollow(
+    tool: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    with pytest.raises(tool.station.RigError, match="the same name"):
+        _checks(tool)[name].run(_Wire(tool, monkeypatch, "same names").context)
+
+
+@pytest.mark.unit
+def test_an_output_check_without_receivers_is_no_fault_of_openfollow(tool: SimpleNamespace) -> None:
+    with pytest.raises(tool.station.RigError):
+        _ = tool.runner.Context(None, {}).receivers

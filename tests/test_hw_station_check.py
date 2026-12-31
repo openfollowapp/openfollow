@@ -191,13 +191,20 @@ class _Station:
     def link(self) -> Any:
         return self.tool.station.Station("station", str(self.data), sys.executable)
 
-    def run(self, *checks: Callable[[Any], None], wait_s: float = 0.0, picos: dict[int, str] | None = None) -> Any:
+    def run(
+        self,
+        *checks: Callable[[Any], None],
+        wait_s: float = 0.0,
+        picos: dict[int, str] | None = None,
+        receivers: Any = None,
+    ) -> Any:
         """Run the functions as checks called ``test.0``, ``test.1`` and so on."""
         run = self.tool.runner.Run(time.time(), self.runs)
         runner = self.tool.runner.Runner(
             self.link(),
             {number: self.tool.runner.Pico(number, port) for number, port in self.ports.items()},
             run,
+            receivers=receivers,
             picture=lambda path: bool(path.write_bytes(b"jpeg")),
             log=self.said.append,
         )
@@ -360,6 +367,67 @@ def test_a_run_uses_the_test_settings_and_puts_the_stations_own_back(station: _S
     assert station.files() == before
     assert not station.backup.exists()
     assert (station.home / ".openfollow-busy").read_text(encoding="utf-8") == ""
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("group", ["236.10.10.10", "236.1.2.3"])
+def test_the_outputs_are_sent_to_the_test_pi(station: _Station, monkeypatch: pytest.MonkeyPatch, group: str) -> None:
+    monkeypatch.setenv("SSH_CONNECTION", "192.0.2.1 50000 192.0.2.2 22")
+    if group != "236.10.10.10":
+        station.config.write_text(f'psn_mcast_ip = "{group}"\n' + station.config.read_text(encoding="utf-8"))
+    heard: list[tuple[Any, ...]] = []
+    receivers = SimpleNamespace(
+        listen=lambda *addresses: heard.append(addresses), port={"rttrpm": 41000, "osc": 42000}.__getitem__
+    )
+
+    run = station.run(lambda ctx: ctx.note("receivers", ctx.receivers is receivers), receivers=receivers)
+
+    assert run.results[0].attempts[0].values == {"receivers": True}
+    assert heard == [("192.0.2.1", "192.0.2.2", group, 200)]
+    loaded = station.loaded()
+    assert (loaded["rttrpm_output"]["host"], loaded["rttrpm_output"]["port"]) == ("192.0.2.1", 41000)
+    (destination,) = loaded["osc_destinations"]["destinations"]
+    assert (destination["id"], destination["host"], destination["port"]) == ("station-check", "192.0.2.1", 42000)
+
+
+@pytest.mark.integration
+def test_outputs_that_cannot_be_received_are_no_fault_of_openfollow(
+    station: _Station, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SSH_CONNECTION", "192.0.2.1 50000 192.0.2.2 22")
+
+    def taken(*_addresses: Any) -> None:
+        raise OSError("address already in use")
+
+    run = station.run(_pass, receivers=SimpleNamespace(listen=taken))
+    assert (run.results, run.settings, run.clean()) == ([], "restored", False)
+    assert any("cannot be received: address already in use" in trouble for trouble in run.trouble)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(("address", "reached"), [("192.0.2.2", True), ("192.0.2.22", False), ("", False)])
+def test_a_station_that_sends_on_another_interface_is_not_blamed(
+    station: _Station, monkeypatch: pytest.MonkeyPatch, address: str, reached: bool
+) -> None:
+    monkeypatch.setenv("SSH_CONNECTION", "192.0.2.1 50000 192.0.2.2 22")
+    station.config.write_text(
+        'psn_source_iface = "show0"\n' + station.config.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    shown = f"2: show0    inet {address}/24 brd 192.0.2.255 scope global show0" if address else ""
+    _script(station.home.parent / "bin" / "ip", f'#!/bin/bash\n[ "$5" = show0 ] && echo "{shown}"\n')
+    receivers = SimpleNamespace(listen=lambda *_addresses: None, port={"rttrpm": 41000, "osc": 42000}.__getitem__)
+
+    run = station.run(_pass, receivers=receivers)
+
+    assert run.settings == "restored" and run.clean() == reached
+    assert reached or any("sends on another interface" in trouble for trouble in run.trouble)
+
+
+@pytest.mark.unit
+def test_a_marker_without_a_name_goes_by_its_number(tool: SimpleNamespace) -> None:
+    station = tool.station.Station("station", "", "")
+    station.get = lambda _path: {"entries": [{"id": 1, "name": "Lead"}, {"id": 2, "name": ""}]}
+    assert station.marker_names() == {1: "Lead", 2: "Marker 2"}
 
 
 @pytest.mark.integration
@@ -936,7 +1004,7 @@ def test_no_setting_of_the_station_reaches_the_input_checks(tool: SimpleNamespac
     for section, left in unused.items():
         fields = {field.name for field in dataclasses.fields(getattr(config, section))}
         assert fields - set(settings[section]) == left
-    assert set(DEFAULT_SHOWN_FEATURES) == set(settings["ui"]["shown_features"])
+    assert {*DEFAULT_SHOWN_FEATURES, "rttrpm"} == set(settings["ui"]["shown_features"])
 
 
 @pytest.mark.unit
@@ -1160,7 +1228,10 @@ def test_every_check_belongs_to_an_area_and_needs_devices_a_pico_can_be(
     monkeypatch.syspath_prepend(str(_TEST_PI / "pico"))
     devices = {role.NAME for role in importlib.import_module("roles").ROLES}
     checks = tool.registry.load_checks()
-    assert {check.area for check in checks.values()} <= {"base", "gamepad", "input", "mouse3d"}
+    assert {check.area for check in checks.values()} <= {
+        *("base", "gamepad", "input", "mouse3d"),
+        *("osc", "otp", "psn", "rttrpm"),
+    }
     for check in checks.values():
         assert set(check.picos) <= {1, 2} and set(check.picos.values()) <= devices, check.name
     # OpenFollow lets a lone controller steer the selected marker instead of the one of its slot.

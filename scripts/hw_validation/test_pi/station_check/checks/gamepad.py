@@ -112,7 +112,7 @@ def late(ctx: Context) -> None:
     ctx.station.wait_until("the gamepad in slot 2", lambda: ctx.station.slot(2).get("state") == "connected", 8)
     ctx.note("found_after_s", round(time.monotonic() - plugged, 1))
     time.sleep(0.5)
-    ctx.station.place((1, 2), HOME)
+    ctx.station.place({1: HOME, 2: HOME})
     expect_move(ctx, push(ctx, pico, "axis rx 1000"), "plugged in late", 2, (1, 0, 0))
 
 

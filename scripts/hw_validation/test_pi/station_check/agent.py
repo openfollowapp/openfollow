@@ -184,6 +184,20 @@ class Agent:
             "kernel": ask("uname", "-r"),
         }
 
+    def op_network(self) -> dict[str, str]:
+        """The addresses of this connection's two ends, and the group and the interface the station sends PSN to."""
+        test_pi, _, station, _ = os.environ["SSH_CONNECTION"].split()
+        settings = tomllib.loads(self.config.read_text(encoding="utf-8"))
+        elsewhere = settings.get("psn_source_iface", "")
+        if elsewhere:
+            shown = subprocess.run(
+                ["ip", "-o", "addr", "show", "dev", elsewhere], capture_output=True, text=True, timeout=10
+            )
+            if f" {station}/" in shown.stdout:
+                elsewhere = ""
+        group = settings.get("psn_mcast_ip", "236.10.10.10")
+        return {"test_pi": test_pi, "station": station, "psn_group": group, "elsewhere": elsewhere}
+
     def op_failed_services(self) -> list[str]:
         listed = subprocess.run(
             ["systemctl", "--failed", "--no-legend", "--plain"], capture_output=True, text=True, timeout=10, check=True

@@ -75,7 +75,7 @@ def _pick(ctx: Context, pico: Pico, label: str) -> None:
 def text(ctx: Context) -> None:
     ctx.spend_settings()
     pico = ctx.picos[2]
-    ctx.station.place((1,), (1.0, 1.0, 1.6))  # away from where X, the key for the reset, would take it
+    ctx.station.place({1: (1.0, 1.0, 1.6)})  # away from where X, the key for the reset, would take it
     _pick(ctx, pico, "RTSP")
     with ctx.station.track(1, 2) as motion:
         for key in "wasdqexy":

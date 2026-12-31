@@ -71,7 +71,10 @@ class Service:
             raise Refused(done.stderr.strip())
         if done.returncode:
             raise Refused(f"the checks did not answer: {' '.join(done.stderr.splitlines()[-3:])}")
-        answer: dict[str, Any] = json.loads(done.stdout.splitlines()[-1])
+        try:
+            answer: dict[str, Any] = json.loads(done.stdout.splitlines()[-1])
+        except (IndexError, ValueError) as exc:
+            raise Refused("the checks did not answer") from exc
         return answer
 
     # -- what there is ----------------------------------------------------------

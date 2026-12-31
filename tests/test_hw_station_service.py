@@ -682,6 +682,7 @@ def test_without_an_uplink_the_last_checks_are_used(tool: SimpleNamespace, versi
     with pytest.raises(tool.jobs.Refused, match="cannot be had"):
         versions.get("feat/new")
     versions.github.offline = False
+    versions.clock.now += 61
     fetched = versions.get()
     versions.github.offline = True
     last = versions.get()
@@ -712,6 +713,77 @@ def test_an_archive_cannot_leave_its_directory(versions: SimpleNamespace) -> Non
 
 
 @pytest.mark.integration
+def test_github_is_left_alone_for_a_minute_after_it_failed(versions: SimpleNamespace) -> None:
+    versions.github.offline = True
+    for _ in range(3):
+        versions.get()
+    assert len(versions.github.asked) == 1
+    versions.github.offline = False
+    versions.clock.now += 61
+    assert versions.get().path != versions.installed
+
+
+class _Slow(io.BytesIO):
+    """Trickles in, or breaks off."""
+
+    def __init__(self, data: bytes, clock: SimpleNamespace, fault: Exception | None) -> None:
+        super().__init__(data)
+        self.clock, self.fault = clock, fault
+
+    def read1(self, _size: int | None = -1, /) -> bytes:
+        if self.fault is not None:
+            raise self.fault
+        self.clock.now += 10
+        return super().read1(1)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("fault", [None, http.client.IncompleteRead(b"")])
+def test_an_answer_that_never_ends_or_breaks_off(
+    tool: SimpleNamespace, versions: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, fault: Exception | None
+) -> None:
+    now = SimpleNamespace(now=0.0)
+    slow = tool.versions.Versions(
+        versions.checks.parent,
+        versions.installed,
+        fetch=lambda url: _Slow(versions.github(url).getvalue(), now, fault),
+    )
+    monkeypatch.setattr(
+        tool.versions,
+        "time",
+        SimpleNamespace(monotonic=lambda: now.now, strftime=time.strftime, localtime=time.localtime),
+    )
+    assert slow.get().path == versions.installed
+
+
+@pytest.mark.integration
+def test_checks_stay_until_the_order_for_them_is_made(tool: SimpleNamespace, versions: SimpleNamespace) -> None:
+    first = versions.get().path
+    versions.github.branches["main"] = "b" * 40  # pushed between that and the order
+    versions.get()
+    assert first.is_dir()
+
+
+@pytest.mark.integration
+def test_checks_that_say_nothing(rig: _Rig) -> None:
+    (rig.checks / "station_check" / "__main__.py").write_text("", encoding="utf-8")
+    assert rig.ask("GET", "/checks") == (409, {"error": "the checks did not answer"})
+
+
+@pytest.mark.integration
+def test_an_order_from_before_the_checks_could_be_chosen(rig: _Rig) -> None:
+    number = rig.order()
+    rig.stop()
+    file = rig.state / "jobs.json"
+    kept = json.loads(file.read_text(encoding="utf-8"))
+    del kept["jobs"][0]["checks"]
+    file.write_text(json.dumps(kept), encoding="utf-8")
+    rig.start()
+    assert rig.ask("GET", "/checks")[0] == 200
+    rig.until(number, "finished")
+
+
+@pytest.mark.integration
 def test_an_archive_that_is_too_large(
     tool: SimpleNamespace, versions: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -726,7 +798,7 @@ def test_only_the_newest_checks_and_those_in_use_are_kept(
     monkeypatch.setattr(tool.versions, "KEPT", 1)
     paths = []
     for commit in "bcd":
-        versions.clock.now += 60
+        versions.clock.now += 601
         versions.github.branches["main"] = commit * 40
         paths.append(versions.get(in_use=[str(path) for path in paths[:1]]).path)
     assert [path.is_dir() for path in paths] == [True, False, True]

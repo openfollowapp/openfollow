@@ -75,6 +75,8 @@ class Jobs:
         try:
             kept = read_json(self._file)
             self._next, self._jobs = int(kept["next"]), list(kept["jobs"])
+            for job in self._jobs:
+                job.setdefault("checks", str(self.checks))
         except FileNotFoundError:
             return
         except (ValueError, KeyError, TypeError) as exc:

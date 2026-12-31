@@ -235,9 +235,9 @@ A Pico powered by its own supply takes a USB power blocker (data only) in the
 station's port, so the station does not feed it.
 
 ```sh
-python3 pico_command.py 1 "plug xbox" "axis lx 500" "release"
-python3 pico_command.py 2 "plug keyboard" "button w 1" "button w 0"
-python3 pico_command.py 2 "plug pointer" "at 16384 16384" "button left 1" "button left 0"
+python3 pico_command.py 1 "plug xbox" "axis lx 500" "wait 1000" "release"
+python3 pico_command.py 2 "plug keyboard" "button w 1" "wait 300" "button w 0"
+python3 pico_command.py 2 "plug pointer" "at 16384 16384" "button left 1" "wait 100" "button left 0"
 ```
 
 - `mouse` moves like any mouse, and the station accelerates it. `pointer` names a

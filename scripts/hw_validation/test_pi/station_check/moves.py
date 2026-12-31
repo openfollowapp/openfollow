@@ -42,8 +42,10 @@ def expect_move(ctx: Context, motion: Motion, what: str, marker: int, direction:
 
 
 def expect_still(ctx: Context, motion: Motion, what: str, *markers: int) -> None:
+    """None of ``markers`` left its place at any time, also not to come back."""
     for marker in markers:
-        way = max(abs(part) for part in motion.moved(marker))
+        begun, *later = motion.of(marker)
+        way = max(abs(is_ - was) for sample in later for is_, was in zip(sample[1:], begun[1:], strict=True))
         ctx.expect(way < STILL_M, f"{what}: marker {marker} moved {way:.2f} m")
 
 

@@ -242,6 +242,11 @@ class Runner:
             self.log("An earlier run did not finish: restoring the station's settings first.")
             self._let_go()
             self.station.restore(earlier=True)
+        try:
+            self.station.stats()
+        except CheckFailed as exc:
+            # Nor could it have said that it records.
+            raise RigError(f"OpenFollow does not answer on 127.0.0.1 of the station: {exc}") from exc
         profile = tomllib.loads(PROFILE)
         markers = [*profile["controlled_marker_ids"], *profile["viewer_marker_ids"]]
         if missing := self.station.call("missing_markers", markers=markers):
@@ -258,7 +263,10 @@ class Runner:
         for pico in self.picos.values():
             pico.plug(DEVICE)
         serials = [pico.serial for pico in self.picos.values()]
-        self.station.wait_until("the Picos", lambda: set(serials) <= set(self.station.sockets()), 10)
+        try:
+            self.station.wait_until("the Picos", lambda: set(serials) <= set(self.station.sockets()), 10)
+        except CheckFailed as exc:
+            raise RigError(f"the station's USB: {exc}") from exc
         sockets = self.station.sockets()
         profile = tomllib.loads(PROFILE)
         profile["controller"]["slot_pins"] = [

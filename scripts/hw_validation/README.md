@@ -206,7 +206,8 @@ there, and a run waits for a gate or a recording that is going on.
   died leaves them in `station-check-backup` beside the station's `config.toml`; the next
   run restores them first, `ARGS=restore` does it by hand. What was set in between is then
   kept as `config.toml.station-check-replaced-<time>`. OpenFollow restarts for both, and
-  after a check that failed or that changes settings, so the next one starts clean.
+  after a check that failed or that changes settings, so the next one starts clean; its
+  diagnostics archive then also holds the logs of the run.
 - **Devices**: a check names what each Pico has to be:
   `@check("gamepad.two", ..., picos={1: "gamepad", 2: "xbox"})`. Pico 1 always holds
   controller slot 1 and Pico 2 slot 2 (`slot_pins`). Before each check OSC from the

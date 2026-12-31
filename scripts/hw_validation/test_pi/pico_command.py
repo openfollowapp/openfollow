@@ -48,9 +48,9 @@ class Pico:
             if left <= 0 or not select.select([self.fd], [], [], left)[0]:
                 raise TimeoutError(f"no answer to {command!r}, got {received!r}")
             received += os.read(self.fd, 256)
-            for line in received.splitlines(keepends=True):
-                if line.startswith(tag) and line.endswith(b"\n"):
-                    return line[len(tag) :].decode(errors="replace").strip()
+            _, found, rest = received.partition(tag)  # a Pico that restarts can leave a stray byte before it
+            if found and b"\n" in rest:
+                return rest.partition(b"\n")[0].decode(errors="replace").strip()
 
 
 def main() -> int:

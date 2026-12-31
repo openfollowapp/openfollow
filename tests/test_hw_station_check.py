@@ -665,6 +665,18 @@ def test_restoring_keeps_what_was_set_since(station: _Station) -> None:
 
 
 @pytest.mark.integration
+def test_a_station_whose_openfollow_does_not_answer_is_left_alone(station: _Station) -> None:
+    station.config.write_text(
+        station.config.read_text(encoding="utf-8").replace(f"web_port = {station.web.server_port}", "web_port = 1")
+    )
+    before = station.files()
+    run = station.run(_pass)
+    assert len(run.trouble) == 1 and run.trouble[0].startswith("OpenFollow does not answer on 127.0.0.1")
+    assert (run.results, run.settings, station.services()) == ([], "not changed", [])
+    assert station.files() == before
+
+
+@pytest.mark.integration
 def test_what_was_set_after_a_run_that_died_survives_the_next_run(station: _Station) -> None:
     before = station.files()
     link = station.link()
@@ -1016,6 +1028,30 @@ def test_a_marker_has_to_go_where_it_is_pushed(tool: SimpleNamespace, speeds: An
     else:
         with pytest.raises(tool.station.CheckFailed, match=reason):
             tool.moves.expect_move(context, motion, "push", 1, (0, -1, 0))
+
+
+@pytest.mark.unit
+def test_a_marker_that_left_and_came_back_did_not_stand_still(tool: SimpleNamespace) -> None:
+    context, motion = tool.runner.Context(None, {}), _way(tool)
+    tool.moves.expect_still(context, motion, "while typing", 1, 2)
+    motion.samples[2][20] = (0.4, 0.0, -0.4, 0.0)
+    with pytest.raises(tool.station.CheckFailed, match="while typing: marker 2 moved 0.40 m"):
+        tool.moves.expect_still(context, motion, "while typing", 1, 2)
+
+
+@pytest.mark.integration
+def test_a_pico_the_station_does_not_see_is_no_fault_of_openfollow(
+    station: _Station, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def vanish(ctx: Any) -> None:
+        def gone(*_args: Any) -> None:
+            raise station.tool.station.StationError("the Picos did not happen")
+
+        monkeypatch.setattr(station.tool.station.Station, "sockets", gone)
+        ctx.spend_settings()
+
+    run = station.run(vanish, _pass)
+    assert [result.outcome for result in run.results] == ["passed", "error"]
 
 
 @pytest.mark.unit

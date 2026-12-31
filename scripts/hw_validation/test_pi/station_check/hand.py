@@ -28,7 +28,10 @@ class Silent(Exception):
 
 
 def _take(station: Station, minutes: int) -> None:
-    held, holder = station.busy("take", f"check-{socket.gethostname()}", str(minutes), "somebody using it by hand")
+    try:
+        held, holder = station.busy("take", f"check-{socket.gethostname()}", str(minutes), "somebody using it by hand")
+    except RigError as exc:
+        raise Silent(str(exc)) from exc
     if held:
         raise RigError(f"the station is in use: {holder}")
 
@@ -38,37 +41,41 @@ def _release(station: Station) -> None:
         station.busy("release", f"check-{socket.gethostname()}")
 
 
-def _expect_unused(station: Station, plug: str) -> None:
+def _expect_unused(station: Station, op: str) -> None:
+    """``in_use`` asks for whatever a cut would end, ``occupied`` leaves out an update and who is logged in."""
     try:
-        holder = station.call("in_use" if plug == "station" else "occupied")
-        if not holder and plug == "camera" and station.get("/api/recording")["state"] != "idle":
+        station.connect()
+        holder = station.call(op)
+        if not holder and op == "occupied" and station.get("/api/recording")["state"] != "idle":
             holder = "a recording"
     except (CheckFailed, RigError) as exc:
         raise Silent(f"the station does not say what it is doing: {exc}") from exc
     if holder:
-        raise RigError(f"the {plug} keeps its power for {holder}")
+        raise RigError(f"the station is in use: {holder}")
 
 
 def switch_off(station: Station, plug: Plug, seconds: int, *, although_silent: bool) -> dict[str, Any]:
     if not SECONDS[0] <= seconds <= SECONDS[1]:
         raise ValueError(f"a plug is off for {SECONDS[0]} to {SECONDS[1]} seconds")
-    cut = False
+    taken = cut = False
+    silent = None
     try:
         try:
-            try:
-                station.connect()
-            except RigError as exc:
-                raise Silent(f"the station does not answer: {exc}") from exc
             _take(station, seconds // 60 + 5)
-            _expect_unused(station, plug.name)
-        except Silent:
-            if not although_silent:
-                raise
+            taken = True
+        except Silent as exc:
+            silent = exc
+        try:
+            _expect_unused(station, "in_use" if plug.name == "station" else "occupied")
+        except Silent as exc:
+            silent = silent or exc
+        if silent and not although_silent:
+            raise silent
         plug.cut(seconds)
         cut = True
     finally:
         # A station that is off cannot be told, so its entry stays and ends by itself.
-        if station.connected and not (cut and plug.name == "station"):
+        if taken and not (cut and plug.name == "station"):
             _release(station)
         station.close()
     return {"plug": plug.name, "on": False, "on_again_in_s": seconds}
@@ -98,13 +105,11 @@ def use(station: Station, pico: Pico, commands: Sequence[str], *, hold: bool) ->
     """Send ``commands``. Without ``hold`` nothing stays pressed or deflected afterwards."""
     words = checked(commands)
     until = time.monotonic() + MOST_S
+    said: list[dict[str, str]] = []
     try:
-        station.connect()  # without an answer nobody knows what the device would disturb
         _take(station, 5)
         try:
-            if holder := station.call("occupied"):
-                raise RigError(f"the station is in use: {holder}")
-            said: list[dict[str, str]] = []
+            _expect_unused(station, "occupied")
             try:
                 for each in words:
                     if time.monotonic() > until:
@@ -118,6 +123,8 @@ def use(station: Station, pico: Pico, commands: Sequence[str], *, hold: bool) ->
                     pico.do("release")
         finally:
             _release(station)
+    except Silent as exc:  # nobody knows what the device would disturb
+        raise RigError(str(exc)) from exc
     finally:
         station.close()
     return {"pico": pico.number, "said": said, "held": hold}

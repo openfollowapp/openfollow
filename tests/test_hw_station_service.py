@@ -694,16 +694,14 @@ def test_a_silent_station_keeps_its_power_until_a_person_agrees(rig: _Rig) -> No
 
 
 @pytest.mark.integration
-def test_consent_is_not_used_up_when_nothing_was_cut(rig: _Rig) -> None:
+def test_consent_is_good_for_one_attempt(rig: _Rig) -> None:
     order = {"on": False, "although_silent": True}
     rig.how(silent=True, dead=True)
     rig.access.permit_cut()
-    assert rig.ask("POST", "/plugs/station", order) == (
-        409,
-        {"error": "the checks did not answer: the plug does not answer"},
-    )
+    assert "the plug does not answer" in rig.ask("POST", "/plugs/station", order)[1]["error"]
     rig.how(silent=True)
-    assert [rig.ask("POST", "/plugs/station", order)[0] for _ in range(2)] == [200, 409]
+    status, said = rig.ask("POST", "/plugs/station", order)
+    assert status == 409 and "nobody has agreed" in said["error"]
 
 
 @pytest.mark.unit
@@ -737,7 +735,7 @@ def test_a_consent_lasts_ten_minutes(
     access.permit_cut()
     now = time.time() + later
     monkeypatch.setattr(tool.access, "time", SimpleNamespace(time=lambda: now))
-    assert [access.use_permit() is not None, access.use_permit() is not None] == [valid, False]
+    assert [access.use_permit(), access.use_permit()] == [valid, False]
 
 
 @pytest.mark.unit

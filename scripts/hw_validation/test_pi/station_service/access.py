@@ -91,20 +91,20 @@ class Access:
             raise ValueError(f"no such key: {name}")
         write_json(self._path, known)
 
-    def permit_cut(self, until: float | None = None) -> None:
+    def permit_cut(self) -> None:
         """Let an assistant cut the power of a station that is silent, or of its camera, once in the next minutes."""
         with self._lock:
-            write_json(self._path, self._read() | {"cut_until": until or time.time() + PERMIT_S})
+            write_json(self._path, self._read() | {"cut_until": time.time() + PERMIT_S})
 
-    def use_permit(self) -> float | None:
-        """Until when it would have lasted; ``permit_cut`` gives back one that came to nothing."""
+    def use_permit(self) -> bool:
+        """Good for one attempt, also when that fails: a plug that did not answer may still have switched."""
         with self._lock:
             known = self._read()
-            until: float | None = known.pop("cut_until", None)
+            until = known.pop("cut_until", None)
             if until is None:
-                return None
+                return False
             write_json(self._path, known)
-            return until if 0 < until - time.time() <= PERMIT_S else None
+            return bool(0 < until - time.time() <= PERMIT_S)
 
     def keys(self) -> dict[str, float]:
         """The names of the keys, with the time each was made."""

@@ -1219,7 +1219,7 @@ def test_a_plug_by_hand(
     )
     station.web.recording = "recording"
     assert command("plug", name, "off") == 1
-    assert "keeps its power" in capsys.readouterr().err and sockets[name].cuts == []
+    assert "in use" in capsys.readouterr().err and sockets[name].cuts == []
     station.web.recording = "idle"
     assert command("plug", name, "off", "--seconds", "30") == 0
     assert sockets[name].cuts == [30]
@@ -1274,6 +1274,42 @@ def test_a_silent_station_is_cut_only_on_purpose(
 
 
 @pytest.mark.integration
+def test_a_station_that_cannot_write_is_cut_on_purpose_unless_it_is_in_use(
+    station: _Station, command: Callable[..., int], sockets: dict[str, _Socket], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (station.home / ".openfollow-busy").mkdir()  # nothing can be noted there
+    used = iter(["", "", "an update"])
+    call = station.tool.station.Station.call
+    monkeypatch.setattr(
+        station.tool.station.Station,
+        "call",
+        lambda link, op, **words: next(used) if op == "in_use" else call(link, op, **words),
+    )
+    assert command("plug", "station", "off") == 3 and sockets["station"].cuts == []
+    assert command("plug", "station", "off", "--although-silent") == 0 and sockets["station"].cuts == [10]
+    assert command("plug", "station", "off", "--although-silent") == 1 and sockets["station"].cuts == [10]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("words", [("plug", "camera", "off"), ("pico", "1", "axis x 1000")])
+def test_a_connection_that_ends_leaves_the_station_free(
+    station: _Station,
+    command: Callable[..., int],
+    sockets: dict[str, _Socket],
+    monkeypatch: pytest.MonkeyPatch,
+    words: tuple[str, ...],
+) -> None:
+    def lost(link: Any, _op: str, **_words: Any) -> Any:
+        link.close()
+        raise station.tool.station.StationLost("gone")
+
+    monkeypatch.setattr(station.tool.station.Station, "call", lost)
+    assert command(*words) == (3 if words[0] == "plug" else 1)
+    assert station.ports[1].sent == [] and sockets["camera"].cuts == []
+    assert (station.home / ".openfollow-busy").read_text(encoding="utf-8") == ""
+
+
+@pytest.mark.integration
 def test_a_cut_that_fails_leaves_the_station_free(
     station: _Station, command: Callable[..., int], sockets: dict[str, _Socket], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1323,7 +1359,13 @@ def test_a_device_leaves_a_station_in_use_alone(
 ) -> None:
     station.web.recording = "recording"
     assert command("pico", "1", "plug xbox") == 1
-    monkeypatch.setattr(station.tool.station, "SSH", ("false",))  # what it does now nobody knows
+
+    def silent(_link: Any, _path: str) -> Any:
+        raise station.tool.station.StationError("OpenFollow does not answer")
+
+    monkeypatch.setattr(station.tool.station.Station, "get", silent)
+    assert command("pico", "1", "plug xbox") == 1
+    monkeypatch.setattr(station.tool.station, "SSH", ("false",))
     assert command("pico", "1", "plug xbox") == 1
     assert station.ports[1].sent == []
 

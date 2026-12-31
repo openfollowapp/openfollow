@@ -125,15 +125,9 @@ class Service:
         except Silent as exc:
             if not silent:
                 raise Refused(f"{exc}. {ASK_A_PERSON}") from exc
-            permit = None if caller.person else self._access.use_permit()
-            if not caller.person and permit is None:
+            if not caller.person and not self._access.use_permit():
                 raise Refused(f"nobody has agreed to that. {ASK_A_PERSON}") from exc
-        try:
-            return self._ask("plug", *words, "--although-silent", wait_s=HAND_S)
-        except Refused:
-            if permit is not None:
-                self._access.permit_cut(permit)
-            raise
+        return self._ask("plug", *words, "--although-silent", wait_s=HAND_S)
 
     def use_device(self, _caller: Caller, pico: int, order: Mapping[str, Any]) -> dict[str, Any]:
         """Send commands to a Pico, which is a USB device on the station; not while someone uses that."""

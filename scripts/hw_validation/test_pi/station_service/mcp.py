@@ -179,8 +179,9 @@ TOOLS: dict[str, Tool] = {
     "switch_plug": Tool(
         "Switch a plug",
         "Switch the power of the station or of its camera on, or off for some seconds after which it comes on again by "
-        "itself. Refused during a run, and off also while a gate, a recording or an update goes on or somebody is "
-        "logged in. The station is cut off hard: restarting OpenFollow is the gentler way when it still answers.",
+        "itself. Refused during a run, and off also while a gate or a recording goes on; the station also during an "
+        "update or while somebody is logged in. The station is cut off hard: restarting OpenFollow is the gentler way "
+        "when it still answers.",
         lambda service, caller, order: service.switch(
             caller, order["plug"], {name: value for name, value in order.items() if name != "plug"}
         ),

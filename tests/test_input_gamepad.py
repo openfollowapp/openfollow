@@ -4318,7 +4318,30 @@ class TestStickPrimingAfterDetection:
         handler.update(0.016)
         joy.set_axis(1, -0.8)
         handler.update(0.016)
-        assert bus.calls[-1] == (1, pytest.approx(0.8 * 0.016))
+        assert bus.calls[-1] == (1, pytest.approx(0.8 * 0.016, rel=0.01))
+
+    @pytest.mark.parametrize("rest", [0.0, 0.004, -0.004])
+    def test_a_released_stick_reads_as_zero_without_a_deadzone(self, stubbed_pygame, rest) -> None:
+        # Anything else creeps, counts as use and holds the control frame's latch.
+        bus = _FakeFaderBus()
+        cfg = _cfg(deadzone=0.0, marker_fader_stick="right_y")
+        joy = FakeJoystick(num_buttons=12, num_axes=6)
+        for axis in range(4):
+            joy.set_axis(axis, rest)
+        handler = self._detect(
+            stubbed_pygame, joy, app=FakeApp(controller_cfg=cfg), virtual_faders=bus, marker_resolver=_resolve_to(1)
+        )
+        for _ in range(3):
+            assert handler.update(0.016).movements == {}
+        assert bus.calls == []
+        assert handler.last_input() == {}
+
+    def test_a_small_push_moves_the_marker_without_a_deadzone(self, stubbed_pygame) -> None:
+        joy = FakeJoystick(num_buttons=12, num_axes=6)
+        handler = self._detect(stubbed_pygame, joy, app=FakeApp(controller_cfg=_cfg(deadzone=0.0)))
+        handler.update(0.016)
+        joy.set_axis(0, 0.02)
+        assert handler.update(0.016).movements[0][0] > 0
 
     def test_a_deadzone_wider_than_the_rest_band_decides_what_rest_is(self, stubbed_pygame) -> None:
         joy = FakeJoystick(num_buttons=12, num_axes=6)

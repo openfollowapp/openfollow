@@ -78,9 +78,9 @@ def no_deadzone(ctx: Context) -> None:
     pico.plug("gamepad")
     ctx.station.wait_until("the return to slot 2", lambda: ctx.station.slot(2).get("state") == "connected", 8)
     time.sleep(0.5)
-    for command, axis, sign in (("axis rx 1000", 0, 1), ("axis ry -1000", 1, -1)):
-        speed = push(ctx, pico, command).speed(2, axis) * sign + 0.0
-        ctx.expect(abs(speed - SPEED) <= 0.1 * SPEED, f"{command}: marker 2 moved at {speed:.2f} m/s, not {SPEED}")
+    for command, direction in (("axis rx 1000", (1, 0, 0)), ("axis ry -1000", (0, -1, 0))):
+        expect_move(ctx, push(ctx, pico, command), command, 2, direction)
+    expect_still(ctx, rest(ctx, 3), "with the stick released", 1, 2)
 
 
 def _unplug(ctx: Context, pico: Pico, device: str) -> None:

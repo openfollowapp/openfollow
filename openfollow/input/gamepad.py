@@ -221,8 +221,10 @@ RT_DIGITAL_BUTTON_INDICES: tuple[int, ...] = (7,)
 # Trigger deadzone for analog height control
 TRIGGER_DEADZONE = 0.05
 
-# A stick this close to zero counts as at rest whatever the deadzone: an 8-bit
-# axis has no exact centre and rests at about 0.004.
+# The narrowest deadzone in effect: an 8-bit axis has no exact centre and rests
+# at about 0.004, which must read as zero or the pad never counts as let go.
+MIN_STICK_DEADZONE = 0.01
+# A stick this close to zero has been at rest, whatever the deadzone.
 STICK_REST_BAND = 0.05
 
 CONTROLLER_AXIS_LEFTX = getattr(pygame, "CONTROLLER_AXIS_LEFTX", 0)
@@ -534,7 +536,7 @@ class GamepadHandler:
     def apply_config(self) -> None:
         """Refresh runtime controller settings from app config."""
         cfg = self.app._config.controller
-        self.deadzone = cfg.deadzone
+        self.deadzone = max(cfg.deadzone, MIN_STICK_DEADZONE)
         self.enabled = cfg.enabled
         self.invert_y = cfg.invert_y
         self.curve = cfg.curve

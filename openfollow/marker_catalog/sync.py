@@ -636,10 +636,7 @@ class MarkerCatalogSync:
             sock.close()
             # A pinned interface is selected by index, so an address that just left it shows only here.
             if exc.errno == errno.EADDRNOTAVAIL:
-                raise InterfaceUnavailable(
-                    f"interface address {iface_ip} is unavailable ({exc}); staying silent until it "
-                    f"returns rather than sending on another interface"
-                ) from exc
+                raise InterfaceUnavailable(f"interface address {iface_ip} is unavailable") from exc
             raise
         return sock
 

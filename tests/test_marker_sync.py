@@ -2135,6 +2135,24 @@ class TestADarkInterfaceStaysQuiet:
         assert [(r.levelname, r.exc_info) for r in own] == [("WARNING", None)]
         assert "192.0.2.10" in own[0].getMessage()
 
+    def test_the_row_for_an_address_that_left_is_one_short_line(self, monkeypatch) -> None:
+        monkeypatch.setattr(marker_sync, "HEARTBEAT_INTERVAL", 0.0)
+        monkeypatch.setattr("openfollow.send_health.FAILING_AFTER_S", 0.0)
+        sync = self._pinned_sync(monkeypatch)
+        sock = MagicMock()
+
+        def refuse(_address) -> None:
+            if sock.bind.call_count >= 2:
+                sync._stop_event.set()
+            raise OSError(errno.EADDRNOTAVAIL, "cannot assign")
+
+        sock.bind.side_effect = refuse
+        with patch.object(_socket, "socket", return_value=sock):
+            sync._send_loop()
+
+        status = sync.send_health.status()
+        assert (status.state, status.error) == ("failing", "interface address 192.0.2.10 is unavailable")
+
     def test_any_other_bind_failure_keeps_its_traceback(self, monkeypatch, caplog) -> None:
         own = self._send_loop_records(monkeypatch, caplog, OSError(errno.EACCES, "denied"))
 

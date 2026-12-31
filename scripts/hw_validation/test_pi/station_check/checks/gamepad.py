@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 OpenFollow Project
 # Copyright (C) 2026 Paul Hermann and Michel Honold
-"""Gamepads: a plain USB one and an Xbox controller, which another driver reads."""
+"""Gamepads: a plain USB one and an Xbox controller, which another driver reads.
+
+A lone controller steers the selected marker, so a check of one on Pico 2 needs Pico 1 beside it.
+"""
 
 from __future__ import annotations
 
@@ -41,12 +44,19 @@ def _controls(ctx: Context, device: str) -> None:
         ctx.expect(speed == round(wanted, 3), f"three presses of {button} made the speed {speed}, not {wanted:.1f}")
 
 
-@check("gamepad.controls", "Stick, triggers and buttons of a USB gamepad", picos={2: "gamepad"}, seconds=20)
+@check(
+    "gamepad.controls", "Stick, triggers and buttons of a USB gamepad", picos={1: "mouse3d", 2: "gamepad"}, seconds=20
+)
 def controls(ctx: Context) -> None:
     _controls(ctx, "gamepad")
 
 
-@check("gamepad.xbox_controls", "Stick, triggers and buttons of an Xbox controller", picos={2: "xbox"}, seconds=20)
+@check(
+    "gamepad.xbox_controls",
+    "Stick, triggers and buttons of an Xbox controller",
+    picos={1: "mouse3d", 2: "xbox"},
+    seconds=20,
+)
 def xbox_controls(ctx: Context) -> None:
     _controls(ctx, "xbox")
 
@@ -65,12 +75,22 @@ def _unplug(ctx: Context, pico: Pico, device: str) -> None:
     expect_move(ctx, push(ctx, pico, "axis ry 1000"), "after the return", 2, (0, 1, 0))
 
 
-@check("gamepad.unplug", "A USB gamepad pulled while held leaves its marker alone", picos={2: "gamepad"}, seconds=12)
+@check(
+    "gamepad.unplug",
+    "A USB gamepad pulled while held leaves its marker alone",
+    picos={1: "mouse3d", 2: "gamepad"},
+    seconds=12,
+)
 def unplug(ctx: Context) -> None:
     _unplug(ctx, ctx.picos[2], "gamepad")
 
 
-@check("gamepad.xbox_unplug", "An Xbox controller pulled while held does so too", picos={2: "xbox"}, seconds=12)
+@check(
+    "gamepad.xbox_unplug",
+    "An Xbox controller pulled while held does so too",
+    picos={1: "mouse3d", 2: "xbox"},
+    seconds=12,
+)
 def xbox_unplug(ctx: Context) -> None:
     _unplug(ctx, ctx.picos[2], "xbox")
 
@@ -112,7 +132,12 @@ def two(ctx: Context) -> None:
         ctx.expect(abs(moved[1 - axis]) < 0.01, f"marker {marker} followed the other gamepad")
 
 
-@check("gamepad.lock", "Surface Lock stops a gamepad, A and B together unlock", picos={2: "gamepad"}, seconds=8)
+@check(
+    "gamepad.lock",
+    "Surface Lock stops a gamepad, A and B together unlock",
+    picos={1: "mouse3d", 2: "gamepad"},
+    seconds=8,
+)
 def lock(ctx: Context) -> None:
     pico = ctx.picos[2]
     ctx.station.lock(True)
@@ -121,7 +146,12 @@ def lock(ctx: Context) -> None:
     expect_move(ctx, push(ctx, pico, "axis rx 1000"), "unlocked", 2, (1, 0, 0))
 
 
-@check("gamepad.rumble", "Identify in the web interface shakes the Xbox controller", picos={2: "xbox"}, seconds=4)
+@check(
+    "gamepad.rumble",
+    "Identify in the web interface shakes the Xbox controller",
+    picos={1: "mouse3d", 2: "xbox"},
+    seconds=4,
+)
 def rumble(ctx: Context) -> None:
     pico = ctx.picos[2]
     seen = {pico.do("status")["output"]}

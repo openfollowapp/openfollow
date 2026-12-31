@@ -199,6 +199,10 @@ class Station:
         """The speed the controller in slot ``number`` moves its marker at."""
         return round(self.slot(number).get("effective_speed", 0.0), 3)
 
+    def keyboards(self) -> int:
+        """How many keyboards OpenFollow reads."""
+        return self.stats()["keyboard"]["devices"] or 0
+
     def fader(self, number: int) -> tuple[float, bool]:
         """The value of a virtual fader, and whether its device has picked it up."""
         page = self.get("/section/midi/faders/values")

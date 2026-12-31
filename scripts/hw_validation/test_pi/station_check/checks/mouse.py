@@ -11,16 +11,18 @@ from ..moves import expect_still, push, rest, unlock_and_expect
 from ..registry import check
 from ..runner import HOME, Context, Pico
 
-WIDTH, HEIGHT = 1920, 1080
 RANGE = 32767  # Pointer.RANGE of the Pico
 NEAR_M = 0.03  # a pixel is one to two centimetres on the stage
 
 
 def _point(ctx: Context, pico: Pico, x: float, y: float) -> None:
     """Point at a place on the stage floor."""
-    answer = ctx.station.post("/api/scene/project", {"w": WIDTH, "h": HEIGHT, "points": [[x, y, 0.0]]})
+    screen = ctx.station.stats()["system"]["output_resolution"]
+    ctx.expect(screen is not None, "the station draws no picture")
+    width, height = screen["width"], screen["height"]
+    answer = ctx.station.post("/api/scene/project", {"w": width, "h": height, "points": [[x, y, 0.0]]})
     across, down = answer["points"][0]
-    pico.do(f"at {round(across / (WIDTH - 1) * RANGE)} {round(down / (HEIGHT - 1) * RANGE)}")
+    pico.do(f"at {round(across / (width - 1) * RANGE)} {round(down / (height - 1) * RANGE)}")
     time.sleep(0.4)
 
 

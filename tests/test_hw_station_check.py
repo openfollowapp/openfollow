@@ -74,7 +74,7 @@ class _OpenFollow(BaseHTTPRequestHandler):
                 {
                     "playback": {"frame_count_total": 5, "stalled": self.server.stalled},
                     "controllers": {"items": self.server.slots()},
-                    "keyboard": {"devices": sum(port.device == "keyboard" for port in self.server.ports.values())},
+                    "keyboard": {"devices": self.server.keyboards()},
                     "surface_lock": {"locked": self.server.locked},
                 }
             )
@@ -107,6 +107,7 @@ class _Web(ThreadingHTTPServer):
     daemon_threads = True
     recording = "idle"
     stalled = locked = False
+    own_keyboards = 0
 
     def __init__(self, ports: dict[int, _Port]) -> None:
         super().__init__(("127.0.0.1", 0), _OpenFollow)
@@ -124,6 +125,9 @@ class _Web(ThreadingHTTPServer):
             for number, port in self.ports.items()
             if port.device in names
         ]
+
+    def keyboards(self) -> int:
+        return self.own_keyboards + sum(port.device == "keyboard" for port in self.ports.values())
 
     def _listen(self) -> None:
         while data := self.osc.recv(1000):
@@ -440,6 +444,15 @@ def test_every_check_begins_with_its_devices_at_rest_and_the_markers_at_home(sta
     # Parking marker 2 for a moment selects marker 1.
     parks = [message[0] for message in station.web.messages if "park" in message[0]]
     assert parks == ["/marker/2/park", "/marker/2/unpark"] * 2
+
+
+@pytest.mark.integration
+def test_the_stations_own_keyboard_is_not_taken_for_a_pico(station: _Station) -> None:
+    station.web.own_keyboards = 1
+    seen: list[int] = []
+    run = station.run(lambda ctx: seen.append(ctx.station.keyboards()), picos={2: "keyboard"})
+    assert run.clean()
+    assert seen == [2]
 
 
 @pytest.mark.integration
@@ -834,6 +847,24 @@ def test_the_base_test_finds(tool: SimpleNamespace, monkeypatch: pytest.MonkeyPa
         tool.base.mouse3d(tool.runner.Context(marker, marker.picos))
 
 
+@pytest.mark.unit
+def test_the_pointer_lands_on_the_stage_position_on_any_screen(
+    tool: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mouse = importlib.import_module("station_check.checks.mouse")
+    monkeypatch.setattr(mouse, "time", SimpleNamespace(sleep=lambda _s: None))
+    link = SimpleNamespace(
+        stats=lambda: {"system": {"output_resolution": {"width": 1001, "height": 501}}},
+        post=lambda _path, body: {"points": [[(body["w"] - 1) / 4, (body["h"] - 1) / 2]]},
+    )
+    port = _Port()
+    mouse._point(tool.runner.Context(link, {}), tool.runner.Pico(2, port), 0.0, 0.0)
+    assert port.sent == ["at 8192 16384"]
+    link.stats = lambda: {"system": {"output_resolution": None}}
+    with pytest.raises(tool.station.CheckFailed, match="draws no picture"):
+        mouse._point(tool.runner.Context(link, {}), tool.runner.Pico(2, port), 0.0, 0.0)
+
+
 def _way(tool: SimpleNamespace, **speeds: tuple[float, float, float]) -> Any:
     """Markers ``m1`` and ``m2`` moving for a second at the speeds given, in m/s."""
     motion = tool.station.Motion()
@@ -899,6 +930,10 @@ def test_every_check_belongs_to_an_area_and_needs_devices_a_pico_can_be(
     assert {check.area for check in checks.values()} <= {"base", "gamepad", "input", "mouse3d"}
     for check in checks.values():
         assert set(check.picos) <= {1, 2} and set(check.picos.values()) <= devices, check.name
+    # OpenFollow lets a lone controller steer the selected marker instead of the one of its slot.
+    lone = [name for name, check in checks.items() if check.area == "gamepad" and set(check.picos) == {2}]
+    assert not lone
+    assert set(checks["input.keyboard_layout"].picos) == {1, 2}
     assert len(tool.registry.select(checks, tool.registry.load_profiles()["full"])) == len(checks)
 
 

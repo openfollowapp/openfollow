@@ -14,6 +14,8 @@ from ..runner import HOME, SPEED, Context, Pico
 
 KEYS = {"d": (1, 0, 0), "a": (-1, 0, 0), "w": (0, 1, 0), "s": (0, -1, 0), "q": (0, 0, 1), "e": (0, 0, -1)}
 
+WITH_3D_MOUSE = {1: "mouse3d", 2: "keyboard"}  # its slot says the speed of marker 1
+
 
 def _speed(ctx: Context) -> float:
     return ctx.station.speed(1)  # the slot of the 3D Mouse that steers the same marker
@@ -38,7 +40,7 @@ def keys(ctx: Context) -> None:
     expect_move(ctx, push(ctx, pico, "button d 1"), "after another Tab", 1, (1, 0, 0))
 
 
-@check("input.keyboard_layout", "On a German keyboard the key printed Z is Z", picos={2: "keyboard"}, seconds=4)
+@check("input.keyboard_layout", "On a German keyboard the key printed Z is Z", picos=WITH_3D_MOUSE, seconds=4)
 def layout(ctx: Context) -> None:
     pico = ctx.picos[2]
     # Keys are named by their US position: "y" is the one a German keyboard prints Z on. Z is speed up, T down.
@@ -91,9 +93,10 @@ def text(ctx: Context) -> None:
 )
 def unplug(ctx: Context) -> None:
     pico = ctx.picos[2]
+    keyboards = ctx.station.keyboards()
     lose_while(ctx, pico, 1, "button d 1")
     pico.plug("keyboard")
-    ctx.station.wait_until("the return of the keyboard", lambda: ctx.station.stats()["keyboard"]["devices"] == 1, 8)
+    ctx.station.wait_until("the return of the keyboard", lambda: ctx.station.keyboards() == keyboards, 8)
     expect_still(ctx, rest(ctx), "after the return", 1, 2)
     expect_move(ctx, push(ctx, pico, "button w 1"), "after the return", 1, (0, 1, 0))
 

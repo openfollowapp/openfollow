@@ -194,6 +194,7 @@ class Runner:
         # The same for every run from here: only one goes on at a time, and it follows one that died.
         self._busy_id = f"check-{socket.gethostname()}"
         self._fresh = False  # whether OpenFollow runs with the test settings as they are in the file
+        self._own_keyboards = 0  # plugged into the station besides the Picos
 
     # -- holding the station ------------------------------------------------------
 
@@ -257,6 +258,7 @@ class Runner:
             for number, pico in self.picos.items()
         ]
         self.station.load(profile)
+        self._own_keyboards = self.station.keyboards()
         self._fresh = True
 
     def _end(self) -> None:
@@ -355,8 +357,8 @@ class Runner:
         """Whether OpenFollow sees the devices as far as it says so, each controller in the slot of its Pico."""
         stats = self.station.stats()
         slots = {item["controller_index"] + 1: item for item in stats["controllers"]["items"] if item["connected"]}
-        keyboards = sum(device == "keyboard" for device in devices.values())
-        return bool(stats["keyboard"]["devices"] == keyboards) and all(
+        keyboards = self._own_keyboards + sum(device == "keyboard" for device in devices.values())
+        return self.station.keyboards() == keyboards and all(
             slots.get(number, {}).get("name") == CONTROLLERS.get(device) for number, device in devices.items()
         )
 

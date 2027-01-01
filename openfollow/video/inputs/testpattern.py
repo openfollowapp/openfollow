@@ -40,6 +40,8 @@ _OUTPUT_WIDTH = 1920
 _OUTPUT_HEIGHT = 1080
 _FRAMERATE = "30/1"
 _OUTPUT_CAPS = f"video/x-raw,width={_OUTPUT_WIDTH},height={_OUTPUT_HEIGHT},pixel-aspect-ratio=1/1"
+# Longer than any clip the gallery accepts.
+_MAX_HOLD_NS = 120 * 10**9
 
 # Maps the Stage asset's file type to its GStreamer decoder. The asset path and
 # the JPG-preferred-over-SVG ordering live in ``media_store`` (single source).
@@ -220,7 +222,7 @@ class MediaGalleryInput(VideoInputBase):
 
     @classmethod
     def _build_video_chain(cls, pipeline: Any, path: Any) -> Any:
-        """``filesrc → decodebin → scale → convert`` for a looping clip.
+        """``filesrc → decodebin → scale → rate → clocksync → convert`` for a looping clip.
 
         ``decodebin`` exposes the decoded video on a dynamic pad, linked on
         ``pad-added``; audio pads (if any) are ignored. Looping is seamless: a
@@ -242,21 +244,48 @@ class MediaGalleryInput(VideoInputBase):
 
         scale = Gst.ElementFactory.make("videoscale", "clipvideoscale")
         scale.set_property("add-borders", True)
+        # Repeats a picture the clip holds, so the stall watchdog does not take it for a dead feed.
+        rate = Gst.ElementFactory.make("videorate", "clip_rate")
+        if rate is None:
+            raise RuntimeError("videorate GStreamer element not found")
+        # Also the last one, up to the clip's end: the default gives up after 1 s.
+        rate.set_property("max-closing-segment-duplication-duration", _MAX_HOLD_NS)
         scale_caps = Gst.ElementFactory.make("capsfilter", "clip_scale_caps")
-        scale_caps.set_property("caps", Gst.Caps.from_string(_OUTPUT_CAPS))
+        scale_caps.set_property("caps", Gst.Caps.from_string(f"{_OUTPUT_CAPS},framerate=[1/1,{_FRAMERATE}]"))
+        # The display's sink does not sync, so without this a clip plays as fast as it decodes.
+        pace = Gst.ElementFactory.make("clocksync", "clip_pace")
+        if pace is None:
+            raise RuntimeError("clocksync GStreamer element not found")
         convert = Gst.ElementFactory.make("videoconvert", "convert")
 
-        for elem in (src, decode, scale, scale_caps, convert):
+        for elem in (src, decode, scale, rate, scale_caps, pace, convert):
             pipeline.add(elem)
         if not src.link(decode):
             raise RuntimeError("Failed to link filesrc → decodebin")
-        if not scale.link(scale_caps):
-            raise RuntimeError("Failed to link videoscale → capsfilter")
-        if not scale_caps.link(convert):
-            raise RuntimeError("Failed to link capsfilter → videoconvert")
+        if not scale.link(rate):
+            raise RuntimeError("Failed to link videoscale → videorate")
+        if not rate.link(scale_caps):
+            raise RuntimeError("Failed to link videorate → capsfilter")
+        if not scale_caps.link(pace):
+            raise RuntimeError("Failed to link capsfilter → clocksync")
+        if not pace.link(convert):
+            raise RuntimeError("Failed to link clocksync → videoconvert")
 
-        decode.connect("pad-added", lambda _dbin, pad: cls._link_video_pad(pad, scale))
+        def on_pad_added(_dbin: Any, pad: Any) -> None:
+            cls._pin_undeclared_rate(pad, scale_caps)
+            cls._link_video_pad(pad, scale)
+
+        decode.connect("pad-added", on_pad_added)
         return convert
+
+    @staticmethod
+    def _pin_undeclared_rate(pad: Any, rate_caps: Any) -> None:
+        """Play a clip that declares no frame rate at ``_FRAMERATE``; ``videorate`` would pick 1 fps."""
+        from gi.repository import Gst
+
+        caps = pad.get_current_caps()
+        if caps is not None and "framerate=(fraction)0/1" in caps.to_string():
+            rate_caps.set_property("caps", Gst.Caps.from_string(f"{_OUTPUT_CAPS},framerate={_FRAMERATE}"))
 
     @staticmethod
     def _link_video_pad(pad: Any, scale: Any) -> None:

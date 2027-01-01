@@ -2164,6 +2164,23 @@ class TestPredictionProfiles:
         assert max(steps) < 0.06
         assert marker.sent_pos == marker.pos
 
+    @pytest.mark.parametrize(("profile", "most_behind"), [("slow", 0.04), ("medium", 0.0), ("fast", 0.0)])
+    def test_a_start_from_rest_is_sent_without_delay_except_a_little_on_slow(
+        self, profile: str, most_behind: float
+    ) -> None:
+        app, marker = self._app()
+        app._config.marker_prediction_profiles = {1: profile}
+        for _ in range(30):
+            _build(app)
+        behind = []
+        for _ in range(60):
+            x, y, z = marker.pos
+            marker.set_pos(x + 2.0 * _FRAME_DT, y, z)
+            _build(app)
+            behind.append(marker.pos[0] - _sent_x(marker))
+        assert max(behind) <= most_behind + 1e-9
+        assert (max(behind) > 0.01) is (profile == "slow")
+
     @pytest.mark.parametrize(("profile", "jumps"), [("slow", False), ("medium", True), ("fast", True)])
     def test_a_reversal_jumps_only_where_the_profile_says(self, profile: str, jumps: bool) -> None:
         app, marker = self._app()
@@ -2180,9 +2197,11 @@ class TestPredictionProfiles:
 
     def test_a_jump_ahead_lands_ahead_without_smoothing_it_away(self) -> None:
         app, marker = self._app()
+        app._config.marker.fast_smoothing_ms = 500
         app._config.marker_prediction_profiles = {1: "fast"}
         TestOutputPrediction._walk(app, marker, vx=2.0)
-        for _ in range(30):
+        # Read right after the jump: later the smoothing trails the new direction anyway.
+        for _ in range(8):
             x, y, z = marker.pos
             marker.set_pos(x - 2.0 * _FRAME_DT, y, z)
             _build(app)

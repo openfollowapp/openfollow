@@ -31,6 +31,7 @@ from openfollow.net_utils import (
     destination_addresses,
     join_multicast_group_on_iface,
 )
+from openfollow.osc.address_match import reaches
 from openfollow.osc.transport import TcpBackoffError, TcpOscSender
 from openfollow.receive_gate import ReceiveGate
 from openfollow.send_health import SendHealth
@@ -259,7 +260,7 @@ if _PYTHONOSC_AVAILABLE:  # pragma: no branch
 
         def handlers_for_address(self, address_pattern: str) -> Any:
             with self._map_lock:
-                handlers = list(super().handlers_for_address(address_pattern))
+                handlers = [h for addr, hs in self._map.items() if reaches(address_pattern, addr) for h in hs]
             return iter(handlers)
 
     class _FilteredOSCUDPServer(BlockingOSCUDPServer):
@@ -670,7 +671,7 @@ class OscService:
     def subscribe(self, pattern: str, handler: OscHandler) -> None:
         """Register an OSC dispatcher mapping.
 
-        Patterns follow pythonosc matching (``/marker/*`` matches
+        Patterns follow :func:`~openfollow.osc.address_match.reaches` (``/marker/*`` matches
         ``/marker/0`` … ``/marker/3``). Re-subscribing a pattern replaces
         the prior handler rather than appending.
         """

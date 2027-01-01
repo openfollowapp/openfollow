@@ -35,7 +35,8 @@ class _Station:
     """One whose first marker stands at (1, 5) and follows a device that is not shaped at all."""
 
     def __init__(self) -> None:
-        self.at, self.speed, self.stick, self.plane = (1.0, 5.0, 0.0), _SPEED, "left", 0.5
+        self.at, self.speed, self.plane = (1.0, 5.0, 0.0), _SPEED, 0.5
+        self.axes: dict[str, tuple[str, int]] = {}  # other ones than usual
         self.picture: dict[str, int] | None = {"width": _WIDTH, "height": _HEIGHT}
         self.held: list[str] = []
         self.uses = ""
@@ -52,13 +53,19 @@ class _Station:
     def get(self, _path: str) -> dict[str, str]:
         return {"state": "idle"}
 
-    def call(self, op: str, **_words: Any) -> Any:
+    def call(self, op: str, device: str = "") -> Any:
         if op == "occupied":
             return self.uses
         assert op == "feel"
+        usual = {
+            "mouse3d": {"x": ("x", 1), "y": ("y", -1), "z": ("z", -1)},
+            "gamepad": {"x": ("lx", 1), "y": ("ly", 1)},
+            "xbox": {"x": ("lx", 1), "y": ("ly", 1)},
+        }
         deflections = [10 * share for share in range(101)]
+        steer = {way: (*axis, deflections) for way, axis in (self.axes or usual.get(device, {})).items()}
         return {
-            "marker": 1, "speed": self.speed, "stick": self.stick, "deflections": deflections, "plane": self.plane
+            "marker": 1, "speed": self.speed, "steer": steer, "plane": self.plane
         }  # fmt: skip
 
     def position(self, _marker: int) -> tuple[float, float, float]:
@@ -164,15 +171,40 @@ def _followed(told: list[tuple[int, list[str]]], step: Callable[[dict[str, int]]
     return places
 
 
-@pytest.mark.parametrize(("device", "stick"), [("mouse3d", ""), ("gamepad", "l"), ("gamepad", "r"), ("xbox", "l")])
-def test_a_marker_goes_the_way_of_the_show(tool: SimpleNamespace, device: str, stick: str) -> None:
+@pytest.mark.parametrize(
+    ("device", "axes"),
+    [
+        ("mouse3d", {"x": ("x", 1), "y": ("y", -1)}),
+        ("mouse3d", {"x": ("roll", 1), "y": ("pitch", 1)}),  # tilted instead of pushed
+        ("gamepad", {"x": ("lx", 1), "y": ("ly", 1)}),
+        ("xbox", {"x": ("rx", 1), "y": ("ry", -1)}),
+    ],
+)
+def test_a_marker_goes_the_way_of_the_show(
+    tool: SimpleNamespace, device: str, axes: dict[str, tuple[str, int]]
+) -> None:
     station = _Station()
-    station.stick = "right" if stick == "r" else "left"
-    up = -1 if device == "mouse3d" else 1
+    station.axes = axes
+    (x_axis, x_sign), (y_axis, y_sign) = axes["x"], axes["y"]
     told = _typical(tool, device, station)
-    places = _followed(told, lambda s: (s.get(f"{stick}x", 0) / 1000, up * s.get(f"{stick}y", 0) / 1000))
+    places = _followed(told, lambda s: (x_sign * s.get(x_axis, 0) / 1000, y_sign * s.get(y_axis, 0) / 1000))
     for (x, y), (to_x, to_y) in zip(places, _way(tool), strict=True):
         assert (x, y) == pytest.approx((to_x, to_y), abs=0.25)
+
+
+def test_a_run_takes_the_axes_the_station_steers_with(tool: SimpleNamespace) -> None:
+    station = _Station()
+    station.axes = {"x": ("roll", -1), "y": ("pitch", 1)}
+
+    def told(name: str) -> list[list[str]]:
+        return [command.split() for _, command in tool.movement.commands(tool.movement.find("mouse3d", name), station)]
+
+    circle = told("circle")
+    assert {(words[1], words[3]) for words in circle} == {("roll", "pitch")}
+    assert int(circle[10][2]) < 0 < int(circle[0][4])  # to the right first, which is the other way here
+    assert ["axis", "roll", "-400"] in told("pull")
+    with pytest.raises(tool.station.RigError, match="moves no marker along Z"):
+        told("lift")
 
 
 def test_a_marker_that_is_slower_than_the_show_goes_as_fast_as_it_can(tool: SimpleNamespace) -> None:

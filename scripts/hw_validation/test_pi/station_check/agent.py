@@ -125,6 +125,22 @@ def _sync_dir(path: Path) -> None:
         os.close(fd)
 
 
+# The axes of a 3D Mouse as OpenFollow names them, as the Pico does, and whether both count the same way.
+MOUSE3D_AXES = {
+    "pan_x": ("x", 1), "pan_y": ("y", -1), "lift": ("z", -1),
+    "pitch": ("pitch", -1), "yaw": ("yaw", 1), "roll": ("roll", -1),
+}  # fmt: skip
+
+
+def _deflections(dead: float, curve: str, gain: float = 1.0) -> list[int]:
+    """Those in thousandths that give 0 to 100 percent of the speed."""
+    with contextlib.redirect_stdout(sys.stderr):  # pygame greets on the output that carries the answers
+        from openfollow.input.shaping import shape_axis
+
+    moved = [shape_axis(step / 1000, dead, curve) * gain for step in range(1001)]
+    return [next((i for i, got in enumerate(moved) if got >= share / 100), 1000) for share in range(101)]
+
+
 class Agent:
     def __init__(self, data_dir: Path) -> None:
         self.data_dir = data_dir
@@ -417,28 +433,30 @@ class Agent:
     def op_feel(self, device: str) -> dict[str, Any]:
         """How a simulated device moves the first marker with the settings the station has.
 
-        ``deflections`` are those for 0 to 100 percent of ``speed``, in thousandths, ``plane`` the height of the stage.
-        """
-        with contextlib.redirect_stdout(sys.stderr):  # pygame greets on the output that carries the answers
-            from openfollow.input.shaping import shape_axis
+        X, Y and Z are right, forwards and up as the operator steers, whichever way the stage lies from there.
 
+        ``steer`` names for X, Y and Z of the marker the axis of the Pico, its sign, and the deflections for 0 to 100
+        percent of ``speed`` in thousandths. ``plane`` is the height of the stage.
+        """
         settings = tomllib.loads(self.config.read_text(encoding="utf-8"))
         pads, mouse3d = settings.get("controller", {}), settings.get("mouse3d", {})
         marker = (settings.get("controlled_marker_ids") or [1])[0]
         speed = settings.get("marker_move_speeds", {}).get(str(marker), settings.get("marker", {}).get("move_speed", 2))
-        own = mouse3d if device == "mouse3d" else pads
-        dead = float(own.get("deadzone_pan_x" if device == "mouse3d" else "deadzone", 0.0))
-        gain = float(mouse3d.get("sens_pan_x", 1.0)) if device == "mouse3d" else 1.0
-        curve = own.get("curve", "linear")
-        moved = [shape_axis(step / 1000, dead, curve) * gain for step in range(1001)]
-        needed = [next((i for i, got in enumerate(moved) if got >= share / 100), 1000) for share in range(101)]
-        return {
-            "marker": marker,
-            "speed": float(speed),
-            "stick": pads.get("move_xy_stick", "right"),
-            "deflections": needed,
-            "plane": float(settings.get("grid", {}).get("z_offset", 0.0)),
-        }
+        steer: dict[str, tuple[str, int, list[int]]] = {}
+        if device == "mouse3d":
+            curve = mouse3d.get("curve", "logarithmic")
+            for name, (axis, sign) in MOUSE3D_AXES.items():
+                target = mouse3d.get(f"map_{name}", {"pan_x": "x", "pan_y": "y", "lift": "z"}.get(name, "none"))
+                if target in ("x", "y", "z") and target not in steer:
+                    gain, dead = float(mouse3d.get(f"sens_{name}", 1.0)), float(mouse3d.get(f"deadzone_{name}", 0.0))
+                    sign = -sign if mouse3d.get(f"invert_{name}", False) else sign
+                    steer[target] = axis, sign, _deflections(dead, curve, gain)
+        elif device in ("gamepad", "xbox"):
+            stick = "r" if pads.get("move_xy_stick", "right") == "right" else "l"
+            needed = _deflections(float(pads.get("deadzone", 0.0)), pads.get("curve", "linear"))
+            steer = {"x": (f"{stick}x", 1, needed), "y": (f"{stick}y", -1 if pads.get("invert_y") else 1, needed)}
+        plane = float(settings.get("grid", {}).get("z_offset", 0.0))
+        return {"marker": marker, "speed": float(speed), "steer": steer, "plane": plane}
 
     def _service(self, action: str) -> None:
         done = subprocess.run(

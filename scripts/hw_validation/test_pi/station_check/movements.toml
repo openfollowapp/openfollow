@@ -9,7 +9,9 @@
 #   press <button> <ms>
 #   fade <channel> <number> <from> <to> <ms>     a MIDI control
 #   drag <x> <y> <ms>                            the grabbed marker to this place, in metres from where it was grabbed
-# and without them: grab, which takes the first marker of the station with the mouse, and drop.
+# An axis is one of the device, or marker-x, marker-y or marker-z: the one that moves a marker right, forwards or up
+# with the settings of the station, as its operator steers.
+# And without milliseconds: grab, which takes the first marker of the station with the mouse, and drop.
 # At the end of a run everything is let go of, whatever its steps say.
 
 [mouse3d.axes]
@@ -21,15 +23,15 @@ steps = [
 
 [mouse3d.circle]
 title = "Circle"
-steps = ["circle x y 600 4000", "circle x y -600 4000"]
+steps = ["circle marker-x marker-y 600 4000", "circle marker-x marker-y -600 4000"]
 
 [mouse3d.lift]
 title = "Up and down"
-steps = ["swing z -500 4000", "swing z -500 4000"]
+steps = ["swing marker-z 800 4000", "swing marker-z 800 4000"]
 
 [mouse3d.faster]
 title = "Slow, then fast"
-steps = ["swing x 200 4000", "swing x 500 3000", "swing x 1000 1500", "swing x 1000 1000"]
+steps = ["swing marker-x 200 4000", "swing marker-x 500 3000", "swing marker-x 1000 1500", "swing marker-x 1000 1000"]
 
 [mouse3d.buttons]
 title = "Both buttons"
@@ -37,11 +39,11 @@ steps = ["press left 150", "wait 700", "press right 150", "wait 700"]
 
 [mouse3d.pull]
 title = "Pulled while it moves"
-steps = ["axis x 400", "wait 1000", "unplug", "wait 4000", "plug", "wait 3000", "swing x 400 2000"]
+steps = ["axis marker-x 400", "wait 1000", "unplug", "wait 4000", "plug", "wait 3000", "swing marker-x 400 2000"]
 
 [gamepad.circle]
-title = "Left stick in a circle"
-steps = ["circle lx ly 800 4000", "circle lx ly -800 4000"]
+title = "Circle"
+steps = ["circle marker-x marker-y 800 4000", "circle marker-x marker-y -800 4000"]
 
 [gamepad.sticks]
 title = "Both sticks in all directions"
@@ -64,11 +66,11 @@ steps = ["press rt 800", "press lt 800", "press rt 300", "press lt 300"]
 
 [gamepad.pull]
 title = "Pulled while it moves"
-steps = ["axis lx 600 rx 600", "wait 1000", "unplug", "wait 4000", "plug", "wait 3000", "axis lx 0 rx 0"]
+steps = ["axis marker-x 600", "wait 1000", "unplug", "wait 4000", "plug", "wait 3000", "axis marker-x 0"]
 
 [xbox.circle]
-title = "Left stick in a circle"
-steps = ["circle lx ly 800 4000", "circle lx ly -800 4000"]
+title = "Circle"
+steps = ["circle marker-x marker-y 800 4000", "circle marker-x marker-y -800 4000"]
 
 [xbox.sticks]
 title = "Both sticks in all directions"
@@ -94,7 +96,7 @@ steps = [
 
 [xbox.pull]
 title = "Pulled while it moves"
-steps = ["axis lx 600 rx 600", "wait 1000", "unplug", "wait 4000", "plug", "wait 3000", "axis lx 0 rx 0"]
+steps = ["axis marker-x 600", "wait 1000", "unplug", "wait 4000", "plug", "wait 3000", "axis marker-x 0"]
 
 [keyboard.keys]
 title = "The movement keys in turn"

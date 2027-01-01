@@ -180,7 +180,10 @@ def page(now: Now, *more: Markup) -> Markup:
         cls="screen rounded overflow-hidden",
     )
     shown = tags.div(film, small("What the station shows on HDMI now, whatever that is"))
-    begins = small("A movement run moves the real markers of the station, which sends them to its network.")
+    begins = small(
+        "A movement run moves the real markers of the station, which sends them to its network. Nothing moves when "
+        "the station has no marker for the device."
+    )
     return tags.div(
         notes(now, *more),
         tags.div(id="said", aria_live="polite"),

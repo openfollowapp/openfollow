@@ -33,6 +33,7 @@ DEVICES = {
     "midi": "MIDI controller",
 }
 TYPICAL = "typical"
+MARKER = "marker-"  # before x, y or z: whichever axis moves a marker that way on this station
 TICK_MS = 50  # between two commands of a movement; the answer to one takes the Pico about 20
 PAUSE_MS = 250  # after a button
 GRAB_MS, DROP_MS = 700, 360  # longer than the second click of a double one may take
@@ -101,18 +102,23 @@ def _ways(speeds: Sequence[tuple[float, float]]) -> list[tuple[float, float]]:
 # -- what the devices have to do for the typical minute --------------------------------
 
 
-def _steered(device: str, feel: dict[str, Any]) -> Steps:
+def _steering(feel: dict[str, Any], direction: str) -> tuple[str, int, list[int]]:
+    """The axis of the Pico that moves a marker along X, Y or Z on this station, its sign and its deflections."""
+    found: tuple[str, int, list[int]] | None = feel["steer"].get(direction)
+    if found is None:
+        raise RigError(f"with this device the station moves no marker along {direction.upper()}")
+    return found
+
+
+def _steered(feel: dict[str, Any]) -> Steps:
     """Deflections that make a marker as fast as in the show, with the speed and the curve this station has."""
-    stick = "" if device == "mouse3d" else "r" if feel["stick"] == "right" else "l"
-    up = -1 if device == "mouse3d" else 1  # towards the hand counts as positive there
-    table: list[int] = feel["deflections"]
-
-    def deflection(speed: float) -> int:
-        share = min(1.0, abs(speed) / feel["speed"])
-        return int(math.copysign(table[round(share * (len(table) - 1))], speed))
-
-    for tick, (x, y) in enumerate(minute()):
-        yield tick * MINUTE_TICK_MS, f"axis {stick}x {deflection(x)} {stick}y {deflection(up * y)}"
+    ways = [_steering(feel, direction) for direction in "xy"]
+    for tick, speeds in enumerate(minute()):
+        told = []
+        for (axis, sign, table), speed in zip(ways, speeds, strict=True):
+            share = min(1.0, abs(speed) / feel["speed"])
+            told += [axis, str(int(math.copysign(table[round(share * (len(table) - 1))], sign * speed)))]
+        yield tick * MINUTE_TICK_MS, f"axis {' '.join(told)}"
 
 
 def _typed(feel: dict[str, Any]) -> Steps:
@@ -183,17 +189,27 @@ def _ticks(length_ms: int, tick_ms: int = TICK_MS) -> list[tuple[int, float]]:
 def _step(words: list[str], device: str, station: Station) -> Steps:
     """One step that needs more than one command, or a look at the station."""
     verb, *values = words
-    if verb == "press":
+    signs = {}
+    if verb in ("swing", "circle", "axis"):
+        for at, name in enumerate(values):
+            if name.startswith(MARKER):
+                axis, signs[at], _ = _steering(station.call("feel", device=device), name.removeprefix(MARKER))
+                values[at] = axis
+    if verb == "axis":
+        pairs = [f"{values[at]} {signs.get(at, 1) * int(values[at + 1])}" for at in range(0, len(values), 2)]
+        yield 0, f"axis {' '.join(pairs)}"
+    elif verb == "press":
         yield 0, f"button {values[0]} 1"
         yield int(values[1]), f"button {values[0]} 0"
     elif verb == "swing":
         for at, done in _ticks(int(values[2])):
-            yield at, f"axis {values[0]} {round(int(values[1]) * math.sin(math.tau * done))}"
+            yield at, f"axis {values[0]} {round(signs.get(0, 1) * int(values[1]) * math.sin(math.tau * done))}"
     elif verb == "circle":
         size, length = int(values[2]), int(values[3])
         for at, done in _ticks(length)[:-1]:
             right, up = (round(abs(size) * turned(math.tau * done)) for turned in (math.sin, math.cos))
-            yield at, f"axis {values[0]} {right if size > 0 else -right} {values[1]} {up}"
+            right *= signs.get(0, 1) * (1 if size > 0 else -1)
+            yield at, f"axis {values[0]} {right} {values[1]} {signs.get(1, 1) * up}"
         yield length, f"axis {values[0]} 0 {values[1]} 0"
     elif verb == "fade":
         begin, end = int(values[2]), int(values[3])
@@ -205,7 +221,7 @@ def _step(words: list[str], device: str, station: Station) -> Steps:
         feel = station.call("feel", device=device)
         if feel["speed"] <= 0:
             raise RigError(f"marker {feel['marker']} has the speed 0 on this station")
-        yield from _typed(feel) if device == "keyboard" else _steered(device, feel)
+        yield from _typed(feel) if device == "keyboard" else _steered(feel)
 
 
 def _pointed(words: list[str], mouse: _Mouse) -> Steps:
@@ -239,7 +255,7 @@ def commands(movement: Movement, station: Station) -> list[tuple[int, str]]:
             sent: Steps = iter(())
         elif mouse is not None and words[0] in ("grab", "drag", "drop", TYPICAL):
             sent = _pointed(words, mouse)
-        elif words[0] in ("press", "swing", "circle", "fade", TYPICAL):
+        elif words[0] in ("press", "swing", "circle", "axis", "fade", TYPICAL):
             sent = _step(words, movement.device, station)
         else:
             sent = iter([(0, step)])

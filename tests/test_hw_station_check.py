@@ -1604,6 +1604,24 @@ def test_stop_ends_a_movement_run(
     assert "The movement run ends" in (said := capsys.readouterr().out) and "No run is going on." in said
 
 
+@pytest.mark.unit
+def test_the_axis_that_steers_is_the_one_of_the_settings(tool: SimpleNamespace, tmp_path: Path) -> None:
+    def steer(device: str, settings: str) -> dict[str, tuple[str, int]]:
+        (tmp_path / "config.toml").write_text(settings, encoding="utf-8")
+        found = tool.agent.Agent(tmp_path).op_feel(device)["steer"]
+        for _axis, _sign, needed in found.values():
+            assert needed == sorted(needed) and len(needed) == 101 and 0 <= needed[0] <= needed[-1] <= 1000
+        return {way: (axis, sign) for way, (axis, sign, _needed) in found.items()}
+
+    tilted = 'map_pan_x = "none"\nmap_pan_y = "none"\nmap_lift = "none"\nmap_pitch = "y"\nmap_roll = "x"\n'
+    assert steer("mouse3d", "") == {"x": ("x", 1), "y": ("y", -1), "z": ("z", -1)}
+    assert steer("mouse3d", f"[mouse3d]\n{tilted}") == {"x": ("roll", -1), "y": ("pitch", -1)}
+    assert steer("mouse3d", f"[mouse3d]\n{tilted}invert_roll = true\n")["x"] == ("roll", 1)
+    assert steer("gamepad", "") == {"x": ("rx", 1), "y": ("ry", 1)}
+    assert steer("xbox", '[controller]\nmove_xy_stick = "left"\ninvert_y = true\n') == {"x": ("lx", 1), "y": ("ly", -1)}
+    assert steer("keyboard", "") == {}
+
+
 @pytest.mark.integration
 def test_openfollow_is_restarted_by_hand(
     station: _Station, command: Callable[..., int], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]

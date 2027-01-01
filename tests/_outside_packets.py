@@ -3,14 +3,15 @@
 # Copyright (C) 2026 Paul Hermann and Michel Honold
 """Packets to try a reader on, with values that no code of OpenFollow had a hand in.
 
-``PSN`` and ``OTP`` were packed by software from elsewhere, out of the values beside them. For RTTrPM no such encoder
+PSN, OTP and OSC were packed by software from elsewhere, out of the values beside them. For RTTrPM no such encoder
 was at hand: there OpenFollow packed the bytes, and the values are what the protocol's own sample code read in them.
-All three projects are under the MIT license; none of their code is here.
+None of the projects' code is here. liblo is under the LGPL 2.1, the others are under the MIT license.
 
 - PSN: ``psn_encoder`` of https://github.com/vyv/psn-cpp at 0e0677cb, built for a 64-bit machine, where the
   packet header ends in 4 bytes of padding that hold whatever was in memory
 - OTP: the layers of https://github.com/dsmurfin/OTPKit at 159b1f25
 - RTTrPM: the Python classes of https://github.com/RTTrP/RTTrP-v2.4.2.0 at 372a569e
+- OSC: liblo 0.36 of https://github.com/radarsat1/liblo, one address for each number of zeros that fill a text up
 """
 
 from __future__ import annotations
@@ -108,5 +109,25 @@ PACKETS = {
             "sequence": 4_000_000_000,
             "places": {"Spot 1": (-4.123, 5.75, 2.5), "Followspot stage right": (0.0, -0.001, 1234.5)},
         },
+    ),
+    "osc marker 1": Packet(
+        "osc",
+        bytes.fromhex("2f73746174696f6e2d636865636b2f31000000002c66666600000000c083ef9e40b8000040200000"),
+        {"output": "osc", "places": {1: (-4.123, 5.75, 2.5)}},
+    ),
+    "osc marker 42": Packet(
+        "osc",
+        bytes.fromhex("2f73746174696f6e2d636865636b2f34320000002c6666660000000000000000ba83126f449a5000"),
+        {"output": "osc", "places": {42: (0.0, -0.001, 1234.5)}},
+    ),
+    "osc marker 365": Packet(
+        "osc",
+        bytes.fromhex("2f73746174696f6e2d636865636b2f33363500002c66666600000000c4fa000042c7c0003e000000"),
+        {"output": "osc", "places": {365: (-2000.0, 99.875, 0.125)}},
+    ),
+    "osc marker 4095": Packet(
+        "osc",
+        bytes.fromhex("2f73746174696f6e2d636865636b2f34303935002c6666660000000040bff7cf3e800000bf000000"),
+        {"output": "osc", "places": {4095: (5.999, 0.25, -0.5)}},
     ),
 }

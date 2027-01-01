@@ -23,7 +23,7 @@ Eight faders (0.00 – 1.00), numbered 1 to 8. Each value feeds OSC Transmitters
 
 The strips show the values as they were when the page opened. **Show live** follows them for 10 seconds, then stops by itself; **Stop live** ends it sooner.
 
-A strip marked **not picked up** is a MIDI fader whose physical control has not yet met the fader's value. Moving the physical fader changes nothing until it crosses that value.
+A strip marked **not picked up** is a MIDI fader whose physical control has not yet met the fader's value. Moving the physical fader changes nothing until it reaches that value. One that already stands there takes over at once.
 
 Click a strip to edit it in the panel below.
 

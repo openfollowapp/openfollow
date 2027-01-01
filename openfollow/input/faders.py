@@ -30,12 +30,13 @@ Public API:
 Pickup logic (classic hardware fader engagement):
 
 1. MIDI-sourced faders start un-picked-up; unsourced and marker faders start picked-up.
-2. The first MIDI message after un-pickup establishes a baseline (need two samples to
+2. A message within ``_PICKUP_TOLERANCE`` of the stored value engages at once: a control
+   resting there sends nothing until it has moved away by a step or more.
+3. Any other first message after un-pickup establishes a baseline (need two samples to
    determine direction).
-3. Each message checks if the segment from previous to new hardware value crosses the
-   stored value. Both upward (a ≤ stored ≤ b) and downward (a ≥ stored ≥ b) sweeps
-   count; equality counts as a crossing (hardware parked on stored value).
-4. On crossing, the fader snaps to hardware and pickup flags on for the rest of the session.
+4. Each later message checks if the segment from previous to new hardware value crosses the
+   stored value. Both upward (a ≤ stored ≤ b) and downward (a ≥ stored ≥ b) sweeps count.
+5. On engaging, the fader snaps to hardware and pickup flags on for the rest of the session.
 
 Threading: One RLock guards all access. Subscribers fire on the caller's thread
 (rtmidi callback or GTK animation tick). The bus snapshots the subscriber list under
@@ -56,6 +57,9 @@ from openfollow.configuration import (
 )
 
 logger = logging.getLogger(__name__)
+
+# How close a control counts as standing at the stored value: three MIDI steps, as a quick push skips some.
+_PICKUP_TOLERANCE = 3 / 127 + 1e-9
 
 
 @dataclass
@@ -274,7 +278,7 @@ class VirtualFaderBus:
         Goes through the pickup gate: while ``picked_up == False``,
         the hardware value is recorded but not propagated to
         subscribers. Pickup engages on the first sample that crosses
-        (or lands exactly on) the stored fader value. Once picked-up,
+        the stored fader value or lands next to it. Once picked-up,
         every distinct hardware value updates the fader and notifies
         subscribers.
         """
@@ -287,23 +291,16 @@ class VirtualFaderBus:
                     state.current_value = hw
                     notify_value = hw
             else:
-                if state.last_hardware_value is not None:
-                    crossed = (
-                        state.last_hardware_value <= state.current_value <= hw
-                        or state.last_hardware_value >= state.current_value >= hw
-                    )
-                    if crossed:
-                        # Only notify when the fader's value actually moves.
-                        # Edge case: pickup engages by landing exactly on
-                        # the stored value – ``state.current_value = hw``
-                        # is then a no-op, and emitting a "changed" event
-                        # for an unchanged value would break the bus's
-                        # change-only contract.
-                        previous = state.current_value
-                        state.picked_up = True
-                        state.current_value = hw
-                        if hw != previous:
-                            notify_value = hw
+                last = state.last_hardware_value
+                stored = state.current_value
+                met = abs(hw - stored) <= _PICKUP_TOLERANCE
+                crossed = last is not None and (last <= stored <= hw or last >= stored >= hw)
+                if met or crossed:
+                    state.picked_up = True
+                    state.current_value = hw
+                    # Landing exactly on the stored value changes nothing, and the bus reports only changes.
+                    if hw != stored:
+                        notify_value = hw
                 state.last_hardware_value = hw
         if notify_value is not None:
             self._notify(fader_index, notify_value)

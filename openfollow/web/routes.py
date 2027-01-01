@@ -113,6 +113,7 @@ from openfollow.configuration import (
     is_ipv4_literal,
     load_config_for_save,
     marker_id_list,
+    migrate_suggested_profiles,
     migrate_ui_keys,
     migrate_zone_keys,
     park_changes_applied,
@@ -3907,8 +3908,10 @@ def _apply_import_data(current_cfg: AppConfig, data: dict[str, Any], *, pushed: 
 
     # Marker config feeds both "marker" and "movement" parser maps
     if "marker" in data and isinstance(data["marker"], dict):
-        apply_section_data(cfg, "marker", strip_device_local_fields("marker", data["marker"]))
-        apply_section_data(cfg, "movement", strip_device_local_fields("movement", data["marker"]))
+        marker_data = dict(data["marker"])
+        migrate_suggested_profiles(marker_data)
+        apply_section_data(cfg, "marker", strip_device_local_fields("marker", marker_data))
+        apply_section_data(cfg, "movement", strip_device_local_fields("movement", marker_data))
 
     # UI preferences (unit system + the Features list). Not device-local, so
     # they round-trip on import. ``ui`` is not a routable /section/<name> form,

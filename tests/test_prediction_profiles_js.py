@@ -25,7 +25,7 @@ pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="needs node
 
 def _run(steps: str) -> Any:
     cfg = AppConfig()
-    cfg.marker.slow_prediction_ms, cfg.marker.fast_reversal = 900, "glide"
+    cfg.marker.slow_prediction_ms, cfg.marker.fast_smoothing_ms, cfg.marker.fast_reversal = 900, 50, "glide"
     form = template("partials/movement", config=cfg)
     source = "\n".join(
         [
@@ -56,7 +56,7 @@ def test_restore_fills_every_profile_value_with_its_suggestion() -> None:
         " out.values = ['slow_prediction_ms', 'medium_return_ms', 'fast_smoothing_ms', 'fast_reversal']"
         ".map(function (n) { return field(n).value; });"
     )
-    assert out == {"values": ["200", "150", "50", "ahead"]}
+    assert out == {"values": ["200", "150", "0", "ahead"]}
 
 
 def test_restore_clears_a_refused_entry_and_opens_save_again() -> None:

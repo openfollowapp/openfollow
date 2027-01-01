@@ -854,10 +854,17 @@ class PredictionProfile:
 
 PREDICTION_OFF = PredictionProfile()
 SUGGESTED_PREDICTION_PROFILES: dict[str, PredictionProfile] = {
+    "slow": PredictionProfile(200, 250, 50, "glide"),
+    "medium": PredictionProfile(300, 150, 0, "marker"),
+    "fast": PredictionProfile(300, 150, 0, "ahead"),
+}
+# The suggestions of a ``[marker]`` written without ``suggested_profiles_revision``, and the revision they have now.
+_FORMER_PREDICTION_PROFILES: dict[str, PredictionProfile] = {
     "slow": PredictionProfile(200, 250, 150, "glide"),
     "medium": PredictionProfile(300, 150, 100, "marker"),
     "fast": PredictionProfile(300, 150, 50, "ahead"),
 }
+_SUGGESTED_PROFILES_REVISION = 2
 CONTROL_FRAMES = ("stage", "heading", "camera", "screen")
 
 
@@ -902,16 +909,18 @@ class MarkerConfig:
     # Smoothing: how long the sent point takes to come within a tenth of a move.
     slow_prediction_ms: int = 200
     slow_return_ms: int = 250
-    slow_smoothing_ms: int = 150
+    slow_smoothing_ms: int = 50
     slow_reversal: str = "glide"
     medium_prediction_ms: int = 300
     medium_return_ms: int = 150
-    medium_smoothing_ms: int = 100
+    medium_smoothing_ms: int = 0
     medium_reversal: str = "marker"
     fast_prediction_ms: int = 300
     fast_return_ms: int = 150
-    fast_smoothing_ms: int = 50
+    fast_smoothing_ms: int = 0
     fast_reversal: str = "ahead"
+    # Which suggestions this was saved under, so values an operator chose are told from former ones.
+    suggested_profiles_revision: int = _SUGGESTED_PROFILES_REVISION
 
     def __post_init__(self) -> None:
         # Speeds feed the motion integrator (bad types would crash the input
@@ -956,6 +965,8 @@ class MarkerConfig:
             reversal = getattr(self, f"{name}_reversal")
             reversal = reversal.strip().lower() if isinstance(reversal, str) else reversal
             setattr(self, f"{name}_reversal", _coerce_choice(reversal, PREDICTION_REVERSALS, suggested.reversal))
+        # Once loaded, the profiles are on this build's suggestions, which is what a save then records.
+        self.suggested_profiles_revision = _SUGGESTED_PROFILES_REVISION
         self.ball_size = _coerce_float(self.ball_size, 0.15, lo=0.0)
         self.transparency = _coerce_float(self.transparency, 0.3, lo=0.0, hi=1.0)
         self.crosshair_size = _coerce_float(self.crosshair_size, 0.3, lo=0.0)
@@ -3083,6 +3094,20 @@ def migrate_ui_keys(ui_data: dict[str, Any]) -> None:
         ui_data["known_features"] = list(_FEATURES_BEFORE_KNOWN)
 
 
+def migrate_suggested_profiles(marker_data: dict[str, Any]) -> None:
+    """Move each prediction profile still at its former suggestion onto the current one, in place.
+
+    Only in a marker section written without ``suggested_profiles_revision``. A profile with any value
+    changed, or not written whole, is the operator's own and stays.
+    """
+    if "suggested_profiles_revision" in marker_data:
+        return
+    for name, former in _FORMER_PREDICTION_PROFILES.items():
+        if all(marker_data.get(f"{name}_{key}") == value for key, value in asdict(former).items()):
+            for key, value in asdict(SUGGESTED_PREDICTION_PROFILES[name]).items():
+                marker_data[f"{name}_{key}"] = value
+
+
 def migrate_zone_keys(zone_data: Mapping[str, Any], *, partial: bool = False) -> dict[str, Any]:
     """*zone_data* with ``enabled`` mapped onto ``send_osc`` when that is absent; ``enabled`` is dropped.
 
@@ -3912,6 +3937,7 @@ def _config_from_data(path: str, data: dict[str, Any]) -> AppConfig:
     _marker = data.get("marker")
     if isinstance(_marker, dict):
         apply_renamed_marker_keys(_marker)
+        migrate_suggested_profiles(_marker)
 
     _ui = data.get("ui")
     if isinstance(_ui, dict):

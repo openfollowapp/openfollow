@@ -58,9 +58,9 @@ Shown while **Output prediction** is on under Features. Each marker this station
 
 | Profile | Prediction | Return time | Output smoothing | On reversal | Meant for |
 |---|---|---|---|---|---|
-| Slow | 200 ms | 250 ms | 150 ms | Glide back | a performer who walks slowly or stands a lot |
-| Medium | 300 ms | 150 ms | 100 ms | Jump to marker | normal walking with a lot of movement |
-| Fast | 300 ms | 150 ms | 50 ms | Jump ahead | running |
+| Slow | 200 ms | 250 ms | 50 ms | Glide back | a performer who walks slowly or stands a lot |
+| Medium | 300 ms | 150 ms | 0 ms | Jump to marker | normal walking with a lot of movement |
+| Fast | 300 ms | 150 ms | 0 ms | Jump ahead | running |
 
 The suggestions do not know the lights: OpenFollow has no fixture model. A prediction a little under the time the lights need to catch up suits them; at or above it they overshoot every stop. Tune the values to the rig.
 

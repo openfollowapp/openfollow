@@ -1273,6 +1273,21 @@ def test_apply_import_data_reads_the_control_direction_flip_as_heading_180() -> 
     assert new.marker.control_heading == pytest.approx(180.0)
 
 
+@pytest.mark.parametrize(("revision", "want"), [({}, 50), ({"suggested_profiles_revision": 2}, 150)])
+def test_apply_import_data_moves_only_a_0_6_0_exports_former_suggestions_on(
+    revision: dict[str, int], want: int
+) -> None:
+    """An export without the revision had them as its defaults; one that names it had them chosen."""
+    from openfollow.web.routes import _apply_import_data
+
+    slow = {"slow_prediction_ms": 200, "slow_return_ms": 250, "slow_smoothing_ms": 150, "slow_reversal": "glide"}
+    current = AppConfig()
+    current.marker.slow_smoothing_ms = 300
+    new = _apply_import_data(current, {"marker": {**slow, **revision}})
+
+    assert new.marker.slow_smoothing_ms == want
+
+
 def test_import_cannot_move_this_stations_web_ui() -> None:
     """An imported pin names a NIC on the exporting box. Adopting it would
     either dangle or move this station's config UI off the network the

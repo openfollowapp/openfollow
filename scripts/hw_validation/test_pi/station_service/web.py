@@ -35,7 +35,7 @@ from .reports import time_of
 from .screen import Screen
 from .service import NotFound, Service, Silent, Wrong, told
 from .versions import MAIN
-from .view import about_long, alert, card, checks, order_details, order_title, small, title_of, when
+from .view import about_long, alert, card, checks, order_details, order_title, sentence, small, title_of, when
 
 STATIC = Path(__file__).with_name("static")
 KINDS = {".css": "text/css", ".js": "text/javascript", ".txt": "text/plain"}
@@ -605,7 +605,7 @@ class Web:
             asked = start_form.order(request.value, request.form.get("scope", []), request.form.get("test", []))
             job = self._service.start(ME, asked)
         except (Wrong, Refused) as exc:
-            return Answer(200, alert("danger", "Not ordered.", f"{clean(str(exc))}.").encode())
+            return Answer(200, alert("danger", "Not ordered.", sentence(clean(str(exc)))).encode())
         self._log(f"{ME.name}: POST /runs, {told(job)}")
         job = clean(job)
         if job.get("waits_for") != "its time":  # this stays on the page while the order begins
@@ -616,7 +616,7 @@ class Web:
         try:
             job = self._service.stop(ME, int(number))
         except (Wrong, Refused) as exc:
-            return self._now_different(alert("danger", "Not stopped.", f"{clean(str(exc))}."))
+            return self._now_different(alert("danger", "Not stopped.", sentence(clean(str(exc)))))
         self._log(f"{ME.name}: POST /orders/{number}/stop, {told(job)}")
         words = "The run ends." if job["state"] == "stopping" else f"Order {number} is removed."
         return self._now_different(alert("success", words))
@@ -674,7 +674,7 @@ class Web:
         except Silent as exc:
             said = hand_page.silent(clean(exc.said), request.path.removeprefix("/hand/"), anyway)
         except (Wrong, Refused) as exc:
-            said = alert("danger", "Not done.", f"{clean(str(exc))}.")
+            said = alert("danger", "Not done.", sentence(clean(str(exc))))
         finally:
             self._doing = ""
             self._by_hand.release()

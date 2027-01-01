@@ -304,7 +304,7 @@ def test_during_a_run_the_page_is_locked(rig: Rig, person: Browser) -> None:
     assert not any(pressed for path, pressed in _buttons(seen).items() if "picos" in path)
     assert all("disabled" in tag for tag in seen.all("fieldset"))
     said = Seen(person.ask("POST", "/hand/picos/1/mouse3d/circle", _CHOSEN)[1]).text
-    assert "Not done. order 1 of laptop goes on" in said
+    assert "Not done. Order 1 of laptop goes on" in said
 
 
 @pytest.mark.integration

@@ -75,6 +75,11 @@ def alert(color: str, title: str, *more: Any) -> Markup:
     return tags.div(tags.b(title), " " if more else "", *more, cls=f"alert alert-{color} mb-0")
 
 
+def sentence(said: str) -> str:
+    """What the service or the checks said, as a sentence of its own."""
+    return f"{said[:1].upper()}{said[1:]}."
+
+
 def card(title: str, *body: Any) -> Markup:
     return tags.div(tags.div(title, cls="card-header fw-semibold"), *body, cls="card h-100")
 

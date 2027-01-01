@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .markup import Markup, tags
-from .view import alert, small
+from .view import alert, sentence, small
 
 RENEWED_S = 2
 BEGINS = "A movement run begins"  # its button says so; a note would push the button away from under the pointer
@@ -147,7 +147,7 @@ def silent(said: str, path: str, words: str) -> Markup:
     return tags.div(
         tags.div(
             tags.b("Not done. "),
-            f"{said[:1].upper()}{said[1:]}. Whatever goes on there, a recording for one, would end.",
+            f"{sentence(said)} Whatever goes on there, a recording for one, would end.",
         ),
         _button(words, "danger", path, hx_vals='{"anyway": "yes"}'),
         cls="alert alert-danger mb-0 vstack gap-2 align-items-start",

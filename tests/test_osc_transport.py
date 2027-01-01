@@ -11,6 +11,7 @@ proves the wire format and the auto-reconnect contract.
 
 from __future__ import annotations
 
+import errno
 import select
 import socket
 import struct
@@ -560,6 +561,9 @@ class _ClosingExplodes:
     """Stand-in socket whose ``close()`` raises OSError. Used to verify
     the close paths in ``close()`` and ``_mark_failed`` swallow it."""
 
+    def setsockopt(self, *_args: Any) -> None:
+        raise OSError("simulated option failure")
+
     def close(self) -> None:
         raise OSError("simulated close failure")
 
@@ -580,6 +584,12 @@ class _FakeConnection:
     def send(self, _data: bytes) -> int:
         assert self._send is not None
         raise self._send
+
+    def setsockopt(self, *_args: Any) -> None:
+        pass
+
+    def shutdown(self, _how: int) -> None:
+        pass
 
     def close(self) -> None:
         self.closed = True
@@ -633,6 +643,149 @@ def test_a_write_that_fails_closes_the_connection_and_backs_off(monkeypatch: pyt
     assert connection.closed
     with pytest.raises(transport_module.TcpBackoffError):
         sender.send_message("/two", [])
+
+
+class TestUnansweredConnection:
+    """What a receiver that fell silent still owes is dropped, never delivered late."""
+
+    @pytest.mark.parametrize(
+        ("platform", "option", "value"),
+        [("linux", 18, 3000), ("darwin", 0x80, 3)],
+    )
+    def test_the_kernel_gets_the_limit_in_its_own_unit(
+        self, monkeypatch: pytest.MonkeyPatch, platform: str, option: int, value: int
+    ) -> None:
+        monkeypatch.setattr(transport_module.sys, "platform", platform)
+        options: list[tuple[int, int, int]] = []
+
+        class _Recorder:
+            def setsockopt(self, *args: int) -> None:
+                options.append(args)  # type: ignore[arg-type]
+
+        transport_module._limit_unanswered(_Recorder())  # type: ignore[arg-type]
+        assert options == [(socket.IPPROTO_TCP, option, value)]
+
+    def test_every_connection_carries_the_limit(self, server: _LocalTcpServer) -> None:
+        sender = TcpOscSender("127.0.0.1", server.port)
+        try:
+            sender.send_message("/x", [])
+            assert sender._sock is not None
+            option, value = (0x80, 3) if sys.platform == "darwin" else (18, 3000)
+            assert sender._sock.getsockopt(socket.IPPROTO_TCP, option) == value
+        finally:
+            sender.close()
+
+    def test_a_connection_that_refuses_the_limit_is_closed_and_backs_off(
+        self, server: _LocalTcpServer, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """macOS refuses every option on a connection the receiver has already reset."""
+        refused: list[socket.socket] = []
+
+        def _refuse(sock: socket.socket) -> None:
+            refused.append(sock)
+            raise OSError("Invalid argument")
+
+        monkeypatch.setattr(transport_module, "_limit_unanswered", _refuse)
+        sender = TcpOscSender("127.0.0.1", server.port)
+        with pytest.raises(OSError, match="Invalid argument"):
+            sender.send_message("/x", [])
+        assert [sock.fileno() for sock in refused] == [-1]
+        with pytest.raises(transport_module.TcpBackoffError):
+            sender.send_message("/x", [])
+
+    def test_a_connection_given_up_delivers_nothing_more(self) -> None:
+        """A receiver that stops reading until the sender gives up gets a reset, not the backlog."""
+        listener = socket.socket()
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        listener.settimeout(5.0)
+        sender = TcpOscSender("127.0.0.1", listener.getsockname()[1])
+        try:
+            sender.send_message("/x", [])
+            conn, _ = listener.accept()
+            conn.settimeout(5.0)
+            with pytest.raises(OSError, match="write deadline"):
+                for _ in range(4000):
+                    sender.send_message("/backlog", ["x" * 8192])
+            with conn, pytest.raises(ConnectionResetError):
+                while conn.recv(65536):
+                    pass
+        finally:
+            sender.close()
+            listener.close()
+
+    def test_giving_a_connection_up_wakes_its_reader(self, server: _LocalTcpServer) -> None:
+        """On Linux a reader still waiting keeps the closed connection, and its backlog, alive."""
+        sender = TcpOscSender("127.0.0.1", server.port)
+        sender.send_message("/x", [])
+        sock, woken = sender._sock, threading.Event()
+        assert sock is not None
+
+        def _wait() -> None:
+            select.select([sock], [], [], 5.0)
+            woken.set()
+
+        threading.Thread(target=_wait, daemon=True).start()
+        transport_module._discard_queue(sock)
+        assert woken.wait(2.0)
+        sender.close()
+
+    @pytest.mark.parametrize("ended_by", ["close", "replacement"])
+    def test_an_orderly_end_still_delivers_what_was_sent(self, ended_by: str) -> None:
+        """Only a connection given up loses its queue, not one a settings change or a reconnect ends."""
+        listener = socket.create_server(("127.0.0.1", 0))
+        listener.settimeout(5.0)
+        sender = TcpOscSender("127.0.0.1", listener.getsockname()[1])
+        try:
+            sender.send_message("/last", ["x" * 20000])
+            conn, _ = listener.accept()
+            conn.settimeout(5.0)
+            if ended_by == "close":
+                sender.close()
+            else:
+                sender._drop_socket()
+            received = b""
+            with conn:
+                while data := conn.recv(65536):
+                    received += data
+            assert received.count(b"x") == 20000
+        finally:
+            sender.close()
+            listener.close()
+
+    @pytest.mark.parametrize(
+        ("error", "reported"),
+        [
+            (TimeoutError(errno.ETIMEDOUT, "Operation timed out"), True),
+            (OSError(errno.EHOSTUNREACH, "No route to host"), True),
+            # A receiver that restarts is replaced without a report.
+            (ConnectionResetError(errno.ECONNRESET, "Connection reset by peer"), False),
+            (BlockingIOError(errno.EAGAIN, "Resource temporarily unavailable"), False),
+        ],
+        ids=["timed-out", "unreachable", "reset", "nothing-to-read"],
+    )
+    def test_what_ends_a_connection_is_reported(
+        self, monkeypatch: pytest.MonkeyPatch, error: OSError, reported: bool
+    ) -> None:
+        monkeypatch.setattr(transport_module.select, "select", lambda r, w, x, t: (r, [], []))
+        lost: list[OSError] = []
+        sender = TcpOscSender("127.0.0.1", 1, on_lost=lost.append)
+        sender._read_loop(_FakeConnection(error), threading.Event())  # type: ignore[arg-type]
+        assert lost == ([error] if reported else [])
+
+    def test_a_connection_closed_here_is_not_reported(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        stop = threading.Event()
+
+        def _closed_meanwhile(r: Any, _w: Any, _x: Any, _t: Any) -> tuple[Any, list[Any], list[Any]]:
+            stop.set()
+            return r, [], []
+
+        monkeypatch.setattr(transport_module.select, "select", _closed_meanwhile)
+        lost: list[OSError] = []
+        sender = TcpOscSender("127.0.0.1", 1, on_lost=lost.append)
+        sender._read_loop(_FakeConnection(OSError(errno.EBADF, "Bad file descriptor")), stop)  # type: ignore[arg-type]
+        assert lost == []
 
 
 class TestCloseTolerance:

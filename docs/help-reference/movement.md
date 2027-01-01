@@ -47,7 +47,7 @@ Two things this does **not** change, because they already follow the picture:
 Shown while **Output prediction** is on under Features. Each marker this station controls runs one of four profiles, chosen per marker under Markers & Zones (or by OSC, a key or a gamepad button): **Off**, **Slow**, **Medium** and **Fast**. This table sets what each profile does; every marker on a profile follows its values. The values belong to the rig rather than the station, so they travel with export, import and a push to other stations.
 
 - **Prediction (ms)** – how far ahead the marker is sent along its current speed, `0` to `1000`.
-- **Return time (ms)** – how long the sent point takes to come back onto a marker that stops or clearly slows down, `0` to `2000`. After a stop the sent point halts where it is and eases back, starting slowly, so lights do not snap back from their overshoot. Longer is calmer, but the lights stay past the stop for longer; how far they run past it does not change. Below `200` it comes back as at `200`; `0` takes the prediction back at once.
+- **Return time (ms)** – how long the sent point takes to come back onto a marker that stops or clearly slows down, `0` to `2000`. After a stop the sent point halts where it is and eases back, starting slowly, so lights do not snap back from their overshoot. Longer is calmer, but the lights stay past the stop for longer; how far they run past it does not change. Below `200` it comes back as at `200`, with a gamepad, a 3D Mouse or the touch remote's stick below `100` as at `100`; `0` takes the prediction back at once.
 - **Output smoothing (ms)** – how long the position every output sends (PSN, OTP, RTTrPM and the OSC transmitter) takes to come within a tenth of a move, `0` to `1000`; `0` sends the position as it is.
 - **On reversal** – what the sent point does when the marker turns back against its prediction:
   - **Glide back** – returns over the return time, like after a stop. Calm, but the light runs on past the turn first.
@@ -62,11 +62,11 @@ Shown while **Output prediction** is on under Features. Each marker this station
 | Medium | 300 ms | 150 ms | 0 ms | Jump to marker | normal walking with a lot of movement |
 | Fast | 300 ms | 150 ms | 0 ms | Jump ahead | running |
 
-The suggestions do not know the lights: OpenFollow has no fixture model. A prediction a little under the time the lights need to catch up suits them; at or above it they overshoot every stop. Tune the values to the rig.
+The suggestions do not know the lights: OpenFollow has no fixture model. A prediction a little under the time the lights need to catch up suits them; at or above it they overshoot every stop. The suggested 300 ms fits lights that catch up in 0.3 s or more. Faster lights need a lower value: for lights that take 0.15 s, 150 ms follows the marker much more closely than 300 ms. Tune the values to the rig.
 
 ### How the sent point moves
 
-The prediction builds up and turns over about a quarter of a second, so a short nudge, a wobbling stick or a gentle turn barely moves the sent point.
+The prediction builds up and turns over about half a second, so a short nudge or a gentle turn barely moves the sent point. A marker steered by a gamepad, a 3D Mouse or the touch remote's stick gets it in about 0.2 s, and already at a slow walk: these change speed gradually, so the sent point needs less protection. While another input moves the marker too, the slower build-up applies.
 
 A reversal counts once the marker heads more than 120° against the prediction for 50 ms, at 0.2 m/s or more, with the sent point at least 5 cm ahead of the marker. A corner of less than 120° is a turn, not a reversal. **Jump ahead** also counts a turn back that takes up to 250 ms, at 0.5 m/s or more before and after, even when the sent point is already back on the marker.
 

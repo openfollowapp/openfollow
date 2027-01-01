@@ -1460,3 +1460,62 @@ def test_the_mouse_grab_goes_on_when_only(
     manager.update(0.1)
     assert manager.mouse_handler.active
     assert app._server.get_marker(10).pos[:2] == pytest.approx((3.0, 3.0), abs=0.01)
+
+
+# --------------------------------------------------------------------------- #
+# Which marker moves a stick made
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture
+def steered(monkeypatch):  # noqa: ANN001, ANN201
+    monkeypatch.setattr(input_manager_module, "KeyboardHandler", _FakeKeyboardHandler)
+    monkeypatch.setattr(input_manager_module, "GamepadHandler", _FakeGamepadHandler)
+    app = _DummyApp()
+    return app, InputManager(app)
+
+
+def test_a_gamepad_move_is_handed_over_once_as_the_stick_s(steered) -> None:  # noqa: ANN001
+    app, manager = steered
+    app._server.get_marker(11).set_pos(1.0, 2.0, 0.0)
+    _FakeGamepadHandler.next_update = GamepadUpdate(movements={1: (1.0, 0.5, 0.0)})
+    manager.update(1.0)
+    assert manager.take_stick_moves() == {11: ((1.0, 2.0), (2.0, 2.5))}
+    assert manager.take_stick_moves() == {}
+
+
+def test_a_key_s_move_is_not_the_stick_s(steered) -> None:  # noqa: ANN001
+    _app, manager = steered
+    _FakeKeyboardHandler.next_velocity = (1.0, 0.0, 0.0)
+    manager.update(1.0)
+    assert manager.take_stick_moves() == {}
+
+
+def test_a_stick_beside_a_key_only_claims_its_own_part(steered) -> None:  # noqa: ANN001
+    _app, manager = steered
+    _FakeKeyboardHandler.next_velocity = (1.0, 0.0, 0.0)
+    _FakeGamepadHandler.next_update = GamepadUpdate(movements={0: (0.0, 1.0, 0.0)})
+    manager.update(1.0)
+    assert manager.take_stick_moves() == {10: ((1.0, 0.0), (1.0, 1.0))}
+
+
+def test_moves_of_several_frames_add_up_until_they_are_taken(steered) -> None:  # noqa: ANN001
+    app, manager = steered
+    _FakeGamepadHandler.next_update = GamepadUpdate(movements={0: (1.0, 0.0, 0.0)})
+    manager.update(1.0)
+    manager.update(1.0)
+    assert manager.take_stick_moves() == {10: ((0.0, 0.0), (2.0, 0.0))}
+    manager.update(1.0)
+    app._server.get_marker(10).set_pos(9.0, 0.0, 0.0)
+    manager.update(1.0)
+    # Something else moved it in between: only what the stick did since counts.
+    assert manager.take_stick_moves() == {10: ((9.0, 0.0), (10.0, 0.0))}
+
+
+def test_a_push_along_a_path_is_the_stick_s(path_app) -> None:  # noqa: ANN001
+    path_app._paths.press(11, (0.0, 0.0, 0.0))
+    path_app._paths.tick(0.0)
+    _FakeGamepadHandler.next_update = GamepadUpdate(movements={1: (1.0, 0.0, 0.0)})
+    manager = InputManager(path_app)
+    manager.update(1.0)
+    assert manager.take_stick_moves() == {11: ((0.0, 0.0), (1.0, 0.0))}

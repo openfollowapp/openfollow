@@ -1078,6 +1078,17 @@ def test_a_puck_on_a_parked_slot_moves_and_resets_nothing(station, monkeypatch) 
     assert app._server.markers[11].pos != (2.0, 2.0, 1.0)
 
 
+def test_a_puck_s_move_is_handed_over_as_the_stick_s(station, monkeypatch) -> None:
+    monkeypatch.setattr(_Pucks, "initial", {0: Mouse3DDeviceInfo(path="/dev/hidraw0", port_key=_key("3"))})
+    manager, app = station({0: (_key("1"), "First")}, mouse3d__enabled=True)
+    app._server.markers[11].set_pos(2.0, 2.0, 1.0)
+    manager.mouse3d_manager.next_frames = {0: Mouse3DUpdate(velocity=(1.0, 0.0, 0.0))}
+    manager.update(0.5)
+    after = app._server.markers[11].pos[:2]
+    assert after != (2.0, 2.0)
+    assert manager.take_stick_moves() == {11: ((2.0, 2.0), after)}
+
+
 @pytest.mark.parametrize(
     ("device", "frame"),
     [

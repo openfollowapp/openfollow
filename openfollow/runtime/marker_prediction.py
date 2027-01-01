@@ -17,6 +17,10 @@ chosen on the target's length smoothed, so a noisy source does not bias the lead
 a walking pace it fades out, so a marker at rest with a noisy source keeps still. Switched
 off, a prediction comes back onto the marker over the return time it last had.
 
+A marker steered by a stick (gamepad, 3D Mouse, touch remote) runs on ``STICK_PACE``: its speed changes
+gradually and its deadzone keeps it still at rest, so its prediction builds up faster, fades out lower and
+takes up the return time sooner.
+
 At a reversal, when the marker turns back against its prediction, a profile can drop the
 prediction at once or turn it ahead in the new direction instead of letting it come back. Turning
 ahead also acts at a turn back that took long enough for the prediction to come back meanwhile.
@@ -25,6 +29,7 @@ ahead also acts at a turn back that took long enough for the prediction to come 
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 
 from openfollow.runtime.marker_velocity import MarkerVelocityState
 
@@ -33,14 +38,12 @@ PREDICTION_MAX_SPEED_MPS = 5.0
 # No prediction this long after a repositioning (reset, OSC snap): the velocity it
 # leaves behind decays over several frames and would throw the point past it.
 PREDICTION_JUMP_HOLD_S = 0.5
-# Time constant of a growing prediction.
+# Time constant of a growing prediction, unless a stick steers the marker.
 PREDICTION_RISE_S = 0.25
 # No prediction below the first speed, the full one from the second, linear between.
 PREDICTION_FADE_MPS = (0.2, 0.5)
 # Time constants after which a return from rest is within a tenth of where it started: (1 + x)e^-x = 0.1.
 RETURN_TIME_CONSTANTS = 3.89
-# With a return time, growth is within a tenth of its way when the rise's lerp is.
-_RISE_OMEGA = RETURN_TIME_CONSTANTS / (PREDICTION_RISE_S * math.log(10.0))
 # The return time's pace takes over below this share of the prediction and hands back above the second.
 RETURN_BELOW = 0.7
 RETURN_UNTIL = 0.95
@@ -64,11 +67,57 @@ REVERSAL_TURN_S = 0.25
 _REVERSAL_COS = math.cos(math.radians(REVERSAL_ANGLE_DEG))
 
 
-def _prediction_target(velocity: tuple[float, ...], horizon_ms: int) -> tuple[float, float]:
+@dataclass(frozen=True)
+class PredictionPace:
+    """How fast a prediction grows, the speeds it fades in between, and when the return time takes over.
+
+    A faster rise needs a smaller ``smoothing_s`` and a higher ``return_below``: a prediction that comes
+    down with its target at the rise's pace never leaves it far enough behind for the return time to act.
+    """
+
+    rise_s: float
+    fade_mps: tuple[float, float]
+    smoothing_s: float
+    return_below: float
+    return_until: float
+    return_min_s: float
+
+    @property
+    def rise_omega(self) -> float:
+        """The follower's pace: with a return time, growth is within a tenth of its way when the rise's lerp is."""
+        return RETURN_TIME_CONSTANTS / (self.rise_s * math.log(10.0))
+
+
+DEFAULT_PACE = PredictionPace(
+    PREDICTION_RISE_S, PREDICTION_FADE_MPS, _PACE_SMOOTHING_S, RETURN_BELOW, RETURN_UNTIL, _RETURN_MIN_S
+)
+STICK_PACE = PredictionPace(
+    rise_s=0.05, fade_mps=(0.05, 0.15), smoothing_s=0.0, return_below=0.9, return_until=0.98, return_min_s=0.1
+)
+
+# Where a stick took a marker in one frame: its X/Y before and after.
+StickMove = tuple[tuple[float, float], tuple[float, float]]
+
+
+def note_stick(state: MarkerVelocityState, xy: tuple[float, float], move: StickMove | None) -> None:
+    """Note whether a stick alone brought the marker to *xy*; a marker standing still keeps its last answer.
+
+    Call before ``estimate_marker_velocity``, which moves the last frame's position on.
+    """
+    prev = state.xy.prev
+    if prev is not None and xy != prev:
+        state.stick = move == (prev, xy)
+
+
+def _pace(state: MarkerVelocityState) -> PredictionPace:
+    return STICK_PACE if state.stick else DEFAULT_PACE
+
+
+def _prediction_target(velocity: tuple[float, ...], horizon_ms: int, pace: PredictionPace) -> tuple[float, float]:
     """Where the prediction heads for at *velocity*: the X/Y distance covered in *horizon_ms*, faded and capped."""
     vx, vy = velocity[0], velocity[1]
     speed = math.hypot(vx, vy)
-    low, full = PREDICTION_FADE_MPS
+    low, full = pace.fade_mps
     fade = min(max((speed - low) / (full - low), 0.0), 1.0)
     scale = fade * min(speed, PREDICTION_MAX_SPEED_MPS) / speed * (horizon_ms / 1000.0) if fade else 0.0
     return vx * scale, vy * scale
@@ -119,7 +168,7 @@ def turn_at_reversal(state: MarkerVelocityState, reversal: str, horizon_ms: int,
     if state.reversal_s < REVERSAL_HOLD_S:
         return False
     state.reversal_s, state.headings = 0.0, ()
-    turned = _prediction_target(state.velocity, horizon_ms) if reversal == "ahead" else _NO_PREDICTION
+    turned = _prediction_target(state.velocity, horizon_ms, _pace(state)) if reversal == "ahead" else _NO_PREDICTION
     state.prediction, state.prediction_rate = turned, _NO_PREDICTION
     state.prediction_target_length, state.prediction_returning = math.hypot(*turned), False
     return True
@@ -140,26 +189,28 @@ def prediction_offset(
     if horizon_ms <= 0:
         return _returned_to_none(state, seconds)
     state.prediction_return_ms = return_ms
-    tx, ty = _prediction_target(state.velocity, horizon_ms)
+    pace = _pace(state)
+    tx, ty = _prediction_target(state.velocity, horizon_ms, pace)
     if return_ms > 0:
         target_length, length = math.hypot(tx, ty), state.prediction_target_length
-        smoothed = target_length + (length - target_length) * math.exp(-seconds / _PACE_SMOOTHING_S)
+        kept = math.exp(-seconds / pace.smoothing_s) if pace.smoothing_s else 0.0
+        smoothed = target_length + (length - target_length) * kept
         rise_s = 0.0
         if state.prediction_returning:
-            returning = smoothed < RETURN_UNTIL * math.hypot(*state.prediction)
+            returning = smoothed < pace.return_until * math.hypot(*state.prediction)
         else:
-            bound = RETURN_BELOW * math.hypot(*state.prediction)
+            bound = pace.return_below * math.hypot(*state.prediction)
             returning = smoothed < bound
             if returning and length >= bound:
                 # Take the rise's pace up to the instant the smoothed length crosses, so the frame rate barely moves it.
-                rise_s = min(_PACE_SMOOTHING_S * math.log((length - target_length) / (bound - target_length)), seconds)
-                state.prediction, state.prediction_rate = _followed(state, (tx, ty), rise_s, _RISE_OMEGA)
-        omega = RETURN_TIME_CONSTANTS / max(return_ms / 1000.0, _RETURN_MIN_S) if returning else _RISE_OMEGA
+                rise_s = min(pace.smoothing_s * math.log((length - target_length) / (bound - target_length)), seconds)
+                state.prediction, state.prediction_rate = _followed(state, (tx, ty), rise_s, pace.rise_omega)
+        omega = RETURN_TIME_CONSTANTS / max(return_ms / 1000.0, pace.return_min_s) if returning else pace.rise_omega
         state.prediction, state.prediction_rate = _followed(state, (tx, ty), seconds - rise_s, omega)
         state.prediction_returning, state.prediction_target_length = returning, smoothed
         return state.prediction
     px, py = state.prediction
-    k = 1.0 - math.exp(-seconds / PREDICTION_RISE_S)
+    k = 1.0 - math.exp(-seconds / pace.rise_s)
     nx, ny = px + (tx - px) * k, py + (ty - py) * k
     length, limit = math.hypot(nx, ny), math.hypot(tx, ty)
     if length > limit:
@@ -176,7 +227,7 @@ def _returned_to_none(state: MarkerVelocityState, seconds: float) -> tuple[float
         state.prediction_rate = _NO_PREDICTION
         return _NO_PREDICTION
     if state.prediction_return_ms > 0:
-        omega = RETURN_TIME_CONSTANTS / max(state.prediction_return_ms / 1000.0, _RETURN_MIN_S)
+        omega = RETURN_TIME_CONSTANTS / max(state.prediction_return_ms / 1000.0, _pace(state).return_min_s)
         state.prediction, state.prediction_rate = _followed(state, _NO_PREDICTION, seconds, omega)
         return state.prediction
     k = math.exp(-seconds / PREDICTION_RISE_S)
@@ -189,14 +240,45 @@ def _returned_to_none(state: MarkerVelocityState, seconds: float) -> tuple[float
 def _followed(
     state: MarkerVelocityState, target: tuple[float, float], seconds: float, omega: float
 ) -> tuple[tuple[float, float], tuple[float, float]]:
-    """One exact critically damped step of the prediction towards *target*, and its new rate."""
-    decay = math.exp(-omega * seconds)
+    """One exact critically damped step of the prediction towards *target*, and its new rate.
+
+    A rate from a stick's rise is more than a slower pace can stop: what that pace cannot take fades
+    out at the rise's pace beside it (``prediction_coast``), so the prediction never runs past its target.
+    """
+    brake = STICK_PACE.rise_omega
+    if omega >= brake:
+        state.prediction_fast, state.prediction_coast = True, _NO_PREDICTION
+    elif state.prediction_rate == _NO_PREDICTION:
+        # At rest, or set at once by a jump: nothing is left to coast.
+        state.prediction_fast, state.prediction_coast = False, _NO_PREDICTION
+    elif state.prediction_fast:
+        state.prediction_fast = False
+        state.prediction_coast = (
+            _excess_rate(state.prediction[0] - target[0], state.prediction_rate[0], omega, brake),
+            _excess_rate(state.prediction[1] - target[1], state.prediction_rate[1], omega, brake),
+        )
+    decay, fade = math.exp(-omega * seconds), math.exp(-brake * seconds)
     moved, rate = [], []
-    for at, towards, velocity in zip(state.prediction, target, state.prediction_rate, strict=True):
-        offset = at - towards
-        push = velocity + omega * offset
-        moved.append(towards + (offset + push * seconds) * decay)
-        rate.append((velocity - omega * push * seconds) * decay)
+    for at, towards, velocity, coast in zip(
+        state.prediction, target, state.prediction_rate, state.prediction_coast, strict=True
+    ):
+        # The slower pace follows from where the coasting part will have come to rest.
+        offset = at + coast / brake - towards
+        push = velocity - coast + omega * offset
+        moved.append(towards + (offset + push * seconds) * decay - coast * fade / brake)
+        rate.append((velocity - coast - omega * push * seconds) * decay + coast * fade)
+    state.prediction_coast = state.prediction_coast[0] * fade, state.prediction_coast[1] * fade
     if target == _NO_PREDICTION and math.hypot(*moved) < _RETURNED_M:
         return _NO_PREDICTION, _NO_PREDICTION
     return (moved[0], moved[1]), (rate[0], rate[1])
+
+
+def _excess_rate(offset: float, rate: float, omega: float, brake: float) -> float:
+    """The part of *rate* a follower at *omega* cannot stop at its target, *offset* away, fading out at *brake*."""
+    if offset * rate > 0.0:
+        return rate
+    if abs(rate) <= omega * abs(offset):
+        return 0.0
+    # Shared so that the rest just stops at the target from where the excess ends.
+    kept = -omega * (brake * offset + rate) / (brake - omega)
+    return rate - kept if kept * rate > 0.0 else rate

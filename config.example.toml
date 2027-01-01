@@ -69,8 +69,8 @@ origin_thickness = 3
 
 [marker]
 min_speed = 0.1
-max_speed = 3.0
-move_speed = 2.0
+max_speed = 10.0
+move_speed = 5.0
 default_pos_x = 0.0
 default_pos_y = 0.0
 default_pos_z = 1.6

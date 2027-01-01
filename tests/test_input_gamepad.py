@@ -677,6 +677,25 @@ class TestDigitalTriggers:
         ctrl.set_axis(CONTROLLER_AXIS_TRIGGERLEFT, 16384)
         assert handler._read_z_input(0, joy, BUTTON_ID_LT, is_lt=True) == pytest.approx(0.5, abs=1e-3)
 
+    def test_triggers_that_share_one_axis_are_read_through_sdl(self, stubbed_pygame) -> None:
+        handler, _ = make_handler(stubbed_pygame)
+        joy, ctrl = FakeJoystick(num_buttons=10, num_axes=3), FakeController()
+        ctrl.mapping = {"leftx": "a0", "lefty": "a1", "lefttrigger": "+a2", "righttrigger": "-a2"}
+        handler.joysticks[0], handler.controllers[0] = joy, ctrl
+        for axis, button, height in (
+            (CONTROLLER_AXIS_TRIGGERLEFT, BUTTON_ID_LT, -1.0),
+            (CONTROLLER_AXIS_TRIGGERRIGHT, BUTTON_ID_RT, 1.0),
+        ):
+            ctrl.set_axis(axis, 32767)
+            assert handler._read_trigger_height(0, joy) == pytest.approx(height, abs=1e-3)
+            assert handler._get_button(0, button)
+            ctrl.set_axis(axis, 0)
+
+    def test_the_other_triggers_button_never_stands_in(self, stubbed_pygame) -> None:
+        press = self._pad(stubbed_pygame, _STICKS | {"righttrigger": "b8"})
+        assert press(8)[0] == pytest.approx(1.0, abs=1e-3)
+        assert press(6)[0] == -1.0
+
     def test_an_unreadable_mapping_reads_the_usual_raw_buttons(self, stubbed_pygame, monkeypatch) -> None:
         handler, _ = make_handler(stubbed_pygame)
         joy, ctrl = FakeJoystick(num_buttons=10, num_axes=4), FakeController()

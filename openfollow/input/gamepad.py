@@ -1194,21 +1194,22 @@ class GamepadHandler:
 
         SDL reports a trigger mapped to a button or a hat as 0 or full travel. Only a pad with no axis
         to spare for a trigger may have a mapping without a usable one: none, or an axis that is missing
-        or a stick's. Its usual raw buttons stand in, but never one the mapping gives another control.
+        or a stick's. Both triggers may share one axis. The usual raw buttons stand in, but never one the
+        mapping gives another control.
         """
         num_axes = joystick.get_numaxes()
         if num_axes > 4:
             return None
         mapping = dict(_safe_call(lambda: controller.get_mapping(), {}))
-        source = mapping.pop("lefttrigger" if use_lt else "righttrigger", "")
+        left, right = (mapping.pop(name, "").strip("+-~") for name in ("lefttrigger", "righttrigger"))
+        source, other = (left, right) if use_lt else (right, left)
         taken = {value.strip("+-~") for value in mapping.values()}
-        if source and source[0] in "bh":
+        if source[:1] in ("b", "h"):
             return None
-        axis = source.strip("+-~")
-        if axis[:1] == "a" and axis not in taken and int(axis[1:]) < num_axes:
+        if source[:1] == "a" and source not in taken and int(source[1:]) < num_axes:
             return None
         indices = LT_DIGITAL_BUTTON_INDICES if use_lt else RT_DIGITAL_BUTTON_INDICES
-        return tuple(i for i in indices if f"b{i}" not in taken)
+        return tuple(i for i in indices if f"b{i}" not in taken | {other})
 
     def _read_trigger_axis_value(
         self,

@@ -258,12 +258,43 @@ class TestClipChain:
         assert any(sig == "pad-added" for sig, _cb in pipeline.get_by_name("clipdecode").signals)
         assert plugin._is_video is True
 
+    @pytest.mark.parametrize(
+        ("declared", "played"),
+        [("0/1", "framerate=30/1"), ("25/1", "framerate=[1/1,30/1]"), (None, "framerate=[1/1,30/1]")],
+    )
+    def test_a_decoded_pad_is_linked_and_an_undeclared_rate_pinned(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, declared: str | None, played: str
+    ) -> None:
+        class _DecodedPad(FakePad):
+            def get_current_caps(self) -> FakeCaps | None:
+                return FakeCaps(f"video/x-raw, framerate=(fraction){declared}") if declared else None
+
+        clip = tmp_path / "loop.webm"
+        clip.write_bytes(b"webm")
+        monkeypatch.setattr(media_store, "resolve", lambda mid: _user_item("0123456789abcdef", "video", clip))
+        pipeline = _build({"testpattern_selected_media": "0123456789abcdef"})
+        decode = pipeline.get_by_name("clipdecode")
+        pad = _DecodedPad("src_0")
+        with _fake_gst_patch():
+            next(callback for signal, callback in decode.signals if signal == "pad-added")(decode, pad)
+        assert pad.linked_to is pipeline.get_by_name("clipvideoscale").get_static_pad("sink")
+        assert pipeline.get_by_name("clip_scale_caps").properties["caps"].to_string().endswith(played)
+
     def test_missing_decodebin_raises(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         clip = tmp_path / "loop.webm"
         clip.write_bytes(b"webm")
         monkeypatch.setattr(media_store, "resolve", lambda mid: _user_item("0123456789abcdef", "video", clip))
         fake = make_fake_gst(missing_elements={"decodebin"})
         with pytest.raises(RuntimeError, match="decodebin"):
+            _build({"testpattern_selected_media": "0123456789abcdef"}, fake=fake)
+
+    @pytest.mark.parametrize("element", ["videorate", "clocksync"])
+    def test_missing_pacing_element_raises(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, element: str) -> None:
+        clip = tmp_path / "loop.webm"
+        clip.write_bytes(b"webm")
+        monkeypatch.setattr(media_store, "resolve", lambda mid: _user_item("0123456789abcdef", "video", clip))
+        fake = make_fake_gst(missing_elements={element})
+        with pytest.raises(RuntimeError, match=element):
             _build({"testpattern_selected_media": "0123456789abcdef"}, fake=fake)
 
     def test_missing_filesrc_raises(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -278,8 +309,10 @@ class TestClipChain:
         ("fail_kind", "msg"),
         [
             ("filesrc", "Failed to link filesrc"),
-            ("videoscale", "Failed to link videoscale"),
-            ("capsfilter", "capsfilter → videoconvert"),
+            ("videoscale", "videoscale → videorate"),
+            ("videorate", "videorate → capsfilter"),
+            ("capsfilter", "capsfilter → clocksync"),
+            ("clocksync", "clocksync → videoconvert"),
         ],
     )
     def test_link_failures_name_the_pair(
@@ -588,9 +621,13 @@ class TestConfigAndLabels:
 def _run_to_eos(gst: Any, description: str) -> None:
     pipeline = gst.parse_launch(description)
     pipeline.set_state(gst.State.PLAYING)
+    _wait_for_eos(gst, pipeline)
+
+
+def _wait_for_eos(gst: Any, pipeline: Any) -> None:
     try:
         msg = pipeline.get_bus().timed_pop_filtered(10 * gst.SECOND, gst.MessageType.EOS | gst.MessageType.ERROR)
-        assert msg is not None, f"no end of stream within 10 s: {description}"
+        assert msg is not None, "no end of stream within 10 s"
         assert msg.type == gst.MessageType.EOS, msg.parse_error()[0].message
     finally:
         pipeline.set_state(gst.State.NULL)
@@ -630,6 +667,54 @@ def _first_frame(gst: Any, selected: str) -> tuple[Any, bytes]:
         pipeline.set_state(gst.State.NULL)
 
 
+def _write_clip(gst: Any, tmp_path: Path, rate: str, stamps_ms: list[int], *, last_ms: int = 40) -> Path:
+    """A clip that declares *rate* with one picture at each of *stamps_ms*, the last one lasting *last_ms*."""
+    clip = tmp_path / "clip.webm"
+    writer = gst.parse_launch(
+        f"appsrc name=src format=time caps=video/x-raw,format=I420,width=64,height=48,framerate={rate}"
+        f" ! vp8enc ! webmmux ! filesink location={clip}"
+    )
+    writer.set_state(gst.State.PLAYING)
+    src = writer.get_by_name("src")
+    for stamp in stamps_ms:
+        picture = gst.Buffer.new_wrapped(bytes(64 * 48 * 3 // 2))
+        picture.pts = stamp * gst.MSECOND
+        picture.duration = last_ms * gst.MSECOND
+        src.emit("push-buffer", picture)
+    src.emit("end-of-stream")
+    _wait_for_eos(gst, writer)
+    return clip
+
+
+def _clip_pipeline(
+    gst: Any, clip: Path, monkeypatch: pytest.MonkeyPatch, plugin: MediaGalleryInput | None = None
+) -> tuple[Any, Any]:
+    """The gallery's pipeline for *clip* and the appsink it ends in."""
+    monkeypatch.setattr(media_store, "resolve", lambda _mid: _user_item("0123456789abcdef", "video", clip))
+    sink = gst.ElementFactory.make("appsink", "frames")
+    sink.set_property("sync", False)
+    pipeline = (plugin or MediaGalleryInput()).create_pipeline(
+        config={"testpattern_selected_media": "0123456789abcdef"},
+        sink=sink,
+        build_overlay_tail=lambda _pipeline, head, prepared: head.link(prepared),
+        prepare_sink=lambda: sink,
+    )
+    return pipeline, sink
+
+
+def _played_stamps(gst: Any, clip: Path, monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The timestamp of every frame the gallery plays for *clip* until its end."""
+    pipeline, sink = _clip_pipeline(gst, clip, monkeypatch)
+    pipeline.set_state(gst.State.PLAYING)
+    try:
+        stamps = []
+        while (sample := sink.emit("try-pull-sample", 10 * gst.SECOND)) is not None:
+            stamps.append(sample.get_buffer().pts)
+        return stamps
+    finally:
+        pipeline.set_state(gst.State.NULL)
+
+
 class TestFramesOnRealGstreamer:
     @pytest.mark.parametrize("kind", ["grey", "image", "video"])
     def test_every_item_plays_square_pixel_1080p_frames(
@@ -656,3 +741,64 @@ class TestFramesOnRealGstreamer:
         assert abs(lit[-1] - 1679) <= 2
         assert all(max(row[:236]) < 32 and max(row[1684:]) < 32 for row in rows)
         assert rows[0][960] > 128 and rows[-1][960] > 128
+
+    def test_a_clip_plays_at_its_own_rate_into_a_sink_that_does_not_sync(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        gst = real_gst()
+        selected = _select_white_four_three_media(gst, tmp_path, monkeypatch, "video")
+        sink = gst.ElementFactory.make("fakesink", "frames")
+        sink.set_property("sync", False)
+        pipeline = MediaGalleryInput().create_pipeline(
+            config={"testpattern_selected_media": selected},
+            sink=sink,
+            build_overlay_tail=lambda _pipeline, head, prepared: head.link(prepared),
+            prepare_sink=lambda: sink,
+        )
+        pipeline.set_state(gst.State.PLAYING)
+        try:
+            msg = pipeline.get_bus().timed_pop_filtered(20 * gst.SECOND, gst.MessageType.EOS | gst.MessageType.ERROR)
+            assert msg is not None and msg.type == gst.MessageType.EOS
+            # A busy host can only make this longer, never shorter.
+            played = pipeline.get_clock().get_time() - pipeline.get_base_time()
+        finally:
+            pipeline.set_state(gst.State.NULL)
+        # 15 frames at 30 fps: the last one is due 467 ms after the first.
+        assert played >= 460 * gst.MSECOND
+
+    def test_a_picture_the_clip_holds_is_repeated(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A screen recording may hold one picture for longer than the stall timeout."""
+        gst = real_gst()
+        # One picture a second in a clip that says 30 fps.
+        clip = _write_clip(gst, tmp_path, "30/1", [0, 1000, 2000])
+        stamps = _played_stamps(gst, clip, monkeypatch)
+        assert stamps[-1] >= gst.SECOND
+        assert max(b - a for a, b in zip(stamps, stamps[1:], strict=False)) <= 50 * gst.MSECOND
+
+    def test_the_last_picture_of_a_clip_is_repeated_up_to_its_end(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        gst = real_gst()
+        clip = _write_clip(gst, tmp_path, "1/3", [0], last_ms=3000)
+        plugin = MediaGalleryInput()
+        pipeline, sink = _clip_pipeline(gst, clip, monkeypatch, plugin=plugin)
+        pipeline.set_state(gst.State.PLAYING)
+        try:
+            assert pipeline.get_bus().timed_pop_filtered(10 * gst.SECOND, gst.MessageType.ASYNC_DONE) is not None
+            plugin.on_bus_async_done(pipeline)  # the loop, as the receiver arms it
+            stamps: list[int] = []
+            while (not stamps or stamps[-1] < 2 * gst.SECOND) and len(stamps) < 10:
+                sample = sink.emit("try-pull-sample", 5 * gst.SECOND)
+                assert sample is not None, f"no picture within 5 s after {stamps}"
+                stamps.append(sample.get_buffer().pts)
+        finally:
+            pipeline.set_state(gst.State.NULL)
+        assert stamps[-1] == 2 * gst.SECOND
+
+    def test_a_clip_that_declares_no_rate_keeps_its_pictures(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        gst = real_gst()
+        clip = _write_clip(gst, tmp_path, "0/1", list(range(0, 1000, 40)))
+        stamps = _played_stamps(gst, clip, monkeypatch)
+        assert len(stamps) >= 25

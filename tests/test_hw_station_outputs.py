@@ -149,9 +149,27 @@ def test_an_otp_position_in_millimetres_is_read_as_such(tool: SimpleNamespace) -
     assert tool.receivers.read_otp(bytes(data)).places == {1: (2.0, 0.0, 0.0)}
 
 
+@pytest.mark.unit
+def test_a_psn_packet_that_grew_is_read_as_far_as_it_is_known(tool: SimpleNamespace) -> None:
+    """The protocol lets a structure grow at its end, and wants unknown chunks ignored whatever they hold."""
+    header = _chunk(0, struct.pack("<QBBBB", 12345, 2, 2, 7, 1) + b"\xff" * 4)  # as psn-cpp sends it on 64 bit
+    unknown = _chunk(99, _chunk(0, bytes(4)), True) + _chunk(98, b"?")
+    place = _chunk(0, struct.pack("<3f", 1.0, 2.0, 3.0) + bytes(4))
+    data = _chunk(0x6755, header + unknown + _chunk(1, _chunk(4, place + unknown, True), True), True)
+    frame = tool.receivers.read_psn(data)
+    assert (frame.sequence, frame.places) == (7, {4: (1.0, 2.0, 3.0)})
+    info = _chunk(0x6756, header + _chunk(2, _chunk(4, _chunk(0, b"Spot") + unknown, True), True), True)
+    assert tool.receivers.read_psn(info).names == {4: "Spot"}
+
+
 # What pypsn sends for a position.
 _PSN_POSITION_MARKED_AS_CHUNKS = _chunk(
     0x6755, _psn_header(1) + _chunk(1, _chunk(4, _chunk(0, bytes(12), True), True), True), True
+)
+
+# The flag counts on a value that is not read, too.
+_PSN_TIME_MARKED_AS_CHUNKS = _chunk(
+    0x6755, _psn_header(1) + _chunk(1, _chunk(4, _chunk(6, bytes(8), True), True), True), True
 )
 
 
@@ -165,6 +183,8 @@ def _flip(data: bytes, at: int) -> bytes:
     [
         ("psn", _PSN_POSITION_MARKED_AS_CHUNKS, "value 0"),
         ("psn", _chunk(0x6755, _chunk(0, bytes(12), True), True), "the header"),
+        ("psn", _chunk(0x6755, _chunk(0, bytes(11)), True), "bytes expected"),
+        ("psn", _PSN_TIME_MARKED_AS_CHUNKS, "value 6"),
         ("psn", _chunk(0x6755, _psn_header(1) + _chunk(1, b"")), "the packet"),
         ("psn", _chunk(0x6755, _chunk(1, b"", True), True), "no header"),
         ("psn", _chunk(0x6755, _psn_header(1, version=1), True), "version 1"),

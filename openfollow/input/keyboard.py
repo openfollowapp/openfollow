@@ -982,7 +982,8 @@ class KeyboardHandler:
           on the press edge so the app-orchestration loop's
           ``consume_key_presses`` can drive controller-config actions.
         - **Event bus**: if a bus is attached, every key in :data:`POLLED_KEYS` emits a
-          :class:`KeyEvent` on each press / release transition.
+          :class:`KeyEvent` on each press / release transition, except for a
+          press made while an on-screen menu is open.
           ``OscTransmitterManager`` subscribes to enqueue plans for
           matching ``HotkeyTrigger`` rows.
 
@@ -1011,6 +1012,9 @@ class KeyboardHandler:
             self._echoes = self._echoes & held if gated else held
         self._gated_last_poll = gated
         discrete = self._discrete_polled_keys()
+        # A key pressed in an on-screen menu is spent there. ``process_input`` clears this after this poll,
+        # so the press that closed the menu still counts as one.
+        in_screen = getattr(self.app, "_marker_control_suspended", False)
         if self._event_bus is not None:
             # Physically held modifiers, swallowed or gated or not.
             modifiers = self._current_modifiers()
@@ -1025,7 +1029,7 @@ class KeyboardHandler:
             if is_pressed and not was_pressed:
                 if key in discrete:
                     self._pending_presses.append(key)
-                if self._event_bus is not None:
+                if self._event_bus is not None and not in_screen:
                     self._press_modifiers[key] = modifiers
                     self._emit_key_event(key, modifiers, "press")
             elif not is_pressed and was_pressed:

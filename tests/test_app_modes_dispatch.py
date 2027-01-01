@@ -2595,6 +2595,7 @@ def test_process_input_clears_keyboard_on_return_from_modal() -> None:
     cleared: list[bool] = []
     taken: list[bool] = []
     released: list[bool] = []
+    resynced: list[bool] = []
 
     class _KB:
         keys: set[str] = set()
@@ -2609,6 +2610,7 @@ def test_process_input_clears_keyboard_on_return_from_modal() -> None:
     class _IM:
         keyboard_handler = _KB()
         control_frame = _CF()
+        gamepad_handler = SimpleNamespace(resync_edges=lambda: resynced.append(True))
         mouse3d_manager = SimpleNamespace(take_presses=lambda: taken.append(True))
 
         def update(self, _dt):  # noqa: ANN001
@@ -2635,6 +2637,7 @@ def test_process_input_clears_keyboard_on_return_from_modal() -> None:
     assert cleared == [True]
     assert released == [True]
     assert taken == [True]
+    assert resynced == [True]
     assert app._marker_control_suspended is False
 
 

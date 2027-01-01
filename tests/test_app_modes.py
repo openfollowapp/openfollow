@@ -3142,7 +3142,7 @@ class TestTheSettingsButtonClosesEverything:
             _input_manager=SimpleNamespace(
                 keyboard_handler=SimpleNamespace(keys=keys, clear=lambda: None),
                 control_frame=SimpleNamespace(release_all=lambda: None),
-                gamepad_handler=SimpleNamespace(read_settings_toggle=lambda: pad_edge),
+                gamepad_handler=SimpleNamespace(read_settings_toggle=lambda: pad_edge, resync_edges=lambda: None),
                 mouse3d_manager=SimpleNamespace(take_presses=dict),
                 update=lambda _dt: pytest.fail("must not run main-mode update while a screen is open"),
             ),

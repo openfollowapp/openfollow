@@ -818,6 +818,9 @@ class _FakeGamepadHandler:
     def update(self, _dt: float) -> GamepadUpdate:
         return self.next_update
 
+    def resync_edges(self) -> None:
+        pass
+
     def get_controller_info(self) -> list[dict]:
         return [
             {"controller_index": idx, "name": "Pad", "connected": True, "effective_speed": 0.0, "backend": "joystick"}

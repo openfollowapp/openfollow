@@ -54,7 +54,13 @@ from openfollow.marker_catalog.sync import ControlValues
 from openfollow.marker_limits import MAX_REACH_M
 from openfollow.net_adapters import display_name
 from openfollow.net_egress import LOOPBACK_ONLY, Egress, is_loopback_host, resolve_egress, strands
-from openfollow.net_utils import ResolveStatus, interface_present, multicast_ipv4, plane_source_iface
+from openfollow.net_utils import (
+    ResolveStatus,
+    interface_present,
+    multicast_ipv4,
+    plane_source_iface,
+    unpinned_multicast_iface,
+)
 from openfollow.network.adapter import format_lease_remaining
 from openfollow.osc.egress import OscEgressTable
 from openfollow.otp import OtpServer
@@ -892,6 +898,10 @@ class AppRuntimeServices:
         self._monotonic_us: Callable[[], int] = monotonic_us
         self._system_stats: SystemStatsCollector | None = None  # set in init_video
         self._person_detector: PersonDetector | None = None  # set in init_video if enabled
+        # The interface an unpinned OSC multicast group belongs on, by index, as of the last network poll,
+        # and whether there was none since it was last joined.
+        self._osc_group_index = 0
+        self._osc_group_lost = False
         self._deferred_video: tuple[GstNativeSinkReceiver, PersonDetector | None, Callable[[], None]] | None = None
         # A detector is built off the frame loop and wired back on it; tests run both in place.
         self._off_main_thread: Callable[[Callable[[], None]], None] = _start_daemon
@@ -1607,20 +1617,36 @@ class AppRuntimeServices:
         def _osc_input_follows_iface() -> bool:
             # Config only. Unpinned, the membership is the routing table's to
             # choose; with no group configured the pin governs nothing. Either
-            # way the plane follows the wildcard listener instead.
+            # way the plane follows the wildcard listener instead, which with a
+            # group rejoins when the routing table names another interface.
             cfg = self._app._config.osc
             pinned = plane_source_iface(cfg.listen_iface, self._app._config.psn_source_iface)
             return bool(cfg.multicast_group and pinned)
+
+        def _osc_group_moved() -> bool:
+            # With no address there is nothing to join on. Once one is back the group is joined anew even on
+            # the same index: an adapter that was away may have kept it and lost the membership.
+            index = self._osc_group_index
+            held = self._osc_service.listener_status()["multicast_index"]
+            return bool(index) and (self._osc_group_lost or held != index)
 
         def _resolve_osc_input() -> tuple[str, ResolveStatus, str]:
             if _osc_input_follows_iface():
                 return _resolve_osc_input_iface()
             # Bound on every interface: nothing to resolve and never down.
+            group = self._app._config.osc.multicast_group
+            self._osc_group_index = unpinned_multicast_iface(group)[1] if group else 0
+            if group and not self._osc_group_index:
+                self._osc_group_lost = True
             return _OSC_LISTENER_ANY, "primary", ""
 
         def _apply_osc_input(address: str) -> None:
             if not _osc_input_follows_iface():
                 _start_osc_listener()
+                if _osc_group_moved() and not self._osc_service.set_multicast_iface("", rejoin=True):
+                    raise OSError("could not join the OSC multicast group")
+                if self._osc_group_index:
+                    self._osc_group_lost = False
                 return
             # Rebinds the listener so the group follows the interface. The
             # membership cannot be dropped once the address it was taken on is
@@ -1641,7 +1667,7 @@ class AppRuntimeServices:
         def _current_osc_input() -> str | None:
             status = self._osc_service.listener_status()
             if not _osc_input_follows_iface():
-                return None if status["port"] is None else _OSC_LISTENER_ANY
+                return None if status["port"] is None or _osc_group_moved() else _OSC_LISTENER_ANY
             if not status["multicast_joined"]:
                 return None
             iface = status["multicast_iface"]

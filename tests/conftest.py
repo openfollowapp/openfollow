@@ -218,6 +218,13 @@ def _no_host_input_devices(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: py
 
 
 @pytest.fixture(autouse=True)
+def _no_host_multicast_route(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test may ask the host's routing table for a multicast group; one that cares installs its own."""
+    monkeypatch.setattr("openfollow.osc.service.unpinned_multicast_iface", lambda group: ("", 0))
+    monkeypatch.setattr("openfollow.services.unpinned_multicast_iface", lambda group: ("", 0))
+
+
+@pytest.fixture(autouse=True)
 def _no_host_camera_modes(monkeypatch: pytest.MonkeyPatch) -> None:
     """No test may read the mode list of a camera on the host; one that cares installs its own."""
     monkeypatch.setattr("openfollow.video.inputs.v4l2._read_capture_modes", lambda device: None)

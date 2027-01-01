@@ -30,6 +30,7 @@ from openfollow.net_utils import (
     BoundedResolver,
     destination_addresses,
     join_multicast_group_on_iface,
+    unpinned_multicast_iface,
 )
 from openfollow.osc.address_match import reaches
 from openfollow.osc.transport import TcpBackoffError, TcpOscSender
@@ -376,6 +377,8 @@ class OscService:
         # is pinned but currently has no address, so no membership is held.
         self._listener_multicast_iface: str | None = ""
         self._listener_multicast_iface_name = ""
+        # The index of the interface an unpinned membership is on, 0 for none or a pinned one.
+        self._listener_multicast_index = 0
         self._listener_lock = threading.Lock()
 
         self._missing_dep_warned = False
@@ -754,6 +757,7 @@ class OscService:
             self._listener_multicast_joined = False
             self._listener_multicast_iface = ""
             self._listener_multicast_iface_name = ""
+            self._listener_multicast_index = 0
         if listener is not None:
             listener.shutdown()
         if thread is not None:
@@ -808,8 +812,12 @@ class OscService:
             else:
                 logger.error("Cannot start OSC listener on port %d: %s", port, exc)
             raise
+        # Read before the join, so a route that changes meanwhile shows as a difference.
+        join_ip, index = multicast_iface, 0
+        if group and multicast_iface == "":
+            join_ip, index = unpinned_multicast_iface(group)
         joined_group = (
-            _join_multicast_group(listener.socket, group, port, iface_ip=multicast_iface, iface=multicast_iface_name)
+            _join_multicast_group(listener.socket, group, port, iface_ip=join_ip, iface=multicast_iface_name)
             if group
             else False
         )
@@ -829,6 +837,7 @@ class OscService:
             self._listener_multicast_joined = joined_group
             self._listener_multicast_iface = multicast_iface
             self._listener_multicast_iface_name = multicast_iface_name
+            self._listener_multicast_index = index if joined_group else 0
             try:
                 thread.start()
             except Exception:
@@ -842,6 +851,7 @@ class OscService:
                 self._listener_multicast_group = ""
                 self._listener_multicast_joined = False
                 self._listener_multicast_iface = ""
+                self._listener_multicast_index = 0
                 listener.discard()
                 raise
         group_note = ""
@@ -876,7 +886,7 @@ class OscService:
                 group_note,
             )
 
-    def set_multicast_iface(self, multicast_iface: str | None, iface: str = "") -> bool:
+    def set_multicast_iface(self, multicast_iface: str | None, iface: str = "", *, rejoin: bool = False) -> bool:
         """Move the multicast membership to *multicast_iface*, rebinding the listener.
 
         The membership is released by closing the socket, never by dropping
@@ -898,6 +908,9 @@ class OscService:
         with no address has to mean. The listener still binds every interface,
         so unicast and broadcast keep arriving throughout.
 
+        *rejoin* rebinds even with nothing to move: an unpinned membership is
+        lost with its adapter, while this service still counts it as held.
+
         Returns whether a membership is now held. A no-op (and False) when no
         listener is running or no group is configured. Raises ``OSError`` if
         the rebind fails, so a caller following an interface records the
@@ -913,7 +926,8 @@ class OscService:
             joined = self._listener_multicast_joined
         if listener is None or not group or port is None:
             return False
-        if current == multicast_iface and current_name == iface and joined == (multicast_iface is not None):
+        unchanged = current == multicast_iface and current_name == iface and joined == (multicast_iface is not None)
+        if unchanged and not rejoin:
             return joined
         self.restart_listener(
             port=port,
@@ -939,7 +953,8 @@ class OscService:
         ``multicast_iface`` is what the socket really did, not the pin that
         asked for it: ``""`` is a membership on whichever interface the routing
         table chose, an address is the pinned one, and ``None`` is a pin whose
-        interface has no address, so no membership is held.
+        interface has no address, so no membership is held. ``multicast_index``
+        is the interface index of an unpinned membership, 0 otherwise.
         """
         with self._listener_lock:
             return {
@@ -947,6 +962,7 @@ class OscService:
                 "multicast_group": self._listener_multicast_group,
                 "multicast_iface": self._listener_multicast_iface,
                 "multicast_joined": self._listener_multicast_joined,
+                "multicast_index": self._listener_multicast_index,
                 "allowed_sender_ips": sorted(self._listener_allowed_ips),
             }
 

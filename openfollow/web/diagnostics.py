@@ -421,7 +421,7 @@ def collect_osc_multicast(p: DiagnosticsProviders) -> list[str]:
         if iface is None:
             shown = "[pinned interface has no address]"
         else:
-            shown = str(iface) or "[routing table's choice]"
+            shown = str(iface) or _automatic_iface(status.get("multicast_index"))
         rows.append(f"  Multicast interface:        {shown}")
     else:
         rows.append("  Multicast group:            [none – unicast/broadcast only]")
@@ -431,6 +431,15 @@ def collect_osc_multicast(p: DiagnosticsProviders) -> list[str]:
     else:
         rows.append("  Sender allowlist:           [open – any LAN device]")
     return rows
+
+
+def _automatic_iface(index: Any) -> str:
+    """The interface an unpinned membership is on, by its index; 0 while it holds none."""
+    try:
+        name = socket.if_indextoname(index) if index else ""
+    except OSError:
+        name = ""  # its adapter is gone
+    return f"{name} [automatic]" if name else "[automatic]"
 
 
 def _safely(fn: Callable[[], Any], label: str) -> str:

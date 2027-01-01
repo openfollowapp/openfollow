@@ -4744,6 +4744,7 @@ class TestDiagnosticsIoProviders:
             "multicast_group": "",
             "multicast_iface": "",
             "multicast_joined": False,
+            "multicast_index": 0,
             "allowed_sender_ips": [],
         }
 

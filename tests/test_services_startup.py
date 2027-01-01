@@ -1819,6 +1819,10 @@ class _RecordingOscService:
         # independent - a double that derives one from the other cannot tell a
         # failed join from a healthy one.
         self.join_ok = True
+        # The index the routing table would name, and the one the membership was taken on.
+        self.route = 0
+        self.index = 0
+        self.rejoins = 0
         self.calls: list[str | None] = []
         self.names: list[str] = []
         self.retained: list[object] = []
@@ -1837,10 +1841,15 @@ class _RecordingOscService:
             "multicast_group": self.group,
             "multicast_iface": self.iface,
             "multicast_joined": joined,
+            "multicast_index": self.index if joined else 0,
             "allowed_sender_ips": [],
         }
 
-    def set_multicast_iface(self, iface: str | None, name: str = "") -> bool:
+    def set_multicast_iface(self, iface: str | None, name: str = "", *, rejoin: bool = False) -> bool:
+        if rejoin:
+            self.rejoins += 1
+            self.index = self.route if self.join_ok else 0
+            return self.join_ok
         self.calls.append(iface)
         self.names.append(name)
         self.iface = iface
@@ -2055,6 +2064,87 @@ def test_a_running_osc_listener_with_no_pin_to_follow_is_left_alone(monkeypatch,
         now[0] += 1.0
 
     assert (manager.resumes, service.calls, observer.alerts()) == (0, [], [])
+
+
+def _routed_osc_plane(monkeypatch):
+    """An unpinned OSC plane in an observer; ``route(index)`` changes what the routing table names."""
+    from openfollow.runtime.network_observer import NetworkPlaneObserver
+
+    plane, service, _manager = _unpinned_osc_plane(monkeypatch, lambda cfg: None)
+    service.port = 8765
+    monkeypatch.setattr(services_module, "unpinned_multicast_iface", lambda group: ("", service.route))
+    now = [0.0]
+    observer = NetworkPlaneObserver(planes=[plane], clock=lambda: now[0])
+
+    def poll(seconds: float = 1.0) -> None:
+        now[0] += seconds
+        observer.poll()
+
+    return service, observer, poll
+
+
+def test_an_unpinned_osc_group_is_joined_once_the_network_comes_up(monkeypatch) -> None:
+    service, observer, poll = _routed_osc_plane(monkeypatch)
+    service.join_ok = False  # as at a start with no route
+    poll()
+    assert (service.rejoins, observer.alerts()) == (0, [])
+
+    service.join_ok = True
+    service.route = 3
+    poll()
+    poll()
+    assert service.rejoins == 1
+    assert service.listener_status()["multicast_index"] == 3
+
+
+@pytest.mark.parametrize("index", [4, 3], ids=["a new index", "the index it had"])
+def test_an_unpinned_osc_group_is_joined_again_once_the_network_is_back(monkeypatch, index: int) -> None:
+    """The membership went with the adapter, whatever index that gets when it returns."""
+    service, _observer, poll = _routed_osc_plane(monkeypatch)
+    service.route = service.index = 3
+    poll()
+    poll()
+    service.route = 0
+    poll()
+    poll()
+    assert service.rejoins == 0
+
+    service.route = index
+    poll()
+    poll()
+    assert service.rejoins == 1
+
+
+def test_an_unpinned_osc_group_follows_to_another_interface(monkeypatch) -> None:
+    service, _observer, poll = _routed_osc_plane(monkeypatch)
+    service.route = service.index = 3
+    poll()
+    service.route = 5
+    poll()
+    poll()
+    assert service.rejoins == 1
+
+
+def test_an_unpinned_osc_group_that_cannot_be_joined_is_reported_and_retried(monkeypatch) -> None:
+    service, observer, poll = _routed_osc_plane(monkeypatch)
+    service.route = 3
+    service.join_ok = False
+    poll()
+    assert observer.alerts() == ["OSC input: could not join the OSC multicast group"]
+
+    service.join_ok = True
+    poll(120.0)
+    assert observer.alerts() == []
+    assert service.rejoins == 2
+
+
+def test_osc_input_without_a_group_asks_for_no_route(monkeypatch) -> None:
+    services = _build_services_with_psutil_backend(monkeypatch)
+    services._app._config.osc.multicast_group = ""
+    monkeypatch.setattr(services_module, "unpinned_multicast_iface", lambda group: pytest.fail("no group to route"))
+    plane = _osc_plane(services, _RecordingOscService())
+    assert plane.resolve() == ("0.0.0.0", "primary", "")
+    assert plane.current() == "0.0.0.0"
 
 
 def test_osc_input_plane_reports_the_live_membership_not_the_pin(monkeypatch) -> None:

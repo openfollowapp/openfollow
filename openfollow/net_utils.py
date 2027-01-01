@@ -214,6 +214,25 @@ def route_source(address: str, port: int = 0) -> str | None:
         probe.close()
 
 
+def unpinned_multicast_iface(group: str) -> tuple[str, int]:
+    """Where an unpinned join of *group* goes now: the address to join on, and that interface's index.
+
+    The address is "" where the routing table has a route for the group, so the
+    kernel picks by it. Without one (a LAN with no gateway) the kernel refuses
+    such a join, so the group goes on the station's primary address. The index
+    is 0 while the station has no address; an adapter that was unplugged and
+    came back has a new one.
+    """
+    try:
+        routed = route_source(group)
+        address = routed or get_primary_local_ipv4("")
+        iface = get_iface_for_ip(address) if address else None
+        index = socket.if_nametoindex(iface) if iface else 0
+    except OSError:
+        return "", 0
+    return "" if routed or not index else address, index
+
+
 def plane_source_iface(pin: str, station_iface: str = "") -> str:
     """Return the interface a plane is configured to use, or "" for auto-detect.
 

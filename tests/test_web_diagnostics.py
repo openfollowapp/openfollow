@@ -464,8 +464,23 @@ def test_collect_osc_multicast_distinguishes_unpinned_from_down() -> None:
         diag.collect_osc_multicast(diag.DiagnosticsProviders(osc_multicast_status=lambda: _status("")))
     )
     down = "\n".join(diag.collect_osc_multicast(diag.DiagnosticsProviders(osc_multicast_status=lambda: _status(None))))
-    assert "[routing table's choice]" in unpinned
+    assert "Multicast interface:        [automatic]" in unpinned
     assert "[pinned interface has no address]" in down
+
+
+@pytest.mark.parametrize(
+    ("index", "shown"), [(3, "eth1 [automatic]"), (9, "[automatic]")], ids=["held there", "adapter gone"]
+)
+def test_collect_osc_multicast_names_the_interface_an_unpinned_group_is_on(monkeypatch, index: int, shown: str) -> None:
+    def _name(asked: int) -> str:
+        if asked != 3:
+            raise OSError(6, "No such device or address")
+        return "eth1"
+
+    monkeypatch.setattr(diag.socket, "if_indextoname", _name)
+    status = {"multicast_group": "239.1.2.3", "multicast_iface": "", "multicast_joined": True, "multicast_index": index}
+    rows = diag.collect_osc_multicast(diag.DiagnosticsProviders(osc_multicast_status=lambda: status))
+    assert f"  Multicast interface:        {shown}" in rows
 
 
 def test_collect_osc_multicast_no_group_unbound_port() -> None:

@@ -161,10 +161,14 @@ class FakeController:
     def __init__(self) -> None:
         self._axes: dict[int, int] = {}
         self._buttons: dict[int, bool] = {}
+        self.mapping: dict[str, str] = {}
         self.quit_called = False
 
     def quit(self) -> None:
         self.quit_called = True
+
+    def get_mapping(self) -> dict[str, str]:
+        return dict(self.mapping)
 
     def get_axis(self, axis: int) -> int:
         return self._axes.get(axis, 0)
@@ -599,6 +603,125 @@ class TestReadZInput:
         handler.controllers[0] = ctrl
         # With swap, asking for LT returns the physical RT value
         assert handler._read_z_input(0, joy, BUTTON_ID_LT, is_lt=True) == pytest.approx(1.0, abs=1e-3)
+
+
+_STICKS = {"leftx": "a0", "lefty": "a1", "rightx": "a2", "righty": "a3"}
+# SDL's mappings of pads with digital lower shoulder buttons and four axes.
+_SWITCH_PRO = _STICKS | {
+    "leftshoulder": "b5",
+    "rightshoulder": "b6",
+    "lefttrigger": "b7",
+    "righttrigger": "b8",
+    "back": "b9",
+}
+_DUAL_ACTION = _STICKS | {
+    "leftshoulder": "b4",
+    "rightshoulder": "b5",
+    "lefttrigger": "b6",
+    "righttrigger": "b7",
+    "back": "b8",
+}
+
+
+class TestDigitalTriggers:
+    """A pad with four axes lowers on LT and raises on RT, whatever raw buttons those are."""
+
+    @staticmethod
+    def _pad(stubbed_pygame: Any, mapping: dict[str, str], num_axes: int = 4, **cfg: Any) -> Any:
+        handler, _ = make_handler(stubbed_pygame, config=_cfg(**cfg))
+        joy = FakeJoystick(num_buttons=14, num_axes=num_axes)
+        ctrl = FakeController()
+        ctrl.mapping = mapping
+        handler.joysticks[0], handler.controllers[0] = joy, ctrl
+
+        def press(raw: int) -> tuple[float, bool, bool]:
+            """Height and LT / RT as buttons while raw button ``raw`` is down, as SDL reports them."""
+            joy.press(raw)
+            for name, axis in (
+                ("lefttrigger", CONTROLLER_AXIS_TRIGGERLEFT),
+                ("righttrigger", CONTROLLER_AXIS_TRIGGERRIGHT),
+            ):
+                ctrl.set_axis(axis, 32767 if mapping.get(name) == f"b{raw}" else 0)
+            read = (
+                handler._read_trigger_height(0, joy),
+                handler._get_button(0, BUTTON_ID_LT),
+                handler._get_button(0, BUTTON_ID_RT),
+            )
+            joy.release(raw)
+            return read
+
+        return press
+
+    @pytest.mark.parametrize("mapping", [_SWITCH_PRO, _DUAL_ACTION], ids=["switch-pro", "dual-action"])
+    def test_only_the_triggers_move_the_height(self, stubbed_pygame, mapping: dict[str, str]) -> None:
+        press = self._pad(stubbed_pygame, mapping)
+        lt, rt = int(mapping["lefttrigger"][1:]), int(mapping["righttrigger"][1:])
+        for raw in range(14):
+            height, as_lt, as_rt = press(raw)
+            assert height == pytest.approx({lt: -1.0, rt: 1.0}.get(raw, 0.0), abs=1e-3), raw
+            assert (as_lt, as_rt) == (raw == lt, raw == rt)
+
+    def test_swapped_triggers_swap_the_mapped_buttons(self, stubbed_pygame) -> None:
+        press = self._pad(stubbed_pygame, _SWITCH_PRO, swap_triggers=True)
+        assert press(7)[0] == pytest.approx(1.0, abs=1e-3)
+        assert press(8)[0] == pytest.approx(-1.0, abs=1e-3)
+
+    @pytest.mark.parametrize(
+        "triggers",
+        [{}, {"lefttrigger": "a4", "righttrigger": "a5"}, {"lefttrigger": "a2", "righttrigger": "+a3"}],
+        ids=["none", "missing-axes", "the-right-sticks-axes"],
+    )
+    def test_without_a_usable_mapping_the_usual_raw_buttons_stand_in(
+        self, stubbed_pygame, triggers: dict[str, str]
+    ) -> None:
+        press = self._pad(stubbed_pygame, _STICKS | triggers)
+        assert press(6) == (-1.0, True, False)
+        assert press(7) == (1.0, False, True)
+
+    def test_a_raw_button_mapped_to_another_control_never_stands_in(self, stubbed_pygame) -> None:
+        press = self._pad(stubbed_pygame, _STICKS | {"rightshoulder": "b6", "back": "b8"})
+        assert press(6)[0] == press(8)[0] == 0.0
+        assert press(7)[0] == 1.0
+
+    @pytest.mark.parametrize("left", ["a2", "+a2", "a2~", "h0.1"])
+    def test_a_trigger_on_an_axis_or_hat_of_its_own_is_read_through_sdl(self, stubbed_pygame, left: str) -> None:
+        handler, _ = make_handler(stubbed_pygame)
+        joy, ctrl = FakeJoystick(num_buttons=10, num_axes=4), FakeController()
+        ctrl.mapping = {"leftx": "a0", "lefty": "a1", "lefttrigger": left}
+        handler.joysticks[0], handler.controllers[0] = joy, ctrl
+        ctrl.set_axis(CONTROLLER_AXIS_TRIGGERLEFT, 16384)
+        assert handler._read_z_input(0, joy, BUTTON_ID_LT, is_lt=True) == pytest.approx(0.5, abs=1e-3)
+
+    def test_triggers_that_share_one_axis_are_read_through_sdl(self, stubbed_pygame) -> None:
+        handler, _ = make_handler(stubbed_pygame)
+        joy, ctrl = FakeJoystick(num_buttons=10, num_axes=3), FakeController()
+        ctrl.mapping = {"leftx": "a0", "lefty": "a1", "lefttrigger": "+a2", "righttrigger": "-a2"}
+        handler.joysticks[0], handler.controllers[0] = joy, ctrl
+        for axis, button, height in (
+            (CONTROLLER_AXIS_TRIGGERLEFT, BUTTON_ID_LT, -1.0),
+            (CONTROLLER_AXIS_TRIGGERRIGHT, BUTTON_ID_RT, 1.0),
+        ):
+            ctrl.set_axis(axis, 32767)
+            assert handler._read_trigger_height(0, joy) == pytest.approx(height, abs=1e-3)
+            assert handler._get_button(0, button)
+            ctrl.set_axis(axis, 0)
+
+    def test_the_other_triggers_button_never_stands_in(self, stubbed_pygame) -> None:
+        press = self._pad(stubbed_pygame, _STICKS | {"righttrigger": "b8"})
+        assert press(8)[0] == pytest.approx(1.0, abs=1e-3)
+        assert press(6)[0] == -1.0
+
+    def test_an_unreadable_mapping_reads_the_usual_raw_buttons(self, stubbed_pygame, monkeypatch) -> None:
+        handler, _ = make_handler(stubbed_pygame)
+        joy, ctrl = FakeJoystick(num_buttons=10, num_axes=4), FakeController()
+
+        def broken() -> dict[str, str]:
+            raise RuntimeError("driver")
+
+        monkeypatch.setattr(ctrl, "get_mapping", broken)
+        handler.joysticks[0], handler.controllers[0] = joy, ctrl
+        joy.press(6)
+        assert handler._read_z_input(0, joy, BUTTON_ID_LT, is_lt=True) == 1.0
 
 
 class TestReadTriggerHeight:

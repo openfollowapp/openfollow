@@ -63,4 +63,5 @@ class ControllerProtocol(Protocol):
 
     def get_axis(self, axis: int) -> int: ...  # pragma: no cover
     def get_button(self, button: int) -> int: ...  # pragma: no cover
+    def get_mapping(self) -> dict[str, str]: ...  # pragma: no cover
     def quit(self) -> None: ...  # pragma: no cover

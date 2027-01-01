@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import errno
 import logging
-import queue
 import socket
 import threading
 import time
@@ -33,6 +32,7 @@ from openfollow.net_utils import (
     unpinned_multicast_iface,
 )
 from openfollow.osc.address_match import reaches
+from openfollow.osc.lanes import SendLanes
 from openfollow.osc.transport import TcpBackoffError, TcpOscSender
 from openfollow.receive_gate import ReceiveGate
 from openfollow.send_health import SendHealth
@@ -68,8 +68,7 @@ _UDP_FRAMING_PIN = "length_prefix"
 # so that failure is expected to clear on its own.
 _CREATE_RETRY_S = 1.0
 
-# Messages waiting for the sender thread before a new one is dropped, and how long a stop waits for them.
-_POST_LIMIT = 256
+# How long a stop waits for the posted messages to be sent.
 _POST_JOIN_S = 1.0
 
 # One cached client per target and the interface it is pinned to.
@@ -109,10 +108,8 @@ def _udp_dest_class(host: str) -> str:
     return "unicast"
 
 
-# Hard cap on the one-time DNS lookup for a hostname target. The 60 Hz
-# scheduler thread is the typical caller of ``_make_client``; an
-# unbounded ``getaddrinfo`` on a slow/unreachable resolver would stall
-# every other transmitter row dispatched on that thread until it returns.
+# Hard cap on the DNS lookup for a hostname target: every message for it
+# waits behind it, and so does a stop.
 _RESOLVE_TIMEOUT_S = 1.0
 # IPv4 only: the client, its multicast options and an interface pin are all IPv4.
 # A lookup older than the wait answers the next send at once, so a host that
@@ -383,10 +380,9 @@ class OscService:
 
         self._missing_dep_warned = False
 
-        # The sender thread behind ``post`` and its queue, one pair per generation; None while it does not run.
+        # The sender threads behind ``post``, one set per generation; None while none was needed.
         self._post_lock = threading.Lock()
-        self._posted: queue.Queue[Callable[[], object] | None] | None = None
-        self._poster: threading.Thread | None = None
+        self._posted: SendLanes | None = None
 
     # ------------------------------------------------------------------
     # Outbound
@@ -403,48 +399,29 @@ class OscService:
         framing: str = "slip",
         egress: Egress | None = None,
     ) -> None:
-        """:meth:`send` on a thread of its own, in the order posted.
+        """:meth:`send` on the endpoint's own thread, in the order posted to it.
 
         For the frame loop, which must not wait for a name lookup or a TCP
-        connect. With ``_POST_LIMIT`` messages waiting, a new one is dropped.
+        connect. With more than ``LANE_LIMIT`` waiting, the oldest is dropped.
         """
 
         def job() -> bool:
             return self.send(address, args, host=host, port=port, protocol=protocol, framing=framing, egress=egress)
 
+        def report(reason: str) -> None:
+            logger.warning("OSC message %s to %s:%d dropped: %s", address, host, port, reason)
+
         with self._post_lock:
             if self._posted is None:
-                jobs: queue.Queue[Callable[[], object] | None] = queue.Queue(_POST_LIMIT)
-                poster = threading.Thread(target=self._run_posted, args=(jobs,), daemon=True, name="OscPost")
-                try:
-                    poster.start()
-                except RuntimeError:
-                    logger.warning("OSC message %s dropped: the sender thread could not start", address)
-                    return
-                self._posted, self._poster = jobs, poster
-            try:
-                self._posted.put_nowait(job)
-            except queue.Full:
-                logger.warning("OSC message %s dropped: %d are waiting to be sent", address, _POST_LIMIT)
-
-    @staticmethod
-    def _run_posted(jobs: queue.Queue[Callable[[], object] | None]) -> None:
-        while (job := jobs.get()) is not None:
-            job()
+                self._posted = SendLanes("OscPost")
+            self._posted.submit((host, port, protocol, framing, egress), job, on_drop=report)
 
     def _stop_posting(self) -> None:
-        """Send what waits, for up to ``_POST_JOIN_S``, and end the sender thread."""
+        """Send what waits, for up to ``_POST_JOIN_S``, and end the sender threads."""
         with self._post_lock:
-            jobs, poster = self._posted, self._poster
-            self._posted = self._poster = None
-        if jobs is None or poster is None:
-            return
-        try:
-            jobs.put(None, timeout=_POST_JOIN_S)
-        except queue.Full:
+            posted, self._posted = self._posted, None
+        if posted is not None and not posted.stop(_POST_JOIN_S, drain=True):
             logger.warning("OSC messages still waiting to be sent as OpenFollow stops")
-            return
-        poster.join(_POST_JOIN_S)
 
     def send(
         self,

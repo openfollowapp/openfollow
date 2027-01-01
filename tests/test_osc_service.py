@@ -28,6 +28,7 @@ from typing import Any
 
 import pytest
 
+import openfollow.osc.lanes as lanes_module
 import openfollow.osc.service as service_module
 from openfollow.net_egress import Egress
 from openfollow.net_utils import InterfaceUnavailable
@@ -1150,7 +1151,7 @@ def test_a_posted_message_never_waits_for_the_one_being_sent(monkeypatch: pytest
     sends = _Sends(monkeypatch)
     sends.post("/first", args=(1,), protocol="tcp", framing="length_prefix")
     assert sends.entered.wait(5.0)
-    sends.post("/second")
+    sends.post("/second", protocol="tcp", framing="length_prefix")
     assert sends.sent == []
     sends.gate.set()
     sends.service.shutdown()
@@ -1165,6 +1166,25 @@ def test_a_posted_message_never_waits_for_the_one_being_sent(monkeypatch: pytest
     }
 
 
+def test_a_post_does_not_wait_for_another_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two zones fire, the first at a desk that is switched off."""
+    service = OscService()
+    dead, arrived = threading.Event(), threading.Event()
+
+    def _send(_address: str, _args: Any = (), *, host: str, **_target: Any) -> bool:
+        if host == "192.0.2.10":
+            return dead.wait(5.0)
+        arrived.set()
+        return True
+
+    monkeypatch.setattr(service, "send", _send)
+    service.post("/off", host="192.0.2.10", port=9000, protocol="tcp")
+    service.post("/on", host="192.0.2.11", port=9000)
+    assert arrived.wait(2.0)
+    dead.set()
+    service.shutdown()
+
+
 def test_a_post_after_a_shutdown_is_sent(monkeypatch: pytest.MonkeyPatch) -> None:
     sends = _Sends(monkeypatch)
     sends.gate.set()
@@ -1174,17 +1194,19 @@ def test_a_post_after_a_shutdown_is_sent(monkeypatch: pytest.MonkeyPatch) -> Non
     assert [address for address, _ in sends.sent] == ["/one", "/two"]
 
 
-def test_a_post_beyond_the_limit_is_dropped(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
-    monkeypatch.setattr(service_module, "_POST_LIMIT", 1)
+def test_a_post_beyond_the_limit_drops_the_oldest(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(lanes_module, "LANE_LIMIT", 1)
     monkeypatch.setattr(service_module, "_POST_JOIN_S", 0.05)
     sends = _Sends(monkeypatch)
     sends.post("/sending")
     assert sends.entered.wait(5.0)
-    sends.post("/waiting")
+    sends.post("/oldest")
     with caplog.at_level(logging.WARNING):
-        sends.post("/dropped")
+        sends.post("/newest")
         sends.service.shutdown()
-    assert "OSC message /dropped dropped: 1 are waiting to be sent" in caplog.messages
+    assert "OSC message /oldest to 192.0.2.10:9000 dropped: 1 newer ones are waiting to be sent" in caplog.messages
     assert "OSC messages still waiting to be sent as OpenFollow stops" in caplog.messages
     sends.gate.set()
 
@@ -1201,7 +1223,7 @@ def test_a_sender_thread_that_cannot_start_drops_the_message(
     with monkeypatch.context() as m, caplog.at_level(logging.WARNING):
         m.setattr(threading.Thread, "start", refuse)
         sends.post("/lost")
-    assert "OSC message /lost dropped: the sender thread could not start" in caplog.messages
+    assert "OSC message /lost to 192.0.2.10:9000 dropped: the sender thread could not start" in caplog.messages
     sends.post("/kept")
     sends.service.shutdown()
     assert [address for address, _ in sends.sent] == ["/kept"]

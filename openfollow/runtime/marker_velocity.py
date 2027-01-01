@@ -94,6 +94,8 @@ class MarkerVelocityState:
     prediction_returning: bool = False
     # The return time the prediction last followed with, which brings it back once switched off.
     prediction_return_ms: int = 0
+    # Whether a stick made the marker's last move (``marker_prediction.note_stick``).
+    stick: bool = False
     # How long the marker has headed against its prediction (``turn_at_reversal``).
     reversal_s: float = 0.0
     # The headings the marker recently moved in, each with its age in seconds (``turn_at_reversal``).

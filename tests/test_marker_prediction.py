@@ -22,6 +22,7 @@ from openfollow.runtime.marker_prediction import (
     PREDICTION_RISE_S,
     REVERSAL_HOLD_S,
     REVERSAL_MIN_LEAD_M,
+    note_stick,
     prediction_offset,
     turn_at_reversal,
 )
@@ -748,3 +749,115 @@ class TestJumpDetection:
         for frame in range(60):
             estimate_marker_velocity(state, (3.0 * frame / 60, 0.0, 0.0), 1 / 60)
         assert state.since_jump_s == math.inf
+
+
+def _steered(speeds: list[float], *, stick: Callable[[int], bool], return_ms: int = 150) -> list[tuple[float, float]]:
+    """Walk a marker at *speeds*, by a stick in the frames *stick* says; each frame's position and prediction."""
+    state = MarkerVelocityState()
+    estimate_marker_velocity(state, (0.0, 0.0, 0.0), _FRAME_DT)
+    x, frames = 0.0, []
+    for frame, speed in enumerate(speeds):
+        before, x = x, x + speed * _FRAME_DT
+        note_stick(state, (x, 0.0), ((before, 0.0), (x, 0.0)) if stick(frame) else None)
+        estimate_marker_velocity(state, (x, 0.0, 0.0), _FRAME_DT)
+        frames.append((x, prediction_offset(state, 300, _FRAME_DT, return_ms)[0]))
+    return frames
+
+
+class TestStick:
+    """A marker steered by a stick builds its prediction up faster and keeps it at a slower walk."""
+
+    @pytest.mark.parametrize("return_ms", [0, 150, 2000])
+    def test_the_prediction_is_there_within_a_quarter_of_a_second(self, return_ms: int) -> None:
+        def built_after(steered: bool) -> float:
+            frames = _steered([1.5] * 120, stick=lambda _: steered, return_ms=return_ms)
+            return next(i for i, (_, lead) in enumerate(frames, 1) if lead >= 0.9 * 0.45) * _FRAME_DT
+
+        assert built_after(True) <= 0.25
+        assert built_after(False) >= 0.5
+
+    @pytest.mark.parametrize(("speed", "share"), [(0.04, 0.0), (0.1, 0.5), (0.15, 1.0), (0.3, 1.0)])
+    def test_a_slow_walk_is_predicted(self, speed: float, share: float) -> None:
+        state = _state(speed, 0.0)
+        state.stick = True
+        assert _settled(state, 1000)[0] == pytest.approx(share * speed)
+
+    def test_jump_ahead_turns_a_slow_stick_s_full_prediction(self) -> None:
+        state = _state(-0.3, 0.0)
+        state.stick, state.prediction = True, (0.3, 0.0)
+        for _ in range(round(REVERSAL_HOLD_S * 60) + 1):
+            jumped = turn_at_reversal(state, "ahead", 1000, _FRAME_DT)
+            if jumped:
+                break
+        assert jumped
+        assert state.prediction == pytest.approx((-0.3, 0.0))
+
+    @pytest.mark.parametrize("braking_frames", [0, 6, 18])
+    def test_the_return_time_sets_how_long_a_stop_takes_to_come_back(self, braking_frames: int) -> None:
+        braking = [1.5 * (1 - n / (braking_frames + 1)) for n in range(1, braking_frames + 1)]
+        taken = []
+        for return_ms in (150, 400, 800, 2000):
+            frames = _steered([1.5] * 90 + braking + [0.0] * 180, stick=lambda _: True, return_ms=return_ms)
+            leads = [lead for _, lead in frames]
+            assert min(leads) >= -1e-9
+            stopped = leads[90 + braking_frames :]
+            taken.append(next(i for i, lead in enumerate(stopped, 1) if lead <= 0.1 * 0.45) * _FRAME_DT)
+        assert taken[0] <= 0.25
+        assert taken[1] == pytest.approx(0.4, abs=0.12)
+        assert taken[2] == pytest.approx(0.8, abs=0.2)
+        assert taken[3] == pytest.approx(2.0, abs=0.6)
+
+    def test_after_a_stop_the_sent_point_halts_rather_than_snaps_back(self) -> None:
+        frames = _steered([1.5] * 90 + [0.0] * 60, stick=lambda _: True, return_ms=400)
+        sent = [x + lead for x, lead in frames]
+        speeds = [(b - a) * 60 for a, b in zip(sent[88:], sent[89:], strict=False)]
+        assert max(abs(b - a) for a, b in zip(speeds, speeds[1:], strict=False)) <= 1.5 + 1e-6
+
+    @pytest.mark.parametrize(("return_ms", "within"), [(100, True), (400, False)])
+    def test_switched_off_a_stick_s_prediction_comes_back_over_its_return_time(
+        self, return_ms: int, within: bool
+    ) -> None:
+        state = _state(1.0, 0.0)
+        state.stick = True
+        prediction_offset(state, 500, 10.0, return_ms)
+        for _ in range(7):
+            left = prediction_offset(state, 0, _FRAME_DT)[0]
+        assert (left <= 0.05) is within
+
+    @pytest.mark.parametrize("first", [True, False])
+    def test_another_input_taking_over_mid_move_never_makes_the_sent_point_jump(self, first: bool) -> None:
+        """At a slow walk the two fade differently: a jump between them would be 6 cm in a frame, 3.6 m/s."""
+        frames = _steered([0.3] * 120, stick=lambda frame: (frame < 60) is first)
+        sent = [x + lead for x, lead in frames]
+        speeds = [(b - a) * 60 for a, b in zip(sent[59:], sent[60:], strict=False)]
+        assert max(abs(speed) for speed in speeds) < 1.5
+
+    @pytest.mark.parametrize(
+        ("xy", "move", "was", "stick"),
+        [
+            ((1.1, 0.0), ((1.0, 0.0), (1.1, 0.0)), False, True),
+            ((1.1, 0.0), None, True, False),
+            # Another input moved the marker before, or after, the stick did.
+            ((1.1, 0.0), ((1.05, 0.0), (1.1, 0.0)), True, False),
+            ((1.1, 0.0), ((1.0, 0.0), (1.05, 0.0)), True, False),
+            # Standing still: the last answer holds, so a released stick's prediction comes back at its pace.
+            ((1.0, 0.0), None, True, True),
+            ((1.0, 0.0), None, False, False),
+        ],
+    )
+    def test_only_a_move_the_stick_made_alone_counts(
+        self,
+        xy: tuple[float, float],
+        move: tuple[tuple[float, float], tuple[float, float]] | None,
+        was: bool,
+        stick: bool,
+    ) -> None:
+        state = MarkerVelocityState(stick=was)
+        state.xy.prev = (1.0, 0.0)
+        note_stick(state, xy, move)
+        assert state.stick is stick
+
+    def test_the_first_position_says_nothing(self) -> None:
+        state = MarkerVelocityState()
+        note_stick(state, (1.0, 0.0), ((0.0, 0.0), (1.0, 0.0)))
+        assert state.stick is False

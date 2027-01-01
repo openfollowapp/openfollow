@@ -100,18 +100,18 @@ def show(ctx: Context) -> None:
     finally:
         played = station.connected and station.call("play_stop")
         for name, value in slowest.items():
-            ctx.note(f"slowest_{name}_per_s", round(value, 1))
-        ctx.note("hottest_c", hottest)
+            ctx.note(f"slowest_{name}_per_s", round(value, 1), f"at least {LEAST_HZ[name]:g}")
+        ctx.note("hottest_c", hottest, f"below {MAX_C:g}")
         every = max(1, len(memory) // 12)
         ctx.note("frames_per_s", [round(pace, 1) for pace in paces[::every]])
-        ctx.note("slowest_frames_per_s", round(min(paces, default=0.0), 1))
+        ctx.note("slowest_frames_per_s", round(min(paces, default=0.0), 1), f"at least {LEAST_FPS:g}")
         ctx.note("memory_mb", [round(mb) for _at, mb in memory[::every]])
     ctx.expect(played, "the movement ended early")
     growth = _growth(memory)
-    ctx.note("memory_growth_mb_per_h", round(growth, 1))
+    ctx.note("memory_growth_mb_per_h", round(growth, 1), f"at most {MAX_GROWTH_MB:g}")
     ctx.expect(growth <= MAX_GROWTH_MB, f"OpenFollow takes {growth:.0f} MB more memory every hour")
     errors += station.call("log_errors", since=clock)
-    ctx.note("errors_in_log", len(errors))
+    ctx.note("errors_in_log", len(errors), "0")
     ctx.expect(not errors, "the log has errors:\n" + "\n".join(errors[:20]))
 
 

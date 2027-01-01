@@ -117,7 +117,7 @@ def rate(ctx: Context, output: str) -> None:
     _expect_even(ctx, output, frames)
     counts = [frame.sequence or 0 for frame in frames]
     missing = sum((then - now) % COUNTS_TO[output] - 1 for now, then in itertools.pairwise(counts))
-    ctx.note("missing", missing)
+    ctx.note("missing", missing, "0")
     ctx.expect(missing == 0, f"{missing} of {len(frames) + missing} packets are missing")
     if output in (PSN, OTP):
         named = [frame.names for frame in recording.frames(PSN_INFO if output == PSN else OTP_NAMES) if frame.names]
@@ -132,8 +132,8 @@ def _expect_even(ctx: Context, output: str, frames: Sequence[Frame]) -> None:
     ctx.expect(len(frames) > 2, f"only {len(frames)} packets arrived over {LABELS[output]}")
     gaps = [then.at - now.at for now, then in itertools.pairwise(frames)]
     hz = len(gaps) / sum(gaps)
-    ctx.note("rate_hz", round(hz, 1))
-    ctx.note("longest_gap_ms", round(max(gaps) * 1000))
+    ctx.note("rate_hz", round(hz, 1), f"{SLOWEST * RATES[output]:g} to {FASTEST * RATES[output]:g}")
+    ctx.note("longest_gap_ms", round(max(gaps) * 1000), f"below {LONGEST_GAP_S * 1000:g}")
     ctx.expect(
         SLOWEST * RATES[output] <= hz <= FASTEST * RATES[output],
         f"{LABELS[output]} arrives at {hz:.1f} packets/s, not {RATES[output]}",

@@ -15,3 +15,14 @@ document.addEventListener("htmx:afterSwap", () => lost(false));
 document.addEventListener("htmx:beforeRequest", (event) => {
   if (document.hidden) event.preventDefault();
 });
+
+// What HDMI shows during a run. A new picture replaces the old one only once it is there.
+function lookAtScreen() {
+  if (document.hidden || !document.getElementById("screen")) return;
+  const picture = new Image();
+  picture.alt = "";
+  picture.onload = () => document.getElementById("screen")?.replaceChildren(picture);
+  picture.src = `/screen?${Date.now()}`;
+}
+lookAtScreen();
+setInterval(lookAtScreen, 3000);

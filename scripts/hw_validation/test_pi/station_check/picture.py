@@ -50,12 +50,28 @@ class Picture:
                 line[first * 3 + 1 :: 6] = bytes(green)
                 line[first * 3 + 2 :: 6] = bytes(_BYTE[a + _BLUE[b]] for a, b in zip(y, u, strict=True))
             rows += b"\0" + line
-        header = struct.pack("!IIBBBBB", WIDTH, HEIGHT, 8, 2, 0, 0, 0)
-        chunks = (b"IHDR", header), (b"IDAT", zlib.compress(rows, 1)), (b"IEND", b"")
-        return b"\x89PNG\r\n\x1a\n" + b"".join(
-            struct.pack("!I", len(body)) + name + body + struct.pack("!I", zlib.crc32(name + body))
-            for name, body in chunks
-        )
+        return _png(WIDTH, HEIGHT, bytes(rows))
+
+    def small_png(self) -> bytes:
+        """At half the size, every second pixel of every second row: a quarter of the work, to look at."""
+        rows = bytearray()
+        for top in range(0, SIZE, WIDTH * 4):
+            row = self.data[top : top + WIDTH * 2]
+            y, u, v = row[0::4], row[1::4], row[3::4]
+            line = bytearray(WIDTH // 2 * 3)
+            line[0::3] = bytes(_BYTE[a + _RED[c]] for a, c in zip(y, v, strict=True))
+            line[1::3] = bytes(_BYTE[a + _GREEN_U[b] + _GREEN_V[c]] for a, b, c in zip(y, u, v, strict=True))
+            line[2::3] = bytes(_BYTE[a + _BLUE[b]] for a, b in zip(y, u, strict=True))
+            rows += b"\0" + line
+        return _png(WIDTH // 2, HEIGHT // 2, bytes(rows))
+
+
+def _png(width: int, height: int, rows: bytes) -> bytes:
+    header = struct.pack("!IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    chunks = (b"IHDR", header), (b"IDAT", zlib.compress(rows, 1)), (b"IEND", b"")
+    return b"\x89PNG\r\n\x1a\n" + b"".join(
+        struct.pack("!I", len(body)) + name + body + struct.pack("!I", zlib.crc32(name + body)) for name, body in chunks
+    )
 
 
 # BT.601, full range, which is what the card delivers. Indices below 0 count from the end of ``_BYTE``.

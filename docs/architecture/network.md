@@ -1,6 +1,6 @@
 # Network
 
-Covers `runtime/clock_sync.py`, `net_utils.py`, `net_adapters.py`, `network/`, `station_fqdn.py`, `runtime/network_observer.py`, and every `*_iface` field. The rules that apply everywhere are in [CLAUDE.md](../../CLAUDE.md).
+Covers `runtime/clock_sync.py`, `net_utils.py`, `auto_interface.py`, `net_adapters.py`, `network/`, `station_fqdn.py`, `runtime/network_observer.py`, and every `*_iface` field. The rules that apply everywhere are in [CLAUDE.md](../../CLAUDE.md).
 
 ## Network mode (`network_mode`)
 `"simple"` or `"advanced"`, device-local and in `_DEVICE_IDENTITY_FIELDS` (never exported, pushed or reset). **Simple never holds a per-plane pin**: `enforce_network_mode` clears every per-plane pin and `web_bind_iface` in `AppConfig.__post_init__` and after every `apply_section_data`, so a hand-edited or crafted pin is cleared at load; `web_bind` (config-only) is left alone. `PLANE_PIN_FIELDS` is the one list of those pins; `plane_pins` lists what is set. The field is read case- and space-blind, and a config without it, or with a value that still does not read, takes the mode its pins imply (`_coerce_network_mode`: Advanced when a per-plane pin or `web_bind_iface` is set, VLANs and labels aside), so a typo never erases a pin. `_bootstrap_station_identity` saves a missing mode once, and never over a file that does not parse. Labels name interfaces in both modes.
@@ -11,6 +11,13 @@ Covers `runtime/clock_sync.py`, `net_utils.py`, `net_adapters.py`, `network/`, `
 
 ## Station interface (`psn_source_iface`)
 `psn_source_iface` is the **station** interface. PSN in / out (the viewer stream included), the discovery beacon and marker-catalog sync always use it (read-only rows in the Interface Assignment panel). OTP, RTTrPM, the OSC listener's multicast membership, each OSC destination and the video input carry their own pin and follow the station interface while it is blank (`net_utils.plane_source_iface`). The web UI (`web_bind_iface`) never follows it: blank means every interface.
+
+**Automatic** (blank) picks the interface of the default route, else the lowest address, a 169.254 one last (`net_utils.pick_primary_ipv4`). That pick alone moves as soon as a second network appears, so the running app keeps a *home* interface (`auto_interface.AutomaticInterface`, observed once per network poll) and `get_primary_local_ipv4` stays there while it has an address:
+- The pick becomes the home after resting on one interface with a real address for `SETTLE_S`. Only an `Adapter.physical` one does: a tunnel or container network always has an address, so it would never let go. Bridges and bonds count as such too, and on them Automatic is the pick of the moment. The home is kept in `automatic-interface.txt` beside the config file, so a station that starts before its switch returns to it.
+- While the home has no address the pick of the moment applies, and the home is used again once it has one. A 169.254 address on the home gives way to a real one elsewhere.
+- Another network being there is no evidence against the home: a camera adapter looks the same. A wired pick with the default route replaces a Wi-Fi home. Any other replacement needs a home without an address from the app's start until `REPLACE_S` later: by any pick when its adapter is not there, by any wired pick when it is a Wi-Fi, else by a pick with the default route, but never a wired home by a Wi-Fi.
+- Choosing an interface forgets the home, so choosing Automatic again picks afresh.
+- Only the running app sets a home: the command line tools and tests get the pick of the moment. The routing table, not this, decides for what has no source of its own on Automatic (OSC and RTTrPM out, video, the OSC multicast membership).
 
 ## Network planes
 

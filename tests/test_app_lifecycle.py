@@ -103,6 +103,9 @@ class _FakeRuntimeServices:
     def init_virtual_faders(self) -> None:
         self.calls.append("init_virtual_faders")
 
+    def init_automatic_interface(self) -> None:
+        self.calls.append("init_automatic_interface")
+
     def init_clock_sync(self) -> None:
         self.calls.append("init_clock_sync")
 
@@ -377,6 +380,7 @@ class TestRun:
             "init_canvas",
             "init_camera",
             "init_video",
+            "init_automatic_interface",
             "start_deferred_video",
             "init_web_server",
             "init_psn",
@@ -607,13 +611,13 @@ class TestRun:
         app = OpenFollowApp(config_path=patched_ctor.cfg_path)
         app.run()
         svc = app._runtime_services
-        assert svc.calls == ["init_canvas", "init_camera", "init_video"]
+        assert svc.calls == ["init_canvas", "init_camera", "init_video", "init_automatic_interface"]
         assert svc._status_flags[app_module.NETWORK_WAIT_FLAG] == ("info", "Waiting for network…")
 
         assert app._poll_network_wait() is True
-        assert svc.calls == ["init_canvas", "init_camera", "init_video"]
+        assert svc.calls == ["init_canvas", "init_camera", "init_video", "init_automatic_interface"]
         assert app._poll_network_wait() is False
-        assert svc.calls[3:5] == ["start_deferred_video", "init_web_server"]
+        assert svc.calls[4:6] == ["start_deferred_video", "init_web_server"]
         assert svc._status_flags[app_module.NETWORK_WAIT_FLAG] is None
         # Once started, a stray poll starts nothing twice.
         started = list(svc.calls)

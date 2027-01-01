@@ -22,6 +22,7 @@ from conftest import send_psn_tracker
 
 import openfollow.privilege.broker as broker_module
 import openfollow.services as services_module
+from openfollow import net_utils
 from openfollow.configuration import AppConfig
 from openfollow.net_egress import Egress
 from openfollow.network.adapter import ApplyResult, NetworkAdapter
@@ -2739,6 +2740,31 @@ def test_observe_builds_the_observer_once(monkeypatch) -> None:
     first = services._network_observer
     services.observe_network_planes()
     assert services._network_observer is first
+
+
+def test_automatic_stays_where_it_settled_when_a_second_adapter_appears(monkeypatch, tmp_path) -> None:
+    services = _build_services_with_psutil_backend(monkeypatch)
+    monkeypatch.setattr(net_utils, "pick_primary_ipv4", lambda: min(net_utils.get_local_ipv4_addresses()))
+    now = [1000.0]
+    monkeypatch.setattr("openfollow.services.time.monotonic", lambda: now[0])
+    services._app._config_path = str(tmp_path / "config.toml")
+    services._app._config.psn_source_iface = ""
+    services._follow_station_ip = lambda: None  # type: ignore[method-assign]
+    (tmp_path / "automatic-interface.txt").write_text("eth0\n")
+    services.apply_psn_source_ip_change = lambda _ip: None  # type: ignore[method-assign]
+    _fake_ifaces(monkeypatch, {"eth0": "192.0.2.20", "eth1": "192.0.2.10"})
+    psn = services._build_network_planes()[0]
+    assert psn.resolve()[0] == "192.0.2.10"
+    try:
+        services.init_automatic_interface()
+        services.observe_network_planes()
+        assert psn.resolve()[0] == "192.0.2.20"
+        services._app._config.psn_source_iface = "eth1"
+        now[0] += 2
+        services.observe_network_planes()
+        assert net_utils.home_interface() == ""
+    finally:
+        net_utils.set_home_interface("")
 
 
 def test_station_followers_share_the_observer_throttle(monkeypatch) -> None:

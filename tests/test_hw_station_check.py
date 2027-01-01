@@ -200,6 +200,7 @@ class _Station:
     runs: Path
     ports: dict[int, _Port]
     said: list[str] = dataclasses.field(default_factory=list)
+    waited_for: list[str] = dataclasses.field(default_factory=list)  # at each step of a run
 
     @property
     def config(self) -> Path:
@@ -254,6 +255,7 @@ class _Station:
             )
             for n, check in enumerate(checks)
         ]
+        runner.progress = lambda: self.waited_for.append(run.waits_for)
         runner.execute(picked, wait_s=wait_s)
         self.tool.report.write(run)
         return run
@@ -738,7 +740,8 @@ def test_a_recording_of_a_run_that_died_does_not_keep_the_settings_away(
     if by == "the next run":
         assert station.run(_pass).clean()
     else:
-        assert station.tool.runner.Runner(station.link(), {}, None, log=station.said.append).restore_earlier()
+        run = station.tool.runner.Run(time.time(), station.runs)
+        assert station.tool.runner.Runner(station.link(), {}, run, log=station.said.append).restore_earlier()
     assert (station.web.recording, station.web.kept) == ("idle", ["one of the station"])
     assert station.files() == before
 
@@ -1127,6 +1130,7 @@ def test_a_run_waits_for_a_station_that_starts(station: _Station, monkeypatch: p
     monkeypatch.setattr(station.tool.station.Station, "connect", late)
     assert station.run(lambda _context: None, wait_s=60.0).clean()
     assert station.said[:2] == ["Waiting for the station: the station does not answer"] * 2
+    assert station.waited_for[:3] == ["", "the station does not answer", ""]
 
 
 @pytest.fixture
@@ -1169,6 +1173,7 @@ def test_a_run_reports_while_it_goes_on(
     last = json.loads((report / "report.json").read_text("utf-8"))
     assert (last["now"], len(last["results"]), last["by"], last["settings"]) == ("", 2, "laptop", "restored")
     assert last["ended"] > last["started"]
+    assert last["wanted"] == {"profile": None, "scopes": [], "tests": ["test.one"], "repeat": 2}
     assert "started by laptop" in (report / "report.md").read_text("utf-8")
     assert "laptop" not in (report / "summary.md").read_text("utf-8")
 
@@ -1182,7 +1187,7 @@ def test_nothing_goes_beside_a_run(
         station.tool,
         monkeypatch,
         lambda _context: beside.extend(
-            command(*words) for words in (("run", "--test=test.one"), ("restore",), ("rig",))
+            command(*words) for words in (("run", "--test=test.one"), ("restore",), ("testbench",))
         ),
     )
     assert command("run", "--test=test.one") == 0
@@ -1198,7 +1203,7 @@ def test_a_run_that_takes_no_lock_is_seen(
 
 
 @pytest.mark.integration
-def test_the_rig_command(
+def test_the_testbench_command(
     station: _Station,
     command: Callable[..., int],
     monkeypatch: pytest.MonkeyPatch,
@@ -1210,7 +1215,7 @@ def test_the_rig_command(
     held = {"id": "gate", "who": "a gate", "since": time.time(), "until": time.time() + 600}
     (station.home / ".openfollow-busy").write_text(json.dumps(held), encoding="utf-8")
 
-    assert command("rig") == 0
+    assert command("testbench") == 0
 
     found = json.loads(capsys.readouterr().out.splitlines()[-1])
     assert (found["picos"], found["capture_card"]) == ([1, 2], False)
@@ -1219,7 +1224,7 @@ def test_the_rig_command(
     assert found["station"]["in_use_by"].startswith("a gate") and not found["station"]["has_test_settings"]
 
     monkeypatch.setattr(station.tool.station, "SSH", ("false",))
-    assert command("rig") == 0
+    assert command("testbench") == 0
     assert json.loads(capsys.readouterr().out.splitlines()[-1])["station"]["answers"] is False
 
 
@@ -1557,8 +1562,12 @@ def test_a_run_waits_for_the_station(station: _Station, monkeypatch: pytest.Monk
         station.web.recording = "idle"
 
     monkeypatch.setattr(station.tool.runner, "time", SimpleNamespace(**{**vars(time), "sleep": sleep}))
-    assert station.run(_pass, wait_s=60).clean()
+    run = station.run(_pass, _pass, wait_s=60)
+    assert run.clean()
     assert "Waiting for the station: a recording" in station.said
+    assert station.waited_for[:3] == ["", "a recording", ""] and "a recording" not in station.waited_for[3:]
+    plan = json.loads((station.runs / "report.json").read_text(encoding="utf-8"))["plan"]
+    assert [(item["name"], item["runs"]) for item in plan] == [("test.0", 1), ("test.1", 1)]
 
 
 @pytest.mark.integration

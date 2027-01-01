@@ -16,11 +16,12 @@ from typing import Any
 
 from .access import Access, Caller
 from .jobs import BUSY, RESTORE, RUN, RUNNING, WAITING, Jobs, Refused
-from .reports import INTERNAL, RELEASED, ROOM, Reports, compare, outcomes
+from .reports import INTERNAL, RELEASED, ROOM, Reports, compare, missed, outcomes
 from .versions import MAIN, Version, Versions
 
-LIST_S, RIG_S, HAND_S = 30.0, 120.0, 240.0
-SILENT = 3  # station_check: the station does not say what it is doing
+LIST_S, TESTBENCH_S, HAND_S = 30.0, 120.0, 240.0
+WRONG, SILENT = 2, 3  # station_check: a command that makes no sense, and a station that does not say what it is doing
+COMMAND_LINE = "the command line"
 AHEAD_S = 30 * 24 * 3600.0
 LATE_S = 60.0  # a time of the current minute is still meant for now
 MAX_REPEAT = 1000
@@ -81,17 +82,30 @@ class Service:
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise Refused(f"the checks did not answer: {exc}") from exc
+        said = done.stderr.strip()
         if done.returncode == SILENT:
-            raise Silent(done.stderr.strip())
+            raise Silent(said)
         if done.returncode == BUSY:
-            raise Refused(done.stderr.strip())
+            raise Refused(self._why_busy())
+        if done.returncode == WRONG and said:
+            raise Wrong(said.splitlines()[-1])
+        if done.returncode == 1 and said and "Traceback" not in said:
+            raise Refused(said)
         if done.returncode:
-            raise Refused(f"the checks did not answer: {' '.join(done.stderr.splitlines()[-3:])}")
+            raise Refused(f"the checks did not answer: {' '.join(said.splitlines()[-3:])}")
         try:
             answer: dict[str, Any] = json.loads(done.stdout.splitlines()[-1])
         except (IndexError, ValueError) as exc:
             raise Refused("the checks did not answer") from exc
         return answer
+
+    def _why_busy(self) -> str:
+        going = self.going()
+        if going is None:
+            return "the Testbench is in use for a moment, try again"
+        if "id" in going:
+            return f"order {going['id']} of {going['by']} goes on; wait for it, or stop it"
+        return "a run goes on that was started on the command line; `make station-check ARGS=stop` ends it"
 
     # -- what there is ----------------------------------------------------------
 
@@ -100,11 +114,26 @@ class Service:
         version = self._version(branch)
         return {"source": version.source} | self._ask("list", "--json", wait_s=LIST_S, checks=version.path)
 
-    def rig(self) -> dict[str, Any]:
-        """What of the test setup is there. During a run only that it goes on, which already shows most of it."""
+    def going(self) -> dict[str, Any] | None:
+        """The run that goes on, without an ``id`` when it is one from the command line."""
         if (job := self._jobs.running()) is not None:
-            return {"in_use": self._shown(job)}
-        return self._ask("rig", wait_s=RIG_S)
+            return self._shown(job)
+        if not self._jobs.unordered():
+            return None
+        going: dict[str, Any] = {"kind": RUN, "state": RUNNING, "by": COMMAND_LINE}
+        name = next(iter(self._reports.names()), "")
+        if (head := self._reports.head(name)) is not None and not head["finished"]:
+            going |= {"by": head["by"] or COMMAND_LINE, **head["wanted"], **self._progress(head)}
+        return going
+
+    def testbench(self) -> dict[str, Any]:
+        """What of the Testbench is there. During a run only that it goes on, which already shows most of it."""
+        if (going := self.going()) is not None:
+            return {"in_use": going}
+        try:
+            return self._ask("testbench", wait_s=TESTBENCH_S)
+        except Wrong as exc:  # a file of the Testbench itself, such as the one with its plugs
+            raise Refused(str(exc)) from exc
 
     # -- by hand --------------------------------------------------------------------
 
@@ -235,39 +264,30 @@ class Service:
             "why": job["why"],
             **job["wanted"],
         }
-        report = self._reports.load(job["report"]) if job["report"] else None
-        if report is not None:
-            shown["report"] = job["report"]
-            shown["planned"], shown["done"] = report["planned"], len(report["results"])
-            shown["now"] = report["now"]
-            if results:
-                shown["results"] = outcomes(report)
-                shown["trouble"], shown["settings"] = report["trouble"], report["settings"]
+        if job["state"] == WAITING:
+            shown["waits_for"] = self._jobs.waits_for(job)
+        if job["report"] and (head := self._reports.head(job["report"])) is not None:
+            shown |= self._progress(head)
+        if results and job["report"] and (report := self._reports.load(job["report"])) is not None:
+            shown["results"] = outcomes(report)
+            if job["state"] != RUNNING:
+                shown["missed"] = missed(report)
+            shown["trouble"], shown["settings"] = report["trouble"], report["settings"]
         if job["state"] == RUNNING and results:
             shown["output"] = self._jobs.tail(job)
         return shown
+
+    @staticmethod
+    def _progress(head: dict[str, Any]) -> dict[str, Any]:
+        going = {"report": head["name"]} | {name: head[name] for name in ("planned", "done", "now")}
+        return going | ({"waits_for": head["waits_for"]} if head["waits_for"] else {})
 
     # -- reports --------------------------------------------------------------------
 
     def reports(self) -> dict[str, Any]:
         """The names of the reports, the newest first; the first ones with version and outcome."""
         names = self._reports.names()
-        newest = []
-        for name in names[:SHOWN]:
-            if (run := self._reports.load(name)) is None:
-                continue
-            counts: dict[str, int] = {}
-            for result in run["results"]:
-                counts[result["outcome"]] = counts.get(result["outcome"], 0) + 1
-            newest.append(
-                {
-                    "name": name,
-                    "openfollow": run["about"].get("openfollow"),
-                    "by": run.get("by", ""),
-                    "finished": bool(run["ended"]),
-                    "outcomes": counts,
-                }
-            )
+        newest = [head for name in names[:SHOWN] if (head := self._reports.head(name)) is not None]
         return {"newest": newest, "older": names[SHOWN:]}
 
     def report(self, name: str, earlier: str | None = None) -> dict[str, Any]:
@@ -286,6 +306,8 @@ class Service:
                     file: ROOM if shows == RELEASED else shows for file, shows in attempt["pictures"].items()
                 }
         run["room_camera_allowed"] = self._access.pictures_allowed(name)
+        going = self.going() if not run["ended"] else None
+        run["missed"] = [] if going is not None and going.get("report") == name else missed(run)
         return run
 
     def picture(self, caller: Caller, name: str, file: str) -> bytes:

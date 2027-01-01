@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 OpenFollow Project
 # Copyright (C) 2026 Paul Hermann and Michel Honold
-"""The service of the test Pi (scripts/hw_validation/test_pi/station_service), asked over HTTP.
-
-A small program stands in for the checks, so a run is a real process that writes a real report.
-"""
+"""The service of the test Pi (scripts/hw_validation/test_pi/station_service), asked over HTTP."""
 
 from __future__ import annotations
 
@@ -14,10 +11,8 @@ import importlib
 import io
 import json
 import re
-import tarfile
 import threading
 import time
-import urllib.error
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,207 +20,18 @@ from typing import Any
 
 import pytest
 
-_TEST_PI = Path(__file__).resolve().parents[1] / "scripts" / "hw_validation" / "test_pi"
-_PIN = "472913"
-
-# Behaves as the file ``how`` beside it says.
-_CHECKS = """
-import json, pathlib, signal, sys, time
-how = json.loads(pathlib.Path("how").read_text()) if pathlib.Path("how").exists() else {}
-command, *arguments = sys.argv[1:]
-with open("calls", "a") as calls:
-    calls.write(json.dumps(sys.argv[1:]) + "\\n")
-if command == "list":
-    checks = [{"name": "base.health", "area": "base"}, {"name": "psn.rate", "area": "psn"}]
-    print(json.dumps({"checks": checks, "profiles": {"short": {}, "full": {}}}))
-elif command == "rig":
-    print("12:00:00 Pico 2 is not used: no answer")
-    print(json.dumps({"picos": [1], "station": {"answers": True}}))
-elif command in ("plug", "pico"):
-    if how.get("dead") and "--although-silent" in arguments:
-        print("the plug does not answer", file=sys.stderr)
-        sys.exit(1)
-    if how.get("silent") and "--although-silent" not in arguments:
-        print("the station does not say what it is doing", file=sys.stderr)
-        sys.exit(3)
-    if how.get("exit"):
-        print("the station is in use: a gate", file=sys.stderr)
-        sys.exit(how["exit"])
-    print(json.dumps({command: arguments}))
-elif command == "restore":
-    while pathlib.Path("hold").exists():
-        time.sleep(0.01)
-    sys.exit(how.get("restore", 0))
-elif how.get("exit"):
-    print("refused for a reason")
-    sys.exit(how["exit"])
-else:
-    values = dict(argument[2:].split("=", 1) for argument in arguments)
-    directory = pathlib.Path(values["report"])
-    directory.mkdir()
-    attempt = {"outcome": "failed", "reason": "no answer from 192.0.2.7", "seconds": 1.0,
-               "values": {"rate_hz": how.get("rate", 60)}, "files": ["001-psn.rate-1.log", "001-psn.rate-1.png"]}
-    if "shows" in how:
-        attempt["pictures"] = how["shows"]
-    (directory / "001-psn.rate-1.log").write_text(
-        "2030-01-01T10:00:00+00:00 some-host openfollow[7]: opening rtsp://user:secret@192.0.2.7/live\\n")
-    (directory / "001-psn.rate-1.png").write_bytes(b"\\x89PNG\\r\\n\\x1a\\npicture")
-    def report(ended):
-        whole = directory / "new"
-        whole.write_text(json.dumps({
-            "started": 1.0, "ended": ended, "directory": str(directory), "about": {"openfollow": "9.8.7"},
-            "by": values["by"], "source": values["source"],
-            "planned": how.get("planned", 1 if ended else 2), "now": "" if ended else "base.health",
-            "trouble": how.get("trouble", []), "settings": how.get("settings", "restored"),
-            "results": [{"name": "psn.rate", "area": "psn", "title": "Rate",
-            "outcome": how.get("outcome", "failed"), "attempts": [attempt]}]}))
-        whole.replace(directory / "report.json")
-    def stop(*_):
-        report(time.time())
-        sys.exit(1)
-    signal.signal(signal.SIGTERM, stop)
-    report(0.0)
-    while pathlib.Path("hold").exists():
-        time.sleep(0.01)
-    if how.get("dies"):
-        sys.exit(9)
-    report(time.time())
-    sys.exit(1)
-"""
-
-
-class _GitHub:
-    """Branches with their checks; ``None`` as the commit is one that does not exist, and offline nothing answers."""
-
-    def __init__(self, checks: Path) -> None:
-        self.branches = {"main": "a" * 40}
-        self.checks, self.offline, self.asked = checks, False, list[str]()
-        self.extra: dict[str, bytes] = {}
-        self.empty = False
-
-    def __call__(self, url: str) -> io.BytesIO:
-        self.asked.append(url)
-        if self.offline:
-            raise urllib.error.URLError("no route")
-        repository = "openfollowapp/openfollow/"
-        kind, _, rest = url.partition(repository)
-        if kind == "https://api.github.com/repos/":
-            branch = rest.removeprefix("branches/").replace("%2F", "/")
-            if branch not in self.branches:
-                raise urllib.error.HTTPError(url, 404, "Not Found", None, None)  # type: ignore[arg-type]
-            return io.BytesIO(json.dumps({"commit": {"sha": self.branches[branch]}}).encode())
-        assert kind == "https://codeload.github.com/" and rest.removeprefix("tar.gz/") in self.branches.values()
-        packed = io.BytesIO()
-        with tarfile.open(fileobj=packed, mode="w:gz") as archive:
-            tree = "repo-1/scripts/"
-            files = {
-                f"{tree}station_busy.py": b"",
-                f"{tree}hw_validation/README.md": b"not needed",
-                f"{tree}hw_validation/test_pi/pico_command.py": b"",
-                f"{tree}hw_validation/test_pi/station_check/__main__.py": (
-                    self.checks / "station_check" / "__main__.py"
-                ).read_bytes(),
-            }
-            for name, content in ({} if self.empty else files | self.extra).items():
-                member = tarfile.TarInfo(name)
-                member.size = len(content)
-                archive.addfile(member, io.BytesIO(content))
-            link = tarfile.TarInfo(f"{tree}hw_validation/test_pi/link.py")
-            link.type, link.linkname = tarfile.SYMTYPE, "/etc/passwd"
-            archive.addfile(link)
-        return io.BytesIO(packed.getvalue())
-
-
-class _Rig:
-    """A service, with a clock that is moved by hand."""
-
-    def __init__(self, tmp_path: Path, tool: SimpleNamespace) -> None:
-        self.tool, self.path = tool, tmp_path
-        self.checks, self.runs, self.state = tmp_path / "checks", tmp_path / "runs", tmp_path / "state"
-        (self.checks / "station_check").mkdir(parents=True)
-        (self.checks / "station_check" / "__main__.py").write_text(_CHECKS, encoding="utf-8")
-        self.runs.mkdir()
-        self.how()
-        self.later = 0.0
-        self.said: list[str] = []
-        self.access = tool.access.Access(self.state / "access.json", clock=lambda: self.later)
-        self.access.set_pin(_PIN)
-        self.key = self.access.add_key("laptop")
-        self.server: Any = None
-        self.github = _GitHub(self.checks)
-        self.github.offline = True  # the runs then use the checks that are installed
-        self.start()
-
-    def how(self, **values: Any) -> None:
-        (self.checks / "how").write_text(json.dumps(values), encoding="utf-8")
-
-    @property
-    def held(self) -> Path:
-        """While this file exists a run goes on."""
-        return self.checks / "hold"
-
-    def calls(self) -> list[list[str]]:
-        lines = (self.checks / "calls").read_text(encoding="utf-8").splitlines()
-        return [call for call in map(json.loads, lines) if call[0] != "list"]
-
-    def start(self) -> None:
-        """The service, or after ``stop`` the next one."""
-        self.jobs = self.tool.jobs.Jobs(
-            self.state, self.checks, self.runs, log=self.said.append, clock=lambda: time.time() + self.later
-        )
-        versions = self.tool.versions.Versions(
-            self.state, self.checks, fetch=self.github, clock=lambda: time.time() + self.later
-        )
-        service = self.tool.service.Service(self.jobs, self.tool.reports.Reports(self.runs), versions, self.access)
-        self.server = self.tool.api.Server(("127.0.0.1", 0), service, self.access, self.said.append)
-        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
-
-    def stop(self) -> None:
-        self.server.shutdown()
-        self.server.server_close()
-
-    def ask(self, method: str, path: str, body: Any = None, **headers: str) -> tuple[int, dict[str, Any]]:
-        link = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=10)
-        text = body if isinstance(body, str | None) else json.dumps(body)
-        link.request(method, f"/api/v1{path}", text, {"Authorization": f"Bearer {self.key}"} | headers)
-        answer = link.getresponse()
-        data = answer.read()
-        content = json.loads(data) if "json" in answer.headers["Content-Type"] else {"data": data}
-        link.close()
-        return answer.status, content
-
-    def order(self, **order: Any) -> int:
-        status, job = self.ask("POST", "/runs", order)
-        assert status == 202, job
-        number: int = job["id"]
-        return number
-
-    def until(self, number: int, *states: str) -> dict[str, Any]:
-        deadline = time.monotonic() + 20
-        while True:
-            self.jobs.tick()
-            job = self.ask("GET", f"/runs/{number}")[1]
-            if job["state"] in states and (job["state"] != "running" or "report" in job):
-                return job
-            assert time.monotonic() < deadline, job
-            time.sleep(0.01)
+from tests._testbench import CHECKS, PIN, TEST_PI, GitHub, Rig, load, running
 
 
 @pytest.fixture
 def tool(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
-    monkeypatch.syspath_prepend(str(_TEST_PI))
-    names = ("access", "api", "jobs", "mcp", "redact", "reports", "service", "versions", "__main__")
-    return SimpleNamespace(**{name.strip("_"): importlib.import_module(f"station_service.{name}") for name in names})
+    return load(monkeypatch)
 
 
 @pytest.fixture
-def rig(tmp_path: Path, tool: SimpleNamespace) -> Iterator[_Rig]:
-    rig = _Rig(tmp_path, tool)
-    yield rig
-    rig.held.unlink(missing_ok=True)
-    rig.stop()
-    if rig.jobs._child is not None:
-        rig.jobs._child.wait(20)
+def rig(tmp_path: Path, tool: SimpleNamespace) -> Iterator[Rig]:
+    with running(tmp_path, tool) as rig:
+        yield rig
 
 
 # -- who may ask -------------------------------------------------------------------
@@ -236,38 +42,38 @@ def rig(tmp_path: Path, tool: SimpleNamespace) -> Iterator[_Rig]:
     ("header", "status"),
     [
         *(("", 401), ("Bearer wrong", 401), ("Bearer", 401), ("PIN 000000", 401)),
-        *((f"Bearer {_PIN}", 401), (f"PIN {_PIN}", 200)),
+        *((f"Bearer {PIN}", 401), (f"PIN {PIN}", 200)),
     ],
 )
-def test_nobody_gets_in_without_the_pin_or_a_key(rig: _Rig, header: str, status: int) -> None:
+def test_nobody_gets_in_without_the_pin_or_a_key(rig: Rig, header: str, status: int) -> None:
     assert rig.ask("GET", "/runs", Authorization=header)[0] == status
 
 
 @pytest.mark.integration
-def test_a_key_works_until_it_is_taken_away(rig: _Rig) -> None:
+def test_a_key_works_until_it_is_taken_away(rig: Rig) -> None:
     assert rig.ask("GET", "/runs")[0] == 200
     rig.tool.access.Access(rig.state / "access.json").remove_key("laptop")  # as the command does, in another process
     assert rig.ask("GET", "/runs")[0] == 401
 
 
 @pytest.mark.integration
-def test_neither_keys_nor_the_pin_are_kept(rig: _Rig) -> None:
+def test_neither_keys_nor_the_pin_are_kept(rig: Rig) -> None:
     kept = rig.state / "access.json"
-    assert rig.key not in kept.read_text(encoding="utf-8") and _PIN not in kept.read_text(encoding="utf-8")
+    assert rig.key not in kept.read_text(encoding="utf-8") and PIN not in kept.read_text(encoding="utf-8")
     assert kept.stat().st_mode & 0o077 == 0
 
 
 @pytest.mark.integration
-def test_wrong_tries_lock_for_a_minute(rig: _Rig) -> None:
+def test_wrong_tries_lock_for_a_minute(rig: Rig) -> None:
     for _ in range(5):
         assert rig.ask("GET", "/runs", Authorization="PIN 000000")[0] == 401
-    assert rig.ask("GET", "/runs", Authorization=f"PIN {_PIN}")[0] == 429
+    assert rig.ask("GET", "/runs", Authorization=f"PIN {PIN}")[0] == 429
     rig.later = 61.0
-    assert rig.ask("GET", "/runs", Authorization=f"PIN {_PIN}")[0] == 200
+    assert rig.ask("GET", "/runs", Authorization=f"PIN {PIN}")[0] == 200
 
 
 @pytest.mark.integration
-def test_a_key_gives_no_more_tries_at_the_pin(rig: _Rig) -> None:
+def test_a_key_gives_no_more_tries_at_the_pin(rig: Rig) -> None:
     given = [rig.ask("GET", "/runs", Authorization="PIN 000000")[0] for _ in range(4)]
     assert rig.ask("GET", "/runs")[0] == 200
     given += [rig.ask("GET", "/runs", Authorization="PIN 000000")[0] for _ in range(2)]
@@ -275,7 +81,7 @@ def test_a_key_gives_no_more_tries_at_the_pin(rig: _Rig) -> None:
 
 
 @pytest.mark.integration
-def test_tries_at_the_same_time_all_count(rig: _Rig) -> None:
+def test_tries_at_the_same_time_all_count(rig: Rig) -> None:
     given: list[int] = []
     tries = [
         threading.Thread(target=lambda: given.append(rig.ask("GET", "/runs", Authorization="PIN 000000")[0]))
@@ -301,13 +107,13 @@ def test_only_the_local_network(tool: SimpleNamespace, address: str, local: bool
 
 
 @pytest.mark.integration
-def test_a_request_from_elsewhere_is_refused(rig: _Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_request_from_elsewhere_is_refused(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(rig.tool.api, "is_local", lambda _address: False)
     assert rig.ask("GET", "/runs")[0] == 403
 
 
 @pytest.mark.integration
-def test_a_page_of_another_site_is_refused(rig: _Rig) -> None:
+def test_a_page_of_another_site_is_refused(rig: Rig) -> None:
     assert rig.ask("GET", "/runs", Origin="http://example.com")[0] == 403
     assert rig.ask("GET", "/runs", Origin=f"http://127.0.0.1:{rig.server.server_port}")[0] == 200
 
@@ -326,14 +132,14 @@ def test_the_commands_for_pin_and_keys(
     tool: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setattr(tool.main, "STATE", tmp_path)
-    typed = iter([_PIN, _PIN, "123", "123", _PIN, "other1"])
+    typed = iter([PIN, PIN, "123", "123", PIN, "other1"])
     monkeypatch.setattr(tool.main.getpass, "getpass", lambda _prompt: next(typed))
     assert [tool.main.main(["pin"]) for _ in range(3)] == [0, 2, 2]
     assert tool.main.main(["key", "add", "laptop"]) == 0
     key = capsys.readouterr().out.splitlines()[-1]
     access = tool.access.Access(tmp_path / "access.json")
     assert access.caller(f"Bearer {key}", "127.0.0.1").name == "laptop"
-    assert access.caller(f"PIN {_PIN}", "127.0.0.1").person
+    assert access.caller(f"PIN {PIN}", "127.0.0.1").person
     assert tool.main.main(["key", "list"]) == 0
     assert capsys.readouterr().out.startswith("laptop, since ")
     assert [tool.main.main(["key", "remove", "laptop"]) for _ in range(2)] == [0, 2]
@@ -343,12 +149,12 @@ def test_the_commands_for_pin_and_keys(
 
 
 @pytest.mark.integration
-def test_a_run_from_the_order_to_the_report(rig: _Rig) -> None:
+def test_a_run_from_the_order_to_the_report(rig: Rig) -> None:
     rig.held.touch()
     number = rig.order(profile="full", scopes=["psn"], repeat=3)
     job = rig.until(number, "running")
     assert (job["planned"], job["done"], job["now"], job["by"]) == (2, 1, "base.health", "laptop")
-    assert rig.ask("GET", "/rig") == (200, {"in_use": rig.ask("GET", "/runs")[1]["running"][0]})
+    assert rig.ask("GET", "/testbench") == (200, {"in_use": rig.ask("GET", "/runs")[1]["running"][0]})
     rig.held.unlink()
 
     job = rig.until(number, "finished")
@@ -362,7 +168,7 @@ def test_a_run_from_the_order_to_the_report(rig: _Rig) -> None:
 
 
 @pytest.mark.integration
-def test_one_run_at_a_time_and_the_others_wait(rig: _Rig) -> None:
+def test_one_run_at_a_time_and_the_others_wait(rig: Rig) -> None:
     rig.held.touch()
     first, second, third = rig.order(), rig.order(), rig.order()
     rig.until(first, "running")
@@ -376,7 +182,7 @@ def test_one_run_at_a_time_and_the_others_wait(rig: _Rig) -> None:
 
 
 @pytest.mark.integration
-def test_a_run_is_stopped_once(rig: _Rig) -> None:
+def test_a_run_is_stopped_once(rig: Rig) -> None:
     rig.held.touch()
     number = rig.order()
     rig.until(number, "running")
@@ -388,7 +194,7 @@ def test_a_run_is_stopped_once(rig: _Rig) -> None:
 
 
 @pytest.mark.integration
-def test_a_run_goes_on_when_the_service_restarts(rig: _Rig) -> None:
+def test_a_run_goes_on_when_the_service_restarts(rig: Rig) -> None:
     rig.held.touch()
     number = rig.order()
     rig.until(number, "running")
@@ -402,7 +208,7 @@ def test_a_run_goes_on_when_the_service_restarts(rig: _Rig) -> None:
 
 
 @pytest.mark.integration
-def test_after_a_run_that_died_the_station_gets_its_settings_back_first(rig: _Rig) -> None:
+def test_after_a_run_that_died_the_station_gets_its_settings_back_first(rig: Rig) -> None:
     rig.how(dies=True)
     died, following = rig.order(), rig.order()
     rig.until(died, "broken off")
@@ -413,7 +219,7 @@ def test_after_a_run_that_died_the_station_gets_its_settings_back_first(rig: _Ri
 
 
 @pytest.mark.integration
-def test_a_run_from_the_command_line_is_waited_for(rig: _Rig) -> None:
+def test_a_run_from_the_command_line_is_waited_for(rig: Rig) -> None:
     rig.how(exit=4)
     number = rig.order()
     rig.jobs.tick()
@@ -426,14 +232,14 @@ def test_a_run_from_the_command_line_is_waited_for(rig: _Rig) -> None:
 
 
 @pytest.mark.integration
-def test_a_refused_run_says_why(rig: _Rig) -> None:
+def test_a_refused_run_says_why(rig: Rig) -> None:
     rig.how(exit=2)
     assert rig.until(rig.order(), "refused")["why"] == "refused for a reason"
 
 
 @pytest.mark.integration
 @pytest.mark.parametrize(("status", "state"), [(0, "finished"), (1, "broken off")])
-def test_the_settings_are_put_back_on_request(rig: _Rig, status: int, state: str) -> None:
+def test_the_settings_are_put_back_on_request(rig: Rig, status: int, state: str) -> None:
     rig.how(restore=status)
     first = rig.ask("POST", "/restore")[1]["id"]
     assert rig.ask("POST", "/restore")[1]["id"] == first  # one is enough
@@ -445,7 +251,7 @@ def _raise(exc: Exception) -> None:
 
 
 @pytest.mark.integration
-def test_a_restore_after_a_dead_run_is_tried_until_it_works(rig: _Rig) -> None:
+def test_a_restore_after_a_dead_run_is_tried_until_it_works(rig: Rig) -> None:
     rig.how(dies=True, restore=1)
     rig.until(rig.order(), "broken off")
     (restore,) = (job["id"] for job in rig.jobs.all() if job["kind"] == "restore")
@@ -461,7 +267,7 @@ def test_a_restore_after_a_dead_run_is_tried_until_it_works(rig: _Rig) -> None:
 
 
 @pytest.mark.integration
-def test_a_run_that_could_not_put_the_settings_back(rig: _Rig) -> None:
+def test_a_run_that_could_not_put_the_settings_back(rig: Rig) -> None:
     rig.how(settings="not restored", trouble=["the station is gone"])
     assert rig.until(rig.order(), "broken off")["why"] == "the station is gone"
     assert [job["kind"] for job in rig.jobs.all()] == ["run", "restore"]
@@ -469,7 +275,7 @@ def test_a_run_that_could_not_put_the_settings_back(rig: _Rig) -> None:
 
 @pytest.mark.integration
 @pytest.mark.parametrize(("planned", "state"), [(1, "finished"), (2, "broken off")])
-def test_trouble_after_the_last_check_leaves_the_run_whole(rig: _Rig, planned: int, state: str) -> None:
+def test_trouble_after_the_last_check_leaves_the_run_whole(rig: Rig, planned: int, state: str) -> None:
     rig.how(planned=planned, trouble=["a recording is still there"])
     assert rig.until(rig.order(), "finished", "broken off")["state"] == state
     job = rig.ask("GET", "/runs/1")[1]
@@ -478,7 +284,7 @@ def test_trouble_after_the_last_check_leaves_the_run_whole(rig: _Rig, planned: i
 
 
 @pytest.mark.integration
-def test_a_restore_somebody_ordered_does_not_replace_that_of_the_service(rig: _Rig) -> None:
+def test_a_restore_somebody_ordered_does_not_replace_that_of_the_service(rig: Rig) -> None:
     rig.how(dies=True, restore=1)
     rig.held.touch()
     number = rig.order()
@@ -490,7 +296,7 @@ def test_a_restore_somebody_ordered_does_not_replace_that_of_the_service(rig: _R
 
 
 @pytest.mark.integration
-def test_a_full_disk_does_not_lose_the_restore(rig: _Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_full_disk_does_not_lose_the_restore(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
     rig.how(dies=True)
     number = rig.order()
     rig.jobs.tick()
@@ -504,7 +310,7 @@ def test_a_full_disk_does_not_lose_the_restore(rig: _Rig, monkeypatch: pytest.Mo
 
 
 @pytest.mark.integration
-def test_a_restore_the_service_lost_sight_of_is_done_again(rig: _Rig) -> None:
+def test_a_restore_the_service_lost_sight_of_is_done_again(rig: Rig) -> None:
     rig.held.touch()
     number = rig.ask("POST", "/restore")[1]["id"]
     rig.jobs.tick()
@@ -516,7 +322,7 @@ def test_a_restore_the_service_lost_sight_of_is_done_again(rig: _Rig) -> None:
 
 
 @pytest.mark.integration
-def test_the_settings_come_back_however_many_orders_wait(rig: _Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_settings_come_back_however_many_orders_wait(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
     rig.how(dies=True)
     died = rig.order()
     rig.until(died, "running", "broken off")
@@ -549,7 +355,7 @@ def _local_time(at: float) -> str:
 
 @pytest.mark.integration
 @pytest.mark.parametrize(("late", "state"), [(60.0, "finished"), (2 * 3600.0, "lapsed")])
-def test_a_run_at_a_time_while_the_test_pi_was_off(rig: _Rig, late: float, state: str) -> None:
+def test_a_run_at_a_time_while_the_test_pi_was_off(rig: Rig, late: float, state: str) -> None:
     number = rig.order(at=_local_time(time.time() + 3600))
     rig.jobs.tick()
     assert rig.ask("GET", f"/runs/{number}")[1]["state"] == "waiting"
@@ -560,7 +366,7 @@ def test_a_run_at_a_time_while_the_test_pi_was_off(rig: _Rig, late: float, state
 
 
 @pytest.mark.integration
-def test_a_run_whose_time_came_waits_for_a_long_one(rig: _Rig) -> None:
+def test_a_run_whose_time_came_waits_for_a_long_one(rig: Rig) -> None:
     rig.held.touch()
     long = rig.order()
     rig.until(long, "running")
@@ -576,7 +382,7 @@ def test_a_run_whose_time_came_waits_for_a_long_one(rig: _Rig) -> None:
 
 
 @pytest.mark.integration
-def test_a_damaged_list_of_orders_does_not_stop_the_service(rig: _Rig) -> None:
+def test_a_damaged_list_of_orders_does_not_stop_the_service(rig: Rig) -> None:
     rig.stop()
     (rig.state / "jobs.json").write_text('{"next": 3', encoding="utf-8")
     rig.start()
@@ -585,7 +391,7 @@ def test_a_damaged_list_of_orders_does_not_stop_the_service(rig: _Rig) -> None:
 
 
 @pytest.mark.integration
-def test_checks_that_are_gone_refuse_the_run(rig: _Rig) -> None:
+def test_checks_that_are_gone_refuse_the_run(rig: Rig) -> None:
     number = rig.order()
     rig.checks.rename(rig.path / "elsewhere")
     assert "cannot be started" in rig.until(number, "refused")["why"]
@@ -616,14 +422,14 @@ def test_checks_that_are_gone_refuse_the_run(rig: _Rig) -> None:
         ({"branch": 7}, "branch is a name"),
     ],
 )
-def test_an_order_that_makes_no_sense(rig: _Rig, body: Any, reason: str) -> None:
+def test_an_order_that_makes_no_sense(rig: Rig, body: Any, reason: str) -> None:
     status, answer = rig.ask("POST", "/runs", body)
     assert status == 400 and reason in answer["error"]
     assert rig.jobs.all() == []
 
 
 @pytest.mark.integration
-def test_too_many_orders(rig: _Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_too_many_orders(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(rig.tool.jobs, "MAX_WAITING", 1)
     rig.order()
     assert rig.ask("POST", "/runs", {})[0] == 409
@@ -638,17 +444,17 @@ def test_too_many_orders(rig: _Rig, monkeypatch: pytest.MonkeyPatch) -> None:
         ("GET", "/reports/..", 404),
     ],
 )
-def test_what_is_not_there(rig: _Rig, method: str, path: str, status: int) -> None:
+def test_what_is_not_there(rig: Rig, method: str, path: str, status: int) -> None:
     assert rig.ask(method, path)[0] == status
 
 
 @pytest.mark.integration
-def test_a_long_body_is_refused(rig: _Rig) -> None:
+def test_a_long_body_is_refused(rig: Rig) -> None:
     assert rig.ask("POST", "/runs", "x" * 65_537)[0] == 400
 
 
 @pytest.mark.integration
-def test_a_fault_of_the_service_is_an_answer(rig: _Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_fault_of_the_service_is_an_answer(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(rig.jobs, "all", lambda: 1 / 0)
     assert rig.ask("GET", "/runs")[0] == 500
     assert "ZeroDivisionError" in rig.said[-1]
@@ -659,7 +465,7 @@ def test_a_fault_of_the_service_is_an_answer(rig: _Rig, monkeypatch: pytest.Monk
 _PICTURE = "001-psn.rate-1.png"
 
 
-def _report_with_a_picture(rig: _Rig, shows: Any, branch: str = "main") -> str:
+def _report_with_a_picture(rig: Rig, shows: Any, branch: str = "main") -> str:
     rig.github.offline = False
     rig.github.branches["feat/new"] = "b" * 40
     how = {} if shows is None else {"shows": shows}
@@ -679,9 +485,9 @@ def _report_with_a_picture(rig: _Rig, shows: Any, branch: str = "main") -> str:
         *((shows, "main", 409, 409, 409) for shows in ("internal", None, "public", 1)),
     ],
 )
-def test_who_sees_a_picture(rig: _Rig, shows: Any, branch: str, with_key: int, with_pin: int, allowed: int) -> None:
+def test_who_sees_a_picture(rig: Rig, shows: Any, branch: str, with_key: int, with_pin: int, allowed: int) -> None:
     name = _report_with_a_picture(rig, shows, branch)
-    path, pin = f"/reports/{name}/{_PICTURE}", {"Authorization": f"PIN {_PIN}"}
+    path, pin = f"/reports/{name}/{_PICTURE}", {"Authorization": f"PIN {PIN}"}
     assert [rig.ask("GET", path)[0], rig.ask("GET", path, **pin)[0]] == [with_key, with_pin]
     assert rig.ask("POST", f"/reports/{name}/pictures", {"allow": True})[0] == 409  # not with a key
     assert rig.ask("GET", path)[0] == with_key
@@ -692,14 +498,14 @@ def test_who_sees_a_picture(rig: _Rig, shows: Any, branch: str, with_key: int, w
 
 
 @pytest.mark.integration
-def test_a_run_from_the_command_line_releases_no_picture(rig: _Rig) -> None:
+def test_a_run_from_the_command_line_releases_no_picture(rig: Rig) -> None:
     name = _report_with_a_picture(rig, "released")
     (rig.runs / name).rename(rig.runs / "20300101-000000")
     assert rig.ask("GET", f"/reports/20300101-000000/{_PICTURE}")[0] == 409
 
 
 @pytest.mark.integration
-def test_an_assistant_looks_at_a_picture(rig: _Rig) -> None:
+def test_an_assistant_looks_at_a_picture(rig: Rig) -> None:
     name = _report_with_a_picture(rig, "released")
     _, report = _use(rig, "get_report", report=name)
     assert report["others"][0]["attempts"][0]["pictures"] == {_PICTURE: "released"}
@@ -711,7 +517,7 @@ def test_an_assistant_looks_at_a_picture(rig: _Rig) -> None:
 
 
 @pytest.mark.integration
-def test_only_pictures_are_handed_out_as_such(rig: _Rig) -> None:
+def test_only_pictures_are_handed_out_as_such(rig: Rig) -> None:
     name = _report_with_a_picture(rig, "released")
     (rig.runs / name / _PICTURE).write_bytes(b"something else")
     assert rig.ask("GET", f"/reports/{name}/{_PICTURE}")[0] == 404
@@ -720,9 +526,9 @@ def test_only_pictures_are_handed_out_as_such(rig: _Rig) -> None:
 
 @pytest.mark.integration
 @pytest.mark.parametrize("order", [{}, {"allow": 1}, {"allow": None}, {"allow": True, "all": True}])
-def test_consent_to_pictures_that_makes_no_sense(rig: _Rig, order: dict[str, Any]) -> None:
+def test_consent_to_pictures_that_makes_no_sense(rig: Rig, order: dict[str, Any]) -> None:
     name = _report_with_a_picture(rig, "room camera")
-    pin = {"Authorization": f"PIN {_PIN}"}
+    pin = {"Authorization": f"PIN {PIN}"}
     assert rig.ask("POST", f"/reports/{name}/pictures", order, **pin)[0] == 400
     assert rig.ask("POST", "/reports/20300101-000000/pictures", {"allow": True}, **pin)[0] == 404
 
@@ -734,8 +540,8 @@ def test_consent_to_pictures_on_the_test_pi(
     monkeypatch.setattr(tool.main, "STATE", tmp_path)
     monkeypatch.setattr(tool.main, "RUNS", tmp_path)
     access, name = tool.access.Access(tmp_path / "access.json"), "20300101-000000"
-    access.set_pin(_PIN)
-    typed = iter(["000000", _PIN, _PIN])
+    access.set_pin(PIN)
+    typed = iter(["000000", PIN, PIN])
     monkeypatch.setattr(tool.main.getpass, "getpass", lambda _prompt: next(typed))
     assert tool.main.main(["allow-pictures", name]) == 2  # no such report, nothing is asked
     (tmp_path / name).mkdir()
@@ -749,7 +555,7 @@ def test_consent_to_pictures_on_the_test_pi(
 
 
 @pytest.mark.integration
-def test_a_plug_is_switched(rig: _Rig) -> None:
+def test_a_plug_is_switched(rig: Rig) -> None:
     assert rig.ask("POST", "/plugs/station", {"on": False}) == (200, {"plug": ["station", "off", "--seconds=10"]})
     assert rig.ask("POST", "/plugs/camera", {"on": True}) == (200, {"plug": ["camera", "on"]})
     assert _use(rig, "switch_plug", plug="camera", on=False, seconds=30)[1] == {
@@ -759,24 +565,100 @@ def test_a_plug_is_switched(rig: _Rig) -> None:
 
 
 @pytest.mark.integration
-def test_a_device_is_used(rig: _Rig) -> None:
+def test_a_device_is_used(rig: Rig) -> None:
     order = {"commands": ["plug xbox", "axis lx -500"], "hold": True}
     assert rig.ask("POST", "/picos/2", order)[1] == {"pico": ["--hold", "--", "2", "plug xbox", "axis lx -500"]}
     assert _use(rig, "use_device", pico=1, commands=["status"])[1] == {"pico": ["--", "1", "status"]}
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("status", [1, 4])
-def test_nothing_is_done_by_hand_while_the_station_is_in_use(rig: _Rig, status: int) -> None:
-    rig.how(exit=status)
+@pytest.mark.parametrize(
+    ("how", "status", "said"),
+    [
+        ({"exit": 1}, 409, "the station is in use: a gate"),
+        ({"exit": 2, "says": "usage: ...\nno such device: oven"}, 400, "no such device: oven"),
+        (
+            {"exit": 1, "says": "Traceback (most recent call last):\n  x\nKeyError: 1"},
+            409,
+            "the checks did not answer: ",
+        ),
+        ({"exit": 4, "says": "a run is going on already"}, 409, "the Testbench is in use for a moment, try again"),
+    ],
+)
+def test_what_keeps_an_order_by_hand_from_being_done(rig: Rig, how: dict[str, Any], status: int, said: str) -> None:
+    rig.how(**how)
     for path, order in (("/plugs/station", {"on": False}), ("/picos/1", {"commands": ["status"]})):
-        answer, said = rig.ask("POST", path, order)
-        assert answer == 409 and "a gate" in said["error"]
+        answer, content = rig.ask("POST", path, order)
+        assert answer == status and content["error"].startswith(said)
+        assert (content["error"] == said) != said.endswith(": ")
     assert len(rig.calls()) == 2
 
 
 @pytest.mark.integration
-def test_a_silent_station_keeps_its_power_until_a_person_agrees(rig: _Rig) -> None:
+def test_nothing_is_done_by_hand_during_a_run(rig: Rig) -> None:
+    rig.held.touch()
+    number = rig.order()
+    rig.until(number, "running")
+    rig.how(exit=4)
+    said = rig.ask("POST", "/plugs/camera", {"on": True})[1]["error"]
+    assert said == f"order {number} of laptop goes on; wait for it, or stop it"
+    assert rig.ask("GET", "/testbench")[1]["in_use"]["id"] == number
+
+
+@pytest.mark.integration
+def test_a_run_from_the_command_line_is_seen(rig: Rig) -> None:
+    with rig.from_the_command_line(wanted={"profile": "full"}) as name:
+        going = rig.ask("GET", "/testbench")[1]["in_use"]
+        assert (going["by"], going["report"], going["planned"], going["done"]) == ("the command line", name, 3, 0)
+        assert going["profile"] == "full" and going["now"] == "psn.rate" and "id" not in going
+        rig.how(exit=4)
+        said = rig.ask("POST", "/picos/1", {"commands": ["status"]})[1]["error"]
+        assert "on the command line" in said and "ARGS=stop" in said
+        number = rig.order()
+        assert rig.ask("GET", f"/runs/{number}")[1]["waits_for"] == "its turn"
+        rig.until(number, "running", "waiting")
+        deadline = time.monotonic() + 20
+        while rig.ask("GET", f"/runs/{number}")[1].get("waits_for") != "a run from the command line":
+            assert time.monotonic() < deadline
+            rig.jobs.tick()
+        rig.how()
+    assert "for a moment" in rig.ask("GET", f"/runs/{number}")[1]["waits_for"]
+    assert "station" in rig.ask("GET", "/testbench")[1]
+
+
+@pytest.mark.integration
+def test_a_command_that_holds_the_testbench_for_a_moment_is_no_run(rig: Rig) -> None:
+    with rig.from_the_command_line():
+        (rig.runs / "running.pid").write_text("", encoding="utf-8")
+        assert "in_use" not in rig.ask("GET", "/testbench")[1]
+
+
+@pytest.mark.integration
+def test_an_order_says_what_it_waits_for(rig: Rig) -> None:
+    rig.held.touch()
+    first = rig.order()
+    rig.until(first, "running")
+    later = time.strftime("%Y-%m-%dT%H:%M", time.localtime(time.time() + 7200))
+    waits = [rig.ask("GET", f"/runs/{number}")[1]["waits_for"] for number in (rig.order(), rig.order(at=later))]
+    assert waits == [f"order {first}", "its time"]
+
+
+@pytest.mark.integration
+def test_a_run_that_ended_early_says_what_it_missed(rig: Rig) -> None:
+    plan = [{"name": name, "area": "psn", "title": name, "seconds": 5, "runs": 2} for name in ("psn.rate", "psn.axes")]
+    rig.how(plan=plan, planned=4)
+    rig.held.touch()
+    number = rig.order()
+    name = rig.until(number, "running")["report"]
+    assert rig.ask("GET", f"/reports/{name}")[1]["missed"] == []
+    assert "missed" not in rig.ask("GET", f"/runs/{number}")[1]
+    rig.ask("DELETE", f"/runs/{number}")
+    job = rig.until(number, "stopped")
+    assert job["missed"] == rig.ask("GET", f"/reports/{name}")[1]["missed"] == ["psn.rate", "psn.axes"]
+
+
+@pytest.mark.integration
+def test_a_silent_station_keeps_its_power_until_a_person_agrees(rig: Rig) -> None:
     rig.how(silent=True)
     order = {"on": False, "although_silent": True}
     assert "allow-cut" in rig.ask("POST", "/plugs/station", {"on": False})[1]["error"]
@@ -785,11 +667,11 @@ def test_a_silent_station_keeps_its_power_until_a_person_agrees(rig: _Rig) -> No
     assert not any("--although-silent" in call for call in rig.calls())
     rig.access.permit_cut()
     assert [rig.ask("POST", "/plugs/station", order)[0] for _ in range(2)] == [200, 409]  # once
-    assert rig.ask("POST", "/plugs/station", order, Authorization=f"PIN {_PIN}")[0] == 200
+    assert rig.ask("POST", "/plugs/station", order, Authorization=f"PIN {PIN}")[0] == 200
 
 
 @pytest.mark.integration
-def test_consent_is_good_for_one_attempt(rig: _Rig) -> None:
+def test_consent_is_good_for_one_attempt(rig: Rig) -> None:
     order = {"on": False, "although_silent": True}
     rig.how(silent=True, dead=True)
     rig.access.permit_cut()
@@ -803,7 +685,7 @@ def test_consent_is_good_for_one_attempt(rig: _Rig) -> None:
 def test_an_assistant_is_told_the_names_the_devices_know(
     tool: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.syspath_prepend(str(_TEST_PI / "pico"))
+    monkeypatch.syspath_prepend(str(TEST_PI / "pico"))
     roles = {role.NAME: role for role in importlib.import_module("roles").ROLES}
     text = tool.mcp.TOOLS["use_device"].description.replace("also ", "")
     assert set(re.search("plug (.*?);", text)[1].split(" | ")) == set(roles)
@@ -837,8 +719,8 @@ def test_a_consent_lasts_ten_minutes(
 def test_consent_needs_the_pin(tool: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tool.main, "STATE", tmp_path)
     access = tool.access.Access(tmp_path / "access.json")
-    access.set_pin(_PIN)
-    typed = iter(["000000", _PIN])
+    access.set_pin(PIN)
+    typed = iter(["000000", PIN])
     monkeypatch.setattr(tool.main.getpass, "getpass", lambda _prompt: next(typed))
     assert tool.main.main(["allow-cut"]) == 2 and not access.use_permit()
     assert tool.main.main(["allow-cut"]) == 0 and access.use_permit()
@@ -858,7 +740,7 @@ def test_consent_needs_the_pin(tool: SimpleNamespace, tmp_path: Path, monkeypatc
         ("/picos/1", {"commands": ["status"], "keep": True}, 400),
     ],
 )
-def test_an_order_by_hand_that_makes_no_sense(rig: _Rig, path: str, order: Any, status: int) -> None:
+def test_an_order_by_hand_that_makes_no_sense(rig: Rig, path: str, order: Any, status: int) -> None:
     assert rig.ask("POST", path, order)[0] == status
     assert not (rig.checks / "calls").exists()
 
@@ -867,7 +749,7 @@ def test_an_order_by_hand_that_makes_no_sense(rig: _Rig, path: str, order: Any, 
 
 
 @pytest.mark.integration
-def test_a_run_uses_the_checks_of_main_or_of_a_branch(rig: _Rig) -> None:
+def test_a_run_uses_the_checks_of_main_or_of_a_branch(rig: Rig) -> None:
     rig.github.offline = False
     rig.github.branches["feat/new"] = "b" * 40
     for branch, commit in (("main", "a" * 40), ("feat/new", "b" * 40)):
@@ -891,8 +773,8 @@ def test_a_run_uses_the_checks_of_main_or_of_a_branch(rig: _Rig) -> None:
 def versions(tool: SimpleNamespace, tmp_path: Path) -> SimpleNamespace:
     installed = tmp_path / "installed"
     (installed / "station_check").mkdir(parents=True)
-    (installed / "station_check" / "__main__.py").write_text(_CHECKS, encoding="utf-8")
-    github, clock = _GitHub(installed), SimpleNamespace(now=1e9)
+    (installed / "station_check" / "__main__.py").write_text(CHECKS, encoding="utf-8")
+    github, clock = GitHub(installed), SimpleNamespace(now=1e9)
     kept = tool.versions.Versions(tmp_path / "state", installed, fetch=github, clock=lambda: clock.now)
     return SimpleNamespace(
         get=kept.get, github=github, clock=clock, installed=installed, checks=tmp_path / "state/checks"
@@ -990,13 +872,13 @@ def test_checks_stay_until_the_order_for_them_is_made(tool: SimpleNamespace, ver
 
 
 @pytest.mark.integration
-def test_checks_that_say_nothing(rig: _Rig) -> None:
+def test_checks_that_say_nothing(rig: Rig) -> None:
     (rig.checks / "station_check" / "__main__.py").write_text("", encoding="utf-8")
     assert rig.ask("GET", "/checks") == (409, {"error": "the checks did not answer"})
 
 
 @pytest.mark.integration
-def test_an_order_from_before_the_checks_could_be_chosen(rig: _Rig) -> None:
+def test_an_order_from_before_the_checks_could_be_chosen(rig: Rig) -> None:
     number = rig.order()
     rig.stop()
     file = rig.state / "jobs.json"
@@ -1033,7 +915,7 @@ def test_only_the_newest_checks_and_those_in_use_are_kept(
 
 
 @pytest.mark.integration
-def test_a_report_carries_neither_addresses_nor_pictures(rig: _Rig) -> None:
+def test_a_report_carries_neither_addresses_nor_pictures(rig: Rig) -> None:
     job = rig.until(rig.order(), "finished")
     path = f"/reports/{job['report']}"
     (attempt,) = rig.ask("GET", path)[1]["results"][0]["attempts"]
@@ -1046,7 +928,7 @@ def test_a_report_carries_neither_addresses_nor_pictures(rig: _Rig) -> None:
 
 
 @pytest.mark.integration
-def test_a_long_log_begins_with_a_whole_line(rig: _Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_long_log_begins_with_a_whole_line(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
     job = rig.until(rig.order(), "finished")
     (rig.runs / job["report"] / "001-psn.rate-1.log").write_text("rtsp://user:secret@cam/live\nnext\n", "utf-8")
     monkeypatch.setattr(rig.tool.reports, "MAX_LOG", 20)
@@ -1054,7 +936,7 @@ def test_a_long_log_begins_with_a_whole_line(rig: _Rig, monkeypatch: pytest.Monk
 
 
 @pytest.mark.integration
-def test_two_reports_compared(rig: _Rig) -> None:
+def test_two_reports_compared(rig: Rig) -> None:
     earlier = rig.until(rig.order(), "finished")["report"]
     rig.how(outcome="passed", rate=50)
     rig.later = 2.0
@@ -1067,8 +949,8 @@ def test_two_reports_compared(rig: _Rig) -> None:
 
 
 @pytest.mark.integration
-def test_the_rig(rig: _Rig) -> None:
-    assert rig.ask("GET", "/rig") == (200, {"picos": [1], "station": {"answers": True}})
+def test_the_testbench(rig: Rig) -> None:
+    assert rig.ask("GET", "/testbench") == (200, {"picos": [1], "station": {"answers": True}})
 
 
 @pytest.mark.unit
@@ -1106,7 +988,7 @@ def test_cleaned_text(tool: SimpleNamespace, text: str, cleaned: str) -> None:
 _META = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}
 
 
-def _mcp(rig: _Rig, body: Any, **headers: str) -> tuple[int, Any]:
+def _mcp(rig: Rig, body: Any, **headers: str) -> tuple[int, Any]:
     link = http.client.HTTPConnection("127.0.0.1", rig.server.server_port, timeout=10)
     sent = {"Authorization": f"Bearer {rig.key}"} | {name.replace("_", "-"): value for name, value in headers.items()}
     link.request("POST", "/mcp", body if isinstance(body, str) else json.dumps(body), sent)
@@ -1120,7 +1002,7 @@ def _request(method: str, **params: Any) -> dict[str, Any]:
     return {"jsonrpc": "2.0", "id": 7, "method": method, "params": params}
 
 
-def _use(rig: _Rig, tool: str, **arguments: Any) -> tuple[bool, Any]:
+def _use(rig: Rig, tool: str, **arguments: Any) -> tuple[bool, Any]:
     """Whether the tool worked, and what it said."""
     status, answer = _mcp(rig, _request("tools/call", name=tool, arguments=arguments))
     assert (status, answer["id"]) == (200, 7), answer
@@ -1130,7 +1012,7 @@ def _use(rig: _Rig, tool: str, **arguments: Any) -> tuple[bool, Any]:
 
 
 @pytest.mark.integration
-def test_a_run_by_an_assistant(rig: _Rig) -> None:
+def test_a_run_by_an_assistant(rig: Rig) -> None:
     worked, job = _use(rig, "start_run", scopes=["psn"])
     assert worked and job["state"] == "waiting" and job["by"] == "laptop"
     rig.until(job["id"], "finished")
@@ -1148,7 +1030,7 @@ def test_a_run_by_an_assistant(rig: _Rig) -> None:
 
 
 @pytest.mark.integration
-def test_what_passed_is_only_named(rig: _Rig) -> None:
+def test_what_passed_is_only_named(rig: Rig) -> None:
     rig.how(outcome="passed")
     report = rig.until(rig.order(), "finished")["report"]
     _, shown = _use(rig, "get_report", report=report, earlier=report)
@@ -1157,10 +1039,10 @@ def test_what_passed_is_only_named(rig: _Rig) -> None:
 
 
 @pytest.mark.integration
-def test_the_other_tools(rig: _Rig) -> None:
+def test_the_other_tools(rig: Rig) -> None:
     rig.held.touch()
     assert _use(rig, "list_checks")[1]["checks"][0]["name"] == "base.health"
-    assert _use(rig, "get_rig")[1]["picos"] == [1]
+    assert _use(rig, "get_testbench")[1]["picos"] == [1]
     first, second = (_use(rig, "start_run")[1]["id"] for _ in range(2))
     assert _use(rig, "stop_run", id=second)[1]["state"] == "cancelled"
     assert [job["id"] for job in _use(rig, "list_runs")[1]["waiting"]] == [first]
@@ -1185,14 +1067,14 @@ def test_the_other_tools(rig: _Rig) -> None:
         ("get_report", {"report": "../state"}, "no such report"),
     ],
 )
-def test_a_tool_says_what_was_wrong(rig: _Rig, called: str, arguments: Any, reason: str) -> None:
+def test_a_tool_says_what_was_wrong(rig: Rig, called: str, arguments: Any, reason: str) -> None:
     status, answer = _mcp(rig, _request("tools/call", name=called, arguments=arguments))
     assert status == 200 and answer["result"]["isError"]
     assert reason in answer["result"]["content"][0]["text"]
 
 
 @pytest.mark.integration
-def test_a_result_of_a_check_that_did_not_run(rig: _Rig) -> None:
+def test_a_result_of_a_check_that_did_not_run(rig: Rig) -> None:
     report = rig.until(rig.order(), "finished")["report"]
     assert _use(rig, "get_result", report=report, check="osc.rate") == (False, "osc.rate was not in this run")
 
@@ -1211,7 +1093,7 @@ def test_the_tools_describe_themselves(tool: SimpleNamespace) -> None:
     ("wanted", "given"),
     [("2025-06-18", "2025-06-18"), ("2025-03-26", "2025-03-26"), ("1900-01-01", "2025-11-25"), (None, "2025-11-25")],
 )
-def test_a_client_that_begins_with_initialize(rig: _Rig, wanted: Any, given: str) -> None:
+def test_a_client_that_begins_with_initialize(rig: Rig, wanted: Any, given: str) -> None:
     status, answer = _mcp(rig, _request("initialize", protocolVersion=wanted, capabilities={}))
     assert (status, answer["result"]["protocolVersion"]) == (200, given)
     assert "tools" in answer["result"]["capabilities"] and "resultType" not in answer["result"]
@@ -1222,7 +1104,7 @@ def test_a_client_that_begins_with_initialize(rig: _Rig, wanted: Any, given: str
 
 
 @pytest.mark.integration
-def test_a_client_that_sends_its_version_with_each_request(rig: _Rig) -> None:
+def test_a_client_that_sends_its_version_with_each_request(rig: Rig) -> None:
     def ask(method: str, called: str = "", **params: Any) -> Any:
         headers = {"MCP_Protocol_Version": "2026-07-28", "Mcp_Method": method} | (
             {"Mcp_Name": called} if called else {}
@@ -1235,8 +1117,8 @@ def test_a_client_that_sends_its_version_with_each_request(rig: _Rig) -> None:
     found = ask("server/discover")
     assert found["supportedVersions"][0] == "2026-07-28" and found["cacheScope"] == "private" and found["ttlMs"]
     assert ask("tools/list")["ttlMs"]
-    assert not ask("tools/call", "get_rig", name="get_rig")["isError"]
-    assert not ask("tools/call", "=?base64?Z2V0X3JpZw==?=", name="get_rig")["isError"]
+    assert not ask("tools/call", "get_testbench", name="get_testbench")["isError"]
+    assert not ask("tools/call", "=?base64?Z2V0X3Rlc3RiZW5jaA==?=", name="get_testbench")["isError"]
 
 
 @pytest.mark.integration
@@ -1250,7 +1132,7 @@ def test_a_client_that_sends_its_version_with_each_request(rig: _Rig) -> None:
         (_request("tools/list") | {"params": []}, {}, 400, -32600),
         (_request("resources/list"), {}, 404, -32601),
         (_request("tools/call", name="none"), {}, 400, -32602),
-        (_request("tools/call", name=["get_rig"]), {}, 400, -32602),
+        (_request("tools/call", name=["get_testbench"]), {}, 400, -32602),
         (_request("tools/list"), {"MCP_Protocol_Version": "1900-01-01"}, 400, -32022),
         (_request("tools/list"), {"MCP_Protocol_Version": "2026-07-28"}, 400, -32602),
         (_request("tools/list", _meta=_META), {}, 400, -32020),
@@ -1262,20 +1144,20 @@ def test_a_client_that_sends_its_version_with_each_request(rig: _Rig) -> None:
             -32020,
         ),
         (
-            _request("tools/call", name="get_rig", _meta=_META),
+            _request("tools/call", name="get_testbench", _meta=_META),
             {"MCP_Protocol_Version": "2026-07-28", "Mcp_Method": "tools/call", "Mcp_Name": "=?base64?x?="},
             400,
             -32020,
         ),
     ],
 )
-def test_a_message_that_is_refused(rig: _Rig, body: Any, headers: dict[str, str], status: int, code: int) -> None:
+def test_a_message_that_is_refused(rig: Rig, body: Any, headers: dict[str, str], status: int, code: int) -> None:
     given, answer = _mcp(rig, body, **headers)
     assert (given, answer["error"]["code"]) == (status, code)
 
 
 @pytest.mark.integration
-def test_mcp_needs_a_key_and_a_post(rig: _Rig) -> None:
+def test_mcp_needs_a_key_and_a_post(rig: Rig) -> None:
     assert _mcp(rig, _request("tools/list"), Authorization="Bearer wrong")[0] == 401
     link = http.client.HTTPConnection("127.0.0.1", rig.server.server_port, timeout=10)
     link.request("GET", "/mcp", headers={"Authorization": f"Bearer {rig.key}"})
@@ -1284,7 +1166,7 @@ def test_mcp_needs_a_key_and_a_post(rig: _Rig) -> None:
 
 
 @pytest.mark.integration
-def test_a_fault_of_the_service_reaches_the_assistant(rig: _Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_fault_of_the_service_reaches_the_assistant(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(rig.jobs, "all", lambda: 1 / 0)
     status, answer = _mcp(rig, _request("tools/call", name="list_runs"))
     assert (status, answer["error"]["code"]) == (500, -32603)
@@ -1295,10 +1177,10 @@ def test_a_fault_of_the_service_reaches_the_assistant(rig: _Rig, monkeypatch: py
 
 @pytest.mark.integration
 def test_the_real_checks_are_listed(tmp_path: Path, tool: SimpleNamespace) -> None:
-    jobs = tool.jobs.Jobs(tmp_path, _TEST_PI, tmp_path, log=lambda _text: None)
-    offline = _GitHub(tmp_path)
+    jobs = tool.jobs.Jobs(tmp_path, TEST_PI, tmp_path, log=lambda _text: None)
+    offline = GitHub(tmp_path)
     offline.offline = True
-    versions = tool.versions.Versions(tmp_path, _TEST_PI, fetch=offline)
+    versions = tool.versions.Versions(tmp_path, TEST_PI, fetch=offline)
     listed = tool.service.Service(jobs, tool.reports.Reports(tmp_path), versions, None).checks()
     assert {"name", "area", "title", "seconds", "picos", "needs"} <= set(listed["checks"][0])
     assert set(listed["profiles"]) == {"short", "full", "long"}

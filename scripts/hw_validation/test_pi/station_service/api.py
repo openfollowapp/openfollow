@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 OpenFollow Project
 # Copyright (C) 2026 Paul Hermann and Michel Honold
-"""The API: JSON over HTTP under ``/api/v1``, and MCP under ``/mcp``, for the local network only."""
+"""The server, for the local network only: JSON under ``/api/v1``, MCP under ``/mcp``, and the web interface."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ from .mcp import Protocol
 from .redact import clean
 from .service import NotFound, Service, Wrong, told
 from .versions import MAIN
+from .web import HEADERS, Request, Web
 
 PORT = 8863
 MAX_BODY = 64 * 1024
@@ -30,7 +31,7 @@ def _routes(service: Service) -> list[tuple[str, re.Pattern[str], Handler]]:
     """Method, path and what answers it, called with the caller, the query, the body and the groups of the path."""
     return [
         ("GET", re.compile(r"/checks"), lambda _c, query, _b: service.checks(query.get("branch", MAIN))),
-        ("GET", re.compile(r"/rig"), lambda _c, _q, _b: service.rig()),
+        ("GET", re.compile(r"/testbench"), lambda _c, _q, _b: service.testbench()),
         ("GET", re.compile(r"/runs"), lambda _c, _q, _b: service.runs()),
         ("POST", re.compile(r"/runs"), lambda caller, _q, body: service.start(caller, body)),
         ("GET", re.compile(r"/runs/(\d{1,9})"), lambda _c, _q, _b, number: service.run(int(number))),
@@ -67,7 +68,7 @@ class Server(ThreadingHTTPServer):
 
     def __init__(self, address: tuple[str, int], service: Service, access: Access, log: Callable[[str], None]) -> None:
         self.routes, self.access, self.log = _routes(service), access, log
-        self.mcp = Protocol(service, log)
+        self.mcp, self.web = Protocol(service, log), Web(service, access, log)
         super().__init__(address, _Request)
 
     def handle_error(self, request: Any, client_address: Any) -> None:
@@ -93,8 +94,7 @@ class _Request(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        for name, value in headers.items():
+        for name, value in ({"Cache-Control": "no-store"} | headers).items():
             self.send_header(name.replace("_", "-"), value)
         self.end_headers()
         self.wfile.write(body)
@@ -103,9 +103,7 @@ class _Request(BaseHTTPRequestHandler):
         """Who asks; ``None`` when the request has been refused."""
         address = self.client_address[0]
         origin = self.headers.get("Origin")
-        if not is_local(address):
-            self._answer(403, {"error": "only from the local network"})
-        elif origin is not None and urllib.parse.urlsplit(origin).netloc != self.headers.get("Host"):
+        if origin is not None and urllib.parse.urlsplit(origin).netloc != self.headers.get("Host"):
             self._answer(403, {"error": "not from a page of another site"})
         else:
             try:
@@ -118,11 +116,14 @@ class _Request(BaseHTTPRequestHandler):
             return caller
         return None
 
-    def _json(self) -> Any:
+    def _text(self) -> bytes:
         length = self.headers.get("Content-Length", "0")
         if not length.isdecimal() or int(length) > MAX_BODY:
             raise Wrong("the body is too long")
-        text = self.rfile.read(int(length))
+        return self.rfile.read(int(length))
+
+    def _json(self) -> Any:
+        text = self._text()
         if not text.strip():
             return {}
         try:
@@ -137,9 +138,15 @@ class _Request(BaseHTTPRequestHandler):
         return body
 
     def _serve(self) -> None:
+        url = urllib.parse.urlsplit(self.path)
+        if not is_local(self.client_address[0]):
+            self._answer(403, {"error": "only from the local network"})
+            return
+        if url.path != "/mcp" and not url.path.startswith("/api/"):
+            self._web(url.path)
+            return
         if (caller := self._caller()) is None:
             return
-        url = urllib.parse.urlsplit(self.path)
         if url.path == "/mcp":
             self._mcp(caller)
             return
@@ -175,6 +182,18 @@ class _Request(BaseHTTPRequestHandler):
             if self.command != "GET":
                 self.server.log(f"{caller.name}: {self.command} {path}, {told(answer)}")
             self._answer(202 if self.command == "POST" and "id" in answer else 200, answer)
+
+    def _web(self, path: str) -> None:
+        try:
+            form = dict(urllib.parse.parse_qsl(self._text().decode()))
+            answer = self.server.web.answer(Request(self.command, path, form, self.headers, self.client_address[0]))
+        except (Wrong, UnicodeDecodeError) as exc:
+            self._write(400, "text/plain; charset=utf-8", str(exc).encode())
+        except Exception as exc:
+            self.server.log(f"{self.command} {path} failed: {type(exc).__name__}: {exc}")
+            self._write(500, "text/plain; charset=utf-8", b"The service failed, its log says why.")
+        else:
+            self._write(answer.status, f"{answer.kind}; charset=utf-8", answer.body, **HEADERS | dict(answer.headers))
 
     def _mcp(self, caller: Caller) -> None:
         if self.command != "POST":

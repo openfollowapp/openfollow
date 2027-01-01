@@ -57,6 +57,7 @@ proprietary – it is covered in detail below.
 | Component | Version | License | Where |
 |-----------|---------|---------|-------|
 | [htmx](https://htmx.org/) | 1.9.10 | [BSD-2-Clause](https://github.com/bigskysoftware/htmx/blob/master/LICENSE) | `openfollow/web/static/htmx.min.js` |
+| [Bootstrap](https://getbootstrap.com/) | 5.3.9 | [MIT](https://github.com/twbs/bootstrap/blob/main/LICENSE) | `scripts/hw_validation/test_pi/station_service/static/bootstrap.min.css`, in the repository only |
 
 The remaining functional assets under `openfollow/web/static/` and
 `openfollow/video/inputs/assets/` – the default stage graphics

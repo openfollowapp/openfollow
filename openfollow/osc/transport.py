@@ -24,6 +24,11 @@ Behaviour:
 - A connection the receiver has ended is replaced before the write, with
   no backoff, so a receiver that restarts or ends idle connections loses
   no message.
+- A receiver that acknowledges nothing for 3 s, its cable pulled or its
+  power gone, ends the connection, and what was on its way to it is
+  discarded. TCP by itself resends for minutes and then delivers every
+  queued cue at once. The kernel does both, so it holds without a send.
+  On Linux a receiver that answers but reads nothing for as long counts too.
 - Bounded write deadline: ``select`` waits up to 100 ms for writability;
   if the kernel send buffer is full the packet is dropped rather than
   stalling the 60 Hz scheduler thread.
@@ -40,6 +45,8 @@ from __future__ import annotations
 import logging
 import select
 import socket
+import struct
+import sys
 import threading
 import time
 from collections.abc import Callable, Sequence
@@ -71,6 +78,11 @@ _WRITE_DEADLINE_S = 0.100
 _READER_POLL_S = 0.5
 # A receiver that ends its connections at once would otherwise get a new one per message.
 _RECONNECT_MIN_AGE_S = 0.250
+# How long sent bytes may stay unacknowledged before the kernel ends the connection.
+_UNANSWERED_S = 3
+# From <linux/tcp.h> (ms) and <netinet/tcp.h> (s); Python names only the first, on Linux only.
+_TCP_USER_TIMEOUT = 18
+_TCP_RXT_CONNDROPTIME = 0x80
 _SHUTDOWN_JOIN_S = 1.0
 
 
@@ -128,6 +140,24 @@ def _peer_closed(sock: socket.socket) -> bool:
         return True
 
 
+def _limit_unanswered(sock: socket.socket) -> None:
+    """Have the kernel end *sock*, queue included, once its bytes stay unacknowledged for ``_UNANSWERED_S``."""
+    if sys.platform == "darwin":
+        sock.setsockopt(socket.IPPROTO_TCP, _TCP_RXT_CONNDROPTIME, _UNANSWERED_S)
+    else:
+        sock.setsockopt(socket.IPPROTO_TCP, _TCP_USER_TIMEOUT, _UNANSWERED_S * 1000)
+
+
+def _discard_queue(sock: socket.socket) -> None:
+    """Have ``close()`` throw away what *sock* still holds instead of delivering it later."""
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        # Wakes the reader: on Linux its ``select`` would keep the closed connection open until it returns.
+        sock.shutdown(socket.SHUT_RD)
+    except OSError:
+        pass
+
+
 class TcpBackoffError(OSError):
     """A send dropped inside the post-failure backoff window, without touching the OS."""
 
@@ -150,7 +180,8 @@ class TcpOscSender:
 
     ``send_message`` raises ``OSError`` on transport error or backoff
     drop (same as ``SimpleUDPClient`` on UDP failure), counted in
-    ``ClientStats``.
+    ``ClientStats``. A connection the network ended after the send had
+    succeeded is reported to ``on_lost``, on the reader thread.
     """
 
     def __init__(
@@ -161,6 +192,7 @@ class TcpOscSender:
         *,
         egress: Egress | None = None,
         resolve: Callable[[str], Sequence[str]] = _system_lookup,
+        on_lost: Callable[[OSError], None] | None = None,
     ) -> None:
         # Constructor default is ``"length_prefix"``; the runtime path
         # always passes ``framing`` explicitly, so the config-layer
@@ -177,6 +209,7 @@ class TcpOscSender:
         self._egress = egress
         # The host's addresses, looked up for every connection; ``OscService`` passes a bounded lookup.
         self._resolve = resolve
+        self._on_lost = on_lost
         self._sock: socket.socket | None = None
         self._opened_at: float = 0.0
         self._reader_thread: threading.Thread | None = None
@@ -277,6 +310,11 @@ class TcpOscSender:
     def _open(self) -> None:
         try:
             sock = self._connect()
+            try:
+                _limit_unanswered(sock)
+            except OSError:
+                sock.close()
+                raise
         except OSError:
             self._mark_failed()
             raise
@@ -361,7 +399,11 @@ class TcpOscSender:
                 continue
             try:
                 data = sock.recv(4096)
-            except (BlockingIOError, OSError):
+            except (BlockingIOError, ConnectionResetError):
+                return
+            except OSError as exc:
+                if self._on_lost is not None and not stop.is_set():
+                    self._on_lost(exc)
                 return
             if not data:
                 # Peer closed cleanly.
@@ -369,8 +411,8 @@ class TcpOscSender:
             # RX is drained and discarded; this only stops the kernel
             # receive buffer from back-pressuring the writer.
 
-    def _drop_socket(self) -> None:
-        """Close the current socket; the next send connects anew.
+    def _drop_socket(self, *, discard: bool = False) -> None:
+        """Close the current socket, with *discard* also what it has not delivered; the next send connects anew.
 
         Does not join the reader thread (that would block the 60 Hz
         sender for up to a poll cycle). Setting ``_reader_stop`` and
@@ -386,14 +428,16 @@ class TcpOscSender:
         # ``_open`` mints a fresh stop event.
         self._reader_stop.set()
         if sock is not None:
+            if discard:
+                _discard_queue(sock)
             try:
                 sock.close()
             except OSError:
                 pass
 
     def _mark_failed(self) -> None:
-        """Drop the current socket and schedule the next attempt."""
-        self._drop_socket()
+        """Drop the current socket, its queue included, and schedule the next attempt."""
+        self._drop_socket(discard=True)
         ms = _BACKOFF_SCHEDULE_MS[min(self._backoff_idx, len(_BACKOFF_SCHEDULE_MS) - 1)]
         self._next_attempt_at = _now() + ms / 1000.0
         if self._backoff_idx < len(_BACKOFF_SCHEDULE_MS) - 1:

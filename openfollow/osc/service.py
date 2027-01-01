@@ -141,20 +141,22 @@ def _make_client(
     protocol: str,
     framing: str,
     egress: Egress | None = None,
+    on_lost: Callable[[OSError], None] | None = None,
 ) -> Any:
     """Construct the cached client for ``protocol``.
 
     UDP: ``SimpleUDPClient``, socket opened eagerly with the broadcast/multicast
     options the destination needs (else broadcast sends raise ``EACCES`` and
     multicast goes out with implicit options). TCP: ``TcpOscSender`` wired with
-    ``framing``, socket opened lazily on first ``send_message``.
+    ``framing``, socket opened lazily on first ``send_message``; ``on_lost`` hears
+    of a connection that ended with messages still undelivered.
 
     A hostname target is resolved to an IPv4 literal first via
     ``_resolve_host`` so the per-frame send loop never blocks on an unbounded
     DNS lookup; TCP looks it up, bounded the same way, for every connection.
     """
     if protocol == "tcp":
-        return TcpOscSender(host, port, framing, egress=egress, resolve=_resolve_tcp)
+        return TcpOscSender(host, port, framing, egress=egress, resolve=_resolve_tcp, on_lost=on_lost)
     # pragma: no branch – protocol is validated against ``_VALID_PROTOCOLS``
     # before reaching here, so the only remaining value is ``"udp"``.
     dest = _udp_dest_class(host)
@@ -523,6 +525,16 @@ class OscService:
         entry.health.record_success()
         return True
 
+    def _record_lost_connection(self, key: _CacheKey, exc: OSError) -> None:
+        """Count messages that had been sent and never arrived. Runs on the connection's reader thread."""
+        with self._cache_lock:
+            entry = self._cache.get(key)
+            if entry is None:
+                return
+            entry.stats.total_errors += 1
+            entry.stats.last_error = str(exc)
+        entry.health.record_failure(exc, key[0])
+
     def evict(
         self,
         host: str,
@@ -644,7 +656,9 @@ class OscService:
             if time.monotonic() < self._create_retry_at.get(key, 0.0):
                 return None
         try:
-            client = _make_client(host, port, protocol, cache_framing, egress)
+            client = _make_client(
+                host, port, protocol, cache_framing, egress, lambda exc: self._record_lost_connection(key, exc)
+            )
         except (OSError, ValueError) as exc:
             # OSError: socket/DNS failure or a refused pin. ValueError:
             # malformed host string.

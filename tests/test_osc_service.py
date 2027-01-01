@@ -469,6 +469,36 @@ class TestSendHealth:
             f"OSC to udp://192.0.2.40:8000: sends keep failing: [Errno {errno.ENETUNREACH}] Network is unreachable",
         ]
 
+    def test_messages_lost_with_their_connection_count_as_failed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Their sends had succeeded, so without this a dead receiver would read as healthy until the next one."""
+        report: list[Any] = []
+
+        class _Connected:
+            def __init__(self, *_args: Any, on_lost: Any, **_kwargs: Any) -> None:
+                report.append(on_lost)
+
+            def send_message(self, _address: str, _args: list[Any]) -> None:
+                pass
+
+            def close(self) -> None:
+                pass
+
+        monkeypatch.setattr(service_module, "TcpOscSender", _Connected)
+        svc = OscService()
+        assert svc.send("/go", host="192.0.2.40", port=8000, protocol="tcp")
+        report[0](TimeoutError(errno.ETIMEDOUT, "Operation timed out"))
+        health = svc.send_health_for("192.0.2.40", 8000, "tcp")
+        assert health is not None
+        status = health.status()
+        assert (status.state, status.errno, status.failed_total) == ("retrying", errno.ETIMEDOUT, 1)
+        stats = svc.stats_for("192.0.2.40", 8000, "tcp")
+        assert (stats.total_sent, stats.total_errors) == (1, 1)
+        assert "Operation timed out" in stats.last_error
+
+        svc.evict("192.0.2.40", 8000, "tcp")
+        report[0](TimeoutError(errno.ETIMEDOUT, "Operation timed out"))
+        assert svc.send_health_for("192.0.2.40", 8000, "tcp") is None
+
     @pytest.mark.parametrize(
         "stop",
         [
@@ -756,7 +786,16 @@ class _FakeTcpSender:
 
     instances: list[_FakeTcpSender] = []
 
-    def __init__(self, host: str, port: int, framing: str, *, egress: object = None, resolve: object = None) -> None:
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        framing: str,
+        *,
+        egress: object = None,
+        resolve: object = None,
+        on_lost: object = None,
+    ) -> None:
         self.egress = egress
         self.host = host
         self.port = port
@@ -1223,6 +1262,8 @@ def test_a_tcp_target_may_be_an_ipv6_address(monkeypatch: pytest.MonkeyPatch) ->
         return ours
 
     monkeypatch.setattr(transport.socket, "create_connection", _create_connection)
+    # The stand-in pair is no TCP connection.
+    monkeypatch.setattr(transport, "_limit_unanswered", lambda _sock: None)
     svc = OscService()
     try:
         assert svc.send("/x", host="2001:db8::7", port=9000, protocol="tcp") is True

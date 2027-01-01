@@ -29,5 +29,5 @@ function lookAtScreen() {
 lookAtScreen();
 setInterval(lookAtScreen, 3000);
 document.addEventListener("htmx:oobAfterSwap", (event) => {
-  if (event.target.querySelector("#screen")) lookAtScreen(); // the answer to a button brings an empty one
+  if (event.detail.target.querySelector("#screen")) lookAtScreen(); // the answer to a button brings an empty one
 });

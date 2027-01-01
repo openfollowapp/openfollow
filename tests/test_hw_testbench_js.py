@@ -62,7 +62,9 @@ def test_a_new_picture_replaces_the_old_one_once_it_is_there() -> None:
 
 def test_an_answer_that_empties_the_place_of_the_picture_gets_a_new_one() -> None:
     steps = "{ for (const has of [null, screen]) "
-    steps += "heard['htmx:oobAfterSwap']({ target: { querySelector: () => has } }); return pictures.length; }"
+    steps += (
+        "heard['htmx:oobAfterSwap']({ detail: { target: { querySelector: () => has } } }); return pictures.length; }"
+    )
     assert _run(steps) == 2
 
 

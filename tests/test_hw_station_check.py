@@ -203,6 +203,7 @@ class _Station:
     waited_for: list[str] = dataclasses.field(default_factory=list)  # at each step of a run
     now: list[tuple[str, int]] = dataclasses.field(default_factory=list)  # the check, and how often OpenFollow started
     full: bool = False  # the disk, once the checks are over
+    may_be_seen: list[bool] = dataclasses.field(default_factory=list)  # whether HDMI may be looked at from then on
 
     @property
     def config(self) -> Path:
@@ -264,7 +265,7 @@ class _Station:
             if self.full and not run.now and run.results:
                 raise OSError("no space")
 
-        runner.progress = progress
+        runner.progress, runner.may_be_seen = progress, self.may_be_seen.append
         runner.execute(picked, wait_s=wait_s)
         self.tool.report.write(run)
         return run
@@ -401,6 +402,17 @@ def test_a_run_keeps_to_the_files_it_began_with(station: _Station, monkeypatch: 
         link.connect()
         assert link.busy("show") == (0, "")
         link.close()
+
+
+@pytest.mark.integration
+def test_a_report_says_what_a_value_had_to_be(station: _Station) -> None:
+    def check(ctx: Any) -> None:
+        ctx.note("rate_hz", 40, "54 to 61")
+        ctx.note("packets", 7)
+
+    station.run(check)
+    (attempt,) = json.loads((station.runs / "report.json").read_text(encoding="utf-8"))["results"][0]["attempts"]
+    assert (attempt["values"], attempt["limits"]) == ({"rate_hz": 40, "packets": 7}, {"rate_hz": "54 to 61"})
 
 
 @pytest.mark.integration
@@ -835,7 +847,23 @@ def test_pictures_have_the_class_of_the_station_s_video(station: _Station, kind:
     config.write_text(own + config.read_text(encoding="utf-8"), encoding="utf-8")
     run = station.run(_pass, own_video=(0,))
     assert run.results[0].attempts[0].pictures == wanted
+    assert station.may_be_seen[-2:] == [wanted != "internal", False] and not any(station.may_be_seen[:-2])
     assert station.run(_pass).results[0].attempts[0].pictures == "released"  # with the test settings
+
+
+@pytest.mark.integration
+def test_hdmi_can_be_looked_at_only_with_harmless_settings_and_data(
+    station: _Station, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = station.data / "config.toml"
+    config.write_text('video_source_type = "srt"\n' + config.read_text(encoding="utf-8"), encoding="utf-8")
+    during: list[bool] = []
+    station.run(*[lambda _ctx: during.append(station.may_be_seen[-1])] * 3, own_video=(1,))
+    assert during == [True, False, True] and station.may_be_seen[-1] is False
+    monkeypatch.setattr(station.tool.runner.testdata, "class_of", lambda _name: "internal")
+    monkeypatch.setattr(station.tool.runner.testdata, "missing", lambda _name: "")
+    station.run(lambda _ctx: during.append(station.may_be_seen[-1]), data="a-show")
+    assert during[-1] is False
 
 
 @pytest.mark.integration
@@ -1172,6 +1200,41 @@ def command(station: _Station, monkeypatch: pytest.MonkeyPatch) -> Callable[...,
 def _only_check(tool: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, check: Callable[[Any], None]) -> None:
     only = {"test.one": tool.registry.Check("test.one", "test", "A check", check)}
     monkeypatch.setattr(tool.registry, "load_checks", lambda: only)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(("data", "seen"), [("free", True), ("anonymised", True), ("internal", False)])
+def test_what_hdmi_shows_can_be_looked_at_during_a_run(
+    station: _Station,
+    command: Callable[..., int],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    data: str,
+    seen: bool,
+) -> None:
+    main, tool = importlib.import_module("station_check.__main__"), station.tool
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    newest = SimpleNamespace(data=b"picture", at=1e12)
+    card = SimpleNamespace(newest=lambda: newest, save=lambda _path: False, close=lambda: None)
+    monkeypatch.setattr(main.capture, "find_device", lambda: "card")
+    monkeypatch.setattr(main.capture.Capture, "open", lambda _device: card)
+    monkeypatch.setattr(main.live, "EVERY_S", 0.005)
+    monkeypatch.setattr(tool.runner.testdata, "class_of", lambda _name: data)
+    monkeypatch.setattr(tool.runner.testdata, "missing", lambda _name: "")
+    (tmp_path / "station-check.asked").touch()
+    there: list[bool] = []
+
+    def check(_context: Any) -> None:
+        deadline = time.monotonic() + (10 if seen else 0.1)
+        while not (written := (tmp_path / "station-check.yuyv").exists()) and time.monotonic() < deadline:
+            time.sleep(0.005)
+        there.append(written)
+
+    only = {"test.one": tool.registry.Check("test.one", "test", "A check", check, data="show")}
+    monkeypatch.setattr(tool.registry, "load_checks", lambda: only)
+    assert command("run", "--test=test.one", f"--report={station.runs / '20300101-000000'}") == 0
+    assert there == [seen]
+    assert not (tmp_path / "station-check.yuyv").exists()
 
 
 @pytest.mark.integration
@@ -1723,7 +1786,7 @@ class _Marker:
         self.motion = None
 
     def do(self, command: str) -> None:
-        full = {"too slow": 1.5, "dead": 0.0}.get(self.fault, 2.0)
+        full = {"too slow": 1.5, "dead": 0.0, "wrong way": -2.0}.get(self.fault, 2.0)
         if command == "axis x 1000":
             self.speed = full
         elif self.fault != "no stop":
@@ -1761,6 +1824,7 @@ def test_the_base_test_passes_a_marker_that_follows_its_3d_mouse(
         ("dead", "moved at 0.00 m/s"),
         ("too slow", "moved at 1.50 m/s"),
         ("wrong axis", "moved at 0.00 m/s"),
+        ("wrong way", "moved at -2.00 m/s"),
         ("no stop", "kept moving"),
         ("no reset", "the reset of marker 1"),
     ],

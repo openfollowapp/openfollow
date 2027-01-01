@@ -27,3 +27,11 @@
 .cell.error { background: var(--bs-dark); }
 .cell.skipped { background: var(--bs-secondary); }
 .cell.now { background: var(--bs-primary); }
+
+/* htmx marks what waits for an answer. */
+.busy { display: none; }
+.htmx-request .busy, .htmx-request.busy { display: inline-block; }
+
+.shot { width: 320px; max-width: 100%; height: auto; }
+.screen { aspect-ratio: 16 / 9; background: #0a0a0a; }
+.screen img { width: 100%; height: 100%; }

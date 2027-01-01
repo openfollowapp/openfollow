@@ -93,7 +93,7 @@ def none_at_start(ctx: Context) -> None:
             pico.do(f"axis x {1000 if turn % 2 else -1000}")
     pico.do("release")
     halt = longest_halt(motion, 1)
-    ctx.note("longest_halt_s", round(halt, 3))
+    ctx.note("longest_halt_s", round(halt, 3), f"below {HALT_S:g}")
     ctx.expect(halt < HALT_S, f"marker 1 stood still for {halt:.2f} s while it was pushed")
 
 

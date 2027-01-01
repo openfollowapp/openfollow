@@ -193,7 +193,7 @@ def loss_recording(ctx: Context) -> None:
     lasted -= found["about"]["files"][0]["started_s"] or 0.0  # it waits for a whole picture
     played = sum(seconds for _pictures, seconds in found["videos"])
     ctx.note("recorded_s", round(lasted, 1))
-    ctx.note("plays_s", round(played, 1))
+    ctx.note("plays_s", round(played, 1), f"at least {lasted - LOST_S:.1f}")
     ctx.expect(found["about"]["state"] == "interrupted", f"the recording is {found['about']['state']}")
     ctx.expect(played >= lasted - LOST_S, f"of {lasted:.0f} s only {played:.0f} s play")
     again = ctx.record()

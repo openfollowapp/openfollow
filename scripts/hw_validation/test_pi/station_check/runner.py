@@ -128,6 +128,7 @@ class Context:
         self.renew = renew  # to be called every few minutes, so the station does not count as free
         self.station, self.picos, self._rig = station, picos, rig or Rig()
         self.values: dict[str, Any] = {}
+        self.limits: dict[str, str] = {}
         self.pictures: dict[str, Picture] = {}
         self.recordings: list[str] = []  # those the check made
         self.fresh = True
@@ -188,9 +189,11 @@ class Context:
         """Say that the check changes the station's settings, so the next one needs them loaded again."""
         self.fresh = False
 
-    def note(self, name: str, value: Any) -> None:
-        """Keep a measured value for the report."""
+    def note(self, name: str, value: Any, limit: str = "") -> None:
+        """Keep a measured value for the report, with what the check wants it to be: ``at most 5``."""
         self.values[name] = value
+        if limit:
+            self.limits[name] = limit
 
     def expect(self, true: bool, otherwise: str) -> None:
         if not true:
@@ -203,6 +206,7 @@ class Attempt:
     reason: str
     seconds: float
     values: dict[str, Any]
+    limits: dict[str, str] = field(default_factory=dict)  # of some values, what they had to be
     files: list[str] = field(default_factory=list)
     pictures: str = shown.INTERNAL  # their class
 
@@ -296,6 +300,8 @@ class Runner:
         self._recordings: list[str] = []  # those the checks made and nobody deleted yet
         self._own_keyboards = 0  # plugged into the station besides the Picos
         self.progress: Callable[[], None] = lambda: None  # called whenever ``run`` has news
+        # Told whether somebody may look at HDMI from now on. An internal picture stays on the test Pi.
+        self.may_be_seen: Callable[[bool], None] = lambda _may: None
 
     # -- holding the station ------------------------------------------------------
 
@@ -401,6 +407,7 @@ class Runner:
     def _load(self) -> None:
         """Start OpenFollow with the test settings, slot 1 bound to the socket Pico 1 is in and slot 2 to Pico 2's."""
         self.log("Loading the test settings.")
+        self.may_be_seen(False)
         for pico in self.picos.values():
             pico.plug(DEVICE)
         serials = [pico.serial for pico in self.picos.values()]
@@ -438,6 +445,7 @@ class Runner:
         destination |= {"host": here, "port": receivers.port(OSC)}
 
     def _end(self) -> None:
+        self.may_be_seen(False)  # the station's own video may be anything
         with contextlib.suppress(OSError):
             self._picture("last")
         self._let_go()
@@ -557,9 +565,13 @@ class Runner:
         for pico in self.picos.values():
             pico.sent.clear()
         outcome, reason = PASSED, ""
+        data = shown.of_data(check.data)
+        if data == shown.INTERNAL:
+            self.may_be_seen(False)
         try:
             clock = self._baseline(check)
             before = self._shown()
+            self.may_be_seen(shown.strictest(before, data) != shown.INTERNAL)
             check.run(context)
         except CheckFailed as exc:
             outcome, reason = FAILED, str(exc)
@@ -567,8 +579,8 @@ class Runner:
             outcome, reason = ERROR, str(exc)
         except Exception:
             outcome, reason = ERROR, traceback.format_exc(limit=-3)
-        attempt = Attempt(outcome, reason, round(time.monotonic() - begun, 1), context.values)
-        attempt.pictures = shown.strictest(before, self._shown(), shown.of_data(check.data))
+        attempt = Attempt(outcome, reason, round(time.monotonic() - begun, 1), context.values, context.limits)
+        attempt.pictures = shown.strictest(before, self._shown(), data)
         result.attempts.append(attempt)
         # What a failed check left behind must not fail the next one.
         self._fresh = context.fresh and outcome == PASSED

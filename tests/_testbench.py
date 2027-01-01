@@ -10,15 +10,18 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import html.parser
 import http.client
 import importlib
 import io
 import json
 import os
+import re
 import tarfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -68,6 +71,8 @@ else:
                "values": {"rate_hz": how.get("rate", 60)}, "files": ["001-psn.rate-1.log", "001-psn.rate-1.png"]}
     if "shows" in how:
         attempt["pictures"] = how["shows"]
+    if "limits" in how:
+        attempt["limits"] = how["limits"]
     (directory / "001-psn.rate-1.log").write_text(
         "2030-01-01T10:00:00+00:00 some-host openfollow[7]: opening rtsp://user:secret@192.0.2.7/live\\n")
     (directory / "001-psn.rate-1.png").write_bytes(b"\\x89PNG\\r\\n\\x1a\\npicture")
@@ -229,11 +234,88 @@ class Rig:
             time.sleep(0.01)
 
 
+ALL_THERE = {
+    "station": {"answers": True, "openfollow": "9.8.7", "in_use_by": "", "has_test_settings": False},
+    "picos": [1, 2],
+    "capture_card": True,
+    "plugs": {"station": {"on": True, "watts": 8.24}, "camera": {"on": True, "watts": 4.1}},
+}
+
+
+class Seen(html.parser.HTMLParser):
+    """What a person reads on a page, and what it loads and links to."""
+
+    def __init__(self, page: str) -> None:
+        super().__init__()
+        self.words: list[str] = []
+        self.tags: list[tuple[str, dict[str, str | None]]] = []
+        self._title = False
+        self.feed(page)
+        self.text = re.sub(r"\s+", " ", " ".join(self.words))
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.tags.append((tag, dict(attrs)))
+
+    def handle_data(self, data: str) -> None:
+        self.words.append(data)
+
+    def all(self, tag: str) -> list[dict[str, str | None]]:
+        return [attributes for name, attributes in self.tags if name == tag]
+
+
+class Browser:
+    """Keeps the cookie, and says where a form was sent from."""
+
+    def __init__(self, rig: Rig) -> None:
+        self.rig, self.host = rig, f"127.0.0.1:{rig.server.server_port}"
+        self.cookie = ""
+        self.headers: http.client.HTTPMessage
+
+    def ask(self, method: str, path: str, form: dict[str, Any] | None = None, **headers: str) -> tuple[int, str]:
+        sent = {"Cookie": self.cookie} if self.cookie else {}
+        if method == "POST":
+            sent["Origin"] = f"http://{self.host}"
+        sent |= {name.replace("_", "-"): value for name, value in headers.items()}
+        link = http.client.HTTPConnection(self.host, timeout=10)
+        link.request(method, path, urllib.parse.urlencode(form or {}, doseq=True), sent)
+        answer = link.getresponse()
+        text = answer.read().decode(errors="replace")
+        link.close()
+        self.headers = answer.headers
+        if given := answer.headers.get("Set-Cookie"):
+            self.cookie = given.partition(";")[0]
+        return answer.status, text
+
+    def sign_in(self, pin: str = PIN) -> int:
+        return self.ask("POST", "/sign-in", {"pin": pin})[0]
+
+    def see(self, path: str = "/status") -> Seen:
+        """As the page itself asks for a part of it."""
+        status, text = self.ask("GET", path, HX_Request="true")
+        assert status == 200, self.rig.said
+        return Seen(text)
+
+    def until(self, words: str) -> Seen:
+        deadline = time.monotonic() + 20
+        while words not in (seen := self.see()).text:
+            assert time.monotonic() < deadline, seen.text
+            time.sleep(0.01)
+        return seen
+
+
+def plan(*names: str, runs: int = 1) -> list[dict[str, Any]]:
+    return [
+        {"name": name, "area": name.partition(".")[0], "title": f"Title of {name}", "seconds": 60, "runs": runs}
+        for name in names
+    ]
+
+
 def load(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """The modules of the service."""
     monkeypatch.syspath_prepend(str(TEST_PI))
-    names = ("access", "api", "jobs", "markup", "mcp", "redact", "reports", "service", "versions", "web", "__main__")
-    return SimpleNamespace(**{name.strip("_"): importlib.import_module(f"station_service.{name}") for name in names})
+    names = ("access", "api", "jobs", "markup", "mcp", "redact", "reports", "screen", "service", "versions", "web")
+    modules = {name: importlib.import_module(f"station_service.{name}") for name in names}
+    return SimpleNamespace(main=importlib.import_module("station_service.__main__"), **modules)
 
 
 @contextlib.contextmanager

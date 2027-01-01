@@ -81,6 +81,7 @@ class Reports:
             for attempt in result["attempts"]:
                 shows = attempt.get("pictures")
                 pictures = [file for file in attempt["files"] if file.endswith(".png")]
+                attempt.setdefault("limits", {})
                 attempt["pictures"] = dict.fromkeys(pictures, shows if shows in CLASSES else INTERNAL)
                 attempt["files"] = [file for file in attempt["files"] if file.endswith(".log")]
         return {"name": name} | run

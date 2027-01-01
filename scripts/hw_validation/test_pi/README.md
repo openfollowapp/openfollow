@@ -170,7 +170,7 @@ the capture card is there, and which version of OpenFollow is installed. Then
 
 | | |
 |---|---|
-| In a browser, what goes on and what was found | [the web interface](../README.md#on-request-the-service) |
+| In a browser: start and follow runs, read and compare reports | [the web interface](../README.md#on-request-the-service) |
 | From a workstation, with the checks of the checkout | [`make station-check`](../README.md#station-checks) |
 | From anywhere in the network, with the checks of `main` or a branch | [the API](../README.md#on-request-the-service) |
 | By an AI assistant | the same service [over MCP](../README.md#on-request-the-service) |

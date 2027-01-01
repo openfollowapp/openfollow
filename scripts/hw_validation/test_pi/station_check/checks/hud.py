@@ -33,7 +33,7 @@ def picture(ctx: Context) -> None:
     drawn = ctx.station.screenshot()
     off = [max(abs(a - b) for a, b in zip(*pair, strict=True)) for pair in zip(shown, drawn, strict=True)]
     share = sum(value > BLOCK_OFF for value in off) / len(off)
-    ctx.note("blocks_off_percent", round(share * 100, 2))
+    ctx.note("blocks_off_percent", round(share * 100, 2), f"at most {BLOCKS_OFF * 100:g}")
     ctx.note("mean_off", round(sum(off) / len(off), 1))
     lit = [y for y, _u, _v in drawn]
     ctx.expect(max(lit) - min(lit) > 50, "the station draws an even area")
@@ -58,7 +58,7 @@ def markers(ctx: Context) -> None:
         without = pictures[(number + 3) % len(PLACES)]
         for marker, shown in ((1, pictures[number]), (2, pictures[(number + 1) % len(PLACES)])):
             worst = max(worst, expect_ball(ctx, f"marker {marker} at {PLACES[number]}", without, shown, point))
-    ctx.note("worst_px", round(worst, 1))
+    ctx.note("worst_px", round(worst, 1), f"at most {NEAR_PX:g}")
 
 
 def expect_ball(ctx: Context, what: str, without: Picture, shown: Picture, point: Sequence[float]) -> float:
@@ -96,7 +96,7 @@ def evenness(ctx: Context) -> None:
         same = [one[1] == other[1] for one, other in pairwise(window[new[2] : new[-3] + 1])]
         longest = max([longest, *(len(list(run)) for repeated, run in groupby(same) if repeated)])
         most = max(most, sum(same) / len(same))
-    ctx.note("longest_repeat", longest)
-    ctx.note("repeated_percent", round(most * 100))
+    ctx.note("longest_repeat", longest, f"at most {REPEATS}")
+    ctx.note("repeated_percent", round(most * 100, 1), f"at most {REPEATED * 100:g}")
     ctx.expect(longest <= REPEATS, f"the picture stood still for {longest + 1} refreshes while a marker moved")
     ctx.expect(most <= REPEATED, f"{most:.0%} of the refreshes showed no new picture while a marker moved")

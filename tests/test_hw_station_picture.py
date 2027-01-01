@@ -6,10 +6,12 @@
 from __future__ import annotations
 
 import importlib
+import math
+import os
 import struct
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -327,3 +329,111 @@ def test_a_card_without_a_picture_is_no_fault_of_openfollow(tool: SimpleNamespac
         _Screen(tool, "no picture").context.picture()
     with pytest.raises(tool.station.RigError, match="there is no capture card"):
         tool.runner.Context(None, {}).picture()
+
+
+# --------------------------------------------------------------------------- #
+# What HDMI shows during a run
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture
+def live(tool: SimpleNamespace) -> Any:
+    return importlib.import_module("station_check.live")
+
+
+def _soon(there: Callable[[], Any]) -> Any:
+    deadline = time.monotonic() + 10
+    while not (found := there()):
+        assert time.monotonic() < deadline
+        time.sleep(0.005)
+    return found
+
+
+@pytest.mark.unit
+def test_a_small_picture_for_the_web_interface(tool: SimpleNamespace, tmp_path: Path) -> None:
+    cv2 = pytest.importorskip("cv2")
+    image = stage()
+    (tmp_path / "small.png").write_bytes(tool.picture.Picture(yuyv(image)).small_png())
+    saved = cv2.imread(str(tmp_path / "small.png"))[:, :, ::-1]
+    assert saved.shape == (HEIGHT // 2, WIDTH // 2, 3)
+    assert np.abs(saved[100].astype(int) - image[200, ::2]).max() <= 10
+
+
+@pytest.mark.unit
+def test_a_run_shows_its_pictures_while_somebody_looks(live: Any, tool: SimpleNamespace, tmp_path: Path) -> None:
+    newest = tool.picture.Picture(yuyv(stage()), math.inf)
+    asked: list[int] = []
+
+    def take() -> Any:
+        asked.append(1)
+        return newest
+
+    there = live.Live(tmp_path)
+    there.allow(True)
+    with there.shown(take, every_s=0.005):
+        time.sleep(0.05)
+        assert not asked and not list(tmp_path.iterdir())
+        assert there.ask() is None
+        _, picture = _soon(there.ask)
+        assert picture.data == newest.data
+        long_ago = time.time() - live.ASKED_S - 5
+        os.utime(tmp_path / "station-check.asked", (long_ago, long_ago))
+        time.sleep(0.05)
+        before = len(asked)
+        time.sleep(0.05)
+        assert len(asked) == before
+    assert not list(tmp_path.glob("*.yuyv"))  # nobody sees the last one of a run as if it went on
+
+
+@pytest.mark.unit
+def test_a_run_goes_on_without_a_picture_to_show(live: Any, tool: SimpleNamespace, tmp_path: Path) -> None:
+    there = live.Live(tmp_path)
+    there.ask()
+    asked: list[int] = []
+    with there.shown(lambda: asked.append(1), every_s=0.005):
+        _soon(lambda: len(asked) > 2)
+    (tmp_path / "station-check.new").mkdir()  # nowhere to write it
+    there.allow(True)
+    asked.clear()
+    picture = tool.picture.Picture(yuyv(stage()), math.inf)
+    with there.shown(lambda: asked.append(1) or picture, every_s=0.005):
+        _soon(lambda: len(asked) > 2)
+        assert there.ask() is None
+
+
+@pytest.mark.unit
+def test_only_pictures_of_what_may_be_seen_are_shown(
+    live: Any, tool: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = 100.0
+    monkeypatch.setattr(live, "time", SimpleNamespace(time=time.time, monotonic=lambda: now))
+    picture, asked = tool.picture.Picture(yuyv(stage()), 100.5), []
+    there = live.Live(tmp_path)
+
+    def looks() -> bool:
+        asked.clear()
+        _soon(lambda: there.ask() or len(asked) > 2)
+        return there.ask() is not None
+
+    with there.shown(lambda: asked.append(1) or picture, every_s=0.005):
+        assert not looks()
+        there.allow(True)
+        assert not looks()  # taken when the card may still have shown what was there before
+        picture = tool.picture.Picture(yuyv(stage()), now + live.DELAY_S)
+        assert looks()
+        now = 200.0
+        there.allow(True)  # nothing has changed
+        assert looks()
+        there.allow(False)
+        assert not list(tmp_path.glob("*.yuyv")) and not looks()
+
+
+@pytest.mark.unit
+def test_the_picture_for_the_web_interface_is_private(live: Any, tool: SimpleNamespace, tmp_path: Path) -> None:
+    there = live.Live(tmp_path)
+    there.allow(True)
+    picture = tool.picture.Picture(yuyv(stage()), math.inf)
+    with there.shown(lambda: picture, every_s=0.005):
+        _soon(there.ask)
+        modes = {path.stat().st_mode & 0o777 for path in tmp_path.glob("station-check.[ay]*")}
+    assert modes == {0o600}

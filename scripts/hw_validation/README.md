@@ -266,10 +266,20 @@ journalctl --user -u station-service                     # who started and stopp
 ```
 
 The service listens on port 8863 over plain HTTP, for IPv4 addresses of the local network and
-a VPN into it only. In a browser it shows people what is there and missing, the run that goes
-on, the orders that wait and the latest reports (`web.py`). Signing in with the PIN lasts 30
-days on a device, and a new PIN signs all of them out. Keys do not open it. Everything it
-needs is in `static/`, so it works without internet.
+a VPN into it only. Signing in to its web interface (`web.py`) with the PIN lasts 30 days on a
+device, and a new PIN signs all of them out. Keys do not open it. Everything it needs is in
+`static/`, so it works without internet.
+
+- **Status** shows what is there and missing, the orders that wait, and the run that goes on
+  with what HDMI of the station shows, renewed every few seconds. The run writes these
+  pictures to the memory of the test Pi while somebody looks (`live.py`), and none whose class
+  is internal: not before the test settings are loaded, and not with the station's own video
+  when that is no camera. Runs are started, stopped and taken from the list here,
+  with the checks of `main` or of a branch.
+- **Reports** begin with what did not pass or only at the second try: what was measured, what
+  it had to be (`ctx.note(name, value, limit)`), the picture and the log of OpenFollow. What
+  passed is folded below. A report can be compared with an earlier one, and its pictures of the
+  room camera allowed to assistants or no longer.
 
 The API is JSON. Every request needs `Authorization: Bearer <key>` or `Authorization: PIN
 <pin>`; five wrong ones lock the sender out for a minute.

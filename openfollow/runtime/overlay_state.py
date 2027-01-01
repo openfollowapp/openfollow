@@ -174,7 +174,7 @@ class OverlayState:
     ground_circle_filled: bool = True
     z_display_from_stage: bool = False
     min_speed: float = 0.1
-    max_speed: float = 3.0
+    max_speed: float = 10.0
     # Unit system enum (not str) – format_* use is identity checks.
     unit_system: UnitSystem = UnitSystem.METRIC
     # Origin marker

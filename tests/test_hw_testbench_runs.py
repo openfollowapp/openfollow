@@ -144,7 +144,7 @@ def test_the_checks_of_a_branch_that_does_not_exist(person: Browser) -> None:
 )
 def test_a_run_is_ordered(rig: Rig, person: Browser, form: dict[str, Any], title: str, arguments: list[str]) -> None:
     status, text = person.ask("POST", "/runs", {"branch": "main", "at": ""} | form)
-    assert status == 200 and f"Order 1: {title}. Waits for its turn, ordered by a person." in Seen(text).text
+    assert status == 200 and f"Order 1: {title}. Ordered by a person." in Seen(text).text
     (job,) = rig.jobs.all()
     assert job["arguments"][-1].startswith("--source=the checks installed")
     assert job["arguments"][:-1][-len(arguments) :] == arguments
@@ -168,15 +168,15 @@ def test_what_changes_with_an_order_is_sent_along(rig: Rig, person: Browser) -> 
     [
         ({}, "Nothing is chosen."),
         ({"scope": "psn"}, "Areas come on top of a profile"),
-        ({"profile": "none"}, "no such profile: none"),
-        ({"profile": "short", "scope": "gone"}, "no such area: gone"),
-        ({"test": "gone.check"}, "no such check: gone.check"),
+        ({"profile": "none"}, "No such profile: none"),
+        ({"profile": "short", "scope": "gone"}, "No such area: gone"),
+        ({"test": "gone.check"}, "No such check: gone.check"),
         ({"test": "psn.rate", "repeat": "x"}, "a whole number"),
         ({"test": "psn.rate", "repeat": "-1"}, "a whole number"),
-        ({"test": "psn.rate", "repeat": "0"}, "repeat is a number from 1 to 1000"),
-        ({"profile": "short", "at": "tomorrow"}, "at is a time like"),
-        ({"profile": "short", "at": "2020-01-01T10:00"}, "at is a time in the next 30 days"),
-        ({"profile": "short", "branch": "a b"}, "no such branch: a b"),
+        ({"test": "psn.rate", "repeat": "0"}, "Repeat is a number from 1 to 1000"),
+        ({"profile": "short", "at": "tomorrow"}, "At is a time like"),
+        ({"profile": "short", "at": "2020-01-01T10:00"}, "At is a time in the next 30 days"),
+        ({"profile": "short", "branch": "a b"}, "No such branch: a b"),
     ],
 )
 def test_an_order_that_makes_no_sense(rig: Rig, person: Browser, form: dict[str, Any], said: str) -> None:
@@ -194,10 +194,10 @@ def test_a_run_is_stopped_and_an_order_removed(rig: Rig, person: Browser) -> Non
     assert buttons == {f"/orders/{going}/stop", f"/orders/{waiting}/stop"}
     assert f"Order {waiting} is removed." in person.ask("POST", f"/orders/{waiting}/stop")[1]
     said = Seen(person.ask("POST", f"/orders/{waiting}/stop")[1]).text
-    assert f"Not stopped. order {waiting} is over: cancelled." in said
+    assert f"Not stopped. Order {waiting} is over: cancelled." in said
     assert "The run ends." in person.ask("POST", f"/orders/{going}/stop")[1]
     rig.until(going, "stopped")
-    assert "no such order: 99" in person.ask("POST", "/orders/99/stop")[1]
+    assert "No such order: 99" in person.ask("POST", "/orders/99/stop")[1]
 
 
 @pytest.mark.integration

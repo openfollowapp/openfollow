@@ -1,0 +1,128 @@
+# Short movement runs to try a simulated device by hand, for the page By hand, the API and MCP.
+# A new one is a table [<device>.<name>] with a title and its steps, which follow one another.
+# Every device also has "typical" before these: a minute of movement from a show.
+#
+# A step is a command of pico/main.py, or one of these, each with its milliseconds at the end:
+#   wait <ms>
+#   swing <axis> <size> <ms>                     to one side, to the other and back; the marker ends where it began
+#   circle <right axis> <up axis> <size> <ms>    once around; a negative size the other way round
+#   press <button> <ms>
+#   fade <channel> <number> <from> <to> <ms>     a MIDI control
+#   drag <x> <y> <ms>                            the grabbed marker to this place, in metres from where it was grabbed
+# An axis is one of the device, or marker-x, marker-y or marker-z: the one that moves a marker right, forwards or up
+# with the settings of the station, as its operator steers.
+# And without milliseconds: grab, which takes the first marker of the station with the mouse, and drop.
+# At the end of a run everything is let go of, whatever its steps say.
+
+[mouse3d.axes]
+title = "Every axis by itself"
+steps = [
+    "swing x 600 2000", "wait 300", "swing y 600 2000", "wait 300", "swing z 600 2000", "wait 300",
+    "swing pitch 600 2000", "wait 300", "swing roll 600 2000", "wait 300", "swing yaw 600 2000",
+]
+
+[mouse3d.circle]
+title = "Circle"
+steps = ["circle marker-x marker-y 600 4000", "circle marker-x marker-y -600 4000"]
+
+[mouse3d.lift]
+title = "Up and down"
+steps = ["swing marker-z 800 4000", "swing marker-z 800 4000"]
+
+[mouse3d.faster]
+title = "Slow, then fast"
+steps = ["swing marker-x 200 4000", "swing marker-x 500 3000", "swing marker-x 1000 1500", "swing marker-x 1000 1000"]
+
+[mouse3d.buttons]
+title = "Both buttons"
+steps = ["press left 150", "wait 700", "press right 150", "wait 700"]
+
+[mouse3d.pull]
+title = "Pulled while it moves"
+steps = ["axis marker-x 400", "wait 1000", "unplug", "wait 4000", "plug", "wait 3000", "swing marker-x 400 2000"]
+
+[gamepad.circle]
+title = "Circle"
+steps = ["circle marker-x marker-y 800 4000", "circle marker-x marker-y -800 4000"]
+
+[gamepad.sticks]
+title = "Both sticks in all directions"
+steps = [
+    "swing lx 1000 2000", "swing ly 1000 2000", "circle lx ly 1000 3000", "wait 300",
+    "swing rx 1000 2000", "swing ry 1000 2000", "circle rx ry 1000 3000",
+]
+
+[gamepad.buttons]
+title = "Every button once"
+steps = [
+    "press a 120", "press b 120", "press x 120", "press y 120", "press y 120", "press lb 120", "press rb 120",
+    "press ls 120", "press rs 120", "press right 120", "press left 120", "press up 120", "press down 120",
+    "press start 120", "press back 120", "wait 1000", "press b 120",
+]
+
+[gamepad.triggers]
+title = "Triggers"
+steps = ["press rt 800", "press lt 800", "press rt 300", "press lt 300"]
+
+[gamepad.pull]
+title = "Pulled while it moves"
+steps = ["axis marker-x 600", "wait 1000", "unplug", "wait 4000", "plug", "wait 3000", "axis marker-x 0"]
+
+[xbox.circle]
+title = "Circle"
+steps = ["circle marker-x marker-y 800 4000", "circle marker-x marker-y -800 4000"]
+
+[xbox.sticks]
+title = "Both sticks in all directions"
+steps = [
+    "swing lx 1000 2000", "swing ly 1000 2000", "circle lx ly 1000 3000", "wait 300",
+    "swing rx 1000 2000", "swing ry 1000 2000", "circle rx ry 1000 3000",
+]
+
+[xbox.buttons]
+title = "Every button once"
+steps = [
+    "press a 120", "press b 120", "press x 120", "press y 120", "press y 120", "press lb 120", "press rb 120",
+    "press ls 120", "press rs 120", "press right 120", "press left 120", "press up 120", "press down 120",
+    "press guide 120", "press start 120", "press back 120", "wait 1000", "press b 120",
+]
+
+[xbox.triggers]
+title = "Triggers, half and whole"
+steps = [
+    "axis rt 500", "wait 800", "axis rt 1000", "wait 500", "axis rt 0", "wait 300",
+    "axis lt 500", "wait 800", "axis lt 1000", "wait 500", "axis lt 0", "wait 300",
+]
+
+[xbox.pull]
+title = "Pulled while it moves"
+steps = ["axis marker-x 600", "wait 1000", "unplug", "wait 4000", "plug", "wait 3000", "axis marker-x 0"]
+
+[keyboard.keys]
+title = "The movement keys in turn"
+steps = ["press w 500", "press s 500", "press a 500", "press d 500", "press q 500", "press e 500"]
+
+[keyboard.two]
+title = "Two keys at once"
+steps = [
+    "button w 1", "press d 600", "button w 0", "wait 300", "button s 1", "press a 600", "button s 0", "wait 300",
+]
+
+[pointer.drag]
+title = "Grab a marker and drag it"
+steps = ["grab", "drag 1 0 1000", "drag 1 1 1000", "drag -1 1 1500", "drag 0 0 1000", "wait 500", "drop"]
+
+[pointer.wheel]
+title = "Wheel"
+steps = ["grab", "wheel 3", "wait 700", "wheel -3", "wait 700", "drop"]
+
+[midi.slow]
+title = "Fader slowly up and down"
+steps = ["fade 1 1 0 127 4000", "wait 500", "fade 1 1 127 0 4000"]
+
+[midi.fast]
+title = "Fader fast back and forth"
+steps = [
+    "fade 1 1 0 127 400", "fade 1 1 127 0 400", "fade 1 1 0 127 250", "fade 1 1 127 0 250",
+    "fade 1 1 0 127 150", "fade 1 1 127 0 150",
+]

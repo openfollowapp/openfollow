@@ -5,21 +5,30 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
+import signal
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from station_check import movement
+
 from .access import Access, Caller
+from .film import Film
 from .jobs import BUSY, RESTORE, RUN, RUNNING, WAITING, Jobs, Refused
 from .reports import INTERNAL, RELEASED, ROOM, Reports, compare, missed, outcomes, time_of
 from .versions import MAIN, Version, Versions
 
 LIST_S, TESTBENCH_S, HAND_S = 30.0, 120.0, 240.0
+LET_GO_S = 10.0  # a movement run that is stopped still lets go of everything
 WRONG, SILENT = 2, 3  # station_check: a command that makes no sense, and a station that does not say what it is doing
 COMMAND_LINE = "the command line"
 AHEAD_S = 30 * 24 * 3600.0
@@ -43,12 +52,21 @@ class NotFound(Wrong):
 class Silent(Refused):
     """The station does not say what it is doing."""
 
+    def __init__(self, said: str, then: str = "") -> None:
+        super().__init__(f"{said}. {then}" if then else said)
+        self.said = said
+
 
 def _names(order: Mapping[str, Any], key: str) -> list[str]:
     names = order.get(key, [])
     if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
         raise Wrong(f"{key} is a list of names")
     return list(dict.fromkeys(names))
+
+
+def _text(file: int) -> str:
+    """All of an open file, wherever whoever writes it is."""
+    return os.pread(file, 65536, 0).decode(errors="replace")
 
 
 def told(answer: Mapping[str, Any]) -> str:
@@ -63,6 +81,8 @@ def _time(text: float | None) -> str | None:
 class Service:
     def __init__(self, jobs: Jobs, reports: Reports, versions: Versions, access: Access) -> None:
         self._jobs, self._reports, self._versions, self._access = jobs, reports, versions, access
+        self._beginning = threading.Lock()  # held until a movement run has begun
+        self.movement_trouble = ""  # why the last one broke off
 
     def _version(self, branch: Any) -> Version:
         if not isinstance(branch, str):
@@ -82,24 +102,29 @@ class Service:
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise Refused(f"the checks did not answer: {exc}") from exc
-        said = done.stderr.strip()
-        if done.returncode == SILENT:
-            raise Silent(said)
-        if done.returncode == BUSY:
-            raise Refused(self._why_busy())
-        if done.returncode == WRONG and said:
-            raise Wrong(said.splitlines()[-1])
-        if done.returncode == 1 and said and "Traceback" not in said:
-            raise Refused(said)
         if done.returncode:
-            raise Refused(f"the checks did not answer: {' '.join(said.splitlines()[-3:])}")
+            raise self._reason(done.returncode, done.stderr.strip())
         try:
             answer: dict[str, Any] = json.loads(done.stdout.splitlines()[-1])
         except (IndexError, ValueError) as exc:
             raise Refused("the checks did not answer") from exc
         return answer
 
+    def _reason(self, status: int, said: str) -> Exception:
+        """What the exit status of ``station_check`` and its last words mean."""
+        if status == SILENT:
+            return Silent(said)
+        if status == BUSY:
+            return Refused(self._why_busy())
+        if status == WRONG and said:
+            return Wrong(said.splitlines()[-1])
+        if status == 1 and said and "Traceback" not in said:
+            return Refused(said)
+        return Refused(f"the checks did not answer: {' '.join(said.splitlines()[-3:])}")
+
     def _why_busy(self) -> str:
+        if (played := self.moving()) is not None:
+            return f"a movement run goes on, {played['title']}; wait for it, or stop it"
         going = self.going()
         if going is None:
             return "the Testbench is in use for a moment, try again"
@@ -128,7 +153,7 @@ class Service:
 
     def testbench(self) -> dict[str, Any]:
         """What of the Testbench is there. During a run only that it goes on, which already shows most of it."""
-        if (going := self.going()) is not None:
+        if (going := self.going() or self.moving()) is not None:
             return {"in_use": going}
         try:
             return self._ask("testbench", wait_s=TESTBENCH_S)
@@ -147,16 +172,32 @@ class Service:
         if type(seconds) is not int or not 5 <= seconds <= 600:
             raise Wrong("seconds is a number from 5 to 600")
         if on:
-            return self._ask("plug", plug, "on", wait_s=HAND_S)
-        words = (plug, "off", f"--seconds={seconds}")
+            return self._by_hand("plug", plug, "on")
+        return self._interrupt(caller, silent, "plug", plug, "off", f"--seconds={seconds}")
+
+    def restart(self, caller: Caller, order: Mapping[str, Any]) -> dict[str, Any]:
+        """Start OpenFollow again; not while someone uses the station."""
+        if unknown := set(order) - {"although_silent"}:
+            raise Wrong(f"no such field: {', '.join(sorted(unknown))}")
+        silent = order.get("although_silent", False)
+        if type(silent) is not bool:
+            raise Wrong("although_silent is true or false")
+        return self._interrupt(caller, silent, "restart")
+
+    def _by_hand(self, *words: str) -> dict[str, Any]:
+        if self.moving() is not None:  # else it is waited for
+            raise Refused(self._why_busy())
+        return self._ask(*words, wait_s=HAND_S)
+
+    def _interrupt(self, caller: Caller, although_silent: bool, *words: str) -> dict[str, Any]:
         try:
-            return self._ask("plug", *words, wait_s=HAND_S)
+            return self._by_hand(*words)
         except Silent as exc:
-            if not silent:
-                raise Refused(f"{exc}. {ASK_A_PERSON}") from exc
+            if not although_silent:
+                raise Silent(exc.said, ASK_A_PERSON) from exc
             if not caller.person and not self._access.use_permit():
                 raise Refused(f"nobody has agreed to that. {ASK_A_PERSON}") from exc
-        return self._ask("plug", *words, "--although-silent", wait_s=HAND_S)
+        return self._by_hand(*words, "--although-silent")
 
     def use_device(self, _caller: Caller, pico: int, order: Mapping[str, Any]) -> dict[str, Any]:
         """Send commands to a Pico, which is a USB device on the station; not while someone uses that."""
@@ -167,7 +208,109 @@ class Service:
             raise Wrong("commands is a list of commands")
         if type(hold) is not bool:
             raise Wrong("hold is true or false")
-        return self._ask("pico", *(["--hold"] if hold else []), "--", str(pico), *commands, wait_s=HAND_S)
+        return self._by_hand("pico", *(["--hold"] if hold else []), "--", str(pico), *commands)
+
+    # -- movement runs ----------------------------------------------------------------
+
+    def movements(self) -> dict[str, Any]:
+        """The movement runs of every simulated device, the typical minute first, and the one that goes on."""
+        devices = {
+            device: {
+                "title": movement.DEVICES[device],
+                "runs": [
+                    {"name": run.name, "title": run.title, "seconds": round(run.seconds)} for run in runs.values()
+                ],
+            }
+            for device, runs in movement.load().items()
+        }
+        return {"devices": devices, "going": self.moving()}
+
+    def moving(self) -> dict[str, Any] | None:
+        """The movement run that goes on; ``played_s`` is ``None`` until it begins."""
+        going = self._jobs.movement()
+        if going is None:
+            return None
+        begun = going.pop("begun")
+        del going["pid"]
+        return {"kind": "movement"} | going | {"played_s": None if begun is None else round(time.time() - begun, 1)}
+
+    def play(self, _caller: Caller, pico: int, order: Mapping[str, Any]) -> dict[str, Any]:
+        """Begin a movement run on a Pico. The answer comes when it moves, and the run ends by itself."""
+        if set(order) != {"device", "name"}:
+            raise Wrong("needs the device and the name of a movement run")
+        device, name = order["device"], order["name"]
+        if not isinstance(device, str) or not isinstance(name, str):
+            raise Wrong("device and name are texts")
+        try:
+            movement.find(device, name)
+        except ValueError as exc:
+            raise NotFound(str(exc)) from exc
+        if not self._beginning.acquire(blocking=False):
+            raise Refused("another movement run is beginning")
+        try:
+            if self.moving() is not None or self.going() is not None:
+                raise Refused(self._why_busy())
+            self.movement_trouble = ""
+            return self._play(str(pico), device, name)
+        finally:
+            self._beginning.release()
+
+    def _play(self, *words: str) -> dict[str, Any]:
+        with tempfile.TemporaryFile("w+", encoding="utf-8") as said:  # not a pipe: it outlives the service
+            try:
+                child = subprocess.Popen(
+                    [sys.executable, "-m", "station_check", "move", *words],
+                    cwd=self._jobs.checks,
+                    stdin=subprocess.DEVNULL,
+                    stdout=said,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                )
+            except OSError as exc:
+                raise Refused(f"the checks did not answer: {exc}") from exc
+            threading.Thread(target=self._until_over, args=(child, os.dup(said.fileno())), daemon=True).start()
+            deadline = time.monotonic() + HAND_S
+            while time.monotonic() < deadline:
+                over = child.poll()
+                lines = _text(said.fileno()).splitlines(keepends=True)
+                for line in lines:
+                    if line.startswith("{") and line.endswith("\n"):
+                        begun: dict[str, Any] = json.loads(line)
+                        return begun
+                if over is not None:
+                    raise (
+                        self._reason(over, "".join(lines).strip())
+                        if over
+                        else Refused("it was stopped before it began")
+                    )
+                time.sleep(0.05)
+        child.terminate()
+        raise Refused("the movement run did not begin")
+
+    def _until_over(self, child: subprocess.Popen[bytes], said: int) -> None:
+        status = child.wait()
+        text = _text(said)
+        os.close(said)
+        if status and "{" in text:  # else whoever began it has been told
+            last = text.strip().splitlines()[-1]
+            self.movement_trouble = "Its program ended." if last.startswith("{") else last
+
+    def stop_movement(self, _caller: Caller) -> dict[str, Any]:
+        """End the movement run; nothing stays pressed or deflected."""
+        going = self._jobs.movement()
+        if going is None:
+            raise Refused("no movement run goes on")
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(going["pid"], signal.SIGTERM)
+        deadline = time.monotonic() + LET_GO_S
+        while self._jobs.movement() is not None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        return {"stopped": going["title"]}
+
+    # -- what HDMI shows ----------------------------------------------------------------
+
+    def film(self) -> Film:
+        return Film(self._jobs.runs / "card.lock", self._jobs.run_goes_on)
 
     # -- runs ---------------------------------------------------------------------
 

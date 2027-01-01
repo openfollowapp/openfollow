@@ -34,7 +34,7 @@ PIN = "472913"
 
 # Behaves as the file ``how`` beside it says.
 CHECKS = """
-import json, pathlib, signal, sys, time
+import fcntl, json, os, pathlib, signal, sys, time
 how = json.loads(pathlib.Path("how").read_text()) if pathlib.Path("how").exists() else {}
 command, *arguments = sys.argv[1:]
 with open("calls", "a") as calls:
@@ -45,7 +45,30 @@ if command == "list":
 elif command == "testbench":
     print("12:00:00 Pico 2 is not used: no answer")
     print(json.dumps(how.get("testbench", {"picos": [1], "station": {"answers": True}})))
-elif command in ("plug", "pico"):
+elif command == "move" and not how.get("exit"):
+    runs = pathlib.Path("../runs")
+    lock = open(runs / "running.lock", "a")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    state = {"pico": int(arguments[0]), "device": arguments[1], "name": arguments[2], "title": "Circle", "seconds": 8}
+    def tell(begun):
+        whole = runs / "moving.new"
+        whole.write_text(json.dumps(state | {"pid": os.getpid(), "begun": begun}))
+        whole.replace(runs / "moving.json")
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    try:
+        tell(None)
+        while pathlib.Path("plugging").exists():
+            time.sleep(0.01)
+        tell(time.time())
+        print(json.dumps(state), flush=True)
+        while pathlib.Path("hold").exists():
+            time.sleep(0.01)
+    finally:
+        (runs / "moving.json").unlink()
+    if how.get("breaks"):
+        print("Pico 1: no answer", file=sys.stderr)
+        sys.exit(1)
+elif command in ("plug", "pico", "restart", "move"):
     if how.get("dead") and "--although-silent" in arguments:
         print("the plug does not answer", file=sys.stderr)
         sys.exit(1)
@@ -55,7 +78,7 @@ elif command in ("plug", "pico"):
     if how.get("exit"):
         print(how.get("says", "the station is in use: a gate"), file=sys.stderr)
         sys.exit(how["exit"])
-    print(json.dumps({command: arguments}))
+    print(json.dumps(how.get("answer", {command: arguments})))
 elif command == "restore":
     while pathlib.Path("hold").exists():
         time.sleep(0.01)
@@ -165,6 +188,11 @@ class Rig:
 
     def how(self, **values: Any) -> None:
         (self.checks / "how").write_text(json.dumps(values), encoding="utf-8")
+
+    @property
+    def plugging(self) -> Path:
+        """While this file exists a movement run has not begun yet."""
+        return self.checks / "plugging"
 
     @property
     def held(self) -> Path:
@@ -313,7 +341,20 @@ def plan(*names: str, runs: int = 1) -> list[dict[str, Any]]:
 def load(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """The modules of the service."""
     monkeypatch.syspath_prepend(str(TEST_PI))
-    names = ("access", "api", "jobs", "markup", "mcp", "redact", "reports", "screen", "service", "versions", "web")
+    names = (
+        "access",
+        "api",
+        "jobs",
+        "markup",
+        "mcp",
+        "redact",
+        "reports",
+        "screen",
+        "service",
+        "versions",
+        "web",
+        "film",
+    )
     modules = {name: importlib.import_module(f"station_service.{name}") for name in names}
     return SimpleNamespace(main=importlib.import_module("station_service.__main__"), **modules)
 

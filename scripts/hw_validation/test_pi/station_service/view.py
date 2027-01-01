@@ -75,6 +75,11 @@ def alert(color: str, title: str, *more: Any) -> Markup:
     return tags.div(tags.b(title), " " if more else "", *more, cls=f"alert alert-{color} mb-0")
 
 
+def sentence(said: str) -> str:
+    """What the service or the checks said, as a sentence of its own."""
+    return f"{said[:1].upper()}{said[1:]}."
+
+
 def card(title: str, *body: Any) -> Markup:
     return tags.div(tags.div(title, cls="card-header fw-semibold"), *body, cls="card h-100")
 
@@ -89,11 +94,11 @@ def order_title(job: Mapping[str, Any]) -> str:
 
 def order_details(job: Mapping[str, Any]) -> str:
     wait = job.get("waits_for", "")
-    begins = f"Waits for {wait}"
+    begins = f"Waits for {wait}, ordered" if wait else "Ordered"
     if wait == "its time":
-        begins = when(datetime.fromisoformat(job["at"]).replace(tzinfo=None), datetime.now())
+        begins = f"{when(datetime.fromisoformat(job['at']).replace(tzinfo=None), datetime.now())}, ordered"
     source = f" Checks: {job['source']}." if job.get("source") else ""
-    return " ".join(part for part in (f"{begins}, ordered by {job['by']}.{source}", job["why"]) if part)
+    return " ".join(part for part in (f"{begins} by {job['by']}.{source}", job["why"]) if part)
 
 
 def checks(run: Mapping[str, Any]) -> Markup:

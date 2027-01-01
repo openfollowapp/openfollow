@@ -8,6 +8,8 @@ It has a session of its own in a cookie, which the API and MCP do not take, and 
 
 from __future__ import annotations
 
+import contextlib
+import functools
 import hashlib
 import http.cookies
 import math
@@ -24,26 +26,26 @@ from typing import Any
 
 from station_check import live
 
-from . import report_page, start_form
+from . import hand_page, report_page, start_form
 from .access import PERSON, SESSION_S, Access, Caller, Locked
 from .jobs import BROKEN_OFF, LAPSED, REFUSED, RUN, Refused
 from .markup import Markup, tags
 from .redact import clean
 from .reports import time_of
 from .screen import Screen
-from .service import NotFound, Service, Wrong, told
+from .service import NotFound, Service, Silent, Wrong, told
 from .versions import MAIN
-from .view import about_long, alert, card, checks, order_details, order_title, small, title_of, when
+from .view import about_long, alert, card, checks, order_details, order_title, sentence, small, title_of, when
 
 STATIC = Path(__file__).with_name("static")
 KINDS = {".css": "text/css", ".js": "text/javascript", ".txt": "text/plain"}
 COMMIT = Path(__file__).parents[1] / "commit"  # written when the service is installed
 REPOSITORY = "https://github.com/openfollowapp/openfollow"
 COOKIE = "testbench"
-PAGES = {"Status": "/", "Reports": "/reports"}
+PAGES = {"Status": "/", "By hand": "/hand", "Reports": "/reports"}
 RENEWED_S = 4
 # Looking at the devices takes seconds and keeps a run from starting meanwhile.
-LOOK_S, LOOK_ON_LOAD_S = 60.0, 10.0
+LOOK_S, LOOK_ON_LOAD_S, LOOK_BY_HAND_S = 60.0, 10.0, 20.0
 LEAST_WATTS = 0.5
 ME = Caller(PERSON, person=True)
 REPORTS, TROUBLES = 8, 3
@@ -147,8 +149,7 @@ def _power(name: str, plug: Mapping[str, Any] | None) -> Device:
     if "on" not in plug:
         return Device(name, "plug without answer", "Look whether its plug is in the Wi-Fi.")
     if not plug["on"]:
-        how = f'On a computer with the repository, make station-check ARGS="plug {name.lower()} on" switches it on.'
-        return Device(name, "no power", f"Its plug is off. {how}")
+        return Device(name, "no power", "Its plug is off. It can be switched on under By hand.")
     if plug["watts"] < LEAST_WATTS:
         return Device(name, "takes no power", "Its plug is on. Look at its supply and the cable.")
     return Device(name, f"on, {plug['watts']:.1f} W")
@@ -179,6 +180,9 @@ class Web:
         self._sums = {name: hashlib.sha256(data).hexdigest()[:10] for name, data in self._static.items()}
         self._version, self._source = _source()
         self._screen = Screen(live.directory())
+        self._film = service.film()
+        self._by_hand = threading.Lock()  # one thing at a time
+        self._doing = ""  # what goes on by hand
         report = r"/reports/(\d{8}-\d{6})"
         self._routes: list[tuple[str, re.Pattern[str], Callable[..., Answer]]] = [
             ("GET", re.compile(r"/"), self._status_page),
@@ -187,6 +191,13 @@ class Web:
             ("GET", re.compile(r"/choices"), self._choices),
             ("POST", re.compile(r"/runs"), self._start),
             ("POST", re.compile(r"/orders/(\d{1,9})/stop"), self._stop),
+            ("GET", re.compile(r"/hand"), self._hand_page),
+            ("GET", re.compile(r"/hand/state"), self._hand_state),
+            ("GET", re.compile(r"/hand/hdmi"), self._hdmi),
+            ("POST", re.compile(r"/hand/picos/([12])/(\w+)/([\w-]+)"), self._play),
+            ("POST", re.compile(r"/hand/stop"), self._stop_movement),
+            ("POST", re.compile(r"/hand/plugs/(station|camera)/(on|off)"), self._switch),
+            ("POST", re.compile(r"/hand/restart"), self._restart),
             ("GET", re.compile(r"/reports"), self._reports_page),
             ("GET", re.compile(report), self._report_page),
             ("GET", re.compile(report + r"/([\w.-]+\.png)"), self._picture),
@@ -594,19 +605,115 @@ class Web:
             asked = start_form.order(request.value, request.form.get("scope", []), request.form.get("test", []))
             job = self._service.start(ME, asked)
         except (Wrong, Refused) as exc:
-            return Answer(200, alert("danger", "Not ordered.", f"{clean(str(exc))}.").encode())
+            return Answer(200, alert("danger", "Not ordered.", sentence(clean(str(exc)))).encode())
         self._log(f"{ME.name}: POST /runs, {told(job)}")
         job = clean(job)
+        if job.get("waits_for") != "its time":  # this stays on the page while the order begins
+            job["waits_for"] = ""
         return self._now_different(alert("success", f"Order {job['id']}: {title_of(job)}.", order_details(job)))
 
     def _stop(self, _request: Request, number: str) -> Answer:
         try:
             job = self._service.stop(ME, int(number))
         except (Wrong, Refused) as exc:
-            return self._now_different(alert("danger", "Not stopped.", f"{clean(str(exc))}."))
+            return self._now_different(alert("danger", "Not stopped.", sentence(clean(str(exc)))))
         self._log(f"{ME.name}: POST /orders/{number}/stop, {told(job)}")
         words = "The run ends." if job["state"] == "stopping" else f"Order {number} is removed."
         return self._now_different(alert("success", words))
+
+    # -- by hand ----------------------------------------------------------------------
+
+    def _devices_now(self, request: Request | None) -> hand_page.Now:
+        """``request`` says which device is chosen for each Pico."""
+        movements = self._service.movements()
+        going = movements["going"] or {}
+        chosen = {}
+        for number, first in hand_page.PICOS.items():
+            wanted = request.value(f"device-{number}") if request else ""
+            plays = going.get("device") if going.get("pico") == number else None
+            chosen[number] = wanted if wanted in movements["devices"] else plays or first
+        found = self._devices.found or {"station": {"answers": False}}
+        states = {each.name.lower(): each.state for each in devices(found)}
+        plugs = {name: (states[name], plug.get("on") is not False) for name, plug in found.get("plugs", {}).items()}
+        run = self._service.going() is not None
+        return hand_page.Now(movements, chosen, plugs, run, self._doing)
+
+    def _hand_notes(self, now: hand_page.Now) -> list[Markup]:
+        if now.run:
+            return []
+        if not now.going and not self._doing:
+            self._devices.look(LOOK_BY_HAND_S)
+        trouble = clean(self._service.movement_trouble)
+        broke = [alert("danger", "The movement run broke off.", trouble)] if trouble else []
+        return [*broke, *self._notes(running=False)]
+
+    def _hand_page(self, _request: Request) -> Answer:
+        now = self._devices_now(None)
+        return self._page(200, "By hand", hand_page.page(now, *self._hand_notes(now)), signed_in=True)
+
+    def _hand_state(self, request: Request) -> Answer:
+        return Answer(200, self._hand_now(request).encode())
+
+    def _hand_now(self, request: Request) -> Markup:
+        now = self._devices_now(request)
+        return Markup(hand_page.renewed(now, *self._hand_notes(now)) + self._openfollow(hx_swap_oob="true"))
+
+    def _do(self, request: Request, doing: str, act: Callable[[], dict[str, Any]], anyway: str = "") -> Answer:
+        """An answer to a button of the page. With ``anyway`` a person may do it on a station that is silent."""
+        if not self._by_hand.acquire(blocking=False):
+            return Answer(200, (alert("danger", "Not done.", f"{self._doing}.") + self._hand_now(request)).encode())
+        self._doing = doing
+        said = Markup("")
+        try:
+            done = act()
+            self._log(f"{ME.name}: POST {request.path}, {told(done)}")
+            if "on_again_in_s" in done:
+                said = alert("success", f"The {done['plug']} is without power.", f"For {done['on_again_in_s']} s.")
+            elif "restarted" in done:
+                said = alert("success", "OpenFollow runs again.", f"That took {done['took_s']} s.")
+        except Silent as exc:
+            said = hand_page.silent(clean(exc.said), request.path.removeprefix("/hand/"), anyway)
+        except (Wrong, Refused) as exc:
+            said = alert("danger", "Not done.", sentence(clean(str(exc))))
+        finally:
+            self._doing = ""
+            self._by_hand.release()
+        return Answer(200, (said + self._hand_now(request)).encode())
+
+    def _play(self, request: Request, pico: str, device: str, name: str) -> Answer:
+        order = {"device": device, "name": name}
+        return self._do(request, hand_page.BEGINS, lambda: self._service.play(ME, int(pico), order))
+
+    def _stop_movement(self, request: Request) -> Answer:
+        with contextlib.suppress(Refused):  # it was over already
+            self._log(f"{ME.name}: POST {request.path}, {told(self._service.stop_movement(ME))}")
+        return Answer(200, self._hand_now(request).encode())
+
+    def _switch(self, request: Request, plug: str, state: str) -> Answer:
+        order: dict[str, Any] = {"on": state == "on"}
+        if state == "off":
+            order |= {"seconds": hand_page.CUT_S[plug], "although_silent": bool(request.value("anyway"))}
+
+        def act() -> dict[str, Any]:
+            done = self._service.switch(ME, plug, order)
+            self._devices.look(0.0)
+            return done
+
+        doing = f"The power of the {plug} is switched {state}"
+        return self._do(request, doing, act, "Cut it anyway")
+
+    def _restart(self, request: Request) -> Answer:
+        order = {"although_silent": bool(request.value("anyway"))}
+        act = functools.partial(self._service.restart, ME, order)
+        return self._do(request, "OpenFollow starts again", act, "Restart it anyway")
+
+    def _hdmi(self, request: Request) -> Answer:
+        """One picture for each question, so a slow connection gets fewer and never old ones."""
+        after = request.value("after")
+        picture = self._film.next(int(after) if after.isdecimal() else 0)
+        if picture is None:
+            return Answer(404, self._film.trouble.encode(), "text/plain")
+        return Answer(200, picture[1], "image/jpeg", {"X-Picture": str(picture[0])})
 
     # -- reports ----------------------------------------------------------------------
 

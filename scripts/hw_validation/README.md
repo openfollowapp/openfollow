@@ -199,7 +199,7 @@ make station-check ARGS=list
 ```
 
 The run belongs to the test Pi and goes on when the workstation sleeps; `ARGS=stop` ends
-it. Meanwhile the station is marked as busy (`scripts/station_busy.py`), so no gate starts
+it, or a movement run. Meanwhile the station is marked as busy (`scripts/station_busy.py`), so no gate starts
 there, and a run waits for a gate or a recording that is going on.
 
 - **Settings**: a run lays `station_profile.toml` over the station's own settings and puts
@@ -238,6 +238,13 @@ there, and a run waits for a gate or a recording that is going on.
   `unstable` when it passes then; its picture from the capture card, OpenFollow's log and
   the course of the markers are kept beside the report. Only `summary.md` is free of
   addresses and names.
+- **Movement runs**: `make station-check ARGS="move 1 mouse3d circle"` has Pico 1 play a short
+  one, with the settings the station has. Each device has some in
+  [`movements.toml`](test_pi/station_check/movements.toml), and first of all a minute of
+  typical movement: one marker of a real show, without where and when (`typical_minute.csv`),
+  turned into what the device has to do at the speed and curve this station has
+  (`movement.py`). The station is taken only while one lasts, and nothing stays pressed. A new
+  one is a `title` and its `steps` in that file, which explains the words; the tests play it.
 - **A new check** is a function with `@check` in `station_check/checks/`. The first part of
   its name is its area: a commit scope, `power` or `long`. `profiles.toml` says which checks run how often.
 
@@ -280,6 +287,11 @@ device, and a new PIN signs all of them out. Keys do not open it. Everything it 
   it had to be (`ctx.note(name, value, limit)`), the picture and the log of OpenFollow. What
   passed is folded below. A report can be compared with an earlier one, and its pictures of the
   room camera allowed to assistants or no longer.
+- **By hand** is for trying something at once. Each Pico plays the movement runs of the device
+  it is to be; Play becomes Stop. The plugs are switched and OpenFollow is restarted here, and
+  the page asks before it interrupts a station that does not say what it is doing. Above it is
+  the running HDMI picture (`film.py`), whatever the station shows, for people who signed in
+  only. A run locks the page and gets the capture card.
 
 The API is JSON. Every request needs `Authorization: Bearer <key>` or `Authorization: PIN
 <pin>`; five wrong ones lock the sender out for a minute.
@@ -293,6 +305,10 @@ The API is JSON. Every request needs `Authorization: Bearer <key>` or `Authoriza
 | `DELETE /runs/<id>` | take an order from the list or stop its run, which still restores the settings |
 | `POST /plugs/station`, `/plugs/camera` | switch a plug: `on`, and `seconds` (5 to 600) after which one that is off comes on again by itself |
 | `POST /picos/1`, `/picos/2` | use a simulated device: `commands` as in [`pico/main.py`](test_pi/pico/main.py) or `wait <ms>`, and `hold` to leave pressed what is pressed |
+| `GET /movements` | the movement runs of each device, and the one that goes on |
+| `POST /picos/1/movement`, `/picos/2/movement` | play one: `device` and `name`. Answers once it has begun |
+| `DELETE /movement` | stop it; the device lets go of everything |
+| `POST /restart` | restart OpenFollow on the station |
 | `POST /restore` | have the station get its settings back after a run that died |
 | `GET /reports`, `GET /reports/<name>?than=<name>` | what the runs found, also those from the command line, and what differs from an earlier one |
 | `GET /reports/<name>/<file>.png` | what HDMI showed, within the rules below |
@@ -310,9 +326,10 @@ claude mcp add --transport http station-checks http://openfollow-test-pi.local:8
 - One run goes on at a time, also with those from the command line; the others wait. The
   list survives a restart, and a run goes on when only the service restarts.
 - An order whose time passed more than an hour ago while the test Pi was off lapses.
-- By hand nothing is switched or pressed during a run or while a gate or a recording goes on;
-  the station also keeps its power during an update and while somebody is logged in.
-- A station that does not say what it is doing keeps its power until a person agrees: with the
+- By hand nothing is switched, pressed or restarted during a run, a movement run, a gate or a
+  recording; nor is OpenFollow restarted during an update. The station also keeps its power
+  then and while somebody is logged in.
+- A station that does not say what it is doing is not interrupted until a person agrees: with the
   PIN in the request, or with `python3 -m station_service allow-cut` on the test Pi, which
   lets an assistant try it once in the next ten minutes (`although_silent`). The same goes for
   the camera. The Picos are not used then at all.

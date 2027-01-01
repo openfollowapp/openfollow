@@ -38,6 +38,20 @@ def find_device(devices: Path = DEVICES) -> str | None:
     return found[0] if found else None
 
 
+def command(device: str, pixels: str, rate: int) -> list[str]:
+    """What writes the pictures of the card to its output, for ``read``."""
+    size = f"--set-fmt-video=width={WIDTH},height={HEIGHT},pixelformat={pixels}"
+    return ["v4l2-ctl", "-d", device, size, f"--set-parm={rate}", "--stream-mmap", "--stream-to-hdr=-"]
+
+
+def read(stream: IO[bytes], keep: Callable[[bytes], None]) -> None:
+    while len(header := stream.read(8)) == 8:
+        magic, length = struct.unpack("!4sI", header)
+        if magic != MAGIC:
+            return
+        keep(stream.read(length))
+
+
 class Capture:
     def __init__(self, command: list[str], fluent: list[str]) -> None:
         self._newest: Picture | None = None
@@ -47,26 +61,14 @@ class Capture:
 
     @classmethod
     def open(cls, device: str) -> Capture:
-        def command(pixels: str, rate: int) -> list[str]:
-            size = f"--set-fmt-video=width={WIDTH},height={HEIGHT},pixelformat={pixels}"
-            return ["v4l2-ctl", "-d", device, size, f"--set-parm={rate}", "--stream-mmap", "--stream-to-hdr=-"]
-
-        return cls(command("YUYV", 5), command("MJPG", 60))
+        return cls(command(device, "YUYV", 5), command(device, "MJPG", 60))
 
     def _start(self, command: list[str], keep: Callable[[bytes], None]) -> None:
         self._process = subprocess.Popen(
             command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True
         )
-        self._thread = threading.Thread(target=self._read, args=(self._process.stdout, keep), daemon=True)
+        self._thread = threading.Thread(target=read, args=(self._process.stdout, keep), daemon=True)
         self._thread.start()
-
-    @staticmethod
-    def _read(stream: IO[bytes], keep: Callable[[bytes], None]) -> None:
-        while len(header := stream.read(8)) == 8:
-            magic, length = struct.unpack("!4sI", header)
-            if magic != MAGIC:
-                return
-            keep(stream.read(length))
 
     def _keep(self, data: bytes) -> None:
         if len(data) == SIZE:  # the card also hands on pictures it has not got whole

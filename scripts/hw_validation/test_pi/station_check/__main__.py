@@ -14,10 +14,12 @@
 
 ``run`` holds the station, loads its test settings and puts its own back at the end. ``restore`` does that by hand
 after a run that could not. ``testbench`` says as JSON what of the Testbench is there. ``plug`` and ``pico`` do by hand
-what the checks do; a plug that is switched off comes on again after its seconds.
+what the checks do; a plug that is switched off comes on again after its seconds. ``move`` plays a movement run of
+movements.toml, ``restart`` starts OpenFollow again.
 
 The exit status of a run is 1 when a check did not pass or the run did not finish, of any command 4 when a run is going
-on that it cannot go beside, and of ``plug`` 3 when the station does not say what it is doing (``--although-silent``).
+on that it cannot go beside, and of ``plug`` and ``restart`` 3 when the station does not say what it is doing
+(``--although-silent``).
 """
 
 from __future__ import annotations
@@ -37,7 +39,7 @@ from typing import Any
 from pico_command import PORTS
 from pico_command import Pico as SerialPort
 
-from . import capture, hand, live, registry, report
+from . import capture, hand, live, movement, registry, report
 from .plug import NAMES, Plug, load_plugs
 from .receivers import Receivers
 from .runner import Pico, Rig, Run, Runner, stop_on_signals
@@ -45,7 +47,10 @@ from .station import CheckFailed, RigError, Station
 
 RUNS = Path.home() / "station-checks"
 PID = RUNS / "running.pid"
-LOCK_S = 60.0  # ``testbench`` holds it for a moment, longer when the station is silent
+MOVING = "moving.json"  # in RUNS, the movement run that goes on
+CARD = "card.lock"  # in RUNS, held by whoever has the capture card open
+CARD_S = 10.0  # the service, which shows its picture in a browser, lets go of it as soon as a run begins
+LOCK_S = 120.0  # ``testbench`` holds it for a moment, longer when the station is silent; the longest movement run 70 s
 SILENT, BUSY = 3, 4  # exit statuses
 
 
@@ -80,6 +85,14 @@ def _parser() -> argparse.ArgumentParser:
     pico.add_argument("number", choices=sorted(PORTS))
     pico.add_argument("commands", nargs="+")
     pico.add_argument("--hold", action="store_true", help="leave pressed what is pressed at the end")
+    move = commands.add_parser("move", help="play a short movement run on a simulated device")
+    move.add_argument("number", choices=sorted(PORTS))
+    move.add_argument("device", choices=movement.DEVICES)
+    move.add_argument("name", help="of the run in movements.toml, typical for a minute of movement from a show")
+    restart = commands.add_parser("restart", help="start OpenFollow again")
+    restart.add_argument(
+        "--although-silent", action="store_true", help="also when the station does not say who uses it"
+    )
     run = commands.add_parser("run", help="run checks")
     run.add_argument("--profile", help="a set of checks from profiles.toml, short without --test")
     run.add_argument("--scope", action="append", default=[], help="also every check of this area")
@@ -126,14 +139,40 @@ def _list(as_json: bool) -> None:
         print(f"profile {name}: {len(picked)} checks, about {registry.duration(picked) / 60:.0f} min")
 
 
+def _ours(pid: int) -> bool:
+    try:
+        return b"station_check" in Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return False
+
+
 def _running() -> int | None:
     try:
         pid = int(PID.read_text(encoding="utf-8"))
-        if b"station_check" in Path(f"/proc/{pid}/cmdline").read_bytes():
-            return pid
     except (OSError, ValueError):
-        pass
-    return None
+        return None
+    return pid if _ours(pid) else None
+
+
+def _moving() -> dict[str, Any] | None:
+    """What a movement run left that goes on or died."""
+    try:
+        left: dict[str, Any] = json.loads((RUNS / MOVING).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return left
+
+
+def _let_go_of(left: dict[str, Any]) -> None:
+    """The Pico of a movement run that died still has pressed what was pressed."""
+    try:
+        pico = Pico(left["pico"], SerialPort(PORTS[str(left["pico"])]))
+        try:
+            pico.do("release")
+        finally:
+            pico.close()
+    except (OSError, KeyError, RigError) as exc:
+        log(f"A movement run that died may have left something pressed: {exc}")
 
 
 @contextlib.contextmanager
@@ -149,11 +188,14 @@ def _alone() -> Iterator[None]:
             except BlockingIOError:
                 pid = _running()
                 if (pid is not None and pid != os.getpid()) or time.monotonic() >= deadline:
-                    raise RunGoesOn("a run is going on already; end it with stop") from None
+                    raise RunGoesOn("a run or a movement run is going on already; end it with stop") from None
             time.sleep(0.2)
         if _running() not in (None, os.getpid()):  # one that does not take the lock
             raise RunGoesOn("a run is going on already; end it with stop")
-        PID.unlink(missing_ok=True)  # of one that died, its number may be that of another program by now
+        if (moved := _moving()) is not None:
+            _let_go_of(moved)
+        for left in (PID, RUNS / MOVING):  # by one that died, its number may be that of another program by now
+            left.unlink(missing_ok=True)
         yield
 
 
@@ -228,11 +270,68 @@ def _pico(options: argparse.Namespace) -> int:
     return 0
 
 
+def _restart(options: argparse.Namespace) -> int:
+    station = Station(options.station, options.data_dir, options.python)
+    print(json.dumps(hand.restart(station, although_silent=options.although_silent)))
+    return 0
+
+
+def _move(options: argparse.Namespace) -> int:
+    wanted = movement.find(options.device, options.name)
+    try:
+        pico = Pico(int(options.number), SerialPort(PORTS[options.number]))
+    except OSError as exc:
+        raise RigError(f"Pico {options.number}: {exc}") from exc
+    state = {"pid": os.getpid(), "pico": pico.number, "device": wanted.device, "name": wanted.name}
+    state |= {"title": wanted.title, "seconds": wanted.seconds}
+
+    def tell(begun: float | None) -> None:
+        whole = RUNS / f"{MOVING}.new"
+        whole.write_text(json.dumps(state | {"begun": begun}), encoding="utf-8")
+        whole.replace(RUNS / MOVING)
+
+    def begun() -> None:
+        tell(time.time())
+        print(json.dumps({name: value for name, value in state.items() if name != "pid"}), flush=True)
+
+    try:
+        tell(None)
+        ended = movement.play(Station(options.station, options.data_dir, options.python), pico, wanted, begun)
+    finally:
+        pico.close()
+        (RUNS / MOVING).unlink(missing_ok=True)
+    log("The movement run is over." if ended else "The movement run was stopped.")
+    return 0
+
+
 def _run(options: argparse.Namespace) -> int:
     picked = registry.select(registry.load_checks(), _wanted(options))
     plugs = load_plugs()
     with _alone():
         return _run_checks(options, picked, plugs)
+
+
+@contextlib.contextmanager
+def _card() -> Iterator[capture.Capture | None]:
+    """The capture card, for as long as a run lasts."""
+    device = capture.find_device()
+    with (RUNS / CARD).open("a") as file:
+        deadline = time.monotonic() + CARD_S
+        while device:
+            try:
+                fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    log("Another program has the capture card.")
+                    device = None
+            time.sleep(0.1)
+        card = capture.Capture.open(device) if device else None
+        try:
+            yield card
+        finally:
+            if card is not None:
+                card.close()
 
 
 def _run_checks(options: argparse.Namespace, picked: list[tuple[registry.Check, int]], plugs: dict[str, Plug]) -> int:
@@ -244,29 +343,27 @@ def _run_checks(options: argparse.Namespace, picked: list[tuple[registry.Check, 
     wanted = {"profile": profile, "scopes": options.scope, "tests": options.test, "repeat": options.repeat}
     run = Run(started, directory, by=options.by, source=options.source, wanted=wanted)
     picos = _open_picos()
-    device = capture.find_device()
-    card = capture.Capture.open(device) if device else None
-    if card is None:
-        log("No capture card: no pictures, and no checks of the Operator Screen.")
     station = Station(options.station, options.data_dir, options.python)
     receivers = Receivers()
-    runner = Runner(station, picos, run, rig=Rig(receivers, card, plugs.get("camera"), plugs.get("station")), log=log)
-    runner.progress = lambda: report.write(run)
-    memory = live.directory()
-    watched: contextlib.AbstractContextManager[None] = contextlib.nullcontext()
-    if card and memory:
-        seen = live.Live(memory)
-        runner.may_be_seen, watched = seen.allow, seen.shown(card.newest)
     try:
-        with watched:
-            runner.execute(picked, wait_s=options.wait * 60)
+        with _card() as card:
+            if card is None:
+                log("No capture card: no pictures, and no checks of the Operator Screen.")
+            rig = Rig(receivers, card, plugs.get("camera"), plugs.get("station"))
+            runner = Runner(station, picos, run, rig=rig, log=log)
+            runner.progress = lambda: report.write(run)
+            memory = live.directory()
+            watched: contextlib.AbstractContextManager[None] = contextlib.nullcontext()
+            if card and memory:
+                seen = live.Live(memory)
+                runner.may_be_seen, watched = seen.allow, seen.shown(card.newest)
+            with watched:
+                runner.execute(picked, wait_s=options.wait * 60)
     finally:
         report.write(run)
         receivers.close()
         for pico in picos.values():
             pico.close()
-        if card is not None:
-            card.close()
         PID.unlink(missing_ok=True)
     for trouble in run.trouble:
         log(trouble)
@@ -294,17 +391,29 @@ def main(arguments: Sequence[str] | None = None) -> int:
     try:
         if options.command == "run":
             return _run(options)
-        if act := {"restore": _restore, "testbench": _testbench, "plug": _plug, "pico": _pico}.get(options.command):
+        act = {
+            "restore": _restore,
+            "testbench": _testbench,
+            "plug": _plug,
+            "pico": _pico,
+            "move": _move,
+            "restart": _restart,
+        }.get(options.command)
+        if act is not None:
             with _alone():
                 return act(options)
         if options.command == "list":
             _list(options.json)
-        elif (pid := _running()) is None:
-            log("No run is going on.")
-        else:
+        elif (pid := _running()) is not None:
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGTERM)
             log("The run ends and restores the station's settings.")
+        elif (moving := _moving()) is not None and _ours(moving["pid"]):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(moving["pid"], signal.SIGTERM)
+            log("The movement run ends and lets go of everything.")
+        else:
+            log("No run is going on.")
     except RunGoesOn as exc:
         print(exc, file=sys.stderr)
         return BUSY

@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 from email.message import Message
 from typing import Any
 
+from station_check import movement
+
 from .access import Caller
 from .jobs import Refused
 from .redact import clean
@@ -121,7 +123,8 @@ TOOLS: dict[str, Tool] = {
     "get_testbench": Tool(
         "Look at the Testbench",
         "Whether the station answers and is free, its OpenFollow version, and which simulated devices, plugs and "
-        "capture card are there; during a run what goes on instead. Takes a few seconds and disturbs nothing.",
+        "capture card are there; during a run or a movement run what goes on instead. Takes a few seconds and disturbs "
+        "nothing.",
         lambda service, _caller, _order: service.testbench(),
     ),
     "start_run": Tool(
@@ -181,7 +184,7 @@ TOOLS: dict[str, Tool] = {
         "Switch a plug",
         "Switch the power of the station or of its camera on, or off for some seconds after which it comes on again by "
         "itself. Refused during a run, and off also while a gate or a recording goes on; the station also during an "
-        "update or while somebody is logged in. The station is cut off hard: restarting OpenFollow is the gentler way "
+        "update or while somebody is logged in. The station is cut off hard: restart_openfollow is the gentler way "
         "when it still answers.",
         lambda service, caller, order: service.switch(
             caller, order["plug"], {name: value for name, value in order.items() if name != "plug"}
@@ -204,16 +207,58 @@ TOOLS: dict[str, Tool] = {
         changes=True,
         destroys=True,
     ),
+    "restart_openfollow": Tool(
+        "Restart OpenFollow",
+        "Start OpenFollow on the station again and wait until it runs, up to two minutes. Refused during a run, and "
+        "while a gate, a recording or an update goes on.",
+        lambda service, caller, order: service.restart(caller, order),
+        {
+            "although_silent": {
+                "type": "boolean",
+                "description": "Also when the station does not say what it is doing. Needs a person's consent before.",
+            },
+        },
+        changes=True,
+        destroys=True,
+    ),
+    "list_movements": Tool(
+        "List the movement runs",
+        "The short movement runs of each simulated device with their seconds, and the one that goes on. typical is a "
+        "minute of movement like in a show.",
+        lambda service, _caller, _order: service.movements(),
+    ),
+    "play_movement": Tool(
+        "Play a movement run",
+        "Make a Pico this USB device on the station and play one of list_movements. The answer comes when it begins; "
+        "it ends by itself and leaves nothing pressed. Refused during a run and while a gate or a recording goes on. "
+        "It moves real markers of the station, which sends them to its network.",
+        lambda service, caller, order: service.play(
+            caller, order["pico"], {name: order[name] for name in ("device", "name")}
+        ),
+        {
+            "pico": {"type": "integer", "minimum": 1, "maximum": 2, "description": "1 or 2, its controller slot"},
+            "device": {"type": "string", "enum": list(movement.DEVICES)},
+            "name": {"type": "string"},
+        },
+        ("pico", "device", "name"),
+        changes=True,
+    ),
+    "stop_movement": Tool(
+        "Stop the movement run",
+        "End the movement run that goes on; everything is let go of.",
+        lambda service, caller, _order: service.stop_movement(caller),
+        changes=True,
+    ),
     "use_device": Tool(
         "Use a simulated device",
-        "Make a Pico a USB device on the station and use it. Commands, one text each: plug mouse3d | gamepad | xbox | "
-        "midi | keyboard | mouse | pointer; unplug; axis <name> <-1000 to 1000>; button <name> <0 or 1>; note "
-        "<channel> <number> <velocity>; cc <channel> <number> <value>; move <right> <down>; wheel <steps>; at <x> <y>; "
-        "release; status; wait <ms>. Axes: x y z pitch roll yaw of mouse3d; lx ly rx ry of gamepad and xbox, also lt "
-        "rt of xbox. Buttons: left right of mouse3d; a b x y lb rb back start ls rs up down left right of gamepad and "
-        "xbox, also lt rt of gamepad; left right middle of mouse and pointer; of keyboard the keys by their US names, "
-        "like w, enter, leftshift. Hold a button for 100 ms or more. It moves real markers of the station, which sends "
-        "them to its network.",
+        "For movements that list_movements does not have. Make a Pico a USB device on the station and use it. "
+        "Commands, one text each: plug mouse3d | gamepad | xbox | midi | keyboard | mouse | pointer; unplug; axis "
+        "<name> <-1000 to 1000>; button <name> <0 or 1>; note <channel> <number> <velocity>; cc <channel> <number> "
+        "<value>; move <right> <down>; wheel <steps>; at <x> <y>; release; status; wait <ms>. Axes: x y z pitch roll "
+        "yaw of mouse3d; lx ly rx ry of gamepad and xbox, also lt rt of xbox. Buttons: left right of mouse3d; a b x y "
+        "lb rb back start ls rs up down left right of gamepad and xbox, also lt rt of gamepad; left right middle of "
+        "mouse and pointer; of keyboard the keys by their US names, like w, enter, leftshift. Hold a button for 100 "
+        "ms or more. It moves real markers of the station, which sends them to its network.",
         lambda service, caller, order: service.use_device(
             caller, order["pico"], {name: value for name, value in order.items() if name != "pico"}
         ),

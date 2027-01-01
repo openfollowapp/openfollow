@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import fcntl
 import importlib
 import json
 import os
@@ -129,6 +130,7 @@ class _Web(ThreadingHTTPServer):
     recording = "idle"
     stalled = locked = False
     own_keyboards = 0
+    move_speed = 2.0
     recorded: str | None = None
     undeletable: tuple[str, ...] = ()
     stops = 0
@@ -150,7 +152,15 @@ class _Web(ThreadingHTTPServer):
     def slots(self) -> list[dict[str, Any]]:
         names = {"mouse3d": "SpaceNavigator", "gamepad": "Logitech Dual Action", "xbox": "Xbox 360 Controller"}
         return [
-            {"controller_index": number - 1, "connected": True, "name": names[port.device], "effective_speed": 2.0}
+            {
+                "controller_index": number - 1,
+                "connected": True,
+                "name": names[port.device],
+                "port_key": f"usb:host:{number}",
+                "marker_id": number,
+                "parked": False,
+                "effective_speed": self.move_speed,
+            }
             for number, port in self.ports.items()
             if port.device in names
         ]
@@ -297,7 +307,10 @@ def station(tool: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPat
     )
     _script(commands / "journalctl", '#!/bin/bash\necho "the log"\n')
     _script(commands / "dpkg-query", "#!/bin/bash\nprintf 1.2.3\n")
-    _script(commands / "systemctl", '#!/bin/bash\necho "some.service loaded failed failed"\n')
+    _script(
+        commands / "systemctl",
+        '#!/bin/bash\n[ "$1" = is-active ] && exit 3\necho "some.service loaded failed failed"\n',
+    )
     monkeypatch.setenv("PATH", f"{commands}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setattr(tool.runner, "RESTORE_PAUSE_S", 0.01)
     monkeypatch.setattr(tool.station, "SETTLE_S", 0.0)
@@ -1486,6 +1499,7 @@ def test_who_uses_a_station_is_known_while_openfollow_does_not_answer(
     agent = tool.agent.Agent(tmp_path)
     monkeypatch.setattr(agent, "op_http", lambda _path: _raise(OSError("not running")))
     assert agent.op_in_use() == wanted
+    assert agent.op_restartable() == ("an update" if updating else "")  # whoever is logged in stays that
 
 
 @pytest.mark.integration
@@ -1505,6 +1519,194 @@ def test_a_device_by_hand(station: _Station, command: Callable[..., int], capsys
     assert command("pico", "--hold", "2", "button a 1") == 0
     assert station.ports[2].sent[-1] == "button a 1"
     assert (station.home / ".openfollow-busy").read_text(encoding="utf-8") == ""
+
+
+@pytest.fixture
+def quick(station: _Station, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Movement runs that take no time; what ``moving.json`` says at each pause."""
+    seen: list[dict[str, Any]] = []
+
+    def sleep(_seconds: float) -> None:
+        seen.append(json.loads((station.runs / "moving.json").read_text(encoding="utf-8")))
+
+    monkeypatch.setattr(station.tool.main.movement, "time", SimpleNamespace(sleep=sleep, monotonic=time.monotonic))
+    return seen
+
+
+@pytest.mark.integration
+def test_a_movement_run_by_hand(
+    station: _Station, command: Callable[..., int], quick: list[dict[str, Any]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert command("move", "2", "gamepad", "triggers") == 0
+    sent = station.ports[2].sent
+    assert sent[:3] == ["status", "plug gamepad OFTEST2", "button rt 1"] and sent[-1] == "release"
+    begun, over = capsys.readouterr().out.splitlines()
+    title = {"pico": 2, "device": "gamepad", "name": "triggers", "title": "Triggers", "seconds": 3.2}
+    assert json.loads(begun) == title and over.endswith("The movement run is over.")
+    assert quick[0] == title | {"pid": os.getpid(), "begun": None}
+    assert quick[-1]["begun"] == pytest.approx(time.time(), abs=60)
+    assert not (station.runs / "moving.json").exists()
+    assert (station.home / ".openfollow-busy").read_text(encoding="utf-8") == ""
+
+
+@pytest.mark.integration
+def test_a_typical_minute_with_the_settings_of_the_station(
+    station: _Station, command: Callable[..., int], quick: list[dict[str, Any]]
+) -> None:
+    assert quick == []
+    speeds = {}
+    for speed in (2.0, 8.0):
+        station.web.move_speed = speed
+        station.ports[1].sent.clear()
+        assert command("move", "1", "mouse3d", "typical") == 0
+        values = [int(words.split()[2]) for words in station.ports[1].sent if words.startswith("axis")]
+        speeds[speed] = max(map(abs, values))
+    assert 0 < speeds[8.0] < speeds[2.0] <= 1000  # a faster marker needs less
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("words", "status", "said"),
+    [
+        (("1", "mouse3d", "gone"), 2, "no such movement run: mouse3d gone"),
+        (("1", "mouse3d", "circle"), 1, "the station is in use: a recording"),
+    ],
+)
+def test_a_movement_run_that_is_not_played(
+    station: _Station,
+    command: Callable[..., int],
+    capsys: pytest.CaptureFixture[str],
+    words: tuple[str, ...],
+    status: int,
+    said: str,
+) -> None:
+    station.web.recording = "recording"
+    assert command("move", *words) == status
+    assert capsys.readouterr().err.strip() == said
+    assert station.ports[1].sent == [] and not (station.runs / "moving.json").exists()
+
+
+@pytest.mark.integration
+def test_what_a_dead_movement_run_left_is_gone_with_the_next_command(
+    station: _Station, command: Callable[..., int]
+) -> None:
+    for left, sent in (('{"pico": 2}', ["release", "status"]), ('{"pico": 7}', ["status"]), ("", ["status"])):
+        (station.runs / "moving.json").write_text(left, encoding="utf-8")
+        station.ports[2].sent.clear()
+        assert command("testbench") == 0
+        assert station.ports[2].sent == sent  # what was pressed is let go of
+        assert not (station.runs / "moving.json").exists()
+
+
+@pytest.mark.integration
+def test_stop_ends_a_movement_run(
+    station: _Station, command: Callable[..., int], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    killed: list[tuple[int, int]] = []
+    main = station.tool.main
+    monkeypatch.setattr(main, "os", SimpleNamespace(**vars(os) | {"kill": lambda *how: killed.append(how)}))
+    monkeypatch.setattr(main, "_ours", lambda pid: pid == 41)
+    (station.runs / "moving.json").write_text('{"pid": 41}', encoding="utf-8")
+    assert command("stop") == 0 and killed == [(41, signal.SIGTERM)]
+    (station.runs / "moving.json").write_text('{"pid": 42}', encoding="utf-8")
+    assert command("stop") == 0 and len(killed) == 1
+    assert "The movement run ends" in (said := capsys.readouterr().out) and "No run is going on." in said
+
+
+@pytest.mark.integration
+def test_nothing_greets_beside_the_answer_of_the_station(tool: SimpleNamespace) -> None:
+    """What is said there ends up in the message a person gets."""
+    code = "from station_check import agent; print(agent._deflections(0.0, 'linear')[50])"
+    path = os.pathsep.join([str(Path(tool.agent.__file__).parents[1]), *sys.path])
+    env = os.environ | {"PYTHONPATH": path}
+    env.pop("PYGAME_HIDE_SUPPORT_PROMPT", None)
+    done = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60)
+    assert (done.stdout, done.stderr) == ("500\n", "")
+
+
+@pytest.mark.unit
+def test_the_axis_that_steers_is_the_one_of_the_settings(tool: SimpleNamespace, tmp_path: Path) -> None:
+    def steer(device: str, settings: str) -> dict[str, tuple[str, int]]:
+        (tmp_path / "config.toml").write_text(settings, encoding="utf-8")
+        found = tool.agent.Agent(tmp_path).op_feel(device)["steer"]
+        for _axis, _sign, needed in found.values():
+            assert needed == sorted(needed) and len(needed) == 101 and 0 <= needed[0] <= needed[-1] <= 1000
+        return {way: (axis, sign) for way, (axis, sign, _needed) in found.items()}
+
+    tilted = 'map_pan_x = "none"\nmap_pan_y = "none"\nmap_lift = "none"\nmap_pitch = "y"\nmap_roll = "x"\n'
+    assert steer("mouse3d", "") == {"x": ("x", 1), "y": ("y", -1), "z": ("z", -1)}
+    assert steer("mouse3d", f"[mouse3d]\n{tilted}") == {"x": ("roll", -1), "y": ("pitch", -1)}
+    assert steer("mouse3d", f"[mouse3d]\n{tilted}invert_roll = true\n")["x"] == ("roll", 1)
+    assert steer("gamepad", "") == {"x": ("rx", 1), "y": ("ry", 1)}
+    assert steer("xbox", '[controller]\nmove_xy_stick = "left"\ninvert_y = true\n') == {"x": ("lx", 1), "y": ("ly", -1)}
+    assert steer("keyboard", "") == {}
+
+
+@pytest.mark.integration
+def test_openfollow_is_restarted_by_hand(
+    station: _Station, command: Callable[..., int], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    station.web.recording = "recording"
+    assert command("restart") == 1 and "in use: a recording" in capsys.readouterr().err
+    station.web.recording = "idle"
+    done: list[str] = []
+    monkeypatch.setattr(station.tool.station.Station, "restart", lambda _link: done.append("restart"))
+    call = station.tool.station.Station.call
+    asked: list[str] = []
+
+    def answer(link: Any, op: str, **words: Any) -> Any:
+        asked.append(op)
+        return "an update" if asked.count("restartable") == 1 and op == "restartable" else call(link, op, **words)
+
+    monkeypatch.setattr(station.tool.station.Station, "call", answer)
+    assert command("restart") == 1 and done == [] and "restartable" in asked
+    assert command("restart") == 0 and done == ["restart"]
+    assert json.loads(capsys.readouterr().out)["restarted"] is True
+    assert (station.home / ".openfollow-busy").read_text(encoding="utf-8") == ""
+
+
+@pytest.mark.integration
+def test_a_silent_station_is_restarted_only_when_somebody_says_so(
+    station: _Station, command: Callable[..., int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    done: list[str] = []
+    monkeypatch.setattr(station.tool.station.Station, "restart", lambda _link: done.append("restart"))
+
+    def silent(_link: Any, _path: str) -> Any:
+        raise station.tool.station.StationError("OpenFollow does not answer")
+
+    with monkeypatch.context() as only:  # it may record although its web interface hangs
+        only.setattr(station.tool.station.Station, "get", silent)
+        assert command("restart") == 3 and done == []
+    monkeypatch.setattr(station.tool.station, "SSH", ("false",))
+    assert command("restart") == 3 and done == []
+    assert command("restart", "--although-silent") == 0 and done == ["restart"]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("lets_go", [True, False])
+def test_a_run_gets_the_capture_card_from_whoever_shows_its_picture(
+    station: _Station, command: Callable[..., int], monkeypatch: pytest.MonkeyPatch, lets_go: bool
+) -> None:
+    main, closed = station.tool.main, list[bool]()
+    card = SimpleNamespace(newest=lambda: None, save=lambda _path: False, close=lambda: closed.append(True))
+    opened: list[str] = []
+    monkeypatch.setattr(main.capture, "find_device", lambda: "card")
+    monkeypatch.setattr(main.capture.Capture, "open", lambda device: opened.append(device) or card)
+    monkeypatch.setattr(main, "CARD_S", 0.05)
+    _only_check(station.tool, monkeypatch, _pass)
+    with (station.runs / "card.lock").open("a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        if lets_go:
+            sleep = time.sleep
+
+            def let_go(seconds: float) -> None:
+                fcntl.flock(held, fcntl.LOCK_UN)
+                sleep(min(seconds, 0.01))
+
+            monkeypatch.setattr(main, "time", SimpleNamespace(**vars(time) | {"sleep": let_go}))
+        assert command("run", "--test=test.one", f"--report={station.runs / '20300101-000000'}") == 0
+    assert (opened, closed) == ((["card"], [True]) if lets_go else ([], []))
 
 
 @pytest.mark.integration

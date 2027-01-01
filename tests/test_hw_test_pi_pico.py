@@ -90,6 +90,22 @@ def test_mouse3d_axes_reach_full_deflection_on_the_station(name: str, value: int
     assert decoded == {axis: 1.0 if axis == name else 0.0 for axis in decoded}
 
 
+def test_the_checks_know_which_way_openfollow_counts_each_axis(monkeypatch: pytest.MonkeyPatch) -> None:
+    from pyspacemouse import get_device_specs
+
+    from openfollow.input.mouse3d import _AXIS_SOURCE
+
+    monkeypatch.syspath_prepend(str(PICO.parent))
+    named = importlib.import_module("station_check.agent").MOUSE3D_AXES
+    spec = next(s for s in get_device_specs().values() if (s.vendor_id, s.product_id) == (0x046D, 0xC626))
+    for name, source in _AXIS_SOURCE.items():
+        axis, sign = named[name]
+        reports = {r[0]: r for r in _run(roles.Mouse3D(), f"axis {axis} 1000")}
+        at = spec.mappings[source]
+        raw = struct.unpack("<h", bytes((reports[at.channel][at.byte1], reports[at.channel][at.byte2])))[0]
+        assert raw * at.scale / spec.axis_scale == sign, name
+
+
 def test_mouse3d_repeats_while_deflected_and_reports_rest_once() -> None:
     role = roles.Mouse3D()
     assert role.due() == []

@@ -444,6 +444,8 @@ class OscTransmitterManager:
         # so a hot-reload keeps the throttle state; cleared on
         # ``restart()`` when the id is dropped.
         self._last_event_fire_ts: dict[str, float] = {}
+        # When a Fader on change row held back by its rate is due: the value the fader stops at is always sent.
+        self._fader_due: dict[str, float] = {}
 
     def attach_event_bus(self, event_bus: InputEventBus) -> None:
         """Subscribe the manager to an input event bus for Hotkey /
@@ -564,6 +566,9 @@ class OscTransmitterManager:
                 rid: ts
                 for rid, ts in self._last_event_fire_ts.items()
                 if rid in new_rows and rid not in invalidate_cache
+            }
+            self._fader_due = {
+                rid: due for rid, due in self._fader_due.items() if rid in new_rows and rid not in restart_phase
             }
             # A row enabled again or given another trigger is due on the next beat.
             self._stream_start = {
@@ -775,6 +780,7 @@ class OscTransmitterManager:
         # sends" invariant.
         with self._lock:
             self._event_plans.clear()
+            self._fader_due.clear()
             thread = self._thread
         if thread is None:
             return True
@@ -803,7 +809,8 @@ class OscTransmitterManager:
     # ------------------------------------------------------------------
 
     def _loop(self) -> None:
-        # Ticks every beat while a Stream row is enabled, otherwise sleeps until woken. Beats fall on deadlines:
+        # Ticks every beat while a Stream row is enabled, otherwise sleeps until woken or a held-back fader row
+        # is due. Beats fall on deadlines:
         # one up to an interval late is caught up at once, after a longer stall the next falls an interval later.
         deadline = self._clock()
         while True:
@@ -819,13 +826,30 @@ class OscTransmitterManager:
                     deadline = now + _TICK_INTERVAL_S
                 self._stop.wait(max(0.0, deadline - now))
             else:
-                self._wake.wait()
+                self._wake.wait(self._until_fader_due())
                 deadline = self._clock()
 
     def _queue(self, plans: list[_TickPlan]) -> None:
         """Queue event plans for the scheduler and wake it. Caller holds the manager lock."""
         self._event_plans.extend(plans)
         self._wake.set()
+
+    def _until_fader_due(self) -> float | None:
+        """Seconds until the next held-back fader row is due; ``None`` when none is held back."""
+        with self._lock:
+            due = min(self._fader_due.values(), default=None)
+        return None if due is None else max(0.0, due - time.monotonic())
+
+    def _take_event_plans(self) -> list[_TickPlan]:
+        """The queued event plans and those of held-back fader rows now due. Caller holds the manager lock."""
+        plans = self._event_plans
+        self._event_plans = []
+        now = time.monotonic()
+        for row_id in [rid for rid, due in self._fader_due.items() if now >= due]:
+            del self._fader_due[row_id]
+            self._last_event_fire_ts[row_id] = now
+            plans.extend(self._plans_for_row(self._rows[row_id]))
+        return plans
 
     def _tick_once(self) -> None:
         """Run one scheduler beat. Snapshots an immutable
@@ -870,9 +894,7 @@ class OscTransmitterManager:
             # Drain queued event-driven plans onto this tick so they
             # render + send on the scheduler thread, not the emitting
             # input thread. The list swap under the lock is atomic.
-            if self._event_plans:
-                plans.extend(self._event_plans)
-                self._event_plans.clear()
+            plans.extend(self._take_event_plans())
             return plans
 
     def process_pending_events(self) -> None:
@@ -883,8 +905,7 @@ class OscTransmitterManager:
         without coupling Stream-row cadence into the assertion.
         """
         with self._lock:
-            plans = list(self._event_plans)
-            self._event_plans.clear()
+            plans = self._take_event_plans()
         for plan in plans:
             self._fire_plan(plan)
 
@@ -1169,8 +1190,10 @@ class OscTransmitterManager:
         Throttle: per-row time-based – the last-fire timestamp is
         compared against ``1.0 / trigger.rate_hz`` so the row can't emit
         faster than its rate even when the bus fires on every distinct
-        value. ``rate_hz`` is snapped to the valid set at save time, so
-        the division can't hit ``0`` or negative.
+        value. A change held back by the rate makes the row due at the end
+        of its window, so the value the fader stops at is always sent.
+        ``rate_hz`` is snapped to the valid set at save time, so the
+        division can't hit ``0`` or negative.
 
         ``value`` is read back through ``fader_resolver`` at render time
         rather than carried on the plan, so the latest value wins when
@@ -1198,11 +1221,21 @@ class OscTransmitterManager:
                     continue
                 if trigger.fader != fader_index:
                     continue
-                last = self._last_event_fire_ts.get(cfg.id, 0.0)
-                if now - last < 1.0 / trigger.rate_hz:
-                    continue
-                self._last_event_fire_ts[cfg.id] = now
-                self._queue(self._plans_for_row(row))
+                self._fire_fader_row(row, trigger.rate_hz, now)
+
+    def _fire_fader_row(self, row: OscTransmitter, rate_hz: int, now: float) -> None:
+        """Queue a fader row's plans, or make it due at the end of its rate window. Caller holds the manager lock."""
+        row_id = row.cfg.id
+        due = self._last_event_fire_ts.get(row_id, 0.0) + 1.0 / rate_hz
+        if now < due:
+            if row_id not in self._fader_due:
+                self._fader_due[row_id] = due
+                # An idle scheduler takes the deadline up.
+                self._wake.set()
+            return
+        self._fader_due.pop(row_id, None)
+        self._last_event_fire_ts[row_id] = now
+        self._queue(self._plans_for_row(row))
 
     def _handle_marker_fader_change(
         self,
@@ -1232,11 +1265,7 @@ class OscTransmitterManager:
                     continue
                 if trigger.marker_id != marker_id:
                     continue
-                last = self._last_event_fire_ts.get(cfg.id, 0.0)
-                if now - last < 1.0 / trigger.rate_hz:
-                    continue
-                self._last_event_fire_ts[cfg.id] = now
-                self._queue(self._plans_for_row(row))
+                self._fire_fader_row(row, trigger.rate_hz, now)
 
     def _explicit_marker_resolver(
         self,

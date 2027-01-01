@@ -5973,6 +5973,93 @@ class _DynamicPadElement:
         self.connected.append((signal, callback))
 
 
+class TestARejectedLoginIsNotHammered:
+    """Cameras lock the login after a handful of failures, and then refuse the right password too."""
+
+    @pytest.fixture
+    def receiver(self, fake_gst, fake_glib, fake_input_cls, monkeypatch) -> receiver_mod.GstNativeSinkReceiver:
+        policy = replace(FakeInput._reconnect_policy, max_attempts=3, heal_interval=5.0, connection_timeout=0)
+        monkeypatch.setattr(FakeInput, "_reconnect_policy", policy)
+        monkeypatch.setattr(FakeInput, "create_pipeline_result", FakePipeline())
+        r = _make_receiver(input_config={"fake_source": "cam-1"})
+        r._pipeline_assembler.create_placeholder_pipeline = lambda: FakePipeline()
+        r._pipeline_assembler.create_hold_pipeline = lambda: FakePipeline("hold")
+        return r
+
+    _REJECTED = BusError("Unauthorized", RESOURCE_DOMAIN, RESOURCE_NOT_AUTHORIZED)
+    _UNREACHABLE = BusError("Could not open resource for reading", RESOURCE_DOMAIN, RESOURCE_OPEN_READ)
+
+    @staticmethod
+    def _wait_for_the_next_attempt(r: receiver_mod.GstNativeSinkReceiver, glib: Any) -> float:
+        """Run the timers until the source is dialled again; the seconds that took."""
+        waited, dialled = 0.0, FakeInput.create_pipeline_call_count
+        while FakeInput.create_pipeline_call_count == dialled:
+            timer = r._state.reconnect_source_id if r._state.reconnect_source_id is not None else r._heal_source_id
+            assert timer is not None, "nothing tries again"
+            delay_ms, callback = glib.timers.pop(timer)
+            waited += delay_ms / 1000
+            callback()
+        return waited
+
+    def _waits(self, r: receiver_mod.GstNativeSinkReceiver, glib: Any, error: BusError, times: int) -> list[float]:
+        waits = []
+        for _ in range(times):
+            r._handle_bus_error(error)
+            waits.append(self._wait_for_the_next_attempt(r, glib))
+        return waits
+
+    def test_each_rejection_waits_longer(self, receiver, fake_glib) -> None:
+        waits = self._waits(receiver, fake_glib, self._REJECTED, 7)
+        assert waits == pytest.approx([30, 60, 120, 240, 300, 300, 300], abs=2)
+        assert receiver.status_marker.failure == VideoFailure.UNAUTHORIZED
+
+    def test_an_unreachable_camera_is_still_retried_quickly(self, receiver, fake_glib) -> None:
+        assert max(self._waits(receiver, fake_glib, self._UNREACHABLE, 6)) < 10
+
+    def test_a_camera_that_stops_answering_after_a_rejection_is_retried_quickly(self, receiver, fake_glib) -> None:
+        self._waits(receiver, fake_glib, self._REJECTED, 3)
+        assert max(self._waits(receiver, fake_glib, self._UNREACHABLE, 6)) < 10
+
+    def test_a_longer_heal_interval_stands(self, receiver, fake_glib) -> None:
+        receiver.set_recovery_timers(heal_interval=45.0)
+        assert self._waits(receiver, fake_glib, self._REJECTED, 2) == pytest.approx([45, 60], abs=2)
+
+    def test_healing_switched_off_stays_off(self, receiver, fake_glib) -> None:
+        receiver.set_recovery_timers(heal_interval=0.0)
+        # The quick attempts are all there is then, so a camera that is just restarting keeps them.
+        assert max(self._waits(receiver, fake_glib, self._REJECTED, 2)) < 2
+        receiver._handle_bus_error(self._REJECTED)
+        _, callback = fake_glib.timers.pop(receiver._state.reconnect_source_id)
+        callback()
+        assert receiver._heal_source_id is None
+
+    def test_a_saved_login_is_tried_at_once_and_counts_afresh(self, receiver, fake_glib) -> None:
+        self._waits(receiver, fake_glib, self._REJECTED, 3)
+        dialled = FakeInput.create_pipeline_call_count
+        receiver.swap_input("fake", {"fake_source": "cam-1", "password": "new"})
+        assert FakeInput.create_pipeline_call_count == dialled + 1
+        assert self._waits(receiver, fake_glib, self._REJECTED, 1) == pytest.approx([30], abs=2)
+
+    def test_another_source_counts_afresh(self, receiver, fake_glib) -> None:
+        self._waits(receiver, fake_glib, self._REJECTED, 3)
+        receiver.set_source("cam-2")
+        assert self._waits(receiver, fake_glib, self._REJECTED, 1) == pytest.approx([30], abs=2)
+
+    def test_the_log_names_the_rejection_and_no_spent_attempts(self, receiver, fake_glib, caplog) -> None:
+        with caplog.at_level(logging.INFO):
+            self._waits(receiver, fake_glib, self._REJECTED, 1)
+        assert "rejected the login" in caplog.text
+        assert "Max reconnect attempts" not in caplog.text
+        assert "offered again in 30 s" in caplog.text
+
+    def test_video_ends_the_count(self, receiver, fake_glib) -> None:
+        self._waits(receiver, fake_glib, self._REJECTED, 3)
+        receiver._state.set_placeholder_pipeline(False)
+        receiver._state.mark_frame_received()
+        # A login that showed video may be refused once while the camera restarts.
+        assert self._waits(receiver, fake_glib, self._REJECTED, 3) == pytest.approx([5, 30, 60], abs=2)
+
+
 class TestTheDiagnosisSurvivesToTheStateTheOperatorSees:
     """Every path that ends in a visible "no video" state carries a reading.
 

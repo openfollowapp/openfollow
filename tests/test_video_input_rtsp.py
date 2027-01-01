@@ -12,9 +12,15 @@ videoconvert), the pad-added callbacks for both ``rtspsrc`` and
 
 from __future__ import annotations
 
+import base64
+import contextlib
+import logging
 import socket
+import threading
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
+from urllib.parse import unquote, urlsplit
 
 import pytest
 
@@ -30,6 +36,7 @@ from openfollow.video.inputs import _pin
 from openfollow.video.inputs._base import RECORD_TAP
 from openfollow.video.inputs.rtsp import RtspInput
 from tests._fake_gst import FakeElement, FakePad, FakePipeline, make_fake_gst
+from tests._real_gst import real_gst
 
 pytestmark = pytest.mark.unit
 
@@ -259,6 +266,78 @@ class TestAnAddressFamilyFailureMovesTheHostToTcp:
         assert self._protocols(RtspInput(), self._URL) == 0x7
 
 
+class _RejectingCamera:
+    """An RTSP server on this host that answers every login with 401 and keeps what it was offered."""
+
+    def __init__(self, scheme: str, *, asks_on_options: bool = False) -> None:
+        self._asks_on_options = asks_on_options
+        self._challenge = f'{scheme} realm="cam"' + (', nonce="1"' if scheme == "Digest" else "")
+        self.logins: list[str] = []
+        self._listener = socket.create_server(("127.0.0.1", 0))
+        self.port = self._listener.getsockname()[1]
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def __enter__(self) -> _RejectingCamera:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._listener.close()
+
+    def answer(self, method: str, authorization: str) -> tuple[str, str, str]:
+        """Status, one header and the body for *method*."""
+        return "401 Unauthorized", f"WWW-Authenticate: {self._challenge}", ""
+
+    def _accept(self) -> None:
+        while True:
+            try:
+                connection, _ = self._listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._serve, args=(connection,), daemon=True).start()
+
+    def _serve(self, connection: socket.socket) -> None:
+        # rtspsrc may drop the connection in the middle of a request.
+        with contextlib.suppress(ConnectionError), connection, connection.makefile("rb") as requests:
+            while line := requests.readline():
+                method = line.split()[0]
+                headers = {}
+                while (header := requests.readline().decode().strip()) != "":
+                    name, _, value = header.partition(":")
+                    headers[name.lower()] = value.strip()
+                if "authorization" in headers:
+                    self.logins.append(headers["authorization"])
+                status, extra, body = "200 OK", "Public: OPTIONS, DESCRIBE, SETUP, PLAY", ""
+                if method != b"OPTIONS" or self._asks_on_options:
+                    status, extra, body = self.answer(method.decode(), headers.get("authorization", ""))
+                head = f"RTSP/1.0 {status}\r\nCSeq: {headers['cseq']}\r\n{extra}\r\n"
+                connection.sendall(f"{head}Content-Length: {len(body)}\r\n\r\n{body}".encode())
+
+
+class _OneTimeNonceCamera(_RejectingCamera):
+    """Takes any login, but each nonce for one request only, and says nothing of a stale one."""
+
+    _SDP = (
+        "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=x\r\nc=IN IP4 0.0.0.0\r\nt=0 0\r\n"
+        "m=video 0 RTP/AVP 26\r\na=rtpmap:26 JPEG/90000\r\na=control:track1\r\n"
+    )
+
+    def __init__(self, *, asks_on_options: bool) -> None:
+        super().__init__("Digest", asks_on_options=asks_on_options)
+        self._nonce = 0
+        self.set_up = threading.Event()
+
+    def answer(self, method: str, authorization: str) -> tuple[str, str, str]:
+        if f'nonce="{self._nonce}"' not in authorization:
+            return "401 Unauthorized", f'WWW-Authenticate: Digest realm="cam", nonce="{self._nonce}"', ""
+        self._nonce += 1
+        if method == "OPTIONS":
+            return "200 OK", "Public: OPTIONS, DESCRIBE, SETUP, PLAY", ""
+        if method == "DESCRIBE":
+            return "200 OK", "Content-Type: application/sdp", self._SDP
+        self.set_up.set()
+        return "461 Unsupported Transport", "Session: 1", ""
+
+
 class TestRtspCredentials:
     """A camera that needs a login and does not get one never connects.
 
@@ -282,59 +361,126 @@ class TestRtspCredentials:
         assert src is not None
         return src
 
-    def test_credentials_drive_the_element_properties(self) -> None:
-        src = self._rtspsrc(
-            {
-                "rtsp_url": "rtsp://192.168.0.182:554/video/stream1",
-                "rtsp_user": "operator",
-                "rtsp_password": "hunter2",
-            }
-        )
-        assert src.properties["user-id"] == "operator"
-        assert src.properties["user-pw"] == "hunter2"
-        assert src.properties["location"] == "rtsp://192.168.0.182:554/video/stream1"
+    def _location(self, **config: object) -> str:
+        src = self._rtspsrc(config)
+        # There rtspsrc would offer a rejected login eight times per connection.
+        assert "user-id" not in src.properties
+        assert "user-pw" not in src.properties
+        return str(src.properties["location"])
 
-    @pytest.mark.parametrize("password", ["p@ss:word/1", "with spaces", "  padded  "])
-    def test_password_reaches_the_element_verbatim(self, password: str) -> None:
+    def test_the_login_is_handed_over_in_the_location(self) -> None:
+        location = self._location(
+            rtsp_url="rtsp://192.0.2.10:554/video/stream1?ch=1", rtsp_user="operator", rtsp_password="hunter2"
+        )
+        assert location == "rtsp://operator:hunter2@192.0.2.10:554/video/stream1?ch=1"
+
+    @pytest.mark.parametrize("password", ["p@ss:word/1", "with spaces", "  padded  ", "50%41#?", "gr\u00fc\u00df"])
+    def test_any_password_reaches_the_camera_verbatim(self, password: str) -> None:
         """The point of the field is that it needs no URL-encoding: a password
         with ``@``, ``:`` or ``/`` breaks a URL but must survive intact here.
         Edge whitespace is kept too - it can be part of the password and is
         invisible in a password field, so trimming it would fail auth silently.
         """
-        src = self._rtspsrc(
-            {
-                "rtsp_url": "rtsp://cam:554/s",
-                "rtsp_user": "operator",
-                "rtsp_password": password,
-            }
-        )
-        assert src.properties["user-pw"] == password
+        location = self._location(rtsp_url="rtsp://cam:554/s", rtsp_user="op@site", rtsp_password=password)
+        parts = urlsplit(location)
+        assert (parts.hostname, parts.port, parts.path) == ("cam", 554, "/s")
+        assert (unquote(parts.username or ""), unquote(parts.password or "")) == ("op@site", password)
 
     def test_username_is_trimmed(self) -> None:
-        src = self._rtspsrc({"rtsp_url": "rtsp://cam:554/s", "rtsp_user": "  operator  ", "rtsp_password": "x"})
-        assert src.properties["user-id"] == "operator"
+        location = self._location(rtsp_url="rtsp://cam:554/s", rtsp_user="  operator  ", rtsp_password="x")
+        assert location == "rtsp://operator:x@cam:554/s"
 
     def test_fields_outrank_a_credential_left_in_the_url(self) -> None:
-        """``rtspsrc`` tries URL userinfo before ``user-id``/``user-pw``, so a
-        stale login in the URL would otherwise beat what the operator typed."""
-        src = self._rtspsrc(
-            {
-                "rtsp_url": "rtsp://stale:old@192.168.0.182:554/s",
-                "rtsp_user": "operator",
-                "rtsp_password": "hunter2",
-            }
+        location = self._location(
+            rtsp_url="rtsp://stale:old@192.0.2.10:554/s", rtsp_user="operator", rtsp_password="hunter2"
         )
-        assert src.properties["location"] == "rtsp://192.168.0.182:554/s"
-        assert src.properties["user-id"] == "operator"
-        assert src.properties["user-pw"] == "hunter2"
+        assert location == "rtsp://operator:hunter2@192.0.2.10:554/s"
 
     def test_only_a_password_is_enough_to_take_the_field_path(self) -> None:
         """Some cameras authenticate on a password alone; an empty username
         must not drop the whole login back to the URL path."""
-        src = self._rtspsrc({"rtsp_url": "rtsp://stale:old@cam:554/s", "rtsp_user": "", "rtsp_password": "hunter2"})
-        assert src.properties["location"] == "rtsp://cam:554/s"
-        assert src.properties["user-id"] == ""
-        assert src.properties["user-pw"] == "hunter2"
+        location = self._location(rtsp_url="rtsp://stale:old@cam:554/s", rtsp_user="", rtsp_password="hunter2")
+        assert location == "rtsp://:hunter2@cam:554/s"
+
+    @pytest.mark.parametrize("stale", ["old:pa#ss", "old:p@ss", "old", ":old"])
+    def test_any_login_left_in_the_url_is_replaced_whole(self, stale: str) -> None:
+        location = self._location(rtsp_url=f"rtsp://{stale}@cam:554/s?to=a@b", rtsp_user="op", rtsp_password="x")
+        assert location == "rtsp://op:x@cam:554/s?to=a@b"
+
+    def test_an_address_without_a_scheme_is_left_as_it_is(self) -> None:
+        assert self._location(rtsp_url="cam:554/s", rtsp_user="operator", rtsp_password="x") == "cam:554/s"
+
+    def test_the_login_stays_out_of_the_log(self, caplog: pytest.LogCaptureFixture) -> None:
+        with caplog.at_level(logging.DEBUG):
+            self._location(rtsp_url="rtsp://cam:554/s", rtsp_user="operator", rtsp_password="hunter2")
+        assert "RTSP source" in caplog.text
+        assert "hunter2" not in caplog.text and "operator" not in caplog.text
+
+    def test_the_login_is_repeated_as_typed_once_the_stream_is_described(self) -> None:
+        src = self._rtspsrc({"rtsp_url": "rtsp://cam:554/s", "rtsp_user": " operator ", "rtsp_password": " p@ss "})
+        (described,) = [callback for signal, callback in src.signals if signal == "on-sdp"]
+        described(src, None)
+        assert (src.properties["user-id"], src.properties["user-pw"]) == ("operator", " p@ss ")
+
+    @pytest.mark.parametrize(
+        ("requests", "repeated"),
+        [(["OPTIONS", "DESCRIBE", "DESCRIBE"], False), (["OPTIONS", "OPTIONS", "DESCRIBE"], True)],
+        ids=["asked on DESCRIBE", "taken on OPTIONS"],
+    )
+    def test_the_login_is_repeated_from_the_description_on_when_options_took_it(
+        self, requests: list[str], repeated: bool
+    ) -> None:
+        from gi.repository import GstRtsp
+
+        src = self._rtspsrc({"rtsp_url": "rtsp://cam:554/s", "rtsp_user": "operator", "rtsp_password": "x"})
+        (before_send,) = [callback for signal, callback in src.signals if signal == "before-send"]
+        for name in requests:
+            request = (None, getattr(GstRtsp.RTSPMethod, name), "rtsp://cam:554/s", None)
+            assert before_send(src, SimpleNamespace(parse_request=lambda request=request: request)) is True
+        assert ("user-pw" in src.properties) is repeated
+
+    @staticmethod
+    def _real_pipeline(gst: Any, camera: _RejectingCamera) -> Any:
+        if gst.ElementFactory.find("rtspsrc") is None:
+            pytest.skip("rtspsrc is not installed")
+        sink = gst.ElementFactory.make("fakesink", None)
+        return RtspInput().create_pipeline(
+            config={
+                "rtsp_url": f"rtsp://127.0.0.1:{camera.port}/s",
+                "rtsp_user": "operator",
+                "rtsp_password": "p@ss: 1",
+            },
+            sink=sink,
+            build_overlay_tail=lambda _pipeline, convert, end: convert.link(end),
+            prepare_sink=lambda: sink,
+        )
+
+    @pytest.mark.parametrize("asks_on_options", [False, True])
+    def test_a_camera_that_asks_again_for_every_request_gets_the_login_again(self, asks_on_options: bool) -> None:
+        gst = real_gst()
+        with _OneTimeNonceCamera(asks_on_options=asks_on_options) as camera:
+            pipeline = self._real_pipeline(gst, camera)
+            pipeline.set_state(gst.State.PLAYING)
+            try:
+                assert camera.set_up.wait(10), camera.logins
+            finally:
+                pipeline.set_state(gst.State.NULL)
+
+    @pytest.mark.parametrize("asks_on_options", [False, True])
+    @pytest.mark.parametrize("scheme", ["Digest", "Basic"])
+    def test_a_rejected_login_is_offered_once_per_connection(self, scheme: str, asks_on_options: bool) -> None:
+        gst = real_gst()
+        with _RejectingCamera(scheme, asks_on_options=asks_on_options) as camera:
+            pipeline = self._real_pipeline(gst, camera)
+            pipeline.set_state(gst.State.PLAYING)
+            try:
+                error = pipeline.get_bus().timed_pop_filtered(10 * gst.SECOND, gst.MessageType.ERROR)
+            finally:
+                pipeline.set_state(gst.State.NULL)
+        assert error is not None
+        assert len(camera.logins) == 1
+        if scheme == "Basic":
+            assert base64.b64decode(camera.logins[0].split()[1]) == b"operator:p@ss: 1"
 
     def test_the_password_renders_as_a_password_input(self) -> None:
         """A visible credential is a credential in the next screenshot."""

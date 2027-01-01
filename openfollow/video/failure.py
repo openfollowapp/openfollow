@@ -104,6 +104,10 @@ _DECODE_CODES = frozenset({STREAM_DECODE, STREAM_DEMUX})
 # answered" from "something answered no".
 _REFUSED_MARKERS = ("connection refused", "econnrefused")
 
+# rtspsrc's wording for an answer about the login it gives no code of its own: a camera
+# that locked the login says 403, and one may ask for it again after the session description.
+_LOGIN_MARKERS = ("forbidden (403)", "error (403)", "error (401)")
+
 # An RTSP server that has nothing at the requested path answers with a session
 # description listing no media rather than a 404, which reaches us as a generic
 # settings failure. The wording is gstrtspsrc's own, not a camera's.
@@ -331,7 +335,7 @@ def classify_failure(
     saw_video = phase >= ConnectionPhase.DECODING
 
     if domain == RESOURCE_DOMAIN:
-        if code == RESOURCE_NOT_AUTHORIZED:
+        if code == RESOURCE_NOT_AUTHORIZED or any(marker in text for marker in _LOGIN_MARKERS):
             return VideoFailure.UNAUTHORIZED
         if code == RESOURCE_NOT_FOUND:
             return VideoFailure.STREAM_NOT_FOUND

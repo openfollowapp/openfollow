@@ -10,7 +10,7 @@ All config lives in `config.toml` (auto-reloaded when file changes on disk).
 | `video_source_type` | `"testpattern"` | `"testpattern"` (Media Gallery, the default), `"ndi"`, `"srt"`, `"rtsp"`, `"rtp"`, `"picam"`, `"v4l2"` (Linux USB camera), `"avf"` (macOS USB camera), or any registered plugin ID |
 | `<input>_orientation` | `"normal"` | Picture orientation per video input (not the Media Gallery); a change clears the calibration. See [video](video.md#picture-orientation-picture_orientationpy) |
 | `srt_passphrase` | `""` | SRT encryption key; drives `srtsrc.passphrase` and outranks a `?passphrase=` in the URL |
-| `rtsp_user` / `rtsp_password` | `""` | RTSP login; drives `rtspsrc.user-id` / `user-pw` and outranks URL userinfo. **Not** device-local: shared across stations pointed at the same camera, so both survive export / peer broadcast (`web_pin` does not). Redacted in the diagnostics bundle |
+| `rtsp_user` / `rtsp_password` | `""` | RTSP login; handed to `rtspsrc` in its `location` and outranks URL userinfo. **Not** device-local: shared across stations pointed at the same camera, so both survive export / peer broadcast (`web_pin` does not). Redacted in the diagnostics bundle |
 | `psn_system_name` | `"OpenFollow"` | Shown in PSN + web UI |
 | `psn_source_iface` | `""` | Bind PSN / beacon to this interface **by name**; empty = auto-detect |
 | `psn_axes_up` / `psn_axes_swap_xy` / `psn_axes_flip_x\|y\|z` | `"z"` / `False` | PSN's wire axes, in and out; `OtpOutputConfig` / `RttrpmOutputConfig` carry the same five as `axes_*`. See [outputs](outputs.md#output-axes-axespy) |

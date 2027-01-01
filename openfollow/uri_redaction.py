@@ -150,11 +150,6 @@ def _split_query(uri: str) -> tuple[str, str, str, str]:
 def strip_uri_userinfo(uri: str) -> str:
     """Return ``uri`` with any ``user:pass@`` prefix removed from its authority.
 
-    Hands a bare location to an element that authenticates from explicit
-    credential properties instead: ``rtspsrc`` tries URL userinfo first and
-    only falls back to ``user-id`` / ``user-pw``, so a credential left in the
-    URL would outrank the one the operator typed into the form.
-
     A schemeless ``user:pass@host/s`` (common RTSP shorthand) is handled too –
     ``urlsplit`` parses its userinfo as a bogus scheme with an empty netloc,
     so a plain pass-through would leave the password in place.

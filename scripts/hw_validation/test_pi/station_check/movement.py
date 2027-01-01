@@ -148,9 +148,10 @@ def _faded() -> Steps:
 class _Mouse:
     """Names places on the screen by where they are on the stage, from the marker it grabs."""
 
-    def __init__(self, station: Station, marker: int) -> None:
-        self._station, self._marker = station, marker
-        self._from = station.position(marker)
+    def __init__(self, station: Station) -> None:
+        feel = station.call("feel", device="pointer")
+        self._station, self._marker, self._plane = station, feel["marker"], feel["plane"]
+        self._from = station.position(self._marker)
         self._screen = station.stats()["system"]["output_resolution"]
         if self._screen is None:
             raise RigError("the station draws no picture, so the mouse cannot find a marker")
@@ -159,7 +160,11 @@ class _Mouse:
     def places(self, ways: Sequence[tuple[float, float]]) -> list[str]:
         """The commands that point at these places, in metres from where the marker was; at its ground circle."""
         width, height = self._screen["width"], self._screen["height"]
-        body = {"w": width, "h": height, "points": [[self._from[0] + x, self._from[1] + y, 0.0] for x, y in ways]}
+        body = {
+            "w": width,
+            "h": height,
+            "points": [[self._from[0] + x, self._from[1] + y, self._plane] for x, y in ways],
+        }
         commands = []
         for seen in self._station.post("/api/scene/project", body)["points"]:
             if seen is None or not (0 <= seen[0] < width and 0 <= seen[1] < height):
@@ -226,7 +231,7 @@ def _pointed(words: list[str], mouse: _Mouse) -> Steps:
 def commands(movement: Movement, station: Station) -> list[tuple[int, str]]:
     """Everything the Pico is told, and when, without what would change nothing."""
     told: list[tuple[int, str]] = []
-    mouse = _Mouse(station, station.call("feel", device="pointer")["marker"]) if movement.device == "pointer" else None
+    mouse = _Mouse(station) if movement.device == "pointer" else None
     begin, steered = 0, ""
     for step in movement.steps:
         words = step.split()
@@ -263,9 +268,7 @@ def _become(pico: Pico, device: str) -> None:
 
 
 def _let_go(pico: Pico, sent: Sequence[str]) -> None:
-    """Nothing stays pressed, deflected, grabbed or unplugged."""
-    if sent and sent[-1] in ("plug", "button right 1"):  # a stop may have come before the Pico got it
-        sent = sent[:-1]
+    """Nothing stays pressed, deflected, grabbed, unplugged or open on the Operator Screen."""
     plugs = [command for command in sent if command.startswith(("plug", "unplug"))]
     if plugs and plugs[-1] == "unplug":
         pico.do("plug")
@@ -273,6 +276,14 @@ def _let_go(pico: Pico, sent: Sequence[str]) -> None:
     clicks = [command for command in sent if command in ("button left 1", "button right 1")]
     if clicks and clicks[-1] == "button left 1" and any(command.startswith("at") for command in sent):
         pico.press("right", 0.06)
+    pressed = [command for command in sent if command.startswith("button") and command.endswith(" 1")]
+    for closes, is_open in (
+        ("b", "button back 1" in pressed and pressed[-1] == "button back 1"),  # the menu
+        ("y", pressed.count("button y 1") % 2 == 1),  # the help
+    ):
+        if is_open:
+            time.sleep(PAUSE_MS / 1000)
+            pico.press(closes, 0.12)
 
 
 def play(station: Station, pico: Pico, movement: Movement, begun: Callable[[], None]) -> bool:
@@ -287,8 +298,9 @@ def play(station: Station, pico: Pico, movement: Movement, begun: Callable[[], N
                 started = time.monotonic()
                 for at, command in told:
                     time.sleep(max(0.0, started + at / 1000 - time.monotonic()))
-                    sent.append(command)
-                    pico.do(command)
+                    with signals.later():  # so it is known what the Pico got
+                        pico.do(command)
+                        sent.append(command)
                 time.sleep(max(0.0, started + movement.seconds - time.monotonic()))
             finally:
                 signals.shield()

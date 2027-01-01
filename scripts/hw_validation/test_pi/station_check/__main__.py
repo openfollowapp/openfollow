@@ -50,7 +50,7 @@ PID = RUNS / "running.pid"
 MOVING = "moving.json"  # in RUNS, the movement run that goes on
 CARD = "card.lock"  # in RUNS, held by whoever has the capture card open
 CARD_S = 10.0  # the service, which shows its picture in a browser, lets go of it as soon as a run begins
-LOCK_S = 60.0  # ``testbench`` holds it for a moment, longer when the station is silent
+LOCK_S = 120.0  # ``testbench`` holds it for a moment, longer when the station is silent; the longest movement run 70 s
 SILENT, BUSY = 3, 4  # exit statuses
 
 
@@ -139,14 +139,40 @@ def _list(as_json: bool) -> None:
         print(f"profile {name}: {len(picked)} checks, about {registry.duration(picked) / 60:.0f} min")
 
 
+def _ours(pid: int) -> bool:
+    try:
+        return b"station_check" in Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return False
+
+
 def _running() -> int | None:
     try:
         pid = int(PID.read_text(encoding="utf-8"))
-        if b"station_check" in Path(f"/proc/{pid}/cmdline").read_bytes():
-            return pid
     except (OSError, ValueError):
-        pass
-    return None
+        return None
+    return pid if _ours(pid) else None
+
+
+def _moving() -> dict[str, Any] | None:
+    """What a movement run left that goes on or died."""
+    try:
+        left: dict[str, Any] = json.loads((RUNS / MOVING).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return left
+
+
+def _let_go_of(left: dict[str, Any]) -> None:
+    """The Pico of a movement run that died still has pressed what was pressed."""
+    try:
+        pico = Pico(left["pico"], SerialPort(PORTS[str(left["pico"])]))
+        try:
+            pico.do("release")
+        finally:
+            pico.close()
+    except (OSError, KeyError, RigError) as exc:
+        log(f"A movement run that died may have left something pressed: {exc}")
 
 
 @contextlib.contextmanager
@@ -162,10 +188,12 @@ def _alone() -> Iterator[None]:
             except BlockingIOError:
                 pid = _running()
                 if (pid is not None and pid != os.getpid()) or time.monotonic() >= deadline:
-                    raise RunGoesOn("a run is going on already; end it with stop") from None
+                    raise RunGoesOn("a run or a movement run is going on already; end it with stop") from None
             time.sleep(0.2)
         if _running() not in (None, os.getpid()):  # one that does not take the lock
             raise RunGoesOn("a run is going on already; end it with stop")
+        if (moved := _moving()) is not None:
+            _let_go_of(moved)
         for left in (PID, RUNS / MOVING):  # by one that died, its number may be that of another program by now
             left.unlink(missing_ok=True)
         yield
@@ -376,12 +404,16 @@ def main(arguments: Sequence[str] | None = None) -> int:
                 return act(options)
         if options.command == "list":
             _list(options.json)
-        elif (pid := _running()) is None:
-            log("No run is going on.")
-        else:
+        elif (pid := _running()) is not None:
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGTERM)
             log("The run ends and restores the station's settings.")
+        elif (moving := _moving()) is not None and _ours(moving["pid"]):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(moving["pid"], signal.SIGTERM)
+            log("The movement run ends and lets go of everything.")
+        else:
+            log("No run is going on.")
     except RunGoesOn as exc:
         print(exc, file=sys.stderr)
         return BUSY

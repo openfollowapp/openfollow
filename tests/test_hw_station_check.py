@@ -1490,6 +1490,7 @@ def test_who_uses_a_station_is_known_while_openfollow_does_not_answer(
     agent = tool.agent.Agent(tmp_path)
     monkeypatch.setattr(agent, "op_http", lambda _path: _raise(OSError("not running")))
     assert agent.op_in_use() == wanted
+    assert agent.op_restartable() == ("an update" if updating else "")  # whoever is logged in stays that
 
 
 @pytest.mark.integration
@@ -1580,9 +1581,27 @@ def test_a_movement_run_that_is_not_played(
 def test_what_a_dead_movement_run_left_is_gone_with_the_next_command(
     station: _Station, command: Callable[..., int]
 ) -> None:
-    (station.runs / "moving.json").write_text("{}", encoding="utf-8")
-    assert command("testbench") == 0
-    assert not (station.runs / "moving.json").exists()
+    for left, sent in (('{"pico": 2}', ["release", "status"]), ('{"pico": 7}', ["status"]), ("", ["status"])):
+        (station.runs / "moving.json").write_text(left, encoding="utf-8")
+        station.ports[2].sent.clear()
+        assert command("testbench") == 0
+        assert station.ports[2].sent == sent  # what was pressed is let go of
+        assert not (station.runs / "moving.json").exists()
+
+
+@pytest.mark.integration
+def test_stop_ends_a_movement_run(
+    station: _Station, command: Callable[..., int], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    killed: list[tuple[int, int]] = []
+    main = station.tool.main
+    monkeypatch.setattr(main, "os", SimpleNamespace(**vars(os) | {"kill": lambda *how: killed.append(how)}))
+    monkeypatch.setattr(main, "_ours", lambda pid: pid == 41)
+    (station.runs / "moving.json").write_text('{"pid": 41}', encoding="utf-8")
+    assert command("stop") == 0 and killed == [(41, signal.SIGTERM)]
+    (station.runs / "moving.json").write_text('{"pid": 42}', encoding="utf-8")
+    assert command("stop") == 0 and len(killed) == 1
+    assert "The movement run ends" in (said := capsys.readouterr().out) and "No run is going on." in said
 
 
 @pytest.mark.integration

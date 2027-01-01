@@ -199,7 +199,7 @@ make station-check ARGS=list
 ```
 
 The run belongs to the test Pi and goes on when the workstation sleeps; `ARGS=stop` ends
-it. Meanwhile the station is marked as busy (`scripts/station_busy.py`), so no gate starts
+it, or a movement run. Meanwhile the station is marked as busy (`scripts/station_busy.py`), so no gate starts
 there, and a run waits for a gate or a recording that is going on.
 
 - **Settings**: a run lays `station_profile.toml` over the station's own settings and puts

@@ -417,7 +417,7 @@ class Agent:
     def op_feel(self, device: str) -> dict[str, Any]:
         """How a simulated device moves the first marker with the settings the station has.
 
-        ``deflections`` are those for 0 to 100 percent of ``speed``, in thousandths.
+        ``deflections`` are those for 0 to 100 percent of ``speed``, in thousandths, ``plane`` the height of the stage.
         """
         with contextlib.redirect_stdout(sys.stderr):  # pygame greets on the output that carries the answers
             from openfollow.input.shaping import shape_axis
@@ -437,6 +437,7 @@ class Agent:
             "speed": float(speed),
             "stick": pads.get("move_xy_stick", "right"),
             "deflections": needed,
+            "plane": float(settings.get("grid", {}).get("z_offset", 0.0)),
         }
 
     def _service(self, action: str) -> None:

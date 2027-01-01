@@ -24,11 +24,12 @@ IDLE_S = 5.0  # after the last question the card is closed
 LOOK_S = 0.1  # how often it is looked whether a run wants the card
 WAIT_S = 4.0  # for a new picture; the first one takes the time the card shows its own logo
 LOGO_S = 1.5
+STUCK_S = 10.0  # without a picture the card is opened anew
 JPEG = b"\xff\xd8", b"\xff\xd9"  # how one begins and ends
 
 A_RUN = "A run uses the capture card. What it sees is on the page Status."
 NO_CARD = "The capture card is not there. Look at its USB cable."
-NO_PICTURE = "The capture card delivers no picture."
+NO_PICTURE = "The capture card delivers no picture. Look whether the station is on."
 
 
 class Film:
@@ -36,7 +37,7 @@ class Film:
         self._lock, self._run_goes_on = lock, run_goes_on
         self._arrived = threading.Condition()
         self._worker: threading.Thread | None = None
-        self._asked = self._opened = -math.inf
+        self._asked = self._opened = self._last = -math.inf
         self._number, self._picture = 0, b""
         self.trouble = ""  # why there is none
 
@@ -48,7 +49,8 @@ class Film:
                 self.trouble = ""
                 self._worker = threading.Thread(target=self._work, daemon=True)
                 self._worker.start()
-            self._arrived.wait_for(lambda: self._worker is None or self._is_new(after), WAIT_S)
+            if not self._arrived.wait_for(lambda: self._worker is None or self._is_new(after), WAIT_S):
+                self.trouble = NO_PICTURE
             return (self._number, self._picture) if self._is_new(after) else None
 
     def _is_new(self, after: int) -> bool:
@@ -81,14 +83,14 @@ class Film:
                 )
             except OSError:
                 return NO_PICTURE
-            self._opened = time.monotonic()
+            self._opened = self._last = time.monotonic()
             reader = threading.Thread(target=capture.read, args=(card.stdout, self._keep), daemon=True)
             reader.start()
-            wanted = True
-            while reader.is_alive() and wanted and time.monotonic() - self._asked < IDLE_S:
+            wanted, stuck = True, False
+            while reader.is_alive() and wanted and not stuck and time.monotonic() - self._asked < IDLE_S:
                 reader.join(LOOK_S)
-                wanted = not self._run_goes_on()
-            ended = not reader.is_alive()
+                wanted, stuck = not self._run_goes_on(), time.monotonic() - self._last > STUCK_S
+            ended = stuck or not reader.is_alive()
             card.terminate()
             card.wait()
             reader.join()
@@ -101,5 +103,5 @@ class Film:
         whole = data.startswith(JPEG[0]) and data.endswith(JPEG[1])
         if whole and time.monotonic() - self._opened >= LOGO_S:
             with self._arrived:
-                self._number, self._picture = self._number + 1, data
+                self._number, self._picture, self._last = self._number + 1, data, time.monotonic()
                 self._arrived.notify_all()

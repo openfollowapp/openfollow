@@ -476,6 +476,7 @@ def test_a_card_that_says_nothing(
     waits = [sys.executable, "-c", "import time; time.sleep(60)"]
     monkeypatch.setattr(tool.film.capture, "command", lambda *_: waits)
     monkeypatch.setattr(tool.film, "WAIT_S", 0.1)
-    assert _picture(person)[0] == 404
-    monkeypatch.setattr(tool.film, "IDLE_S", 0.0)
+    status, _, text = _picture(person)
+    assert status == 404 and "Look whether the station is on." in text
+    monkeypatch.setattr(tool.film, "STUCK_S", 0.0)  # then it is opened anew
     _wait(lambda: rig.server.web._film._worker is None)

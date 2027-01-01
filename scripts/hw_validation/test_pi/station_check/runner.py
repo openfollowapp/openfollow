@@ -252,6 +252,7 @@ class Signals:
 
     def __init__(self) -> None:
         self._reason = ""
+        self._waits = False
 
     def shield(self) -> None:
         for number in self.NUMBERS:
@@ -260,6 +261,17 @@ class Signals:
     def stop(self, number: int, _frame: Any) -> None:
         self.shield()
         self._reason = f"stopped by {signal.Signals(number).name}"
+        if not self._waits:
+            self.check()
+
+    @contextlib.contextmanager
+    def later(self) -> Iterator[None]:
+        """A signal that comes meanwhile counts afterwards."""
+        self._waits = True
+        try:
+            yield
+        finally:
+            self._waits = False
         self.check()
 
     def check(self) -> None:

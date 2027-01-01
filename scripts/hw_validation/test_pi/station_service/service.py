@@ -292,7 +292,8 @@ class Service:
         text = _text(said)
         os.close(said)
         if status and "{" in text:  # else whoever began it has been told
-            self.movement_trouble = text.strip().splitlines()[-1]
+            last = text.strip().splitlines()[-1]
+            self.movement_trouble = "Its program ended." if last.startswith("{") else last
 
     def stop_movement(self, _caller: Caller) -> dict[str, Any]:
         """End the movement run; nothing stays pressed or deflected."""

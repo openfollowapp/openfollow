@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import importlib
+import os
+import signal
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -33,7 +35,7 @@ class _Station:
     """One whose first marker stands at (1, 5) and follows a device that is not shaped at all."""
 
     def __init__(self) -> None:
-        self.at, self.speed, self.stick = (1.0, 5.0, 0.0), _SPEED, "left"
+        self.at, self.speed, self.stick, self.plane = (1.0, 5.0, 0.0), _SPEED, "left", 0.5
         self.picture: dict[str, int] | None = {"width": _WIDTH, "height": _HEIGHT}
         self.held: list[str] = []
         self.uses = ""
@@ -54,7 +56,10 @@ class _Station:
         if op == "occupied":
             return self.uses
         assert op == "feel"
-        return {"marker": 1, "speed": self.speed, "stick": self.stick, "deflections": [10 * n for n in range(101)]}
+        deflections = [10 * share for share in range(101)]
+        return {
+            "marker": 1, "speed": self.speed, "stick": self.stick, "deflections": deflections, "plane": self.plane
+        }  # fmt: skip
 
     def position(self, _marker: int) -> tuple[float, float, float]:
         return self.at
@@ -64,6 +69,7 @@ class _Station:
 
     def post(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
         assert path == "/api/scene/project" and (body["w"], body["h"]) == (_WIDTH, _HEIGHT)
+        assert {z for _x, _y, z in body["points"]} == {self.plane}  # where OpenFollow draws the ring of a marker
         return {"points": [[_WIDTH / 2 + x * _METRE, _HEIGHT - y * _METRE / 2] for x, y, _z in body["points"]]}
 
 
@@ -269,6 +275,31 @@ def test_nothing_stays_pressed_wherever_it_is_stopped(
         assert is_in and not any(role.axes) and not role.pressed
         assert device != "pointer" or not grabbed, pico.sent
         assert station.held[-1] == "release"
+
+
+def test_a_stop_counts_once_the_pico_got_the_command(tool: SimpleNamespace, clock: list[float]) -> None:
+    pico = _Pico(tool)
+    get = pico.do
+
+    def do(command: str) -> dict[str, str]:
+        if command == "button y 1" and "button y 0" not in pico.sent:
+            os.kill(os.getpid(), signal.SIGTERM)
+        return get(command)
+
+    pico.do = do  # type: ignore[method-assign]
+    assert tool.movement.play(_Station(), pico, tool.movement.find("gamepad", "buttons"), lambda: None) is False
+    assert pico.sent[-4:] == ["button y 1", "release", "button y 1", "button y 0"]  # the help is closed again
+
+
+@pytest.mark.parametrize("device", ["gamepad", "xbox"])
+def test_neither_the_menu_nor_the_help_stays_open(tool: SimpleNamespace, clock: list[float], device: str) -> None:
+    wanted = tool.movement.find(device, "buttons")
+    for stop_at in range(3, len(tool.movement.commands(wanted, _Station())) + 2):
+        pico = _Pico(tool, stop_at)
+        tool.movement.play(_Station(), pico, wanted, lambda: None)
+        pressed = [command.split()[1] for command in pico.sent if command.endswith(" 1")]
+        assert pressed.count("y") % 2 == 0
+        assert "back" not in pressed or "b" in pressed[pressed.index("back") :]
 
 
 def test_a_station_in_use_is_left_alone(tool: SimpleNamespace, clock: list[float]) -> None:

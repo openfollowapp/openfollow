@@ -106,6 +106,32 @@ def test_a_page_nobody_looks_at_is_not_renewed_but_gets_its_form() -> None:
     assert _run("[held('state'), held('hand'), held('choices')]", "document.hidden = true;") == [True, True, False]
 
 
+def _swapped(element: str, before: str, error: bool = False) -> list[bool]:
+    """Whether an answer is taken, and whether the page says that the test Pi does not answer."""
+    detail = json.dumps({"shouldSwap": not error, "isError": error, "requestConfig": {"elt": {"id": element}}})
+    steps = f"{{ const detail = {detail}; {before} heard['htmx:beforeSwap']({{ detail }}); "
+    seen: list[bool] = _run(steps + "return [detail.shouldSwap, !lostNote.hidden]; }", _TIMERS)
+    return seen
+
+
+_TIMERS = "globalThis.setTimeout = (act) => act();"
+
+
+@pytest.mark.parametrize("element", ["state", "hand"])
+def test_a_button_that_is_being_pressed_is_not_renewed(element: str) -> None:
+    down, up = "heard.pointerdown();", "heard.pointerup();"
+    assert [_swapped(element, before) for before in ("", down, down + up)] == [
+        [True, False],
+        [False, False],
+        [True, False],
+    ]
+    assert _swapped("play-1", down) == [True, False]  # the answer to a button
+
+
+def test_an_error_is_said_also_when_its_button_is_gone() -> None:
+    assert _swapped("play-1", "", error=True) == [False, True]
+
+
 def test_a_new_picture_replaces_the_old_one_once_it_is_there() -> None:
     steps = "{ const seen = [screen.shown.length]; pictures[0].onload(); seen.push(screen.shown[0] === pictures[0]);"
     steps += " every(); seen.push(screen.shown[0] === pictures[0]); return seen; }"

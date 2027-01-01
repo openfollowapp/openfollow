@@ -17,6 +17,18 @@ document.addEventListener("htmx:beforeRequest", (event) => {
   if (document.hidden && ["state", "hand"].includes(event.target.id)) event.preventDefault();
 });
 
+// What is renewed by itself would take a button away between pressing and letting go of it, and the click with it.
+let pressing = false;
+document.addEventListener("pointerdown", () => { pressing = true; });
+for (const name of ["pointerup", "pointercancel"]) {
+  document.addEventListener(name, () => setTimeout(() => { pressing = false; }, 50));
+}
+document.addEventListener("htmx:beforeSwap", (event) => {
+  const { requestConfig, isError } = event.detail;
+  if (pressing && ["state", "hand"].includes(requestConfig.elt.id)) event.detail.shouldSwap = false;
+  if (isError) lost(true); // a button that was renewed meanwhile cannot say it itself
+});
+
 // What HDMI shows during a run. A new picture replaces the old one only once it is there.
 function lookAtScreen() {
   if (document.hidden || !document.getElementById("screen")) return;

@@ -188,7 +188,7 @@ station does not: install that first.
 | `Pico 1 is not used: no answer` | The jumper wires, then the two overlays: `ls /dev/ttyAMA0 /dev/ttyAMA2` |
 | The Pico answers, the station does not see it | The USB cable carries no data, or a data blocker is in it instead of a power blocker |
 | The capture card delivers no picture | It shows its own logo for some seconds after it was opened. Otherwise `v4l2-ctl --list-devices` |
-| The page By hand shows no picture | It says why: a run has the capture card, it is not there, or the station is off |
+| The page By hand shows no picture | It says why: a run has the capture card, the card is not there, or it delivers nothing because the station is off |
 | `HDMI is dark` | Light what the camera looks at |
 | `the station is in use` | A gate, a recording, an update or somebody logged in. A busy entry of a check that died ends by itself |
 | The station still has the test settings | `make station-check ARGS=restore` |

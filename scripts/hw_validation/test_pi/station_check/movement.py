@@ -262,6 +262,8 @@ def _become(pico: Pico, device: str) -> None:
 
 def _let_go(pico: Pico, sent: Sequence[str]) -> None:
     """Nothing stays pressed, deflected, grabbed or unplugged."""
+    if sent and sent[-1] in ("plug", "button right 1"):  # a stop may have come before the Pico got it
+        sent = sent[:-1]
     plugs = [command for command in sent if command.startswith(("plug", "unplug"))]
     if plugs and plugs[-1] == "unplug":
         pico.do("plug")

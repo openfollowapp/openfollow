@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import fcntl
 import importlib
 import json
 import os
@@ -203,6 +204,7 @@ class _Station:
     waited_for: list[str] = dataclasses.field(default_factory=list)  # at each step of a run
     now: list[tuple[str, int]] = dataclasses.field(default_factory=list)  # the check, and how often OpenFollow started
     full: bool = False  # the disk, once the checks are over
+    may_be_seen: list[bool] = dataclasses.field(default_factory=list)  # whether HDMI may be looked at from then on
 
     @property
     def config(self) -> Path:
@@ -264,7 +266,7 @@ class _Station:
             if self.full and not run.now and run.results:
                 raise OSError("no space")
 
-        runner.progress = progress
+        runner.progress, runner.may_be_seen = progress, self.may_be_seen.append
         runner.execute(picked, wait_s=wait_s)
         self.tool.report.write(run)
         return run
@@ -296,7 +298,10 @@ def station(tool: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPat
     )
     _script(commands / "journalctl", '#!/bin/bash\necho "the log"\n')
     _script(commands / "dpkg-query", "#!/bin/bash\nprintf 1.2.3\n")
-    _script(commands / "systemctl", '#!/bin/bash\necho "some.service loaded failed failed"\n')
+    _script(
+        commands / "systemctl",
+        '#!/bin/bash\n[ "$1" = is-active ] && exit 3\necho "some.service loaded failed failed"\n',
+    )
     monkeypatch.setenv("PATH", f"{commands}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setattr(tool.runner, "RESTORE_PAUSE_S", 0.01)
     monkeypatch.setattr(tool.station, "SETTLE_S", 0.0)
@@ -846,7 +851,23 @@ def test_pictures_have_the_class_of_the_station_s_video(station: _Station, kind:
     config.write_text(own + config.read_text(encoding="utf-8"), encoding="utf-8")
     run = station.run(_pass, own_video=(0,))
     assert run.results[0].attempts[0].pictures == wanted
+    assert station.may_be_seen[-2:] == [wanted != "internal", False] and not any(station.may_be_seen[:-2])
     assert station.run(_pass).results[0].attempts[0].pictures == "released"  # with the test settings
+
+
+@pytest.mark.integration
+def test_hdmi_can_be_looked_at_only_with_harmless_settings_and_data(
+    station: _Station, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = station.data / "config.toml"
+    config.write_text('video_source_type = "srt"\n' + config.read_text(encoding="utf-8"), encoding="utf-8")
+    during: list[bool] = []
+    station.run(*[lambda _ctx: during.append(station.may_be_seen[-1])] * 3, own_video=(1,))
+    assert during == [True, False, True] and station.may_be_seen[-1] is False
+    monkeypatch.setattr(station.tool.runner.testdata, "class_of", lambda _name: "internal")
+    monkeypatch.setattr(station.tool.runner.testdata, "missing", lambda _name: "")
+    station.run(lambda _ctx: during.append(station.may_be_seen[-1]), data="a-show")
+    assert during[-1] is False
 
 
 @pytest.mark.integration
@@ -1197,13 +1218,13 @@ def test_what_hdmi_shows_can_be_looked_at_during_a_run(
 ) -> None:
     main, tool = importlib.import_module("station_check.__main__"), station.tool
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
-    newest = SimpleNamespace(data=b"picture")
+    newest = SimpleNamespace(data=b"picture", at=1e12)
     card = SimpleNamespace(newest=lambda: newest, save=lambda _path: False, close=lambda: None)
     monkeypatch.setattr(main.capture, "find_device", lambda: "card")
     monkeypatch.setattr(main.capture.Capture, "open", lambda _device: card)
     monkeypatch.setattr(main.live, "EVERY_S", 0.005)
-    monkeypatch.setattr(main.shown.testdata, "class_of", lambda _name: data)
-    monkeypatch.setattr(main.shown.testdata, "missing", lambda _name: "")
+    monkeypatch.setattr(tool.runner.testdata, "class_of", lambda _name: data)
+    monkeypatch.setattr(tool.runner.testdata, "missing", lambda _name: "")
     (tmp_path / "station-check.asked").touch()
     there: list[bool] = []
 
@@ -1490,6 +1511,144 @@ def test_a_device_by_hand(station: _Station, command: Callable[..., int], capsys
     assert (station.home / ".openfollow-busy").read_text(encoding="utf-8") == ""
 
 
+@pytest.fixture
+def quick(station: _Station, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Movement runs that take no time; what ``moving.json`` says at each pause."""
+    seen: list[dict[str, Any]] = []
+
+    def sleep(_seconds: float) -> None:
+        seen.append(json.loads((station.runs / "moving.json").read_text(encoding="utf-8")))
+
+    monkeypatch.setattr(station.tool.main.movement, "time", SimpleNamespace(sleep=sleep, monotonic=time.monotonic))
+    return seen
+
+
+@pytest.mark.integration
+def test_a_movement_run_by_hand(
+    station: _Station, command: Callable[..., int], quick: list[dict[str, Any]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert command("move", "2", "gamepad", "triggers") == 0
+    sent = station.ports[2].sent
+    assert sent[:3] == ["status", "plug gamepad OFTEST2", "button rt 1"] and sent[-1] == "release"
+    begun, over = capsys.readouterr().out.splitlines()
+    title = {"pico": 2, "device": "gamepad", "name": "triggers", "title": "Triggers", "seconds": 3.2}
+    assert json.loads(begun) == title and over.endswith("The movement run is over.")
+    assert quick[0] == title | {"pid": os.getpid(), "begun": None}
+    assert quick[-1]["begun"] == pytest.approx(time.time(), abs=60)
+    assert not (station.runs / "moving.json").exists()
+    assert (station.home / ".openfollow-busy").read_text(encoding="utf-8") == ""
+
+
+@pytest.mark.integration
+def test_a_typical_minute_with_the_settings_of_the_station(
+    station: _Station, command: Callable[..., int], quick: list[dict[str, Any]]
+) -> None:
+    assert quick == []
+    own, speeds = station.config.read_text(encoding="utf-8"), {}
+    for speed in (2.0, 8.0):
+        station.config.write_text(f"{own}[marker_move_speeds]\n7 = {speed}\n", encoding="utf-8")
+        station.ports[1].sent.clear()
+        assert command("move", "1", "mouse3d", "typical") == 0
+        values = [int(words.split()[2]) for words in station.ports[1].sent if words.startswith("axis")]
+        speeds[speed] = max(map(abs, values))
+    assert 0 < speeds[8.0] < speeds[2.0] <= 1000  # a faster marker needs less
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("words", "status", "said"),
+    [
+        (("1", "mouse3d", "gone"), 2, "no such movement run: mouse3d gone"),
+        (("1", "mouse3d", "circle"), 1, "the station is in use: a recording"),
+    ],
+)
+def test_a_movement_run_that_is_not_played(
+    station: _Station,
+    command: Callable[..., int],
+    capsys: pytest.CaptureFixture[str],
+    words: tuple[str, ...],
+    status: int,
+    said: str,
+) -> None:
+    station.web.recording = "recording"
+    assert command("move", *words) == status
+    assert capsys.readouterr().err.strip() == said
+    assert station.ports[1].sent == [] and not (station.runs / "moving.json").exists()
+
+
+@pytest.mark.integration
+def test_what_a_dead_movement_run_left_is_gone_with_the_next_command(
+    station: _Station, command: Callable[..., int]
+) -> None:
+    (station.runs / "moving.json").write_text("{}", encoding="utf-8")
+    assert command("testbench") == 0
+    assert not (station.runs / "moving.json").exists()
+
+
+@pytest.mark.integration
+def test_openfollow_is_restarted_by_hand(
+    station: _Station, command: Callable[..., int], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    station.web.recording = "recording"
+    assert command("restart") == 1 and "in use: a recording" in capsys.readouterr().err
+    station.web.recording = "idle"
+    done: list[str] = []
+    monkeypatch.setattr(station.tool.station.Station, "restart", lambda _link: done.append("restart"))
+    call = station.tool.station.Station.call
+    asked: list[str] = []
+
+    def answer(link: Any, op: str, **words: Any) -> Any:
+        asked.append(op)
+        return "an update" if asked.count("restartable") == 1 and op == "restartable" else call(link, op, **words)
+
+    monkeypatch.setattr(station.tool.station.Station, "call", answer)
+    assert command("restart") == 1 and done == [] and "restartable" in asked
+    assert command("restart") == 0 and done == ["restart"]
+    assert json.loads(capsys.readouterr().out)["restarted"] is True
+    assert (station.home / ".openfollow-busy").read_text(encoding="utf-8") == ""
+
+
+@pytest.mark.integration
+def test_a_silent_station_is_restarted_only_when_somebody_says_so(
+    station: _Station, command: Callable[..., int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    done: list[str] = []
+    monkeypatch.setattr(station.tool.station.Station, "restart", lambda _link: done.append("restart"))
+
+    def silent(_link: Any, _path: str) -> Any:
+        raise station.tool.station.StationError("OpenFollow does not answer")
+
+    monkeypatch.setattr(station.tool.station, "SSH", ("false",))
+    assert command("restart") == 3 and done == []
+    assert command("restart", "--although-silent") == 0 and done == ["restart"]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("lets_go", [True, False])
+def test_a_run_gets_the_capture_card_from_whoever_shows_its_picture(
+    station: _Station, command: Callable[..., int], monkeypatch: pytest.MonkeyPatch, lets_go: bool
+) -> None:
+    main, closed = station.tool.main, list[bool]()
+    card = SimpleNamespace(newest=lambda: None, save=lambda _path: False, close=lambda: closed.append(True))
+    opened: list[str] = []
+    monkeypatch.setattr(main.capture, "find_device", lambda: "card")
+    monkeypatch.setattr(main.capture.Capture, "open", lambda device: opened.append(device) or card)
+    monkeypatch.setattr(main, "CARD_S", 0.05)
+    _only_check(station.tool, monkeypatch, _pass)
+    with (station.runs / "card.lock").open("a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        if lets_go:
+            sleep = time.sleep
+
+            def let_go(seconds: float) -> None:
+                fcntl.flock(held, fcntl.LOCK_UN)
+                sleep(min(seconds, 0.01))
+
+            monkeypatch.setattr(main, "time", SimpleNamespace(**vars(time) | {"sleep": let_go}))
+        assert command("run", "--test=test.one", f"--report={station.runs / '20300101-000000'}") == 0
+    assert (opened, closed) == ((["card"], [True]) if lets_go else ([], []))
+
+
 @pytest.mark.integration
 def test_a_device_leaves_a_station_in_use_alone(
     station: _Station, command: Callable[..., int], monkeypatch: pytest.MonkeyPatch
@@ -1769,7 +1928,7 @@ class _Marker:
         self.motion = None
 
     def do(self, command: str) -> None:
-        full = {"too slow": 1.5, "dead": 0.0}.get(self.fault, 2.0)
+        full = {"too slow": 1.5, "dead": 0.0, "wrong way": -2.0}.get(self.fault, 2.0)
         if command == "axis x 1000":
             self.speed = full
         elif self.fault != "no stop":
@@ -1807,6 +1966,7 @@ def test_the_base_test_passes_a_marker_that_follows_its_3d_mouse(
         ("dead", "moved at 0.00 m/s"),
         ("too slow", "moved at 1.50 m/s"),
         ("wrong axis", "moved at 0.00 m/s"),
+        ("wrong way", "moved at -2.00 m/s"),
         ("no stop", "kept moving"),
         ("no reset", "the reset of marker 1"),
     ],

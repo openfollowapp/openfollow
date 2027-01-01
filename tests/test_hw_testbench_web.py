@@ -465,7 +465,7 @@ def test_the_latest_reports(rig: Rig, person: Browser) -> None:
 
 
 @pytest.mark.integration
-def test_a_report_from_before_a_run_kept_itsplan(rig: Rig, person: Browser) -> None:
+def test_a_report_from_before_a_run_kept_its_plan(rig: Rig, person: Browser) -> None:
     old = {"started": 1.0, "ended": 2.0, "directory": "x", "about": {}, "trouble": [], "settings": "restored"}
     result = {"name": "psn.rate", "area": "psn", "title": "Rate", "outcome": "passed", "attempts": []}
     (rig.runs / "20261231-201833").mkdir()

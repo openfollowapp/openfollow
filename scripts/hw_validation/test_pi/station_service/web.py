@@ -8,6 +8,7 @@ It has a session of its own in a cookie, which the API and MCP do not take, and 
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import http.cookies
 import math
@@ -24,14 +25,14 @@ from typing import Any
 
 from station_check import live
 
-from . import report_page, start_form
+from . import hand_page, report_page, start_form
 from .access import PERSON, SESSION_S, Access, Caller, Locked
 from .jobs import BROKEN_OFF, LAPSED, REFUSED, RUN, Refused
 from .markup import Markup, tags
 from .redact import clean
 from .reports import time_of
 from .screen import Screen
-from .service import NotFound, Service, Wrong, told
+from .service import NotFound, Service, Silent, Wrong, told
 from .versions import MAIN
 from .view import about_long, alert, card, checks, order_details, order_title, small, title_of, when
 
@@ -40,10 +41,10 @@ KINDS = {".css": "text/css", ".js": "text/javascript", ".txt": "text/plain"}
 COMMIT = Path(__file__).parents[1] / "commit"  # written when the service is installed
 REPOSITORY = "https://github.com/openfollowapp/openfollow"
 COOKIE = "testbench"
-PAGES = {"Status": "/", "Reports": "/reports"}
+PAGES = {"Status": "/", "By hand": "/hand", "Reports": "/reports"}
 RENEWED_S = 4
 # Looking at the devices takes seconds and keeps a run from starting meanwhile.
-LOOK_S, LOOK_ON_LOAD_S = 60.0, 10.0
+LOOK_S, LOOK_ON_LOAD_S, LOOK_BY_HAND_S = 60.0, 10.0, 20.0
 LEAST_WATTS = 0.5
 ME = Caller(PERSON, person=True)
 REPORTS, TROUBLES = 8, 3
@@ -147,8 +148,7 @@ def _power(name: str, plug: Mapping[str, Any] | None) -> Device:
     if "on" not in plug:
         return Device(name, "plug without answer", "Look whether its plug is in the Wi-Fi.")
     if not plug["on"]:
-        how = f'On a computer with the repository, make station-check ARGS="plug {name.lower()} on" switches it on.'
-        return Device(name, "no power", f"Its plug is off. {how}")
+        return Device(name, "no power", "Its plug is off. It can be switched on under By hand.")
     if plug["watts"] < LEAST_WATTS:
         return Device(name, "takes no power", "Its plug is on. Look at its supply and the cable.")
     return Device(name, f"on, {plug['watts']:.1f} W")
@@ -179,6 +179,9 @@ class Web:
         self._sums = {name: hashlib.sha256(data).hexdigest()[:10] for name, data in self._static.items()}
         self._version, self._source = _source()
         self._screen = Screen(live.directory())
+        self._film = service.film()
+        self._by_hand = threading.Lock()  # one thing at a time
+        self._doing = ""  # what goes on by hand
         report = r"/reports/(\d{8}-\d{6})"
         self._routes: list[tuple[str, re.Pattern[str], Callable[..., Answer]]] = [
             ("GET", re.compile(r"/"), self._status_page),
@@ -187,6 +190,13 @@ class Web:
             ("GET", re.compile(r"/choices"), self._choices),
             ("POST", re.compile(r"/runs"), self._start),
             ("POST", re.compile(r"/orders/(\d{1,9})/stop"), self._stop),
+            ("GET", re.compile(r"/hand"), self._hand_page),
+            ("GET", re.compile(r"/hand/state"), self._hand_state),
+            ("GET", re.compile(r"/hand/hdmi"), self._hdmi),
+            ("POST", re.compile(r"/hand/picos/([12])/(\w+)/(\w+)"), self._play),
+            ("POST", re.compile(r"/hand/stop"), self._stop_movement),
+            ("POST", re.compile(r"/hand/plugs/(station|camera)/(on|off)"), self._switch),
+            ("POST", re.compile(r"/hand/restart"), self._restart),
             ("GET", re.compile(r"/reports"), self._reports_page),
             ("GET", re.compile(report), self._report_page),
             ("GET", re.compile(report + r"/([\w.-]+\.png)"), self._picture),
@@ -244,6 +254,7 @@ class Web:
         )
         body = tags.body(
             self._head(tab or title, signed_in),
+            signed_in and self._lost(),
             tags.main(*content, cls="flex-grow-1"),
             self._foot(),
             cls="d-flex flex-column min-vh-100",
@@ -269,6 +280,17 @@ class Web:
             ),
             tags.ul(*tabs, cls="nav nav-tabs border-0 mt-2"),
             cls="border-bottom bg-body-tertiary px-4 pt-3",
+        )
+
+    @staticmethod
+    def _lost() -> Markup:
+        return tags.div(
+            tags.b("The test Pi did not answer that."),
+            " What this page shows may be old.",
+            cls="alert alert-danger rounded-0 mb-0",
+            id="lost",
+            role="alert",
+            hidden=True,
         )
 
     def _openfollow(self, **attributes: str) -> Markup:
@@ -363,13 +385,6 @@ class Web:
     # -- status -----------------------------------------------------------------------
 
     def _status_page(self, _request: Request) -> Answer:
-        lost = tags.div(
-            tags.b("The test Pi does not answer."),
-            " This page shows what was last known and goes on by itself.",
-            cls="alert alert-danger rounded-0 mb-0",
-            id="lost",
-            hidden=True,
-        )
         runs, going = self._runs()
         state = tags.div(
             self._state(going, LOOK_ON_LOAD_S),
@@ -380,7 +395,7 @@ class Web:
         )
         orders = tags.div(card("Start a run", start_form.form()), self._next(runs), cls="col-lg-5 vstack gap-4")
         below = tags.div(orders, tags.div(self._latest(going), cls="col-lg-7"), cls="row g-4")
-        return self._page(200, "Status", lost, tags.div(state, below, cls="p-4 vstack gap-4"), signed_in=True)
+        return self._page(200, "Status", tags.div(state, below, cls="p-4 vstack gap-4"), signed_in=True)
 
     def _runs(self) -> tuple[dict[str, Any], dict[str, Any] | None]:
         return clean(self._service.runs()), clean(self._service.going())
@@ -486,7 +501,7 @@ class Web:
             small(f"{by} {source}"),
             tags.div(
                 self._stop_button(going),
-                tags.a("Results so far", href=f"/reports/{run['name']}", cls="btn btn-outline-primary"),
+                tags.a("Results so far", id="results", href=f"/reports/{run['name']}", cls="btn btn-outline-primary"),
                 cls="hstack gap-2",
             ),
             cls="col-lg-7 vstack gap-3",
@@ -549,7 +564,10 @@ class Web:
         rows = [
             tags.tr(
                 tags.td(
-                    tags.a(when(time_of(head["name"]), now), href=f"/reports/{head['name']}"), cls="text-nowrap ps-3"
+                    tags.a(
+                        when(time_of(head["name"]), now), id=f"report-{head['name']}", href=f"/reports/{head['name']}"
+                    ),
+                    cls="text-nowrap ps-3",
                 ),
                 tags.td(title_of(head["wanted"])),
                 tags.td(report_page.marks(head["outcomes"], head["missed"], broken_off=not head["finished"])),
@@ -569,12 +587,14 @@ class Web:
     # -- starting and stopping --------------------------------------------------------
 
     def _choices(self, request: Request) -> Answer:
+        if not request.headers.get("HX-Request"):  # a link on another page could have a branch's checks run here
+            return self._page(403, "Not from here", tags.p("This belongs to the form that starts a run."))
         try:
             known = clean(self._service.checks(request.value("branch").strip() or MAIN))
         except (Wrong, Refused) as exc:
             return Answer(200, alert("danger", "These checks cannot be run.", clean(str(exc))).encode())
         chosen = {"scopes": request.form.get("scope", []), "tests": request.form.get("test", [])}
-        profile = request.value("profile") if chosen["tests"] else request.value("profile") or start_form.SHORT
+        profile = request.value("profile") if "profile" in request.form else start_form.SHORT
         return Answer(
             200, start_form.choices(known, profile=profile, repeat=request.value("repeat") or "1", **chosen).encode()
         )
@@ -597,6 +617,100 @@ class Web:
         self._log(f"{ME.name}: POST /orders/{number}/stop, {told(job)}")
         words = "The run ends." if job["state"] == "stopping" else f"Order {number} is removed."
         return self._now_different(alert("success", words))
+
+    # -- by hand ----------------------------------------------------------------------
+
+    def _devices_now(self, request: Request | None) -> hand_page.Now:
+        """``request`` says which device is chosen for each Pico."""
+        movements = self._service.movements()
+        going = movements["going"] or {}
+        chosen = {}
+        for number, first in hand_page.PICOS.items():
+            wanted = request.value(f"device-{number}") if request else ""
+            plays = going.get("device") if going.get("pico") == number else None
+            chosen[number] = wanted if wanted in movements["devices"] else plays or first
+        found = self._devices.found or {"station": {"answers": False}}
+        states = {each.name.lower(): each.state for each in devices(found)}
+        plugs = {name: (states[name], plug.get("on") is not False) for name, plug in found.get("plugs", {}).items()}
+        run = self._service.going() is not None
+        return hand_page.Now(movements, chosen, plugs, run, self._doing)
+
+    def _hand_notes(self, now: hand_page.Now) -> list[Markup]:
+        if now.run:
+            return []
+        if not now.going and not self._doing:
+            self._devices.look(LOOK_BY_HAND_S)
+        trouble = clean(self._service.movement_trouble)
+        broke = [alert("danger", "The movement run broke off.", trouble)] if trouble else []
+        return [*broke, *self._notes(running=False)]
+
+    def _hand_page(self, _request: Request) -> Answer:
+        now = self._devices_now(None)
+        return self._page(200, "By hand", hand_page.page(now, *self._hand_notes(now)), signed_in=True)
+
+    def _hand_state(self, request: Request) -> Answer:
+        return Answer(200, self._hand_now(request).encode())
+
+    def _hand_now(self, request: Request) -> Markup:
+        now = self._devices_now(request)
+        return Markup(hand_page.renewed(now, *self._hand_notes(now)) + self._openfollow(hx_swap_oob="true"))
+
+    def _do(self, request: Request, doing: str, act: Callable[[], dict[str, Any]], anyway: str = "") -> Answer:
+        """An answer to a button of the page. With ``anyway`` a person may do it on a station that is silent."""
+        if not self._by_hand.acquire(blocking=False):
+            return Answer(200, (alert("danger", "Not done.", f"{self._doing}.") + self._hand_now(request)).encode())
+        self._doing = doing
+        said = Markup("")
+        try:
+            done = act()
+            self._log(f"{ME.name}: POST {request.path}, {told(done)}")
+            if "on_again_in_s" in done:
+                said = alert("success", f"The {done['plug']} is without power.", f"For {done['on_again_in_s']} s.")
+            elif "restarted" in done:
+                said = alert("success", "OpenFollow runs again.", f"That took {done['took_s']} s.")
+        except Silent as exc:
+            said = hand_page.silent(clean(exc.said), request.path.removeprefix("/hand/"), anyway)
+        except (Wrong, Refused) as exc:
+            said = alert("danger", "Not done.", f"{clean(str(exc))}.")
+        finally:
+            self._doing = ""
+            self._by_hand.release()
+        return Answer(200, (said + self._hand_now(request)).encode())
+
+    def _play(self, request: Request, pico: str, device: str, name: str) -> Answer:
+        order = {"device": device, "name": name}
+        return self._do(request, "A movement run begins", lambda: self._service.play(ME, int(pico), order))
+
+    def _stop_movement(self, request: Request) -> Answer:
+        stopped = self._service.stop_movement(ME)
+        self._log(f"{ME.name}: POST {request.path}, {told(stopped)}")
+        return Answer(200, self._hand_now(request).encode())
+
+    def _switch(self, request: Request, plug: str, state: str) -> Answer:
+        order: dict[str, Any] = {"on": state == "on"}
+        if state == "off":
+            order |= {"seconds": hand_page.CUT_S[plug], "although_silent": bool(request.value("anyway"))}
+
+        def act() -> dict[str, Any]:
+            done = self._service.switch(ME, plug, order)
+            self._devices.look(0.0)
+            return done
+
+        doing = f"The power of the {plug} is switched {state}"
+        return self._do(request, doing, act, "Cut it anyway")
+
+    def _restart(self, request: Request) -> Answer:
+        order = {"although_silent": bool(request.value("anyway"))}
+        act = functools.partial(self._service.restart, ME, order)
+        return self._do(request, "OpenFollow starts again", act, "Restart it anyway")
+
+    def _hdmi(self, request: Request) -> Answer:
+        """One picture for each question, so a slow connection gets fewer and never old ones."""
+        after = request.value("after")
+        picture = self._film.next(int(after) if after.isdecimal() else 0)
+        if picture is None:
+            return Answer(404, self._film.trouble.encode(), "text/plain")
+        return Answer(200, picture[1], "image/jpeg", {"X-Picture": str(picture[0])})
 
     # -- reports ----------------------------------------------------------------------
 

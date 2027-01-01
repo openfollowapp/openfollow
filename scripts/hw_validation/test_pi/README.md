@@ -170,11 +170,11 @@ the capture card is there, and which version of OpenFollow is installed. Then
 
 | | |
 |---|---|
-| In a browser: start and follow runs, read and compare reports | [the web interface](../README.md#on-request-the-service) |
+| In a browser: start and follow runs, read and compare reports, use plugs and devices by hand, watch HDMI | [the web interface](../README.md#on-request-the-service) |
 | From a workstation, with the checks of the checkout | [`make station-check`](../README.md#station-checks) |
 | From anywhere in the network, with the checks of `main` or a branch | [the API](../README.md#on-request-the-service) |
 | By an AI assistant | the same service [over MCP](../README.md#on-request-the-service) |
-| A plug or a device by hand | `make station-check ARGS="plug camera off --seconds 30"`, `make station-check ARGS="pico 1 'plug xbox' 'axis lx 500' 'wait 1000'"` |
+| A plug or a device by hand | `make station-check ARGS="plug camera off --seconds 30"`, `make station-check ARGS="move 1 mouse3d circle"`, `make station-check ARGS="pico 1 'plug xbox' 'axis lx 500' 'wait 1000'"` |
 
 An assistant can be asked in plain words, for example: "Run the station checks for gamepads
 with the branch `fix/gamepad-slot` and tell me what differs from the last run", or "Start the
@@ -188,6 +188,7 @@ station does not: install that first.
 | `Pico 1 is not used: no answer` | The jumper wires, then the two overlays: `ls /dev/ttyAMA0 /dev/ttyAMA2` |
 | The Pico answers, the station does not see it | The USB cable carries no data, or a data blocker is in it instead of a power blocker |
 | The capture card delivers no picture | It shows its own logo for some seconds after it was opened. Otherwise `v4l2-ctl --list-devices` |
+| The page By hand shows no picture | It says why: a run has the capture card, it is not there, or the station is off |
 | `HDMI is dark` | Light what the camera looks at |
 | `the station is in use` | A gate, a recording, an update or somebody logged in. A busy entry of a check that died ends by itself |
 | The station still has the test settings | `make station-check ARGS=restore` |

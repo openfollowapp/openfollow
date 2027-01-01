@@ -64,7 +64,7 @@ steps = ["press rt 800", "press lt 800", "press rt 300", "press lt 300"]
 
 [gamepad.pull]
 title = "Pulled while it moves"
-steps = ["axis lx 600 rx 600", "wait 1000", "unplug", "wait 4000", "plug", "wait 3000", "swing rx 600 2000"]
+steps = ["axis lx 600 rx 600", "wait 1000", "unplug", "wait 4000", "plug", "wait 3000", "axis lx 0 rx 0"]
 
 [xbox.circle]
 title = "Left stick in a circle"
@@ -94,7 +94,7 @@ steps = [
 
 [xbox.pull]
 title = "Pulled while it moves"
-steps = ["axis lx 600 rx 600", "wait 1000", "unplug", "wait 4000", "plug", "wait 3000", "swing rx 600 2000"]
+steps = ["axis lx 600 rx 600", "wait 1000", "unplug", "wait 4000", "plug", "wait 3000", "axis lx 0 rx 0"]
 
 [keyboard.keys]
 title = "The movement keys in turn"

@@ -18,7 +18,8 @@ what the checks do; a plug that is switched off comes on again after its seconds
 movements.toml, ``restart`` starts OpenFollow again.
 
 The exit status of a run is 1 when a check did not pass or the run did not finish, of any command 4 when a run is going
-on that it cannot go beside, and of ``plug`` and ``restart`` 3 when the station does not say what it is doing (``--although-silent``).
+on that it cannot go beside, and of ``plug`` and ``restart`` 3 when the station does not say what it is doing
+(``--although-silent``).
 """
 
 from __future__ import annotations
@@ -38,7 +39,7 @@ from typing import Any
 from pico_command import PORTS
 from pico_command import Pico as SerialPort
 
-from . import capture, hand, live, movement, registry, report, shown
+from . import capture, hand, live, movement, registry, report
 from .plug import NAMES, Plug, load_plugs
 from .receivers import Receivers
 from .runner import Pico, Rig, Run, Runner, stop_on_signals
@@ -47,6 +48,8 @@ from .station import CheckFailed, RigError, Station
 RUNS = Path.home() / "station-checks"
 PID = RUNS / "running.pid"
 MOVING = "moving.json"  # in RUNS, the movement run that goes on
+CARD = "card.lock"  # in RUNS, held by whoever has the capture card open
+CARD_S = 10.0  # the service, which shows its picture in a browser, lets go of it as soon as a run begins
 LOCK_S = 60.0  # ``testbench`` holds it for a moment, longer when the station is silent
 SILENT, BUSY = 3, 4  # exit statuses
 
@@ -87,7 +90,9 @@ def _parser() -> argparse.ArgumentParser:
     move.add_argument("device", choices=movement.DEVICES)
     move.add_argument("name", help="of the run in movements.toml, typical for a minute of movement from a show")
     restart = commands.add_parser("restart", help="start OpenFollow again")
-    restart.add_argument("--although-silent", action="store_true", help="also when the station does not say who uses it")
+    restart.add_argument(
+        "--although-silent", action="store_true", help="also when the station does not say who uses it"
+    )
     run = commands.add_parser("run", help="run checks")
     run.add_argument("--profile", help="a set of checks from profiles.toml, short without --test")
     run.add_argument("--scope", action="append", default=[], help="also every check of this area")
@@ -161,7 +166,8 @@ def _alone() -> Iterator[None]:
             time.sleep(0.2)
         if _running() not in (None, os.getpid()):  # one that does not take the lock
             raise RunGoesOn("a run is going on already; end it with stop")
-        PID.unlink(missing_ok=True)  # of one that died, its number may be that of another program by now
+        for left in (PID, RUNS / MOVING):  # by one that died, its number may be that of another program by now
+            left.unlink(missing_ok=True)
         yield
 
 
@@ -277,6 +283,29 @@ def _run(options: argparse.Namespace) -> int:
         return _run_checks(options, picked, plugs)
 
 
+@contextlib.contextmanager
+def _card() -> Iterator[capture.Capture | None]:
+    """The capture card, for as long as a run lasts."""
+    device = capture.find_device()
+    with (RUNS / CARD).open("a") as file:
+        deadline = time.monotonic() + CARD_S
+        while device:
+            try:
+                fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    log("Another program has the capture card.")
+                    device = None
+            time.sleep(0.1)
+        card = capture.Capture.open(device) if device else None
+        try:
+            yield card
+        finally:
+            if card is not None:
+                card.close()
+
+
 def _run_checks(options: argparse.Namespace, picked: list[tuple[registry.Check, int]], plugs: dict[str, Plug]) -> int:
     started = time.time()
     directory = options.report or RUNS / time.strftime("%Y%m%d-%H%M%S", time.localtime(started))
@@ -286,27 +315,27 @@ def _run_checks(options: argparse.Namespace, picked: list[tuple[registry.Check, 
     wanted = {"profile": profile, "scopes": options.scope, "tests": options.test, "repeat": options.repeat}
     run = Run(started, directory, by=options.by, source=options.source, wanted=wanted)
     picos = _open_picos()
-    device = capture.find_device()
-    card = capture.Capture.open(device) if device else None
-    if card is None:
-        log("No capture card: no pictures, and no checks of the Operator Screen.")
     station = Station(options.station, options.data_dir, options.python)
     receivers = Receivers()
-    runner = Runner(station, picos, run, rig=Rig(receivers, card, plugs.get("camera"), plugs.get("station")), log=log)
-    runner.progress = lambda: report.write(run)
-    memory = live.directory()
-    internal = any(shown.of_data(check.data) == shown.INTERNAL for check, _ in picked)  # no picture leaves the test Pi
-    watched = live.Live(memory).shown(card.newest) if card and memory and not internal else contextlib.nullcontext()
     try:
-        with watched:
-            runner.execute(picked, wait_s=options.wait * 60)
+        with _card() as card:
+            if card is None:
+                log("No capture card: no pictures, and no checks of the Operator Screen.")
+            rig = Rig(receivers, card, plugs.get("camera"), plugs.get("station"))
+            runner = Runner(station, picos, run, rig=rig, log=log)
+            runner.progress = lambda: report.write(run)
+            memory = live.directory()
+            watched: contextlib.AbstractContextManager[None] = contextlib.nullcontext()
+            if card and memory:
+                seen = live.Live(memory)
+                runner.may_be_seen, watched = seen.allow, seen.shown(card.newest)
+            with watched:
+                runner.execute(picked, wait_s=options.wait * 60)
     finally:
         report.write(run)
         receivers.close()
         for pico in picos.values():
             pico.close()
-        if card is not None:
-            card.close()
         PID.unlink(missing_ok=True)
     for trouble in run.trouble:
         log(trouble)

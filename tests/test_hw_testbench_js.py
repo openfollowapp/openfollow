@@ -20,7 +20,7 @@ _SCRIPT = (
     / "scripts/hw_validation/test_pi/station_service/static/testbench.js"
 )  # fmt: skip
 _BROWSER = """
-const heard = {}, pictures = [];
+const heard = {}, pictures = [], asked = [], drawn = [];
 const screen = { shown: [], replaceChildren(...all) { this.shown = all; } }, lostNote = { hidden: true };
 let every = null, there = { lost: lostNote, screen };
 const document = {
@@ -40,7 +40,8 @@ function held(id) {
 
 def _run(act: str, before: str = "") -> Any:
     source = (
-        f"{_BROWSER}\n{before}\n{_SCRIPT.read_text(encoding='utf-8')}\nconsole.log(JSON.stringify((() => {act})()));"
+        f"{_BROWSER}\n{before}\n{_SCRIPT.read_text(encoding='utf-8')}\n"
+        f"Promise.resolve((() => {act})()).then((seen) => console.log(JSON.stringify(seen)));"
     )
     node = shutil.which("node")
     assert node is not None
@@ -49,15 +50,78 @@ def _run(act: str, before: str = "") -> Any:
     return json.loads(done.stdout)
 
 
+_HDMI = """
+const pen = { drawImage: (picture) => drawn.push(picture.of) };
+there.hdmi = { hidden: true, width: 2, height: 1, getContext: () => pen };
+there["hdmi-none"] = { hidden: false, textContent: "" };
+const answers = ANSWERS;
+globalThis.fetch = async (address) => {
+  asked.push(address);
+  const next = answers.shift();
+  if (!answers.length) document.hidden = true;
+  if (next === null) throw new Error("no route");
+  return {
+    redirected: next.redirected ?? false,
+    headers: { get: () => next.number ?? null },
+    blob: async () => next.number,
+    text: async () => next.said ?? "",
+  };
+};
+globalThis.createImageBitmap = async (of) => ({ of, close() {} });
+globalThis.setTimeout = (act) => act();
+"""
+_SEEN = "[asked, drawn, there.hdmi.hidden, there['hdmi-none'].textContent]"
+
+
+def _watched(*answers: Any) -> Any:
+    return _run(
+        f"new Promise((done) => setImmediate(() => done({_SEEN})))", _HDMI.replace("ANSWERS", json.dumps(answers))
+    )
+
+
+def test_one_picture_is_asked_for_after_the_other() -> None:
+    asked = [f"/hand/hdmi?after={number}" for number in (0, 7, 9)]
+    assert _watched({"number": "7"}, {"number": "9"}, {"number": "12"}) == [asked, ["7", "9", "12"], False, ""]
+
+
+@pytest.mark.parametrize(
+    ("answer", "said"),
+    [
+        ({"said": "A run uses the capture card."}, "A run uses the capture card."),
+        ({}, "There is no picture yet."),
+        ({"redirected": True, "said": "<html>"}, "Sign in again to see the picture."),
+        (None, "The test Pi does not answer."),
+    ],
+)
+def test_the_page_says_why_there_is_no_picture(answer: Any, said: str) -> None:
+    assert _watched({"number": "7"}, answer) == [["/hand/hdmi?after=0", "/hand/hdmi?after=7"], ["7"], True, said]
+
+
+def test_nobody_looks_so_no_picture_is_asked_for() -> None:
+    assert _run("asked", "document.hidden = true; there.hdmi = {};") == []
+
+
 def test_a_page_nobody_looks_at_is_not_renewed_but_gets_its_form() -> None:
-    assert _run("[held('state'), held('choices')]") == [False, False]
-    assert _run("[held('state'), held('choices')]", "document.hidden = true;") == [True, False]
+    assert _run("[held('state'), held('hand'), held('choices')]") == [False, False, False]
+    assert _run("[held('state'), held('hand'), held('choices')]", "document.hidden = true;") == [True, True, False]
 
 
 def test_a_new_picture_replaces_the_old_one_once_it_is_there() -> None:
     steps = "{ const seen = [screen.shown.length]; pictures[0].onload(); seen.push(screen.shown[0] === pictures[0]);"
     steps += " every(); seen.push(screen.shown[0] === pictures[0]); return seen; }"
     assert _run(steps) == [0, True, True]
+
+
+def test_an_answer_that_empties_the_place_of_the_picture_gets_a_new_one() -> None:
+    steps = "{ for (const has of [null, screen]) "
+    steps += (
+        "heard['htmx:oobAfterSwap']({ detail: { target: { querySelector: () => has } } }); return pictures.length; }"
+    )
+    assert _run(steps) == 2
+
+
+def test_a_page_without_the_note_goes_on() -> None:
+    assert _run("{ heard['htmx:afterSwap'](); return true; }", "delete there.lost;") is True
 
 
 def test_an_old_picture_goes_when_there_is_no_new_one() -> None:

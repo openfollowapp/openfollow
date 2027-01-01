@@ -43,7 +43,7 @@ def mouse3d(ctx: Context) -> None:
     speed = motion.speed(1, 0)
     ctx.note("moved_m", round(along_x, 2))
     ctx.note("speed_m_s", round(speed, 2), f"{0.9 * SPEED:g} to {1.1 * SPEED:g}")
-    ctx.expect(abs(abs(speed) - SPEED) < 0.1 * SPEED, f"marker 1 moved at {speed:.2f} m/s instead of {SPEED} m/s")
+    ctx.expect(abs(speed - SPEED) < 0.1 * SPEED, f"marker 1 moved at {speed:.2f} m/s instead of {SPEED} m/s")
     ctx.expect(max(abs(along_y), abs(along_z)) < 0.01, f"it also moved {along_y:.2f} m in Y and {along_z:.2f} m in Z")
 
     stopped = ctx.station.position(1)

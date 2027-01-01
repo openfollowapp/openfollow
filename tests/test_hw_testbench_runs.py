@@ -103,6 +103,30 @@ def test_what_is_chosen_stays_chosen_for_another_branch(rig: Rig, person: Browse
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize(("profile", "chosen"), [("", "short"), ("&profile=", ""), ("&profile=full", "full")])
+def test_no_profile_is_a_choice_too(person: Browser, profile: str, chosen: str) -> None:
+    seen = person.see(f"/choices?branch=main&scope=psn{profile}")
+    assert [tag["value"] for tag in seen.all("option") if "selected" in tag] == [chosen]
+
+
+@pytest.mark.integration
+def test_a_link_elsewhere_runs_no_checks_of_a_branch(rig: Rig, person: Browser) -> None:
+    rig.github.offline = False
+    rig.github.branches["feat/new"] = "b" * 40
+    assert person.ask("GET", "/choices?branch=feat/new")[0] == 403
+    assert not rig.github.asked
+
+
+@pytest.mark.integration
+def test_every_page_can_say_that_the_test_pi_does_not_answer(rig: Rig, person: Browser) -> None:
+    rig.until(rig.order(), "finished")
+    (head,) = rig.ask("GET", "/reports")[1]["newest"]
+    for path in ("/", "/reports", f"/reports/{head['name']}"):
+        notes = [tag for tag in person.see(path).all("div") if tag.get("id") == "lost"]
+        assert len(notes) == 1 and "hidden" in notes[0], path
+
+
+@pytest.mark.integration
 def test_the_checks_of_a_branch_that_does_not_exist(person: Browser) -> None:
     seen = person.see(f"/choices?branch={_EVIL}".replace(" ", "+"))
     assert f"These checks cannot be run. no such branch: {_EVIL}" in seen.text and not seen.all("img")

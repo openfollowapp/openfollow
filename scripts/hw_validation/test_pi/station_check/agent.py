@@ -419,7 +419,8 @@ class Agent:
 
         ``deflections`` are those for 0 to 100 percent of ``speed``, in thousandths.
         """
-        from openfollow.input.shaping import shape_axis
+        with contextlib.redirect_stdout(sys.stderr):  # pygame greets on the output that carries the answers
+            from openfollow.input.shaping import shape_axis
 
         settings = tomllib.loads(self.config.read_text(encoding="utf-8"))
         pads, mouse3d = settings.get("controller", {}), settings.get("mouse3d", {})

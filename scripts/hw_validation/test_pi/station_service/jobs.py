@@ -34,6 +34,7 @@ KEPT = 200
 MAX_WAITING = 50
 BUSY = 4  # station_check: another run goes on
 TICK_S = 1.0
+MOVING = "moving.json"  # written by station_check while it plays a movement run
 SERVICE = "the service"
 
 
@@ -166,6 +167,18 @@ class Jobs:
         except (OSError, ValueError):  # the lock is held for a moment by a command that is no run
             return None
         return None if ours is not None and ours["pid"] == pid else since
+
+    def run_goes_on(self) -> bool:
+        return self.running() is not None or self.unordered() is not None
+
+    def movement(self) -> dict[str, Any] | None:
+        """The movement run that is played, also one from the command line; not one whose program died."""
+        try:
+            going = read_json(self.runs / MOVING)
+            os.kill(going["pid"], 0)
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        return dict(going) if _alive(self.runs / "running.lock") else None
 
     def waits_for(self, job: dict[str, Any]) -> str:
         """What keeps an order from starting."""

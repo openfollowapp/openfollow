@@ -692,6 +692,20 @@ def test_a_silent_station_keeps_its_power_until_a_person_agrees(rig: Rig) -> Non
 
 
 @pytest.mark.integration
+def test_openfollow_is_restarted(rig: Rig) -> None:
+    assert rig.ask("POST", "/restart") == (200, {"restart": []})
+    assert _use(rig, "restart_openfollow") == (True, {"restart": []})
+    assert (
+        rig.ask("POST", "/restart", {"now": True})[0] == rig.ask("POST", "/restart", {"although_silent": 1})[0] == 400
+    )
+    rig.how(silent=True)
+    assert "allow-cut" in rig.ask("POST", "/restart")[1]["error"]
+    assert "nobody has agreed" in rig.ask("POST", "/restart", {"although_silent": True})[1]["error"]
+    rig.access.permit_cut()
+    assert rig.ask("POST", "/restart", {"although_silent": True})[1] == {"restart": ["--although-silent"]}
+
+
+@pytest.mark.integration
 def test_consent_is_good_for_one_attempt(rig: Rig) -> None:
     order = {"on": False, "although_silent": True}
     rig.how(silent=True, dead=True)

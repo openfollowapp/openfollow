@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import time
 
-from ..moves import expect_left, expect_move, expect_still, lose_while, push, rest, unlock_and_expect
+from ..moves import expect_diagonal, expect_left, expect_move, expect_still, lose_while, push, rest, unlock_and_expect
 from ..registry import check
 from ..runner import HOME, SPEED, Context
 
@@ -25,6 +25,12 @@ def axes(ctx: Context) -> None:
             expect_move(ctx, motion, f"{axis} {sign:+d}", 1, direction)
     for axis in ("pitch", "yaw", "roll"):
         expect_still(ctx, push(ctx, pico, f"axis {axis} 1000", seconds=0.3), axis, 1, 2)
+
+
+@check("mouse3d.diagonal", "A diagonal push moves the marker in its direction", picos={1: "mouse3d"}, seconds=30)
+def diagonal(ctx: Context) -> None:
+    ctx.spend_settings()
+    expect_diagonal(ctx, ctx.picos[1], ("x", "y"), -1, 1, "mouse3d")
 
 
 @check("mouse3d.buttons", "Each press of a 3D Mouse button acts once", picos={1: "mouse3d"}, seconds=5)

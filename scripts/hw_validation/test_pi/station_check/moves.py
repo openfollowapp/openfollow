@@ -6,10 +6,11 @@
 from __future__ import annotations
 
 import itertools
+import math
 import time
 from collections.abc import Sequence
 
-from .runner import SPEED, Context, Pico
+from .runner import HOME, SPEED, Context, Pico
 from .station import Motion
 
 STILL_M = 0.01  # a marker that moved less stood still
@@ -40,6 +41,33 @@ def expect_move(ctx: Context, motion: Motion, what: str, marker: int, direction:
         else:
             ctx.expect(abs(moved[axis]) < STILL_M, f"{what}: marker {marker} also moved {moved[axis]:.2f} m in {name}")
     expect_still(ctx, motion, what, 3 - marker)
+
+
+def expect_diagonal(ctx: Context, pico: Pico, axes: tuple[str, str], up: int, marker: int, section: str) -> None:
+    """A push between ``axes`` moves ``marker`` in its direction, whichever curve ``section`` uses.
+
+    ``up`` is the sign of the second axis that moves the marker in +Y.
+    """
+    for curve in ("linear", "logarithmic", "quadratic"):
+        ctx.station.submit(f"/section/{section}", enabled="on", curve=curve)  # a checkbox left out is off
+        time.sleep(2)  # OpenFollow does not say when it uses them
+        speeds = {}
+        for angle in (0, 20, 45):
+            ctx.station.place({marker: HOME})
+            first, second = 800 * math.cos(math.radians(angle)), up * 800 * math.sin(math.radians(angle))
+            motion = push(
+                ctx, pico, *(f"axis {a} {round(v)}" for a, v in zip(axes, (first, second), strict=True)), seconds=1.2
+            )
+            x, y, _ = motion.moved(marker)
+            way = math.degrees(math.atan2(y, x))
+            speeds[angle] = math.hypot(motion.speed(marker, 0), motion.speed(marker, 1) if angle else 0.0)
+            ctx.note(f"{curve}_{angle}_deg", round(way, 1))
+            ctx.note(f"{curve}_{angle}_m_s", round(speeds[angle], 3))
+            ctx.expect(abs(way - angle) <= 2, f"{curve}: a push at {angle} degrees moved marker {marker} at {way:.0f}")
+            ctx.expect(
+                abs(speeds[angle] - speeds[0]) <= SPEED_SHARE * speeds[0],
+                f"{curve}: a push at {angle} degrees gave {speeds[angle]:.2f} m/s, a straight one {speeds[0]:.2f}",
+            )
 
 
 def expect_still(ctx: Context, motion: Motion, what: str, *markers: int) -> None:

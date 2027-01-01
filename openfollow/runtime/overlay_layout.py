@@ -238,7 +238,7 @@ def build_help_sections(
             if prediction:
                 keyboard.append(prediction)
             if settings_key:
-                keyboard.append(HelpLine((_key_label(settings_key),), "Settings menu"))
+                keyboard.append(HelpLine((_key_label(settings_key),), "Settings Menu"))
         if controller_connected:
             stick = bl.get("move_xy_stick", "left")
             stick_label = "L-Stick" if stick == "left" else "R-Stick"
@@ -283,7 +283,7 @@ def build_help_sections(
                 controller.append(prediction)
             settings_btn = _btn("settings", "BACK")
             if settings_btn:
-                controller.append(HelpLine((settings_btn,), "Settings menu"))
+                controller.append(HelpLine((settings_btn,), "Settings Menu"))
         if mouse_enabled:
             mouse = [
                 HelpLine(("Left click",), "Grab marker"),

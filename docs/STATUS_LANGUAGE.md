@@ -455,6 +455,10 @@ attributes, so it spells the token's value.
   not plugged in (`not connected`) are the neutral grey. An
   action's result line takes its level; a confirmation is a success row, led by
   the off-white check, as the web's success box.
+- That local marker control is paused while the Settings Menu is open is plain
+  text at the end of the menus' key list, under a divider, in the list's own
+  font and color. It holds whenever that list shows, so it reads as help, not as
+  a status: no level, box or sign.
 - The export screen (Export Diagnostics File for Support): while the export
   runs, the spinner leads what it is doing, straight on the panel as the web's
   progress dialog. Its result is a box in its level's fill and border, a saved

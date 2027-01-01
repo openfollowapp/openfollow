@@ -1293,6 +1293,12 @@ _HUD_HELP_W = 220.0
 # The menu list's lines run longer than the HUD's.
 _MENU_HELP_W = 260.0
 _MENU_HELP_GAP = 8.0
+# Under the menus' key list, one entry per line. "Local": OSC, person detection and the touch remote
+# still move markers while a menu is open.
+MENU_NOTICE = ("Local marker control is paused", "while the Settings Menu is open.")
+_MENU_NOTICE_LINE_H = 14.0
+_MENU_NOTICE_PAD_TOP = 10.0
+_MENU_NOTICE_PAD_BOTTOM = 8.0
 _CHIP_H = 30.0
 _CHIP_ICON = 20.0
 
@@ -1307,19 +1313,47 @@ def _draw_help_logo(renderer: Any, cr: Any, x: float, y: float) -> None:
     cr.show_text("OpenFollow")
 
 
-def _draw_corner_help(renderer: Any, cr: Any, sections: HelpSections, panel_w: float) -> None:
-    """The help panel in the top-left corner, the logo over the key list; nothing when *sections* is empty."""
+def _draw_corner_help(
+    renderer: Any, cr: Any, sections: HelpSections, panel_w: float, notice: Sequence[str] = ()
+) -> None:
+    """The help panel in the top-left corner: the logo, the key list, then *notice* under a divider of its own.
+
+    Nothing when *sections* is empty.
+    """
     inner_w = panel_w - 2.0 * _HELP_PAD
     help_h = help_block_height(renderer, cr, inner_w, sections)
     if help_h <= 0:
         return
+    notice_lines = [
+        part for line in notice for part in _wrap_error_message(renderer, cr, line, inner_w, _HELP_FONT, bold=False)
+    ]
+    notice_h = (
+        _MENU_NOTICE_PAD_TOP + len(notice_lines) * _MENU_NOTICE_LINE_H + _MENU_NOTICE_PAD_BOTTOM
+        if notice_lines
+        else 0.0
+    )
     x, y = _HELP_X, _HELP_Y
-    draw_panel_background(renderer, cr, x, y, panel_w, _HELP_HEADER_H + help_h + 20.0, radius=PANEL_RADIUS)
+    list_h = _HELP_HEADER_H + help_h + 20.0
+    draw_panel_background(renderer, cr, x, y, panel_w, list_h + notice_h, radius=PANEL_RADIUS)
     _draw_help_logo(renderer, cr, x + _HELP_PAD, y + 10.0)
-    cr.set_source_rgba(*COLOR_BORDER)
-    cr.rectangle(x, y + _HELP_HEADER_H - 1.0, panel_w, 1.0)
-    cr.fill()
+    _draw_help_divider(cr, x, y + _HELP_HEADER_H - 1.0, panel_w)
     draw_help_block(renderer, cr, x + _HELP_PAD, y + _HELP_HEADER_H + 18.0, inner_w, sections)
+    if not notice_lines:
+        return
+    _draw_help_divider(cr, x, y + list_h - 1.0, panel_w)
+    renderer._set_ui_font(cr, _HELP_FONT)
+    cr.set_source_rgb(*COLOR_TEXT)
+    baseline = y + list_h + _MENU_NOTICE_PAD_TOP + _HELP_FONT - 1.0
+    for line in notice_lines:
+        cr.move_to(x + _HELP_PAD, baseline)
+        cr.show_text(line)
+        baseline += _MENU_NOTICE_LINE_H
+
+
+def _draw_help_divider(cr: Any, x: float, y: float, w: float) -> None:
+    cr.set_source_rgba(*COLOR_BORDER)
+    cr.rectangle(x, y, w, 1.0)
+    cr.fill()
 
 
 def _draw_help_chip(renderer: Any, cr: Any, keys: tuple[str, ...]) -> None:
@@ -1352,9 +1386,13 @@ def _draw_help_chip(renderer: Any, cr: Any, keys: tuple[str, ...]) -> None:
         cursor = draw_keycaps(renderer, cr, (key,), cursor, baseline)
 
 
-def _draw_kept_corner_help(renderer: Any, cr: Any, sections: HelpSections, panel_w: float, w: int, h: int) -> None:
-    key = ("panel", tuple((title, tuple(lines)) for title, lines in sections), panel_w)
-    renderer._panel_cache.draw(cr, "help", key, lambda ctx: _draw_corner_help(renderer, ctx, sections, panel_w), w, h)
+def _draw_kept_corner_help(
+    renderer: Any, cr: Any, sections: HelpSections, panel_w: float, w: int, h: int, notice: Sequence[str] = ()
+) -> None:
+    key = ("panel", tuple((title, tuple(lines)) for title, lines in sections), panel_w, tuple(notice))
+    renderer._panel_cache.draw(
+        cr, "help", key, lambda ctx: _draw_corner_help(renderer, ctx, sections, panel_w, notice), w, h
+    )
 
 
 def _help_toggle_keys(state: OverlayState) -> tuple[str, ...]:
@@ -1364,11 +1402,11 @@ def _help_toggle_keys(state: OverlayState) -> tuple[str, ...]:
 
 
 def draw_menu_help(renderer: Any, cr: Any, state: OverlayState, w: int, h: int) -> None:
-    """The menus' one key list, in the HUD help's corner, while any menu screen is open."""
+    """The menus' one key list and the pause notice, in the HUD help's corner, while any menu screen is open."""
     # Clear of the centred menu, which starts nearer the edge on a narrower window.
     menu_x = (w - panel_width(w)) / 2.0
     panel_w = min(_MENU_HELP_W, menu_x - _HELP_X - _MENU_HELP_GAP)
-    _draw_kept_corner_help(renderer, cr, _help_sections_for(renderer, "menus", state), panel_w, w, h)
+    _draw_kept_corner_help(renderer, cr, _help_sections_for(renderer, "menus", state), panel_w, w, h, MENU_NOTICE)
 
 
 def draw_hud(renderer: Any, cr: Any, state: OverlayState, w: int, h: int) -> None:

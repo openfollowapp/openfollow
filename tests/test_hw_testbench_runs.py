@@ -95,7 +95,8 @@ def test_what_is_chosen_stays_chosen_for_another_branch(rig: Rig, person: Browse
     rig.ask("GET", "/checks?branch=feat/new")  # fetches them
     how = json.dumps({"list": _LIST})
     (rig.state / "checks" / ("b" * 40) / "how").write_text(how, encoding="utf-8")
-    seen = person.see("/choices?branch=+feat/new&profile=&scope=psn&test=psn.axes&test=gone")
+    seen = person.see("/choices?branch=+feat/new&profile=&scope=psn&test=psn.axes&test=gone&repeat=20")
+    assert [tag["value"] for tag in seen.all("input") if tag.get("name") == "repeat"] == ["20"]
     assert "From feat/new at bbbbbbbbbb" in seen.text
     assert [tag["value"] for tag in seen.all("option") if "selected" in tag] == [""]
     assert [tag["value"] for tag in seen.all("input") if "checked" in tag] == ["psn", "psn.axes"]
@@ -271,6 +272,14 @@ def test_a_report_begins_with_what_did_not_pass(rig: Rig, person: Browser) -> No
     assert "Try 1: failed too slow Measured Had to be rate hz 40 54 to 61 Try 2: " in text
     assert "Title of hud.picture needs the capture card Title of video.camera the run ended before" in text
     assert "Title of base.health frames per s 59.9, paces 1, 2" in text
+
+
+@pytest.mark.integration
+def test_an_outcome_that_only_a_branch_knows_is_shown(rig: Rig, person: Browser) -> None:
+    results = [_result("psn.rate", "timeout", {"reason": "took too long"}), _result("otp.rate", "failed")]
+    text = person.see(f"/reports/{_report(rig, '20300101-100000', *results)}").text
+    assert "1 failed 1 timeout" in text
+    assert text.index("Title of otp.rate") < text.index("timeout Title of psn.rate psn.rate took too long")
 
 
 @pytest.mark.integration

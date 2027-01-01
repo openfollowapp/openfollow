@@ -575,7 +575,9 @@ class Web:
             return Answer(200, alert("danger", "These checks cannot be run.", clean(str(exc))).encode())
         chosen = {"scopes": request.form.get("scope", []), "tests": request.form.get("test", [])}
         profile = request.value("profile") if chosen["tests"] else request.value("profile") or start_form.SHORT
-        return Answer(200, start_form.choices(known, profile=profile, **chosen).encode())
+        return Answer(
+            200, start_form.choices(known, profile=profile, repeat=request.value("repeat") or "1", **chosen).encode()
+        )
 
     def _start(self, request: Request) -> Answer:
         try:

@@ -13,7 +13,7 @@ document.addEventListener("htmx:afterSwap", () => lost(false));
 
 // Nobody looks: then the service need not look at the devices either.
 document.addEventListener("htmx:beforeRequest", (event) => {
-  if (document.hidden) event.preventDefault();
+  if (document.hidden && event.target.id === "state") event.preventDefault();
 });
 
 // What HDMI shows during a run. A new picture replaces the old one only once it is there.
@@ -22,6 +22,7 @@ function lookAtScreen() {
   const picture = new Image();
   picture.alt = "";
   picture.onload = () => document.getElementById("screen")?.replaceChildren(picture);
+  picture.onerror = () => document.getElementById("screen")?.replaceChildren(); // an old one is not what it shows now
   picture.src = `/screen?${Date.now()}`;
 }
 lookAtScreen();

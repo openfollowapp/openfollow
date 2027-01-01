@@ -13,7 +13,7 @@ from .markup import Markup, tags
 from .reports import INTERNAL, ROOM, time_of
 from .view import AREAS, OUTCOMES, about_long, alert, badge, card, checks, small, title_of, when
 
-LOUD = ("failed", "error", "unstable")  # the worst first
+QUIET = ("passed", "skipped")
 SETTINGS = {"restored": "The station has its own settings back.", "not changed": "Its settings were not changed."}
 
 
@@ -26,8 +26,8 @@ def _named(name: str) -> str:
 
 
 def marks(head: Mapping[str, int], missed: int, *, broken_off: bool = False) -> Markup:
-    """The outcomes of a run with their number."""
-    shown = [badge(name, head[name]) for name in OUTCOMES if name in head]
+    """The outcomes of a run with their number. A branch may have one that is not known here."""
+    shown = [badge(name, head[name]) for name in [*OUTCOMES, *sorted(set(head) - set(OUTCOMES))] if name in head]
     if broken_off:
         shown.append(tags.span("broken off", cls="badge text-bg-danger"))
     if missed:
@@ -162,7 +162,9 @@ def _passed(run: Mapping[str, Any]) -> list[Markup]:
 
 
 def found(run: Mapping[str, Any]) -> list[Any]:
-    loud = [result for outcome in LOUD for result in run["results"] if result["outcome"] == outcome]
+    ranks = list(OUTCOMES)[::-1]  # the worst first
+    loud = [result for result in run["results"] if result["outcome"] not in QUIET]
+    loud.sort(key=lambda result: ranks.index(result["outcome"]) if result["outcome"] in ranks else len(ranks))
     return [
         checks(run),
         *(_loud(run["name"], result) for result in loud),

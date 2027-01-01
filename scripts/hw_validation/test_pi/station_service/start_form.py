@@ -85,7 +85,12 @@ def _tick(name: str, value: str, chosen: bool, *label: Any, inline: bool = False
 
 
 def choices(
-    known: Mapping[str, Any], *, profile: str = SHORT, scopes: Collection[str] = (), tests: Collection[str] = ()
+    known: Mapping[str, Any],
+    *,
+    profile: str = SHORT,
+    scopes: Collection[str] = (),
+    tests: Collection[str] = (),
+    repeat: str = "1",
 ) -> Markup:
     """What can be run, with what is chosen already still chosen."""
     options = [
@@ -132,7 +137,13 @@ def choices(
         + tags.div(
             tags.label("How often each of those runs", cls="form-label", for_="repeat"),
             tags.input(
-                id="repeat", name_="repeat", type="number", min=1, max=MAX_REPEAT, value=1, cls="form-control narrow"
+                id="repeat",
+                name_="repeat",
+                type="number",
+                min=1,
+                max=MAX_REPEAT,
+                value=repeat,
+                cls="form-control narrow",
             ),
         )
         + small(f"From {known['source']}.")

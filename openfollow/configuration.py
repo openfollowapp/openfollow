@@ -35,6 +35,7 @@ from openfollow.keyboard_layout import VARIANT_RE as XKB_VARIANT_RE
 from openfollow.lens_model import C_BOUND, pull_back_to_valid
 from openfollow.marker_limits import MAX_MARKER_ID, MAX_REACH_M
 from openfollow.net_adapters import normalize_labels
+from openfollow.net_utils import multicast_ipv4
 from openfollow.network.adapter import LOOPBACK_NAMES
 from openfollow.picture_orientation import DEFAULT_ORIENTATION, ORIENTATION_VALUES
 from openfollow.restore_hold import unless_held
@@ -3487,11 +3488,9 @@ class AppConfig:
         if not isinstance(self.psn_source_iface, str):
             self.psn_source_iface = ""
         self.psn_source_iface = self.psn_source_iface.strip()
-        # Strip ``psn_mcast_ip``: trailing whitespace both spuriously rebinds
-        # each load and breaks the multicast bind (whitespace-tainted IP).
-        if not isinstance(self.psn_mcast_ip, str):
-            self.psn_mcast_ip = _DEFAULT_PSN_MCAST_IP
-        self.psn_mcast_ip = self.psn_mcast_ip.strip()
+        # PSN is sent to and read from this group: anything else would send it to
+        # the station itself, or leave it without a socket.
+        self.psn_mcast_ip = multicast_ipv4(self.psn_mcast_ip) or _DEFAULT_PSN_MCAST_IP
         _coerce_axes(self, "psn_axes_")
         # Canonicalise ``psn_system_name`` here too (not just in live-apply) so
         # startup ``init_psn`` / ``init_otp`` broadcast the same value.
@@ -4470,8 +4469,8 @@ def apply_runtime_config_changes(app: OpenFollowApp, new_config: AppConfig) -> b
             app._config.psn_system_name = old_psn_system_name
 
     # PSN network-binding. Both ``psn_mcast_ip`` and ``psn_source_iface`` reach
-    # the PSN server's UDP socket via stop+reassign+start; when both change in
-    # one pass, route through a single combined apply so the socket recycles
+    # the PSN sender's and receiver's sockets via stop+reassign+start; when both
+    # change in one pass, route through a single combined apply so each recycles
     # once (else the first rebind would briefly mix one new value with the
     # other's old value). The single-field blocks below handle one-at-a-time.
     #

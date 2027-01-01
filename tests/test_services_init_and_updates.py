@@ -261,6 +261,10 @@ class _FakePsnReceiver:
         self._source_ip: str = kwargs.get("source_ip", "")
         self._source_iface: str = kwargs.get("source_iface", "")
         self.rebind_ifaces: list[str | None] = []
+        self.group: str = kwargs.get("group", "236.10.10.10")
+        self.running = True
+        # Every group taken, and whether the socket was rebuilt for it.
+        self.groups: list[tuple[str, bool]] = []
 
     def start(self) -> None:
         self.started = True
@@ -268,10 +272,20 @@ class _FakePsnReceiver:
     def stop(self) -> None:
         self.stopped = True
 
-    def rebind(self, source_ip: str, *, source_iface: str | None = None) -> None:
+    def bound_source_ip(self) -> str | None:
+        return self._source_ip if self.running else None
+
+    def set_group(self, group: str) -> None:
+        self.groups.append((group, False))
+        self.group = group
+
+    def rebind(self, source_ip: str, *, source_iface: str | None = None, group: str | None = None) -> None:
         self.rebind_calls.append(source_ip)
         self.rebind_ifaces.append(source_iface)
         self._source_ip = source_ip
+        if group is not None:
+            self.groups.append((group, True))
+            self.group = group
         if source_iface is not None:
             self._source_iface = source_iface
 
@@ -1026,6 +1040,25 @@ class TestInitPsnReceiver:
         assert recv.kwargs["ignore_ids"] == [1, 2, 7]
         assert recv.kwargs["source_ip"] == "10.0.0.1"
         assert recv.kwargs["source_iface"] == "eth0"
+
+    def test_it_joins_the_group_the_station_sends_to(
+        self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Input and output built from one config meet on its group."""
+        import openfollow.psn.receiver as receiver_module
+
+        joined: list[tuple[str, str]] = []
+
+        def _refuse(ip_addr: str, _port: int, _iface: str, group: str) -> Any:
+            joined.append((ip_addr, group))
+            raise OSError("no network in tests")
+
+        monkeypatch.setattr(receiver_module, "_pinned_socket", _refuse)
+        monkeypatch.setattr(services, "station_source_ip_or_none", lambda: "192.0.2.5")
+        services._app._config = replace(services._app._config, psn_mcast_ip="236.10.10.20")
+        services.init_psn_receiver()
+        assert joined == [("192.0.2.5", "236.10.10.20")]
+        assert services._app._psn_receiver.group == "236.10.10.20"
 
     def test_the_receiver_knows_where_this_station_s_output_comes_from(
         self,
@@ -3852,6 +3885,7 @@ class TestApplyPsnSourceIpChange:
                 self.rebind_calls: list[str] = []
                 self._source_ip = "10.0.0.1"
                 self._source_iface = ""
+                self.group = "236.10.10.10"
 
             def rebind(self, source_ip: str, **_kwargs: Any) -> None:
                 self.rebind_calls.append(source_ip)
@@ -3967,8 +4001,9 @@ class TestApplyPsnSourceIpChange:
             new_mcast_ip="239.0.0.1",
         )
 
-        # Receiver: standard single-arg rebind.
+        # Receiver: one rebind too, onto both.
         assert recv.rebind_calls == ["192.168.1.5"]
+        assert recv.groups == [("239.0.0.1", True)]
         # Server: ONE rebind call carrying both new values.
         assert server.rebind_calls == [("192.168.1.5", "239.0.0.1")]
         # Final state agrees with what was passed.
@@ -4001,7 +4036,8 @@ class TestApplyPsnSourceIpChange:
 
         server = _RaisingServer(source_ip="10.0.0.1")
         server._mcast_ip = "236.10.10.10"
-        services._app._psn_receiver = None
+        recv = _FakePsnReceiver(source_ip="10.0.0.1")
+        services._app._psn_receiver = recv
         services._app._server = server
 
         with pytest.raises(OSError):
@@ -4017,11 +4053,98 @@ class TestApplyPsnSourceIpChange:
         ]
         assert server._source_ip == "10.0.0.1"
         assert server._mcast_ip == "236.10.10.10"
+        assert (recv._source_ip, recv.group) == ("10.0.0.1", "236.10.10.10")
 
 
 class TestApplyPsnMcastIpChange:
-    """Live-apply for ``psn_mcast_ip`` recycles the PSN server's multicast
-    socket with transactional rollback on failure."""
+    """Live-apply for ``psn_mcast_ip`` recycles the PSN input and output
+    multicast sockets with transactional rollback on failure."""
+
+    def test_moves_input_and_output_to_the_group(self, services: AppRuntimeServices) -> None:
+        server = _FakePsnServer(source_ip="192.0.2.5")
+        recv = _FakePsnReceiver(source_ip="192.0.2.5", source_iface="eth0")
+        services._app._server = server
+        services._app._psn_receiver = recv
+
+        services.apply_psn_mcast_ip_change("239.0.0.1")
+
+        assert server.rebind_mcast_ip_calls == ["239.0.0.1"]
+        assert recv.groups == [("239.0.0.1", True)]
+        assert (recv._source_ip, recv._source_iface) == ("192.0.2.5", "eth0")
+
+    def test_the_input_moves_without_an_output(self, services: AppRuntimeServices) -> None:
+        recv = _FakePsnReceiver(source_ip="192.0.2.5")
+        services._app._server = None
+        services._app._psn_receiver = recv
+        services.apply_psn_mcast_ip_change("239.0.0.1")
+        assert recv.groups == [("239.0.0.1", True)]
+
+    def test_an_input_that_is_not_listening_never_blocks_the_output(self, services: AppRuntimeServices) -> None:
+        """Switched off, suspended or refused its port: it only takes the group for its next start."""
+        server = _FakePsnServer(source_ip="192.0.2.5")
+        recv = _FakePsnReceiver(source_ip="192.0.2.5")
+        recv.running = False
+        services._app._server = server
+        services._app._psn_receiver = recv
+        services.apply_psn_mcast_ip_change("239.0.0.1")
+        assert server.rebind_mcast_ip_calls == ["239.0.0.1"]
+        assert recv.groups == [("239.0.0.1", False)]
+
+    def test_an_input_that_cannot_join_goes_back_and_leaves_the_output_alone(
+        self, services: AppRuntimeServices, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        class _Refusing(_FakePsnReceiver):
+            def rebind(self, source_ip: str, *, source_iface: str | None = None, group: str | None = None) -> None:
+                super().rebind(source_ip, source_iface=source_iface, group=group)
+                self.running = False
+                if group == "239.0.0.1":
+                    raise OSError("join refused")
+                self.running = True
+
+        server = _FakePsnServer(source_ip="192.0.2.5")
+        recv = _Refusing(source_ip="192.0.2.5")
+        services._app._server = server
+        services._app._psn_receiver = recv
+        with caplog.at_level("ERROR", logger="openfollow.services"), pytest.raises(OSError, match="join refused"):
+            services.apply_psn_mcast_ip_change("239.0.0.1")
+        assert recv.groups == [("239.0.0.1", True), ("236.10.10.10", True)]
+        assert recv.bound_source_ip() == "192.0.2.5"
+        assert server.rebind_mcast_ip_calls == []
+        assert caplog.records == []
+
+    @pytest.mark.parametrize("listening", [True, False])
+    def test_an_output_that_cannot_move_takes_the_input_back_with_it(
+        self, services: AppRuntimeServices, listening: bool
+    ) -> None:
+        class _Refusing(_FakePsnServer):
+            def rebind_mcast_ip(self, mcast_ip: str | None) -> None:
+                super().rebind_mcast_ip(mcast_ip)
+                if mcast_ip == "239.0.0.1":
+                    raise OSError("open refused")
+
+        server = _Refusing(source_ip="192.0.2.5")
+        server._mcast_ip = "236.10.10.10"
+        recv = _FakePsnReceiver(source_ip="192.0.2.5")
+        recv.running = listening
+        services._app._server = server
+        services._app._psn_receiver = recv
+        with pytest.raises(OSError, match="open refused"):
+            services.apply_psn_mcast_ip_change("239.0.0.1")
+        assert recv.groups == [("239.0.0.1", listening), ("236.10.10.10", listening)]
+        assert server._mcast_ip == "236.10.10.10"
+
+    def test_an_input_that_cannot_go_back_is_logged(
+        self, services: AppRuntimeServices, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        class _Refusing(_FakePsnReceiver):
+            def rebind(self, source_ip: str, **_kwargs: Any) -> None:
+                raise OSError("join refused")
+
+        services._app._server = None
+        services._app._psn_receiver = _Refusing(source_ip="192.0.2.5")
+        with caplog.at_level("ERROR", logger="openfollow.services"), pytest.raises(OSError, match="join refused"):
+            services.apply_psn_mcast_ip_change("239.0.0.1")
+        assert [r.getMessage() for r in caplog.records] == ["PSN receiver rollback to group='236.10.10.10' failed"]
 
     def test_rebinds_psn_server_on_new_mcast_ip(self, services: AppRuntimeServices) -> None:
         server = _FakePsnServer()
@@ -5718,16 +5841,18 @@ class TestSuspendPsnPlanes:
         services.suspend_psn_planes(mcast_ip="236.10.10.20")
 
     @pytest.mark.parametrize(("given", "expected"), [({}, []), ({"mcast_ip": "236.10.10.20"}, ["236.10.10.20"])])
-    def test_a_group_given_is_where_the_stopped_server_resumes(
+    def test_a_group_given_is_where_both_directions_resume(
         self, services: AppRuntimeServices, given: dict[str, str], expected: list[str]
     ) -> None:
         events: list[str] = []
         services._app._server = SimpleNamespace(  # type: ignore[assignment]
             stop=lambda: events.append("server stopped"), set_mcast_ip=events.append
         )
-        services._app._psn_receiver = SimpleNamespace(stop=lambda: events.append("receiver stopped"))  # type: ignore[assignment]
+        services._app._psn_receiver = SimpleNamespace(  # type: ignore[assignment]
+            stop=lambda: events.append("receiver stopped"), set_group=events.append
+        )
         services.suspend_psn_planes(**given)
-        assert events == ["server stopped", "receiver stopped", *expected]
+        assert events == ["server stopped", "receiver stopped", *expected, *expected]
 
     @pytest.mark.parametrize("mode", ["simple", "advanced"])
     def test_the_station_interface_is_named_by_its_label(self, services: AppRuntimeServices, caplog, mode) -> None:
@@ -5962,7 +6087,7 @@ class TestOutputAxes:
 
     @pytest.mark.parametrize(
         ("configured", "advertised"),
-        [("236.10.10.20", "236.10.10.20"), ("192.0.2.1", ""), ("", "")],
+        [("236.10.10.20", "236.10.10.20"), ("192.0.2.1", "236.10.10.10"), ("", "236.10.10.10")],
     )
     def test_the_beacon_names_the_configured_psn_group(
         self, services: AppRuntimeServices, configured: str, advertised: str

@@ -3220,6 +3220,26 @@ def test_apply_section_data_psn_updates_fields_and_strips_iface() -> None:
     assert cfg.controlled_marker_ids == [9]
 
 
+@pytest.mark.parametrize("section", ["psn", "general"])
+@pytest.mark.parametrize(
+    ("posted", "stored"),
+    [
+        (" 236.0.0.42 ", "236.0.0.42"),
+        ("", "236.10.10.10"),  # what the form's note promises for an emptied field
+        ("  ", "236.10.10.10"),
+        ("192.0.2.5", "239.1.2.3"),
+        ("ff02::1", "239.1.2.3"),
+        ("abc", "239.1.2.3"),
+        (True, "239.1.2.3"),
+        (None, "239.1.2.3"),
+    ],
+)
+def test_apply_section_data_stores_only_a_multicast_group_for_psn(section: str, posted: object, stored: str) -> None:
+    cfg = AppConfig(psn_mcast_ip="239.1.2.3")
+    assert apply_section_data(cfg, section, {"psn_mcast_ip": posted}) is True
+    assert cfg.psn_mcast_ip == stored
+
+
 def test_apply_section_data_video_source_unknown_id_keeps_current(monkeypatch) -> None:
     monkeypatch.setattr(inputs_module, "get_available_input_ids", lambda: ["rtsp", "srt"])
     monkeypatch.setattr(inputs_module, "get_input_class", lambda _input_id: None)

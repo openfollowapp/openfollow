@@ -144,7 +144,9 @@ def test_the_show_finds(
     house = House(tool, monkeypatch, fault)
     with pytest.raises(tool.station.CheckFailed, match=reason):
         tool.long.show(house.context)
-    assert "hottest_c" in house.context.values  # what was measured until then is in the report
+    measured = house.context.values  # until then
+    assert ("slowest_frames_per_s" in measured) == bool(measured["frames_per_s"])
+    assert measured.get("hottest_c", 1) > 0  # nothing that was not measured looks like a failure
     assert not house.played  # nor do the markers move on in the next check
 
 

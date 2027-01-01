@@ -37,7 +37,7 @@ from typing import Any
 from pico_command import PORTS
 from pico_command import Pico as SerialPort
 
-from . import capture, hand, live, registry, report, shown
+from . import capture, hand, live, registry, report
 from .plug import NAMES, Plug, load_plugs
 from .receivers import Receivers
 from .runner import Pico, Rig, Run, Runner, stop_on_signals
@@ -253,8 +253,10 @@ def _run_checks(options: argparse.Namespace, picked: list[tuple[registry.Check, 
     runner = Runner(station, picos, run, rig=Rig(receivers, card, plugs.get("camera"), plugs.get("station")), log=log)
     runner.progress = lambda: report.write(run)
     memory = live.directory()
-    internal = any(shown.of_data(check.data) == shown.INTERNAL for check, _ in picked)  # no picture leaves the test Pi
-    watched = live.Live(memory).shown(card.newest) if card and memory and not internal else contextlib.nullcontext()
+    watched: contextlib.AbstractContextManager[None] = contextlib.nullcontext()
+    if card and memory:
+        seen = live.Live(memory)
+        runner.may_be_seen, watched = seen.allow, seen.shown(card.newest)
     try:
         with watched:
             runner.execute(picked, wait_s=options.wait * 60)

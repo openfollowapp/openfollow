@@ -4,7 +4,8 @@
 
 // Says when what the page shows is no longer renewed.
 function lost(isLost) {
-  document.getElementById("lost").hidden = !isLost;
+  const note = document.getElementById("lost");
+  if (note) note.hidden = !isLost;
 }
 for (const event of ["htmx:sendError", "htmx:responseError", "htmx:timeout"]) {
   document.addEventListener(event, () => lost(true));
@@ -27,3 +28,6 @@ function lookAtScreen() {
 }
 lookAtScreen();
 setInterval(lookAtScreen, 3000);
+document.addEventListener("htmx:oobAfterSwap", (event) => {
+  if (event.target.querySelector("#screen")) lookAtScreen(); // the answer to a button brings an empty one
+});

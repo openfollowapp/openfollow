@@ -60,6 +60,16 @@ def test_a_new_picture_replaces_the_old_one_once_it_is_there() -> None:
     assert _run(steps) == [0, True, True]
 
 
+def test_an_answer_that_empties_the_place_of_the_picture_gets_a_new_one() -> None:
+    steps = "{ for (const has of [null, screen]) "
+    steps += "heard['htmx:oobAfterSwap']({ target: { querySelector: () => has } }); return pictures.length; }"
+    assert _run(steps) == 2
+
+
+def test_a_page_without_the_note_goes_on() -> None:
+    assert _run("{ heard['htmx:afterSwap'](); return true; }", "delete there.lost;") is True
+
+
 def test_an_old_picture_goes_when_there_is_no_new_one() -> None:
     assert _run("{ pictures[0].onload(); every(); pictures[1].onerror(); return screen.shown.length; }") == 0
 

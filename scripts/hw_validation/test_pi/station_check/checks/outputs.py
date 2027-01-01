@@ -132,8 +132,8 @@ def _expect_even(ctx: Context, output: str, frames: Sequence[Frame]) -> None:
     ctx.expect(len(frames) > 2, f"only {len(frames)} packets arrived over {LABELS[output]}")
     gaps = [then.at - now.at for now, then in itertools.pairwise(frames)]
     hz = len(gaps) / sum(gaps)
-    ctx.note("rate_hz", round(hz, 1), f"{SLOWEST * RATES[output]:g} to {FASTEST * RATES[output]:g}")
-    ctx.note("longest_gap_ms", round(max(gaps) * 1000), f"below {LONGEST_GAP_S * 1000:g}")
+    ctx.note("rate_hz", round(hz, 2), f"{SLOWEST * RATES[output]:g} to {FASTEST * RATES[output]:g}")
+    ctx.note("longest_gap_ms", round(max(gaps) * 1000, 1), f"below {LONGEST_GAP_S * 1000:g}")
     ctx.expect(
         SLOWEST * RATES[output] <= hz <= FASTEST * RATES[output],
         f"{LABELS[output]} arrives at {hz:.1f} packets/s, not {RATES[output]}",

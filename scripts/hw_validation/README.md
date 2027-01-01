@@ -272,8 +272,9 @@ device, and a new PIN signs all of them out. Keys do not open it. Everything it 
 
 - **Status** shows what is there and missing, the orders that wait, and the run that goes on
   with what HDMI of the station shows, renewed every few seconds. The run writes these
-  pictures to the memory of the test Pi while somebody looks (`live.py`), and none when one of
-  its checks uses internal test data. Runs are started, stopped and taken from the list here,
+  pictures to the memory of the test Pi while somebody looks (`live.py`), and none whose class
+  is internal: not before the test settings are loaded, and not with the station's own video
+  when that is no camera. Runs are started, stopped and taken from the list here,
   with the checks of `main` or of a branch.
 - **Reports** begin with what did not pass or only at the second try: what was measured, what
   it had to be (`ctx.note(name, value, limit)`), the picture and the log of OpenFollow. What

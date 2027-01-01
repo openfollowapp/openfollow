@@ -10,12 +10,14 @@ puts one beside it. It writes the picture as it came from the card: making a PNG
 from __future__ import annotations
 
 import contextlib
+import math
 import os
 import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
+from .capture import DELAY_S
 from .picture import SIZE, Picture
 
 ASKED_S = 15.0  # how long after the last question pictures are still written
@@ -39,6 +41,17 @@ def _age(path: Path) -> float:
 class Live:
     def __init__(self, at: Path) -> None:
         self._asked, self._picture = at / "station-check.asked", at / "station-check.yuyv"
+        self._lock = threading.Lock()
+        self._since = math.inf  # pictures that were taken later may be shown
+
+    def allow(self, allowed: bool) -> None:
+        """Whether what the station shows from now on may be seen; not before somebody says so."""
+        with self._lock:
+            if not allowed:
+                self._since = math.inf
+                self._picture.unlink(missing_ok=True)
+            elif self._since == math.inf:
+                self._since = time.monotonic() + DELAY_S
 
     def ask(self) -> tuple[float, Picture] | None:
         """The newest picture and when it was written; the first one comes a few seconds after the first question."""
@@ -63,8 +76,9 @@ class Live:
         def work() -> None:
             while not over.wait(EVERY_S if every_s is None else every_s):
                 if _age(self._asked) <= ASKED_S and (picture := newest()) is not None:
-                    with contextlib.suppress(OSError):
-                        self._write(picture)
+                    with self._lock, contextlib.suppress(OSError):
+                        if picture.at >= self._since:
+                            self._write(picture)
 
         worker = threading.Thread(target=work, daemon=True)
         worker.start()

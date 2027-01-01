@@ -186,7 +186,9 @@ class _Request(BaseHTTPRequestHandler):
     def _web(self, url: urllib.parse.SplitResult) -> None:
         path = url.path
         try:
-            form = urllib.parse.parse_qs(self._text().decode() if self.command == "POST" else url.query)
+            form = urllib.parse.parse_qs(
+                self._text().decode() if self.command == "POST" else url.query, keep_blank_values=True
+            )
             answer = self.server.web.answer(Request(self.command, path, form, self.headers, self.client_address[0]))
         except (Wrong, UnicodeDecodeError) as exc:
             self._write(400, "text/plain; charset=utf-8", str(exc).encode())

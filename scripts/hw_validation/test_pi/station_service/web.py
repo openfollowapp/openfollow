@@ -244,6 +244,7 @@ class Web:
         )
         body = tags.body(
             self._head(tab or title, signed_in),
+            signed_in and self._lost(),
             tags.main(*content, cls="flex-grow-1"),
             self._foot(),
             cls="d-flex flex-column min-vh-100",
@@ -269,6 +270,17 @@ class Web:
             ),
             tags.ul(*tabs, cls="nav nav-tabs border-0 mt-2"),
             cls="border-bottom bg-body-tertiary px-4 pt-3",
+        )
+
+    @staticmethod
+    def _lost() -> Markup:
+        return tags.div(
+            tags.b("The test Pi did not answer that."),
+            " What this page shows may be old.",
+            cls="alert alert-danger rounded-0 mb-0",
+            id="lost",
+            role="alert",
+            hidden=True,
         )
 
     def _openfollow(self, **attributes: str) -> Markup:
@@ -363,13 +375,6 @@ class Web:
     # -- status -----------------------------------------------------------------------
 
     def _status_page(self, _request: Request) -> Answer:
-        lost = tags.div(
-            tags.b("The test Pi does not answer."),
-            " This page shows what was last known and goes on by itself.",
-            cls="alert alert-danger rounded-0 mb-0",
-            id="lost",
-            hidden=True,
-        )
         runs, going = self._runs()
         state = tags.div(
             self._state(going, LOOK_ON_LOAD_S),
@@ -380,7 +385,7 @@ class Web:
         )
         orders = tags.div(card("Start a run", start_form.form()), self._next(runs), cls="col-lg-5 vstack gap-4")
         below = tags.div(orders, tags.div(self._latest(going), cls="col-lg-7"), cls="row g-4")
-        return self._page(200, "Status", lost, tags.div(state, below, cls="p-4 vstack gap-4"), signed_in=True)
+        return self._page(200, "Status", tags.div(state, below, cls="p-4 vstack gap-4"), signed_in=True)
 
     def _runs(self) -> tuple[dict[str, Any], dict[str, Any] | None]:
         return clean(self._service.runs()), clean(self._service.going())
@@ -486,7 +491,7 @@ class Web:
             small(f"{by} {source}"),
             tags.div(
                 self._stop_button(going),
-                tags.a("Results so far", href=f"/reports/{run['name']}", cls="btn btn-outline-primary"),
+                tags.a("Results so far", id="results", href=f"/reports/{run['name']}", cls="btn btn-outline-primary"),
                 cls="hstack gap-2",
             ),
             cls="col-lg-7 vstack gap-3",
@@ -549,7 +554,10 @@ class Web:
         rows = [
             tags.tr(
                 tags.td(
-                    tags.a(when(time_of(head["name"]), now), href=f"/reports/{head['name']}"), cls="text-nowrap ps-3"
+                    tags.a(
+                        when(time_of(head["name"]), now), id=f"report-{head['name']}", href=f"/reports/{head['name']}"
+                    ),
+                    cls="text-nowrap ps-3",
                 ),
                 tags.td(title_of(head["wanted"])),
                 tags.td(report_page.marks(head["outcomes"], head["missed"], broken_off=not head["finished"])),
@@ -569,12 +577,14 @@ class Web:
     # -- starting and stopping --------------------------------------------------------
 
     def _choices(self, request: Request) -> Answer:
+        if not request.headers.get("HX-Request"):  # a link on another page could have a branch's checks run here
+            return self._page(403, "Not from here", tags.p("This belongs to the form that starts a run."))
         try:
             known = clean(self._service.checks(request.value("branch").strip() or MAIN))
         except (Wrong, Refused) as exc:
             return Answer(200, alert("danger", "These checks cannot be run.", clean(str(exc))).encode())
         chosen = {"scopes": request.form.get("scope", []), "tests": request.form.get("test", [])}
-        profile = request.value("profile") if chosen["tests"] else request.value("profile") or start_form.SHORT
+        profile = request.value("profile") if "profile" in request.form else start_form.SHORT
         return Answer(
             200, start_form.choices(known, profile=profile, repeat=request.value("repeat") or "1", **chosen).encode()
         )

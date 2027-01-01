@@ -290,7 +290,8 @@ class Browser:
         return self.ask("POST", "/sign-in", {"pin": pin})[0]
 
     def see(self, path: str = "/status") -> Seen:
-        status, text = self.ask("GET", path)
+        """As the page itself asks for a part of it."""
+        status, text = self.ask("GET", path, HX_Request="true")
         assert status == 200, self.rig.said
         return Seen(text)
 

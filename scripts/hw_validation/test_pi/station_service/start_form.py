@@ -38,6 +38,7 @@ def form() -> Markup:
             hx_include="closest form",
             hx_request=SLOW,
             hx_indicator="#looking",
+            hx_disabled_elt="#start, #choices",  # what is ticked meanwhile would be lost
         ),
         cls="col-sm-6",
     )
@@ -47,7 +48,7 @@ def form() -> Markup:
         tags.div("Without a time it starts now.", cls="form-text"),
         cls="col-sm-6",
     )
-    choices = tags.div(
+    choices = tags.fieldset(
         id="choices",
         hx_get="/choices",
         hx_trigger="load",

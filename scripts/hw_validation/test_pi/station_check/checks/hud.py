@@ -97,6 +97,6 @@ def evenness(ctx: Context) -> None:
         longest = max([longest, *(len(list(run)) for repeated, run in groupby(same) if repeated)])
         most = max(most, sum(same) / len(same))
     ctx.note("longest_repeat", longest, f"at most {REPEATS}")
-    ctx.note("repeated_percent", round(most * 100), f"at most {REPEATED * 100:g}")
+    ctx.note("repeated_percent", round(most * 100, 1), f"at most {REPEATED * 100:g}")
     ctx.expect(longest <= REPEATS, f"the picture stood still for {longest + 1} refreshes while a marker moved")
     ctx.expect(most <= REPEATED, f"{most:.0%} of the refreshes showed no new picture while a marker moved")

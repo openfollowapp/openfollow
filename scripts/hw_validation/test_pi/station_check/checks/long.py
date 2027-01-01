@@ -100,11 +100,13 @@ def show(ctx: Context) -> None:
     finally:
         played = station.connected and station.call("play_stop")
         for name, value in slowest.items():
-            ctx.note(f"slowest_{name}_per_s", round(value, 1), f"at least {LEAST_HZ[name]:g}")
-        ctx.note("hottest_c", hottest, f"below {MAX_C:g}")
+            ctx.note(f"slowest_{name}_per_s", round(value, 2), f"at least {LEAST_HZ[name]:g}")
         every = max(1, len(memory) // 12)
         ctx.note("frames_per_s", [round(pace, 1) for pace in paces[::every]])
-        ctx.note("slowest_frames_per_s", round(min(paces, default=0.0), 1), f"at least {LEAST_FPS:g}")
+        if paces:
+            ctx.note("slowest_frames_per_s", round(min(paces), 2), f"at least {LEAST_FPS:g}")
+        if hottest:
+            ctx.note("hottest_c", hottest, f"below {MAX_C:g}")
         ctx.note("memory_mb", [round(mb) for _at, mb in memory[::every]])
     ctx.expect(played, "the movement ended early")
     growth = _growth(memory)

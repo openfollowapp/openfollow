@@ -105,6 +105,8 @@ MAX_VIDEO_UPLOAD_BYTES = 64 * BYTES_PER_MB
 
 IMAGE_MAX_DIM = 1920  # longest side for normalised uploads
 THUMB_MAX_DIM = 320  # longest side for grid thumbnails
+_DECODE_LIMIT_S = 60  # a picture of 100 megapixels on a loaded Pi takes 20 s; a damaged one fails at once
+_LATE_FRAME_S = 1  # for a good picture still in the decoder when what follows it in the file is refused
 JPEG_QUALITY = 85
 
 # -- Video limits -------------------------------------------------------------
@@ -685,12 +687,15 @@ def delete(media_id: str) -> None:
 
 # -- GStreamer seams ----------------------------------------------------------
 #
-# These wrap the only GStreamer-dependent work. Tests monkeypatch them; the real
-# pipelines below are verified on-device. Each raises ``MediaStoreError`` on
-# failure so callers handle media problems uniformly.
+# These wrap the only GStreamer-dependent work, so most tests monkeypatch them.
+# Each raises ``MediaStoreError`` on failure so callers handle media problems
+# uniformly.
 
 
-def _render_jpeg(source: Path, *, max_dim: int) -> bytes:  # pragma: no cover - GStreamer, verified on-device
+_UNDECODABLE = "The file cannot be decoded. It may be damaged, incomplete or of an unsupported kind."
+
+
+def _render_jpeg(source: Path, *, max_dim: int) -> bytes:
     """Decode the first frame of an image/video file to a scaled JPEG.
 
     Aspect ratio is preserved; the longest side is capped at ``max_dim`` and the
@@ -707,37 +712,41 @@ def _render_jpeg(source: Path, *, max_dim: int) -> bytes:  # pragma: no cover - 
 
         Gst.init(None)
 
+        # A hardware decoder (macOS) can lose the picture when the parser refuses what follows it in the file.
         pipeline = Gst.parse_launch(
-            "filesrc name=src ! decodebin ! videoconvert ! videoscale ! "
+            "filesrc name=src ! decodebin force-sw-decoders=true ! videoconvert ! videoscale ! "
             f"video/x-raw,width=(int)[1,{max_dim}],height=(int)[1,{max_dim}],pixel-aspect-ratio=(fraction)1/1 ! "
             "jpegenc ! appsink name=sink"
         )
         pipeline.get_by_name("src").set_property("location", str(source))
-        sink = pipeline.get_by_name("sink")
 
         pipeline.set_state(Gst.State.PAUSED)
-        pipeline.get_state(5 * Gst.SECOND)  # block until preroll / error
-        sample = sink.emit("pull-preroll")
+        # Only the bus tells of a file that cannot be decoded: no frame, and no end either, reaches the sink then.
+        outcome = pipeline.get_bus().timed_pop_filtered(
+            int(_DECODE_LIMIT_S * Gst.SECOND), Gst.MessageType.ASYNC_DONE | Gst.MessageType.ERROR
+        )
+        sample = None
+        if outcome is not None:
+            # An error can also be about data behind a good picture, such as the clip a phone appends to a photo.
+            wait_s = 0 if outcome.type == Gst.MessageType.ASYNC_DONE else _LATE_FRAME_S
+            sample = pipeline.get_by_name("sink").emit("try-pull-preroll", wait_s * Gst.SECOND)
         if sample is None:
-            raise MediaStoreError("Could not decode media.")
+            if outcome is None:
+                logger.warning("Decoding a file took longer than %s s; given up.", _DECODE_LIMIT_S)
+                raise MediaStoreError("Decoding the file took too long. Try a smaller one.")
+            if outcome.type == Gst.MessageType.ERROR:
+                logger.warning("Decoding a file failed: %s (%s)", *outcome.parse_error())
+            raise MediaStoreError(_UNDECODABLE)
         buf = sample.get_buffer()
-        ok, mapinfo = buf.map(Gst.MapFlags.READ)
-        if not ok:
-            raise MediaStoreError("Could not read decoded frame.")
-        try:
-            return bytes(mapinfo.data)
-        finally:
-            buf.unmap(mapinfo)
+        return bytes(buf.extract_dup(0, buf.get_size()))
     except MediaStoreError:
         raise
     except Exception as exc:
-        raise MediaStoreError("Could not decode media.") from exc
+        logger.warning("Decoding a file is not possible on this station.", exc_info=True)
+        raise MediaStoreError("This station cannot decode pictures. See the log in the diagnostics bundle.") from exc
     finally:
         if pipeline is not None:
-            try:
-                pipeline.set_state(Gst.State.NULL)
-            except Exception:
-                pass
+            pipeline.set_state(Gst.State.NULL)
 
 
 def _probe_video(source: Path) -> VideoProbe:  # pragma: no cover - GStreamer, verified on-device

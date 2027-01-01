@@ -5,21 +5,27 @@
 
 The GStreamer seams (``_render_jpeg``, ``_probe_video``) are monkeypatched, so
 the storage layout, id rules, hard caps, format allowlist, and video-limit
-checks are all exercised without a live pipeline.
+checks are all exercised without a live pipeline. ``_render_jpeg`` itself is
+run on real pictures at the end of the file.
 """
 
 from __future__ import annotations
 
 import errno
 import os
+import random
 import struct
 import threading
+import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from openfollow.video import media_store as ms
 from openfollow.video.source_limits import over_limits
+from tests._real_gst import real_gst
 
 pytestmark = pytest.mark.unit
 
@@ -945,3 +951,137 @@ def test_a_refused_entry_a_gallery_request_deleted_meanwhile_still_raises_the_re
     with pytest.raises(ms.MediaStoreError, match="full"):
         ms.save_wizard_snapshot(_staged(tmp_path, "snap.jpg", _JPEG), _SETTINGS, keep=lambda: next(answers))
     assert [i.media_id for i in ms.list_media() if not i.read_only] == [oldest]
+
+
+# -- decoding real pictures ---------------------------------------------------
+
+
+def _picture(tmp_path: Path, encoder: str) -> bytes:
+    gst = real_gst()
+    path = tmp_path / f"whole.{encoder}"
+    pipeline = gst.parse_launch(
+        f"videotestsrc num-buffers=1 ! video/x-raw,width=640,height=360 ! {encoder} ! filesink location={path}"
+    )
+    pipeline.set_state(gst.State.PLAYING)
+    done = pipeline.get_bus().timed_pop_filtered(10 * gst.SECOND, gst.MessageType.EOS | gst.MessageType.ERROR)
+    pipeline.set_state(gst.State.NULL)
+    assert done is not None and done.type == gst.MessageType.EOS
+    return path.read_bytes()
+
+
+def _in_time(call: Callable[[], object]) -> object:
+    """What *call* returned or raised; fails instead of hanging with it."""
+    outcome: list[object] = []
+
+    def run() -> None:
+        try:
+            outcome.append(call())
+        except Exception as exc:  # noqa: BLE001
+            outcome.append(exc)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(10)
+    assert outcome, "still waiting for the picture"
+    return outcome[0]
+
+
+@pytest.mark.parametrize("encoder", ["jpegenc", "pngenc"])
+def test_a_whole_picture_is_scaled_to_a_jpeg(tmp_path: Path, encoder: str) -> None:
+    source = _staged(tmp_path, "up", _picture(tmp_path, encoder))
+    data = _in_time(lambda: ms._render_jpeg(source, max_dim=320))
+    assert isinstance(data, bytes) and data[:2] == b"\xff\xd8" and data[-2:] == b"\xff\xd9"
+    frame = data.index(b"\xff\xc0")
+    assert struct.unpack(">HH", data[frame + 5 : frame + 9]) == (180, 320)
+
+
+@pytest.mark.parametrize(
+    ("encoder", "kept"),
+    [
+        pytest.param("jpegenc", lambda whole: whole[:-2], id="jpeg without its end"),
+        pytest.param("jpegenc", lambda whole: whole[: len(whole) // 2], id="half a jpeg"),
+        pytest.param("jpegenc", lambda whole: whole[:20], id="only a jpeg header"),
+        pytest.param("pngenc", lambda whole: whole[: len(whole) // 2], id="half a png"),
+    ],
+)
+def test_a_damaged_picture_is_refused(
+    storage: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture, encoder: str, kept: Callable[[bytes], bytes]
+) -> None:
+    staged = _staged(tmp_path, "up", kept(_picture(tmp_path, encoder)))
+    refusal = _in_time(lambda: ms.save_upload(staged))
+    assert isinstance(refusal, ms.MediaStoreError)
+    assert "damaged" in str(refusal)
+    assert "Decoding a file failed" in caplog.text  # with GStreamer's own reason
+    assert [item for item in ms.list_media() if not item.read_only] == []
+
+
+def test_a_picture_with_data_behind_it_is_taken(storage: Path, tmp_path: Path) -> None:
+    """As in a phone's motion photo, a JPEG with a clip behind it."""
+    staged = _staged(tmp_path, "up", _picture(tmp_path, "jpegenc") + random.Random(0).randbytes(2_000_000))
+    item = _in_time(lambda: ms.save_upload(staged))
+    assert isinstance(item, ms.MediaItem), item
+
+
+def test_no_hardware_decoder_takes_an_upload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """One may still be at work when the parser refuses what follows the picture, and then loses it."""
+    gst = real_gst()
+    launch, used = gst.parse_launch, []
+
+    def watched(description: str) -> Any:
+        pipeline = launch(description)
+        pipeline.connect("deep-element-added", lambda _pipeline, _bin, element: used.append(element.get_factory()))
+        return pipeline
+
+    monkeypatch.setattr(gst, "parse_launch", watched)
+    _in_time(lambda: ms._render_jpeg(_staged(tmp_path, "up", _picture(tmp_path, "jpegenc")), max_dim=320))
+    decoders = [factory.get_metadata("klass") for factory in used if "Decoder" in factory.get_metadata("klass")]
+    assert decoders and not [kind for kind in decoders if "Hardware" in kind]
+
+
+def test_a_picture_that_arrives_after_an_error_is_taken(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    gst = real_gst()
+    late = gst.parse_launch("filesrc name=src ! fakesink appsrc name=decoder ! appsink name=sink")
+    decoder = late.get_by_name("decoder")
+
+    def fail_then_deliver() -> None:
+        late.get_bus().post(gst.Message.new_error(decoder, GLib.Error("behind the picture"), ""))
+        time.sleep(0.2)
+        decoder.emit("push-buffer", gst.Buffer.new_wrapped(b"the picture"))
+
+    from gi.repository import GLib
+
+    monkeypatch.setattr(gst, "parse_launch", lambda _description: late)
+    threading.Timer(0.1, fail_then_deliver).start()
+    source = _staged(tmp_path, "up", _JPEG)
+    assert _in_time(lambda: ms._render_jpeg(source, max_dim=320)) == b"the picture"
+
+
+def test_a_decoder_that_says_nothing_is_given_up_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    gst = real_gst()
+    source = _staged(tmp_path, "up", _JPEG)
+    silent = gst.parse_launch("filesrc name=src ! fakesink appsrc ! appsink name=sink")
+    monkeypatch.setattr(gst, "parse_launch", lambda _description: silent)
+    monkeypatch.setattr(ms, "_DECODE_LIMIT_S", 0.2)
+    refusal = _in_time(lambda: ms._render_jpeg(source, max_dim=320))
+    assert isinstance(refusal, ms.MediaStoreError)
+    assert "too long" in str(refusal)
+    assert silent.get_state(0)[1] == gst.State.NULL
+
+
+def test_a_file_that_ends_before_its_first_picture_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    gst = real_gst()
+    empty = gst.parse_launch("filesrc name=src ! fakesink fakesrc num-buffers=0 ! appsink name=sink")
+    monkeypatch.setattr(gst, "parse_launch", lambda _description: empty)
+    source = _staged(tmp_path, "up", _JPEG)
+    refusal = _in_time(lambda: ms._render_jpeg(source, max_dim=320))
+    assert isinstance(refusal, ms.MediaStoreError)
+    assert "damaged" in str(refusal)
+
+
+def test_a_missing_decoder_element_is_a_media_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def missing(_description: str) -> None:
+        raise RuntimeError('no element "jpegenc"')
+
+    monkeypatch.setattr(real_gst(), "parse_launch", missing)
+    with pytest.raises(ms.MediaStoreError, match="This station cannot"):
+        ms._render_jpeg(_staged(tmp_path, "up", _JPEG), max_dim=320)

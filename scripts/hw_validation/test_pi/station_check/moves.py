@@ -55,15 +55,15 @@ def expect_diagonal(ctx: Context, pico: Pico, axes: tuple[str, str], up: int, ma
         for angle in (0, 20, 45):
             ctx.station.place({marker: HOME})
             first, second = 800 * math.cos(math.radians(angle)), up * 800 * math.sin(math.radians(angle))
-            motion = push(
-                ctx, pico, *(f"axis {a} {round(v)}" for a, v in zip(axes, (first, second), strict=True)), seconds=1.2
-            )
+            # Both in one command: an axis that starts earlier bends the way.
+            motion = push(ctx, pico, f"axis {axes[0]} {round(first)} {axes[1]} {round(second)}", seconds=1.2)
             x, y, _ = motion.moved(marker)
             way = math.degrees(math.atan2(y, x))
             speeds[angle] = math.hypot(motion.speed(marker, 0), motion.speed(marker, 1) if angle else 0.0)
             ctx.note(f"{curve}_{angle}_deg", round(way, 1))
             ctx.note(f"{curve}_{angle}_m_s", round(speeds[angle], 3))
-            ctx.expect(abs(way - angle) <= 2, f"{curve}: a push at {angle} degrees moved marker {marker} at {way:.0f}")
+            # The gamepad's sticks have 255 steps, which alone is up to 0.7 degrees.
+            ctx.expect(abs(way - angle) <= 1, f"{curve}: a push at {angle} degrees moved marker {marker} at {way:.1f}")
             ctx.expect(
                 abs(speeds[angle] - speeds[0]) <= SPEED_SHARE * speeds[0],
                 f"{curve}: a push at {angle} degrees gave {speeds[angle]:.2f} m/s, a straight one {speeds[0]:.2f}",

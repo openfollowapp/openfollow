@@ -225,6 +225,12 @@ there, and a run waits for a gate or a recording that is going on.
   on the network sends a marker 2, these checks end with `error`. Some of the packets also
   carry a marker 1, which has to leave that of the station alone, and numbers no catalog
   knows: for these seconds, other PSN receivers there see marker 1 jump and 15 more trackers.
+- **OSC input**: the test Pi is an allowed sender during a run and steers markers 1 and 2
+  over the network. The packets in `osc_packets.py` were made by `liblo`, while OpenFollow
+  reads OSC with `python-osc`. They cover positions, parking and prediction, wrong types,
+  numbers and addresses, damaged packets, 10,000 messages in three seconds, the allowed
+  senders and a multicast group. Surface Lock, recordings, paths and operator messages over
+  OSC are not checked.
 - **Operator Screen**: a USB capture card on the station's HDMI output (1920 x 1080). The
   picture has to match what `grim` reads from the station's compositor, the markers have to
   be where the station says they are on the picture, and a movement has to be even, seen at

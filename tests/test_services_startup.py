@@ -2585,8 +2585,8 @@ def _refuse_psn_input_socket(monkeypatch) -> dict[str, bool]:
 
 
 def test_psn_output_returns_after_an_outage_while_input_cannot_bind(monkeypatch) -> None:
-    """Another program holding the PSN port costs the input, never the output:
-    an outage of the interface used to leave both off until the port was free."""
+    """Another program holding the PSN port costs the input, never the output,
+    which is back on the first poll that finds the address."""
     from openfollow.psn.receiver import PsnReceiver
     from openfollow.runtime.network_observer import DOWN_POLLS_BEFORE_SUSPEND
 
@@ -2601,13 +2601,13 @@ def test_psn_output_returns_after_an_outage_while_input_cannot_bind(monkeypatch)
     assert (server.bound, observer.alerts()) == ("192.168.1.5", input_failed)
 
     _fake_ifaces(monkeypatch, {})
-    now[0] += 60.0
     for _ in range(DOWN_POLLS_BEFORE_SUSPEND):
-        observer.poll(force=True)
+        now[0] += 1.0
+        observer.poll()
     assert server.bound is None
 
     _fake_ifaces(monkeypatch, {"eth0": "192.168.1.5"})
-    now[0] += 60.0
+    now[0] += 1.0
     observer.poll()
     assert server.bound == "192.168.1.5", "the dead input kept the output off"
     assert observer.alerts() == input_failed

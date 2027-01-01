@@ -47,6 +47,8 @@ class _Recorder:
         # False while part of the plane is not up beside what ``bound`` holds.
         self.whole = True
         self.apply_error: Exception | None = None
+        # Raised once the plane itself is bound: only a part of it failed.
+        self.part_error: Exception | None = None
         self.current_error: Exception | None = None
         self.suspend_error: Exception | None = None
         self.resolve_error: Exception | None = None
@@ -70,7 +72,9 @@ class _Recorder:
             raise self.apply_error
         self.applied.append(address)
         self.bound = address
-        self.whole = True
+        self.whole = self.part_error is None
+        if self.part_error is not None:
+            raise self.part_error
 
     def suspend(self) -> None:
         if self.suspend_error is not None:
@@ -874,6 +878,64 @@ class TestAPartlyBoundPlane:
         assert rec.apply_attempts == 2
         assert obs.alerts() == []
         assert obs.snapshot()[0].state == "ok"
+
+    def _part_failing_on_the_longest_backoff(self) -> tuple[_Recorder, NetworkPlaneObserver, _Clock]:
+        rec = self._half_up()
+        rec.part_error = OSError("receiver bind failed")
+        obs, clk = _observer(rec)
+        for _ in range(8):
+            obs.poll()
+            clk.advance(120.0)
+        obs.poll()
+        clk.advance()
+        rec.applied.clear()
+        return rec, obs, clk
+
+    def test_its_backoff_does_not_hold_the_plane_on_an_old_address(self) -> None:
+        rec, obs, clk = self._part_failing_on_the_longest_backoff()
+        rec.come_back("192.168.1.77")
+        _poll_n(obs, clk, 2)
+        assert rec.applied == ["192.168.1.77"], "moved once at once, then left to the part's own backoff"
+        assert obs.alerts() == ["plane0: eth0 – receiver bind failed"]
+
+    def test_its_backoff_does_not_hold_back_the_rebuild_after_an_outage(self) -> None:
+        rec, obs, clk = self._part_failing_on_the_longest_backoff()
+        rec.go_down()
+        _poll_n(obs, clk, 2)
+        rec.come_back("192.168.1.5")
+        _poll_n(obs, clk, 2)
+        assert rec.applied == ["192.168.1.5"]
+
+    def test_its_backoff_does_not_hold_back_the_stop(self) -> None:
+        rec, obs, clk = self._part_failing_on_the_longest_backoff()
+        rec.go_down()
+        _poll_n(obs, clk, DOWN_POLLS_BEFORE_SUSPEND)
+        assert (rec.suspends, rec.bound) == (1, None)
+
+    def test_an_outage_ends_when_the_plane_itself_is_back(self, caplog: pytest.LogCaptureFixture) -> None:
+        """The resume is logged with the output, not with the part that may take hours to follow."""
+        rec, obs, clk = self._part_failing_on_the_longest_backoff()
+        rec.go_down()
+        _poll_n(obs, clk, DOWN_POLLS_BEFORE_SUSPEND)
+        rec.come_back("192.168.1.5")
+        with caplog.at_level(logging.INFO):
+            obs.poll()
+            assert caplog.text.count("output resumed") == 1
+            rec.part_error = None
+            clk.advance(120.0)
+            obs.poll()
+        assert caplog.text.count("output resumed") == 1
+        assert obs.snapshot()[0].state == "ok"
+
+    def test_a_plane_that_cannot_move_waits_out_its_own_backoff(self) -> None:
+        """Only the part's wait is dropped: a rebind that then fails as a whole is not tried every second."""
+        rec, obs, clk = self._part_failing_on_the_longest_backoff()
+        rec.come_back("192.168.1.77")
+        rec.apply_error = OSError("sender bind failed")
+        attempts = rec.apply_attempts
+        _poll_n(obs, clk, 2)
+        assert rec.apply_attempts == attempts + 1
+        assert obs.alerts() == ["plane0: eth0 – sender bind failed"]
 
 
 class TestSnapshot:

@@ -35,6 +35,7 @@ from openfollow.keyboard_layout import VARIANT_RE as XKB_VARIANT_RE
 from openfollow.lens_model import C_BOUND, pull_back_to_valid
 from openfollow.marker_limits import MAX_MARKER_ID, MAX_REACH_M
 from openfollow.net_adapters import normalize_labels
+from openfollow.net_utils import multicast_ipv4
 from openfollow.network.adapter import LOOPBACK_NAMES
 from openfollow.picture_orientation import DEFAULT_ORIENTATION, ORIENTATION_VALUES
 from openfollow.restore_hold import unless_held
@@ -2313,7 +2314,16 @@ class OscDestinationsConfig:
         return {d.id: d for d in self.destinations}
 
 
-VALID_CURVES = ("linear", "logarithmic", "quadratic", "s-law")
+# Named as dimmer curves are in lighting: ``log`` is the one that stays low longest.
+VALID_CURVES = ("linear", "square", "log")
+DEFAULT_CURVE = "linear"
+
+
+def _rename_curve(value: Any) -> Any:
+    """``square`` for ``quadratic``, its name in older configs; anything else as it is."""
+    return "square" if value == "quadratic" else value
+
+
 VALID_STICKS = ("left", "right")
 # Gamepad stick selector for the marker-fader integrator. ``""`` = not
 # stick-driven; the non-empty options pick the Y-axis of the named stick
@@ -2587,7 +2597,7 @@ class ControllerConfig:
     mouse_double_click_reset: bool = True
     deadzone: float = 0.05
     invert_y: bool = False
-    curve: str = "logarithmic"
+    curve: str = DEFAULT_CURVE
     # Which pad family's printed names buttons are shown by (button_names.py).
     button_name_style: str = "standard"
     # Normal mode button mappings
@@ -2706,12 +2716,14 @@ class ControllerConfig:
         if not 0.0 <= deadzone <= 1.0:
             logger.warning("Invalid controller deadzone %s, clamping to [0.0, 1.0]", deadzone)
         self.deadzone = max(0.0, min(1.0, deadzone))
+        self.curve = _rename_curve(self.curve)
         if self.curve not in VALID_CURVES:
             logger.warning(
-                "Invalid controller curve %r, falling back to 'logarithmic'",
+                "Invalid controller curve %r, falling back to %r",
                 self.curve,
+                DEFAULT_CURVE,
             )
-            self.curve = "logarithmic"
+            self.curve = DEFAULT_CURVE
         self.button_name_style = _coerce_choice(self.button_name_style, BUTTON_NAME_STYLES, "standard")
         if self.move_xy_stick not in VALID_STICKS:
             logger.warning(
@@ -2883,7 +2895,7 @@ class Mouse3DConfig:
     """
 
     enabled: bool = False
-    curve: str = "logarithmic"
+    curve: str = DEFAULT_CURVE
 
     map_pan_x: str = "x"
     sens_pan_x: float = 1.0
@@ -2922,7 +2934,7 @@ class Mouse3DConfig:
 
     def __post_init__(self) -> None:
         self.enabled = _coerce_bool(self.enabled, False)
-        self.curve = _coerce_choice(self.curve, VALID_CURVES, "logarithmic")
+        self.curve = _coerce_choice(_rename_curve(self.curve), VALID_CURVES, DEFAULT_CURVE)
         # The field declarations are the single source of per-axis defaults; the
         # coercion fallback reads them back so an absent-key default and an
         # invalid-value fallback can't drift apart.
@@ -3487,11 +3499,9 @@ class AppConfig:
         if not isinstance(self.psn_source_iface, str):
             self.psn_source_iface = ""
         self.psn_source_iface = self.psn_source_iface.strip()
-        # Strip ``psn_mcast_ip``: trailing whitespace both spuriously rebinds
-        # each load and breaks the multicast bind (whitespace-tainted IP).
-        if not isinstance(self.psn_mcast_ip, str):
-            self.psn_mcast_ip = _DEFAULT_PSN_MCAST_IP
-        self.psn_mcast_ip = self.psn_mcast_ip.strip()
+        # PSN is sent to and read from this group: anything else would send it to
+        # the station itself, or leave it without a socket.
+        self.psn_mcast_ip = multicast_ipv4(self.psn_mcast_ip) or _DEFAULT_PSN_MCAST_IP
         _coerce_axes(self, "psn_axes_")
         # Canonicalise ``psn_system_name`` here too (not just in live-apply) so
         # startup ``init_psn`` / ``init_otp`` broadcast the same value.
@@ -4470,8 +4480,8 @@ def apply_runtime_config_changes(app: OpenFollowApp, new_config: AppConfig) -> b
             app._config.psn_system_name = old_psn_system_name
 
     # PSN network-binding. Both ``psn_mcast_ip`` and ``psn_source_iface`` reach
-    # the PSN server's UDP socket via stop+reassign+start; when both change in
-    # one pass, route through a single combined apply so the socket recycles
+    # the PSN sender's and receiver's sockets via stop+reassign+start; when both
+    # change in one pass, route through a single combined apply so each recycles
     # once (else the first rebind would briefly mix one new value with the
     # other's old value). The single-field blocks below handle one-at-a-time.
     #

@@ -3,8 +3,9 @@
 # Copyright (C) 2026 Paul Hermann and Michel Honold
 """How the station checks read PSN, OTP, RTTrPM and OSC, and what they object to.
 
-OTP, RTTrPM and OSC packets come from OpenFollow's encoders and ``pythonosc``; PSN ones are put together here by the
-protocol description, since ``pypsn`` marks every chunk as one that holds chunks.
+That a reader is right is shown with ``_outside_packets``, for OSC with ``pythonosc``. The other packets come from
+OpenFollow's encoders; PSN ones are put together here by the protocol description, since ``pypsn`` marks every chunk
+as one that holds chunks.
 """
 
 from __future__ import annotations
@@ -25,12 +26,12 @@ from pythonosc.osc_message_builder import OscMessageBuilder
 
 from openfollow.axes import AxisMap
 from openfollow.otp.server import (
-    encode_otp_module_advertisement_packet,
     encode_otp_name_advertisement_packet,
     encode_otp_transform_packet,
 )
 from openfollow.psn.marker import Marker
 from openfollow.rttrpm.server import encode_rttrpm_packet
+from tests._outside_packets import PACKETS
 
 _TEST_PI = Path(__file__).resolve().parents[1] / "scripts" / "hw_validation" / "test_pi"
 # The second is longer than an OTP name can be, which ends inside its "ø".
@@ -123,35 +124,47 @@ _SPEEDS = {1: (2.0, 0.0, -0.5), 2: (0.0, 0.0, 0.0)}
 
 
 @pytest.mark.unit
-def test_the_packets_of_every_output_are_read(tool: SimpleNamespace) -> None:
-    read = tool.receivers
-    psn = read.read_psn(_psn(7, _PLACES, _SPEEDS))
-    assert (psn.output, psn.sequence, psn.valid) == ("psn", 7, {1: 1.0, 2: 1.0})
-    assert psn.speeds == _SPEEDS
-    otp = read.read_otp(_otp(70000, _PLACES))
-    rttrpm = read.read_rttrpm(_rttrpm(9, _PLACES))
-    assert (otp.output, otp.sequence, rttrpm.sequence) == ("otp", 70000, 9)
-    assert rttrpm.places == {_NAMES[number]: place for number, place in _PLACES.items()}
-    for places in (psn.places, otp.places, read.read_osc(_osc(1, _PLACES[1])).places):
-        for number, place in places.items():
-            assert place == pytest.approx(_PLACES[number], abs=1e-6)
-    names = [read.read_psn(_psn_info(3, _NAMES)), read.read_otp(_otp_names(1, _NAMES))]
-    in_otp = {1: "Søren", 2: "Followspot stage right, front t"}
-    assert [(frame.output, frame.names) for frame in names] == [("psn info", _NAMES), ("otp names", in_otp)]
-    modules = encode_otp_module_advertisement_packet(cid=_CID, component_name="A", folio=2)
-    assert read.read_otp(modules).names == {}
+@pytest.mark.parametrize("label", PACKETS)
+def test_a_packet_from_elsewhere_is_read_as_it_was_meant(tool: SimpleNamespace, label: str) -> None:
+    output, data, holds = PACKETS[label]
+    frame = vars(tool.receivers.READERS[output](data))
+    wanted = {**vars(tool.receivers.Frame("")), **holds}
+    for what in ("places", "speeds"):
+        found, meant = frame.pop(what), wanted.pop(what)
+        assert found.keys() == meant.keys()
+        for key, value in found.items():
+            assert value == pytest.approx(meant[key], abs=1e-6)
+    assert frame == wanted
 
 
 @pytest.mark.unit
-def test_an_otp_position_in_millimetres_is_read_as_such(tool: SimpleNamespace) -> None:
-    data = bytearray(_otp(1, {1: (0.002, 0.0, 0.0)}))
-    data[-13] = 0x80
-    assert tool.receivers.read_otp(bytes(data)).places == {1: (2.0, 0.0, 0.0)}
+def test_an_osc_message_is_read(tool: SimpleNamespace) -> None:
+    frame = tool.receivers.read_osc(_osc(1, _PLACES[1]))
+    assert (frame.output, list(frame.places)) == ("osc", [1])
+    assert frame.places[1] == pytest.approx(_PLACES[1], abs=1e-6)
+
+
+@pytest.mark.unit
+def test_a_psn_packet_that_grew_is_read_as_far_as_it_is_known(tool: SimpleNamespace) -> None:
+    """The protocol lets a structure grow at its end, and wants unknown chunks ignored whatever they hold."""
+    header = _chunk(0, struct.pack("<QBBBB", 12345, 2, 2, 7, 1) + b"\xff" * 4)  # as psn-cpp sends it on 64 bit
+    unknown = _chunk(99, _chunk(0, bytes(4)), True) + _chunk(98, b"?")
+    place = _chunk(0, struct.pack("<3f", 1.0, 2.0, 3.0) + bytes(4))
+    data = _chunk(0x6755, header + unknown + _chunk(1, _chunk(4, place + unknown, True), True), True)
+    frame = tool.receivers.read_psn(data)
+    assert (frame.sequence, frame.places) == (7, {4: (1.0, 2.0, 3.0)})
+    info = _chunk(0x6756, header + _chunk(2, _chunk(4, _chunk(0, b"Spot") + unknown, True), True), True)
+    assert tool.receivers.read_psn(info).names == {4: "Spot"}
 
 
 # What pypsn sends for a position.
 _PSN_POSITION_MARKED_AS_CHUNKS = _chunk(
     0x6755, _psn_header(1) + _chunk(1, _chunk(4, _chunk(0, bytes(12), True), True), True), True
+)
+
+# The flag counts on a value that is not read, too.
+_PSN_TIME_MARKED_AS_CHUNKS = _chunk(
+    0x6755, _psn_header(1) + _chunk(1, _chunk(4, _chunk(6, bytes(8), True), True), True), True
 )
 
 
@@ -165,6 +178,8 @@ def _flip(data: bytes, at: int) -> bytes:
     [
         ("psn", _PSN_POSITION_MARKED_AS_CHUNKS, "value 0"),
         ("psn", _chunk(0x6755, _chunk(0, bytes(12), True), True), "the header"),
+        ("psn", _chunk(0x6755, _chunk(0, bytes(11)), True), "bytes expected"),
+        ("psn", _PSN_TIME_MARKED_AS_CHUNKS, "value 6"),
         ("psn", _chunk(0x6755, _psn_header(1) + _chunk(1, b"")), "the packet"),
         ("psn", _chunk(0x6755, _chunk(1, b"", True), True), "no header"),
         ("psn", _chunk(0x6755, _psn_header(1, version=1), True), "version 1"),

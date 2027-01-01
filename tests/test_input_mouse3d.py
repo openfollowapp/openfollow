@@ -199,7 +199,7 @@ def test_deadzone_is_per_axis() -> None:
     assert vy == pytest.approx(0.5)
 
 
-@pytest.mark.parametrize("curve", ["linear", "logarithmic", "quadratic", "s-law"])
+@pytest.mark.parametrize("curve", ["linear", "square", "log"])
 @pytest.mark.parametrize(
     "mapping,axes",
     [
@@ -222,20 +222,20 @@ def test_sensitivity_still_scales_each_axis_of_a_diagonal() -> None:
 
 
 def test_axes_that_do_not_steer_together_are_shaped_alone() -> None:
-    h = _handler(_cfg(curve="quadratic", map_pan_y="z"), snapshot=_state(x=0.5, y=0.5))
+    h = _handler(_cfg(curve="square", map_pan_y="z"), snapshot=_state(x=0.5, y=0.5))
     assert h.update(0.016).velocity == pytest.approx((0.25, 0.0, 0.25))
 
 
-def test_quadratic_curve_shapes_magnitude() -> None:
-    # quadratic, no deadzone: 0.5 -> 0.25.
-    h = _handler(_cfg(curve="quadratic"), snapshot=_state(x=0.5))
+def test_square_curve_shapes_magnitude() -> None:
+    # square, no deadzone: 0.5 -> 0.25.
+    h = _handler(_cfg(curve="square"), snapshot=_state(x=0.5))
     assert h.update(0.016).velocity[0] == pytest.approx(0.25)
 
 
-def test_s_law_curve_shapes_magnitude() -> None:
-    # s-law, no deadzone: 0.25 -> 3*0.0625 - 2*0.015625 = 0.15625.
-    h = _handler(_cfg(curve="s-law"), snapshot=_state(x=0.25))
-    assert h.update(0.016).velocity[0] == pytest.approx(0.15625)
+def test_log_curve_shapes_magnitude() -> None:
+    # log, no deadzone: two thirds of the travel give a tenth of the speed.
+    h = _handler(_cfg(curve="log"), snapshot=_state(x=2 / 3))
+    assert h.update(0.016).velocity[0] == pytest.approx(99 / 999)
 
 
 def test_full_deadzone_is_inert() -> None:

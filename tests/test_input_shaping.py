@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import math
+from pathlib import Path
+from xml.etree import ElementTree
 
 import pytest
 
@@ -18,11 +20,12 @@ pytestmark = pytest.mark.unit
     "curve,value,expected",
     [
         ("linear", 0.5, 0.5),
-        ("logarithmic", 1.0, 1.0),
-        ("logarithmic", 0.0, 0.0),
-        ("quadratic", 0.5, 0.25),
-        ("s-law", 0.5, 0.5),  # 3*.25 - 2*.125 = .5
-        ("s-law", 1.0, 1.0),
+        ("square", 0.5, 0.25),
+        ("square", 1.0, 1.0),
+        ("log", 0.0, 0.0),
+        ("log", 1.0 / 3.0, 9.0 / 999.0),  # 1000^(1/3) = 10
+        ("log", 2.0 / 3.0, 99.0 / 999.0),
+        ("log", 1.0, 1.0),
         ("unknown-name", 0.42, 0.42),  # falls through to linear
     ],
 )
@@ -30,9 +33,26 @@ def test_apply_curve(curve: str, value: float, expected: float) -> None:
     assert apply_curve(value, curve) == pytest.approx(expected, abs=1e-9)
 
 
-def test_apply_curve_logarithmic_is_finer_near_centre() -> None:
-    # log curve lifts small inputs above linear (finer control near centre).
-    assert apply_curve(0.2, "logarithmic") > 0.2
+@pytest.mark.parametrize("value", [0.05, 0.2, 0.5, 0.8, 0.95])
+def test_apply_curve_log_stays_below_square_and_square_below_linear(value: float) -> None:
+    assert 0.0 < apply_curve(value, "log") < apply_curve(value, "square") < value
+
+
+def test_the_help_diagram_draws_every_curve_as_it_is() -> None:
+    from openfollow.configuration import VALID_CURVES
+
+    svg = Path(__file__).resolve().parents[1] / "openfollow/web/static/help/response-curves.svg"
+    lines = ElementTree.parse(svg).getroot().iter("{http://www.w3.org/2000/svg}polyline")
+    drawn = {
+        line.get("id"): [tuple(map(float, p.split(","))) for p in line.get("points", "").split()] for line in lines
+    }
+    assert set(drawn) == set(VALID_CURVES)
+    for curve, points in drawn.items():
+        (left, bottom), (right, top) = points[0], points[-1]
+        for x, y in points:
+            assert (bottom - y) / (bottom - top) == pytest.approx(
+                apply_curve((x - left) / (right - left), curve), abs=0.002
+            )
 
 
 def test_shape_axis_inside_deadzone_is_zero() -> None:
@@ -59,7 +79,7 @@ def test_shape_axis_full_deadzone_is_inert_no_divide_by_zero(value: float) -> No
     assert math.isfinite(out)
 
 
-_CURVES = ("linear", "logarithmic", "quadratic", "s-law")
+_CURVES = ("linear", "square", "log")
 
 
 @pytest.mark.parametrize("curve", _CURVES)
@@ -96,12 +116,12 @@ def test_shape_pair_starts_from_zero_at_the_edge_of_the_deadzone() -> None:
 
 @pytest.mark.parametrize("deadzone", [0.0, 0.05, 0.8])
 def test_shape_pair_never_exceeds_full_speed(deadzone: float) -> None:
-    x, y = shape_pair(1.0, 1.0, deadzone, deadzone, "logarithmic")
+    x, y = shape_pair(1.0, 1.0, deadzone, deadzone, "log")
     assert (x, y) == pytest.approx((math.sqrt(0.5), math.sqrt(0.5)))
 
 
 def test_shape_pair_keeps_a_band_of_its_own_for_each_axis() -> None:
-    assert shape_pair(0.5, 0.5, 0.9, 0.0, "quadratic") == pytest.approx((0.0, 0.25))
+    assert shape_pair(0.5, 0.5, 0.9, 0.0, "square") == pytest.approx((0.0, 0.25))
 
 
 @pytest.mark.parametrize("value", [0.0, 0.5, 1.0])

@@ -210,7 +210,7 @@ LT_AXIS_INDICES: tuple[int, ...] = (4, 6)
 RT_AXIS_INDICES: tuple[int, ...] = (5, 7)
 BUMPER_LEFT_BUTTON_INDICES: tuple[int, ...] = (4, 9)
 BUMPER_RIGHT_BUTTON_INDICES: tuple[int, ...] = (5, 10)
-# L2/R2 button fallback for controllers where SDL2 misroutes trigger axes.
+# L2/R2 button fallback for controllers whose SDL2 mapping has no usable trigger.
 # On most PS-style budget controllers with 13 buttons: L2=6, R2=7.
 # Note: do NOT include index 9 here – CONTROLLER_BUTTON_LEFTSHOULDER defaults to 9,
 # so button 9 is the LB shoulder button. Including it in RT would cause LB to
@@ -446,6 +446,9 @@ class GamepadHandler:
         self.capabilities: dict[int, ControllerCapabilities] = {}
         self._bumper_state: dict[int, tuple[bool, bool]] = {}
         self._shoulder_axis_baselines: dict[int, dict[int, float]] = {}
+        # Per mapped pad and side (LT is True): the raw buttons its trigger is read from, or
+        # ``None`` where SDL's own trigger axis is.
+        self._trigger_buttons: dict[int, dict[bool, tuple[int, ...] | None]] = {}
         # Pads whose movement stick hasn't been seen at rest yet. A pad opened
         # after a restart can report a stale axis value before the OS delivers
         # its first centering event; stick deflection is discarded until the
@@ -853,6 +856,7 @@ class GamepadHandler:
         for state in (
             self._bumper_state,
             self._shoulder_axis_baselines,
+            self._trigger_buttons,
             self._button_prev,
             self._button_bus_prev,
             self._bus_unannounced,
@@ -1160,23 +1164,51 @@ class GamepadHandler:
     ) -> float:
         """Read a Z axis input as analog [0, 1] for triggers or digital for buttons."""
         if button_id in (BUTTON_ID_LT, BUTTON_ID_RT):
-            # Analog trigger – read proportional value
-            use_lt = button_id == BUTTON_ID_LT
-            if self._swap_triggers:
-                use_lt = not use_lt
-            controller = self.controllers.get(controller_idx)
-            if controller is not None:
-                if joystick.get_numaxes() > 4:
-                    axis = CONTROLLER_AXIS_TRIGGERLEFT if use_lt else CONTROLLER_AXIS_TRIGGERRIGHT
-                    return self._normalize_controller_axis(controller.get_axis(axis), trigger=True)
-                else:
-                    indices = LT_DIGITAL_BUTTON_INDICES if use_lt else RT_DIGITAL_BUTTON_INDICES
-                    return 1.0 if self._read_any_button_state(joystick, indices) else 0.0
-            else:
-                indices = LT_AXIS_INDICES if use_lt else RT_AXIS_INDICES
-                return self._read_trigger_axis_value(controller_idx, joystick, indices)
+            return self._read_trigger(controller_idx, joystick, button_id)
         # Regular button – digital on/off
         return 1.0 if self._get_button(controller_idx, button_id) else 0.0
+
+    def _read_trigger(self, controller_idx: int, joystick: JoystickProtocol, button_id: int) -> float:
+        """Travel [0, 1] of the LT / RT trigger; a digital one reads 0 or 1."""
+        use_lt = button_id == BUTTON_ID_LT
+        if self._swap_triggers:
+            use_lt = not use_lt
+        controller = self.controllers.get(controller_idx)
+        if controller is None:
+            indices = LT_AXIS_INDICES if use_lt else RT_AXIS_INDICES
+            return self._read_trigger_axis_value(controller_idx, joystick, indices)
+        sides = self._trigger_buttons.setdefault(controller_idx, {})
+        if use_lt not in sides:
+            sides[use_lt] = self._raw_trigger_buttons(controller, joystick, use_lt)
+        buttons = sides[use_lt]
+        if buttons is not None:
+            return 1.0 if self._read_any_button_state(joystick, buttons) else 0.0
+        axis = CONTROLLER_AXIS_TRIGGERLEFT if use_lt else CONTROLLER_AXIS_TRIGGERRIGHT
+        return self._normalize_controller_axis(controller.get_axis(axis), trigger=True)
+
+    @staticmethod
+    def _raw_trigger_buttons(
+        controller: ControllerProtocol, joystick: JoystickProtocol, use_lt: bool
+    ) -> tuple[int, ...] | None:
+        """The raw buttons to read a mapped pad's trigger from, or ``None`` when SDL's mapping serves it.
+
+        SDL reports a trigger mapped to a button or a hat as 0 or full travel. Only a pad with no axis
+        to spare for a trigger may have a mapping without a usable one: none, or an axis that is missing
+        or a stick's. Its usual raw buttons stand in, but never one the mapping gives another control.
+        """
+        num_axes = joystick.get_numaxes()
+        if num_axes > 4:
+            return None
+        mapping = dict(_safe_call(lambda: controller.get_mapping(), {}))
+        source = mapping.pop("lefttrigger" if use_lt else "righttrigger", "")
+        taken = {value.strip("+-~") for value in mapping.values()}
+        if source and source[0] in "bh":
+            return None
+        axis = source.strip("+-~")
+        if axis[:1] == "a" and axis not in taken and int(axis[1:]) < num_axes:
+            return None
+        indices = LT_DIGITAL_BUTTON_INDICES if use_lt else RT_DIGITAL_BUTTON_INDICES
+        return tuple(i for i in indices if f"b{i}" not in taken)
 
     def _read_trigger_axis_value(
         self,
@@ -1289,27 +1321,11 @@ class GamepadHandler:
         return False
 
     def _get_trigger_as_button(self, controller_idx: int, button_id: int) -> bool:
-        """Read an analog trigger axis and return True if past threshold."""
+        """Whether the LT / RT trigger is pulled past the deadzone."""
         joystick = self.joysticks.get(controller_idx)
         if joystick is None:
             return False
-        is_left = button_id == BUTTON_ID_LT
-        controller = self.controllers.get(controller_idx)
-        if controller is not None:
-            axis = CONTROLLER_AXIS_TRIGGERLEFT if is_left else CONTROLLER_AXIS_TRIGGERRIGHT
-            if self._swap_triggers:
-                axis = CONTROLLER_AXIS_TRIGGERRIGHT if is_left else CONTROLLER_AXIS_TRIGGERLEFT
-            val = self._normalize_controller_axis(controller.get_axis(axis), trigger=True)
-        else:
-            indices = LT_AXIS_INDICES if is_left else RT_AXIS_INDICES
-            # pragma: no branch – swap_triggers is a config-driven
-            # flag that the existing trigger-swap tests cover at the
-            # SDL2 path one branch up; the raw-axis path's swap arm
-            # is symmetrical and hit only when SDL2 isn't initialised.
-            if self._swap_triggers:  # pragma: no branch
-                indices = RT_AXIS_INDICES if is_left else LT_AXIS_INDICES
-            val = self._read_trigger_axis_value(controller_idx, joystick, indices)
-        return val > TRIGGER_DEADZONE
+        return self._read_trigger(controller_idx, joystick, button_id) > TRIGGER_DEADZONE
 
     def _detect_button_edge(self, controller_idx: int, button_id: int) -> bool:
         """Return True on rising edge (was released, now pressed)."""

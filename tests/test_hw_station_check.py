@@ -1613,6 +1613,17 @@ def test_stop_ends_a_movement_run(
     assert "The movement run ends" in (said := capsys.readouterr().out) and "No run is going on." in said
 
 
+@pytest.mark.integration
+def test_nothing_greets_beside_the_answer_of_the_station(tool: SimpleNamespace) -> None:
+    """What is said there ends up in the message a person gets."""
+    code = "from station_check import agent; print(agent._deflections(0.0, 'linear')[50])"
+    path = os.pathsep.join([str(Path(tool.agent.__file__).parents[1]), *sys.path])
+    env = os.environ | {"PYTHONPATH": path}
+    env.pop("PYGAME_HIDE_SUPPORT_PROMPT", None)
+    done = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60)
+    assert (done.stdout, done.stderr) == ("500\n", "")
+
+
 @pytest.mark.unit
 def test_the_axis_that_steers_is_the_one_of_the_settings(tool: SimpleNamespace, tmp_path: Path) -> None:
     def steer(device: str, settings: str) -> dict[str, tuple[str, int]]:

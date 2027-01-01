@@ -134,7 +134,8 @@ MOUSE3D_AXES = {
 
 def _deflections(dead: float, curve: str, gain: float = 1.0) -> list[int]:
     """Those in thousandths that give 0 to 100 percent of the speed."""
-    with contextlib.redirect_stdout(sys.stderr):  # pygame greets on the output that carries the answers
+    os.environ["PYGAME_HIDE_SUPPORT_PROMPT"] = "1"
+    with contextlib.redirect_stdout(sys.stderr):  # the output carries the answers
         from openfollow.input.shaping import shape_axis
 
     moved = [shape_axis(step / 1000, dead, curve) * gain for step in range(1001)]

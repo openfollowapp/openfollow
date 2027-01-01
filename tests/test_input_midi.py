@@ -1226,6 +1226,73 @@ class TestMatchSerialPorts:
         assert match is not None and match.serial == "S"
 
 
+def _pad(socket: str, port: str = "Pad", raw: str = "") -> DiscoveredDevice:
+    """A controller that reports no serial number, in USB socket ``socket``."""
+    return DiscoveredDevice(serial=None, port_name=port, product=port, usb_socket=socket, raw_port_name=raw)
+
+
+def _patch(patch_id: int, socket: str = "", port: str = "Pad") -> MidiPatch:
+    return MidiPatch(id=patch_id, port_name=port, usb_socket=socket)
+
+
+class TestMatchWithoutSerials:
+    """Units that report no serial number are told apart by the USB socket they are in."""
+
+    @pytest.mark.parametrize("order", [0, 1])
+    def test_each_patch_takes_the_unit_in_its_socket(self, order: int) -> None:
+        a, b = _pad("usb:x:1"), _pad("usb:x:2")
+        devices = [a, b] if order == 0 else [b, a]
+        assert match_patches([_patch(1, "usb:x:2"), _patch(2, "usb:x:1")], devices) == {1: b, 2: a}
+
+    def test_two_patches_of_one_socket_share_its_unit(self) -> None:
+        a, b = _pad("usb:x:1"), _pad("usb:x:2")
+        assert match_patches([_patch(1, "usb:x:2"), _patch(2, "usb:x:2")], [a, b]) == {1: b, 2: b}
+
+    def test_patches_saved_without_a_socket_take_one_unit_each(self) -> None:
+        a, b = _pad("usb:x:1"), _pad("usb:x:2")
+        assert match_patches([_patch(1), _patch(2)], [a, b]) == {1: a, 2: b}
+        assert match_patches([_patch(1), _patch(2), _patch(3)], [a, b]) == {1: a, 2: b, 3: a}
+
+    def test_units_in_unknown_sockets_are_taken_in_order(self) -> None:
+        a, b = _pad("", raw="Pad 128:0"), _pad("", raw="Pad 129:0")
+        assert match_patches([_patch(1), _patch(2)], [a, b]) == {1: a, 2: b}
+        assert match_patches([_patch(1, "usb:x:1"), _patch(2, "usb:x:2")], [a, b]) == {1: a, 2: b}
+
+    def test_an_absent_unit_never_falls_onto_the_one_another_patch_has(self) -> None:
+        b = _pad("usb:x:2")
+        assert match_patches([_patch(1, "usb:x:1"), _patch(2, "usb:x:2")], [b]) == {2: b}
+
+    def test_a_unit_moved_to_another_socket_keeps_all_its_patches(self) -> None:
+        moved = _pad("usb:x:3")
+        assert match_patches([_patch(1, "usb:x:1"), _patch(2, "usb:x:1")], [moved]) == {1: moved, 2: moved}
+
+    def test_a_moved_unit_stands_in_for_one_socket_only(self) -> None:
+        moved = _pad("usb:x:3")
+        assert match_patches([_patch(1, "usb:x:1"), _patch(2, "usb:x:2")], [moved]) == {1: moved}
+
+    def test_a_patch_without_a_socket_may_share_a_unit_another_patch_has(self) -> None:
+        a = _pad("usb:x:1")
+        assert match_patches([_patch(1, "usb:x:1"), _patch(2)], [a]) == {1: a, 2: a}
+
+    def test_another_model_in_the_socket_is_not_taken(self) -> None:
+        keys, pad = _pad("usb:x:1", port="Keys"), _pad("usb:x:2")
+        assert match_patches([_patch(1, "usb:x:1")], [keys, pad]) == {1: pad}
+
+    def test_each_patch_takes_its_own_port_of_the_unit(self) -> None:
+        one, two = _pad("usb:x:1", port="Pad 1"), _pad("usb:x:1", port="Pad 2")
+        patches = [_patch(1, "usb:x:1", port="Pad 2"), _patch(2, "usb:x:1", port="Pad 1")]
+        assert match_patches(patches, [one, two]) == {1: two, 2: one}
+
+    def test_the_dropdown_entries_of_two_units_differ(self) -> None:
+        a, b = _pad("usb:x:1"), _pad("usb:x:2")
+        assert a.identifier != b.identifier
+        devices = [
+            {"identifier": d.identifier, "port_name": "Pad", "product": "Pad", "serial": None, "usb_socket": socket}
+            for d, socket in ((a, "usb:x:1"), (b, "usb:x:2"))
+        ]
+        assert bound_identifiers([_patch(1, "usb:x:2")], devices) == {1: b.identifier}
+
+
 class TestBoundIdentifiers:
     """What each patch row's Device dropdown shows as selected."""
 
@@ -1310,6 +1377,41 @@ def serial_reads(monkeypatch: pytest.MonkeyPatch) -> list[str | None]:
 
     monkeypatch.setattr(midi_mod, "usb_serial", counting)
     return reads
+
+
+class TestDiscoverUsbSocket:
+    _PORT = "Pad:Pad MIDI 1"
+
+    def test_a_unit_without_a_serial_carries_its_socket(self, fake_mido: _FakeMido, linux_sysfs: Path) -> None:
+        _usb_midi(linux_sysfs, "1-1", {2: "1.0"}, None)
+        _usb_midi(linux_sysfs, "1-2", {3: "1.0"}, "S1")
+        fake_mido.input_names = [f"{self._PORT} 24:0", f"{self._PORT} 28:0", "Midi Through 14:0"]
+        bare, numbered, through = MidiSubsystem().discover()
+        assert bare.serial is None
+        assert bare.usb_socket.startswith("usb:") and bare.usb_socket.endswith(":1")
+        assert bare.identifier == f"socket:{bare.usb_socket}|{self._PORT}"
+        assert (numbered.serial, numbered.usb_socket) == ("S1", "")
+        assert (through.serial, through.usb_socket) == (None, "")
+
+    def test_two_units_of_one_model_each_reach_their_own_patch(self, fake_mido: _FakeMido, linux_sysfs: Path) -> None:
+        _usb_midi(linux_sysfs, "1-1", {2: "1.0"}, None)
+        _usb_midi(linux_sysfs, "1-2", {3: "1.0"}, None)
+        fake_mido.input_names = [f"{self._PORT} 24:0", f"{self._PORT} 28:0"]
+        left, right = (d.usb_socket for d in MidiSubsystem().discover())
+        sub = MidiSubsystem()
+        events: list[MidiEvent] = []
+        sub.subscribe(events.append)
+        patches = [
+            MidiPatch(id=1, port_name=self._PORT, usb_socket=right),
+            MidiPatch(id=2, port_name=self._PORT, usb_socket=left),
+        ]
+        sub.apply_config(patches)
+        assert sub._status_flags["midi_patch_missing"] is None
+        assert {p.name for p in fake_mido.opened} == set(fake_mido.input_names)
+        for port in fake_mido.opened:
+            value = 11 if port.name.endswith("24:0") else 22
+            port.callback(_FakeMessage(type="control_change", control=7, value=value))
+        assert sorted((e.patch_id, e.value) for e in events) == [(1, 22), (2, 11)]
 
 
 class TestDiscoverUsbSerial:

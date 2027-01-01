@@ -9080,7 +9080,9 @@ class TestMidiPatch:
             serial="  ABC  ",
             port_name="  MIDI Mix  ",
             product="  MIDI Mix  ",
+            usb_socket="  usb:x:1  ",
         )
+        assert patch.usb_socket == "usb:x:1"
         assert patch.alias == "Workspace 1"
         assert patch.serial == "ABC"
         assert patch.port_name == "MIDI Mix"
@@ -9095,7 +9097,9 @@ class TestMidiPatch:
             serial=42,  # type: ignore[arg-type]
             port_name=None,  # type: ignore[arg-type]
             product=None,  # type: ignore[arg-type]
+            usb_socket=True,  # type: ignore[arg-type]
         )
+        assert patch.usb_socket == ""
         assert patch.alias == ""
         assert patch.serial == ""
         assert patch.port_name == ""
@@ -9124,6 +9128,9 @@ class TestMidiPatch:
         patch = MidiPatch(id=1, serial="ABC", port_name="MIDI Mix")
         device = DiscoveredDevice(serial="ABC", port_name="MIDI Mix", product="MIDI Mix")
         assert patch.identifier == device.identifier == "serial:ABC|MIDI Mix"
+        patch = MidiPatch(id=1, port_name="MIDI Mix", usb_socket="usb:x:1")
+        device = DiscoveredDevice(serial=None, port_name="MIDI Mix", product="MIDI Mix", usb_socket="usb:x:1")
+        assert patch.identifier == device.identifier == "socket:usb:x:1|MIDI Mix"
         assert MidiPatch(id=1, port_name="MIDI Mix", product="Mix").identifier == "port:MIDI Mix|Mix"
         assert MidiPatch(id=1).identifier == ""
 

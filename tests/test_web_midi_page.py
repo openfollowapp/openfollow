@@ -346,6 +346,38 @@ class TestPatchDeviceSelection:
             patch = load_config(cfg_path).midi.patches[0]
             assert (patch.alias, patch.serial, patch.port_name) == ("Stage left", "S2", "XTM")
 
+    def test_two_units_without_a_serial_are_chosen_by_their_socket(self, tmp_path, monkeypatch) -> None:
+        devices = [
+            {
+                "identifier": f"socket:usb:x:{n}|Pad",
+                "port_name": "Pad",
+                "product": "Pad",
+                "serial": None,
+                "usb_socket": f"usb:x:{n}",
+                "usb_label": f"USB 1, port {n}",
+            }
+            for n in (1, 2)
+        ]
+        with _live_server_with_midi_providers(tmp_path, monkeypatch, discovered=devices) as (_, base, cfg_path):
+            cfg = load_config(cfg_path)
+            cfg.midi = MidiConfig(patches=[MidiPatch(id=1), MidiPatch(id=2)])
+            save_config(cfg, cfg_path)
+            for patch_id, socket in ((1, 2), (2, 1)):
+                form = {"alias": "", "device": f"socket:usb:x:{socket}|Pad"}
+                status, body = _post_form(base, f"/section/midi/patches/{patch_id}", form)
+                assert status == 200
+            assert "Pad – USB 1, port 1" in body and "Pad – USB 1, port 2" in body
+            assert _selected_device(body, 1) == ["socket:usb:x:2|Pad"]
+            assert _selected_device(body, 2) == ["socket:usb:x:1|Pad"]
+            saved = load_config(cfg_path).midi.patches
+            assert [(p.serial, p.usb_socket, p.port_name) for p in saved] == [
+                ("", "usb:x:2", "Pad"),
+                ("", "usb:x:1", "Pad"),
+            ]
+            # Another device in the row leaves no socket behind.
+            assert _post_form(base, "/section/midi/patches/1", {"alias": "", "device": ""})[0] == 200
+            assert load_config(cfg_path).midi.patches[0].usb_socket == ""
+
     def test_a_patch_whose_unit_is_absent_shows_not_connected(self, tmp_path, monkeypatch) -> None:
         devices = [{"identifier": "port:Keys|Keys", "port_name": "Keys", "product": "Keys", "serial": None}]
         with _live_server_with_midi_providers(tmp_path, monkeypatch, discovered=devices) as (_, base, cfg_path):

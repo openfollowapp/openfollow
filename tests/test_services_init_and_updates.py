@@ -3492,8 +3492,15 @@ class TestInitOscTransmitters:
                     port_name="X-Touch",
                     product="X-Touch Mini",
                 ),
+                DiscoveredDevice(
+                    serial=None,
+                    port_name="Pad",
+                    product="Pad",
+                    usb_socket="usb:platform/x:1.4",
+                ),
             ],
         )
+        monkeypatch.setattr("openfollow.services.usb_host_paths", lambda: ("platform/a", "platform/x"))
         out = services._midi_discovered_devices_provider()
         assert out == [
             {
@@ -3501,12 +3508,24 @@ class TestInitOscTransmitters:
                 "port_name": "MIDI Mix",
                 "product": "MIDI Mix",
                 "serial": None,
+                "usb_socket": "",
+                "usb_label": "",
             },
             {
                 "identifier": "serial:ABC123|X-Touch",
                 "port_name": "X-Touch",
                 "product": "X-Touch Mini",
                 "serial": "ABC123",
+                "usb_socket": "",
+                "usb_label": "",
+            },
+            {
+                "identifier": "socket:usb:platform/x:1.4|Pad",
+                "port_name": "Pad",
+                "product": "Pad",
+                "serial": None,
+                "usb_socket": "usb:platform/x:1.4",
+                "usb_label": "USB 2, port 1.4",
             },
         ]
 

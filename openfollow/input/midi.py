@@ -17,8 +17,8 @@ Key design:
 - **Identification:** mido exposes only port-name strings. On Linux a port of a USB
   sound card also carries the serial number its USB device reports (read from sysfs
   through the ALSA sequencer client in the port name), so two devices of one model
-  stay apart. Elsewhere, and for a device without one, ``serial`` is ``None`` and the
-  normalized port name is the identity.
+  stay apart. A device that reports none is told apart by the USB socket it is plugged
+  into. Elsewhere both are empty and the normalized port name is the identity.
 
 - **Status signaling:** When a patch has no matching device, ``apply_config`` writes
   to ``status_flags["midi_patch_missing"]``. Set to ``None`` when all patches resolve.
@@ -50,7 +50,7 @@ from pathlib import Path
 from typing import Any
 
 from openfollow.configuration import MidiPatch
-from openfollow.input.controller_identity import usb_serial
+from openfollow.input.controller_identity import resolve_key, usb_serial
 
 logger = logging.getLogger(__name__)
 
@@ -126,23 +126,24 @@ def _alsa_card(raw_name: str) -> int | None:
     return (client - _SEQ_CARD_CLIENTS_FIRST) // _SEQ_CLIENTS_PER_CARD
 
 
-def _usb_serials(raw_names: Sequence[str]) -> dict[str, str]:
-    """``{raw port name: serial}`` for the ports whose USB device reports a serial
-    number. Linux only; a card's sysfs is read once per call. Never raises."""
+def _usb_units(raw_names: Sequence[str]) -> dict[str, tuple[str | None, str]]:
+    """``{raw port name: (serial, socket)}`` for the ports of USB sound cards: the
+    serial number the device reports, else the key of the socket it sits in.
+    Linux only; a card's sysfs is read once per call. Never raises."""
     if not sys.platform.startswith("linux"):
         return {}
-    by_card: dict[int, str | None] = {}
-    serials: dict[str, str] = {}
+    by_card: dict[int, tuple[str | None, str]] = {}
+    units: dict[str, tuple[str | None, str]] = {}
     for name in raw_names:
         card = _alsa_card(name)
         if card is None:
             continue
         if card not in by_card:
-            by_card[card] = usb_serial(f"card{card}", sysfs_root=_SYSFS, classes=("sound",))
-        serial = by_card[card]
-        if serial:
-            serials[name] = serial
-    return serials
+            serial = usb_serial(f"card{card}", sysfs_root=_SYSFS, classes=("sound",))
+            socket = None if serial else resolve_key(f"card{card}", sysfs_root=_SYSFS, classes=("sound",))
+            by_card[card] = (serial, socket or "")
+        units[name] = by_card[card]
+    return units
 
 
 def _heard_ports() -> set[str] | None:
@@ -174,19 +175,23 @@ class DiscoveredDevice:
     identity across restarts / replug. ``raw_port_name`` is the exact OS name mido
     needs to open the port (carries volatile suffix, never use as identity key).
     ``identifier`` is the stable match key: serial plus port name when a serial is
-    known (one device may have several ports), else the normalized
-    (port_name, product) composite.
+    known (one device may have several ports), else the USB socket plus port name,
+    else the normalized (port_name, product) composite. ``usb_socket`` is only set
+    for a device without a serial.
     """
 
     serial: str | None
     port_name: str
     product: str
     raw_port_name: str = ""
+    usb_socket: str = ""
 
     @property
     def identifier(self) -> str:
         if self.serial:
             return f"serial:{self.serial}|{self.port_name}"
+        if self.usb_socket:
+            return f"socket:{self.usb_socket}|{self.port_name}"
         return f"port:{self.port_name}|{self.product}"
 
     @property
@@ -352,16 +357,17 @@ class MidiSubsystem:
         # Normalize the identity (port_name / product) so a device matches its
         # saved patch across restarts even when the ALSA client:port number
         # shifts; keep the raw name for the actual ``open_input`` call.
-        serials = _usb_serials(names)
-        return [
-            DiscoveredDevice(
-                serial=serials.get(name),
-                port_name=_normalize_port_name(name),
-                product=_normalize_port_name(name),
-                raw_port_name=name,
+        units = _usb_units(names)
+        devices = []
+        for name in names:
+            serial, socket = units.get(name, (None, ""))
+            port_name = _normalize_port_name(name)
+            devices.append(
+                DiscoveredDevice(
+                    serial=serial, port_name=port_name, product=port_name, raw_port_name=name, usb_socket=socket
+                )
             )
-            for name in names
-        ]
+        return devices
 
     def apply_config(self, patches: Sequence[MidiPatch]) -> None:
         """Open / close listener ports to match the patch set.
@@ -755,8 +761,11 @@ def match_patches(patches: Sequence[MidiPatch], discovered: Sequence[DiscoveredD
     the (port_name, product) composite, then the port name alone, in patch-id
     order and only onto a unit no patch names by serial. A unit taken that way
     stands in for one absent serial (all of that serial's patches); for patches
-    saved without a serial, each of its ports serves one patch. A device without
-    a serial is shared.
+    saved without a serial, each of its ports serves one patch.
+
+    A device without a serial may serve several patches, but a free one is taken
+    first. A patch that knows its socket takes the device of its name there, and
+    stands in on another only while no patch of another socket has it.
     """
     matched: dict[int, DiscoveredDevice] = {}
     # Every connected own unit first, so no fallback can take it.
@@ -764,6 +773,12 @@ def match_patches(patches: Sequence[MidiPatch], discovered: Sequence[DiscoveredD
         unit = [d for d in discovered if patch.serial and d.serial == patch.serial]
         if unit:
             matched[patch.id] = _port_of_unit(patch, unit, patches)
+        elif patch.usb_socket and not patch.serial:
+            own = _by_port_name(patch, [d for d in discovered if d.usb_socket == patch.usb_socket])
+            if own is not None:
+                matched[patch.id] = own
+    claimed_sockets = {d.usb_socket for d in matched.values() if d.usb_socket}
+    socket_spare_of: dict[str, str] = {}
     claimed = {p.serial for p in patches if p.serial}
     spare_of: dict[str, str] = {}
     taken_ports: set[tuple[str, str]] = set()
@@ -786,11 +801,19 @@ def match_patches(patches: Sequence[MidiPatch], discovered: Sequence[DiscoveredD
                 for d in discovered
                 if not d.serial or (d.serial not in claimed and (d.serial, d.port_name) not in taken_ports)
             ]
-        device = _by_port_name(patch, candidates)
+        if patch.usb_socket in socket_spare_of:
+            candidates = [d for d in candidates if d.usb_socket == socket_spare_of[patch.usb_socket]]
+        elif patch.serial or patch.usb_socket:
+            candidates = [d for d in candidates if d.usb_socket not in claimed_sockets]
+        free = [d for d in candidates if d.serial or not any(d is taken for taken in matched.values())]
+        device = _by_port_name(patch, free) or _by_port_name(patch, candidates)
         if device is None:
             continue
         matched[patch.id] = device
         if not device.serial:
+            if patch.usb_socket and device.usb_socket:
+                socket_spare_of[patch.usb_socket] = device.usb_socket
+                claimed_sockets.add(device.usb_socket)
             continue
         if patch.serial:
             spare_of[patch.serial] = device.serial
@@ -831,6 +854,7 @@ def bound_identifiers(patches: Sequence[MidiPatch], devices: Sequence[dict[str, 
             serial=d.get("serial") or None,
             port_name=d.get("port_name") or "",
             product=d.get("product") or "",
+            usb_socket=d.get("usb_socket") or "",
         )
         for d in devices
     ]

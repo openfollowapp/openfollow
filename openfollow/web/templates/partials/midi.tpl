@@ -60,7 +60,8 @@
  <select form="patch-{{patch.id}}-form" name="device">
  <option value="" {{'selected' if not bound else ''}}>– none –</option>
  % for device in discovered_devices:
- <option value="{{device['identifier']}}" {{'selected' if device['identifier'] == bound else ''}}>{{device['port_name']}}{{' – ' + device['serial'] if device['serial'] else ''}}</option>
+ % unit = device['serial'] or device.get('usb_label')
+ <option value="{{device['identifier']}}" {{'selected' if device['identifier'] == bound else ''}}>{{device['port_name']}}{{' – ' + unit if unit else ''}}</option>
  % end
  % # Disconnected binding: the device this patch
  % # points at isn't currently connected. Offer a

@@ -41,6 +41,7 @@ from openfollow.configuration import (
     viewed_with_controlled,
 )
 from openfollow.input import InputManager
+from openfollow.input.controller_identity import port_label, usb_host_paths
 from openfollow.input.mouse3d import idle_mouse3d_status
 from openfollow.input.parking import set_parked
 from openfollow.marker_catalog.control_conflicts import (
@@ -2601,7 +2602,7 @@ class AppRuntimeServices:
         shape the route layer consumes.
 
         ``identifier`` is the substrate's stable matching key
-        (serial-prefixed when present, port+product fallback otherwise) –
+        (serial, else USB socket, else port+product) –
         the alias-edit form posts it back so :func:`~openfollow.input.midi.match_patches`
         can resolve the operator's choice to a port. Empty list while
         ``discover`` returns nothing (no devices, or broken backend)."""
@@ -2613,6 +2614,8 @@ class AppRuntimeServices:
                     "port_name": device.port_name,
                     "product": device.product,
                     "serial": device.serial,
+                    "usb_socket": device.usb_socket,
+                    "usb_label": port_label(device.usb_socket, usb_host_paths()) if device.usb_socket else "",
                 }
             )
         return out

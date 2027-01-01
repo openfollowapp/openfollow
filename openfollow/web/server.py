@@ -1426,7 +1426,8 @@ class ConfigWebServer:
     def midi_discovered_devices(self) -> list[dict[str, Any]]:
         """List of currently-connected MIDI devices. Each entry is
         ``{"identifier": str, "port_name": str, "product": str,
-        "serial": str | None}`` – plain dict shapes so the template
+        "serial": str | None, "usb_socket": str, "usb_label": str}``
+        – plain dict shapes so the template
         + JSON callers don't have to know the substrate's
         :class:`DiscoveredDevice` dataclass."""
         if self._midi_discovered_devices_provider is None:

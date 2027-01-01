@@ -140,8 +140,8 @@ class Access:
     def sign_in(self, pin: str, address: str) -> str | None:
         """The token of a new session, for the one who knows the PIN."""
         with self._lock:
+            known = self._read()["pin"]  # before the try: a PIN that is replaced meanwhile opens nothing
             found = self._try(f"PIN {pin}", address)
-            known = self._read()["pin"]
             if found is None or known is None:
                 return None
             token = secrets.token_urlsafe(32)

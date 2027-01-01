@@ -143,6 +143,7 @@ def order(value: Callable[[str], str], scopes: list[str], tests: list[str]) -> d
         raise Wrong("Areas come on top of a profile: choose one, or single checks" if scopes else "Nothing is chosen")
     if not repeat.isdecimal():
         raise Wrong("The number of times is a whole number")
-    asked: dict[str, Any] = {"scopes": scopes, "tests": tests, "repeat": int(repeat)}
+    times = int(repeat) if scopes or tests else 1  # a profile says itself how often each check runs
+    asked: dict[str, Any] = {"scopes": scopes, "tests": tests, "repeat": times}
     asked["branch"] = value("branch").strip() or MAIN
     return asked | ({"profile": profile} if profile else {}) | ({"at": at} if at else {})

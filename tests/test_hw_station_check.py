@@ -201,6 +201,8 @@ class _Station:
     ports: dict[int, _Port]
     said: list[str] = dataclasses.field(default_factory=list)
     waited_for: list[str] = dataclasses.field(default_factory=list)  # at each step of a run
+    now: list[tuple[str, int]] = dataclasses.field(default_factory=list)  # the check, and how often OpenFollow started
+    full: bool = False  # the disk, once the checks are over
 
     @property
     def config(self) -> Path:
@@ -255,7 +257,14 @@ class _Station:
             )
             for n, check in enumerate(checks)
         ]
-        runner.progress = lambda: self.waited_for.append(run.waits_for)
+
+        def progress() -> None:
+            self.waited_for.append(run.waits_for)
+            self.now.append((run.now, self.services().count("start")))
+            if self.full and not run.now and run.results:
+                raise OSError("no space")
+
+        runner.progress = progress
         runner.execute(picked, wait_s=wait_s)
         self.tool.report.write(run)
         return run
@@ -1131,6 +1140,16 @@ def test_a_run_waits_for_a_station_that_starts(station: _Station, monkeypatch: p
     assert station.run(lambda _context: None, wait_s=60.0).clean()
     assert station.said[:2] == ["Waiting for the station: the station does not answer"] * 2
     assert station.waited_for[:3] == ["", "the station does not answer", ""]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("full", [False, True])
+def test_a_run_says_when_its_checks_are_over(station: _Station, full: bool) -> None:
+    before, station.full = station.files(), full
+    station.run(_pass)
+    assert [now for now, _ in station.now] == ["", "test.0", ""]
+    assert station.now[-1][1] < station.services().count("start")  # before the station gets its settings back
+    assert station.files() == before
 
 
 @pytest.fixture
@@ -2080,3 +2099,11 @@ def test_the_other_commands_answer_directly(tmp_path: Path) -> None:
     done, _ = _start(tmp_path, "list", status=2)
     assert done.returncode == 2
     assert done.stdout.endswith("<-m><station_check><list>\n")
+
+
+@pytest.mark.integration
+def test_what_a_run_that_died_left_does_not_look_like_a_run(station: _Station, command: Callable[..., int]) -> None:
+    station.runs.mkdir(exist_ok=True)
+    (station.runs / "running.pid").write_text("1", encoding="utf-8")
+    command("testbench")
+    assert not (station.runs / "running.pid").exists()

@@ -211,6 +211,8 @@ class Rig:
         content |= {"directory": str(self.runs / name), "trouble": [], "settings": "not restored"}
         (self.runs / name / "report.json").write_text(json.dumps(content | report), encoding="utf-8")
         (self.runs / "running.pid").write_text(str(os.getpid()), encoding="utf-8")
+        began = self.tool.reports.time_of(name).timestamp()
+        os.utime(self.runs / "running.pid", (began, began))
         with (self.runs / "running.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             yield name

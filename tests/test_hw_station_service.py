@@ -10,6 +10,7 @@ import http.client
 import importlib
 import io
 import json
+import os
 import re
 import threading
 import time
@@ -624,6 +625,26 @@ def test_a_run_from_the_command_line_is_seen(rig: Rig) -> None:
         rig.how()
     assert "for a moment" in rig.ask("GET", f"/runs/{number}")[1]["waits_for"]
     assert "station" in rig.ask("GET", "/testbench")[1]
+
+
+@pytest.mark.integration
+def test_an_order_that_meets_a_run_from_the_command_line_does_not_stand_for_it(rig: Rig) -> None:
+    rig.held.touch()
+    number = rig.order()
+    rig.jobs.tick()
+    with rig.from_the_command_line() as name:
+        assert rig.jobs.running()["id"] == number
+        assert rig.ask("GET", "/testbench")[1]["in_use"]["report"] == name
+    rig.until(number, "running")
+
+
+@pytest.mark.integration
+def test_a_run_that_begins_does_not_show_the_report_of_one_that_died(rig: Rig) -> None:
+    with rig.from_the_command_line(wanted={"profile": "full"}):
+        now = time.time()
+        os.utime(rig.runs / "running.pid", (now, now))
+        going = rig.ask("GET", "/testbench")[1]["in_use"]
+        assert going["by"] == "the command line" and "report" not in going and "profile" not in going
 
 
 @pytest.mark.integration

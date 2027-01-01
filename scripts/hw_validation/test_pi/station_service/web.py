@@ -471,7 +471,7 @@ class Web:
         elif run["now"]:
             item = plan.get(run["now"], {})
             now, more = item.get("title", run["now"]), about_long(item["seconds"]) if item else ""
-        elif len(done) < run["planned"]:
+        elif len(done) < run["planned"] and not run["trouble"]:
             now, more = "The station gets the test settings", ""
         else:
             now, more = "The station gets its own settings back", ""

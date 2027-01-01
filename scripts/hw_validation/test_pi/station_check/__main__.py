@@ -153,6 +153,7 @@ def _alone() -> Iterator[None]:
             time.sleep(0.2)
         if _running() not in (None, os.getpid()):  # one that does not take the lock
             raise RunGoesOn("a run is going on already; end it with stop")
+        PID.unlink(missing_ok=True)  # of one that died, its number may be that of another program by now
         yield
 
 

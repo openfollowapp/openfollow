@@ -178,6 +178,22 @@ def test_a_new_pin_signs_everybody_out(rig: Rig, person: _Browser) -> None:
 
 
 @pytest.mark.integration
+def test_a_pin_that_is_replaced_while_it_is_tried_opens_nothing(
+    tool: SimpleNamespace, rig: Rig, browser: _Browser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tried = rig.access._try
+
+    def replaced(header: str, address: str) -> Any:
+        found = tried(header, address)
+        tool.access.Access(rig.state / "access.json").set_pin("another one")
+        return found
+
+    monkeypatch.setattr(rig.access, "_try", replaced)
+    browser.sign_in()
+    assert browser.ask("GET", "/")[0] == 303
+
+
+@pytest.mark.integration
 @pytest.mark.parametrize(("later", "status"), [(29 * 86400, 200), (31 * 86400, 303), (-86400, 303)])
 def test_a_session_lasts_thirty_days(
     tool: SimpleNamespace, person: _Browser, monkeypatch: pytest.MonkeyPatch, later: int, status: int
@@ -458,6 +474,7 @@ def test_what_is_wrong_is_not_told_during_a_run(rig: Rig, person: _Browser) -> N
         ({"now": "", "waits_for": "a gate"}, "Waits for the station a gate"),
         ({"now": ""}, "The station gets the test settings"),
         ({"now": "", "planned": 0}, "The station gets its own settings back"),
+        ({"now": "", "trouble": ["the station was taken by a gate"]}, "The station gets its own settings back"),
         ({"now": "psn.rate"}, "psn.rate Started by the command line."),
         ({"now": "", "wanted": {"profile": "full", "repeat": 3}, "by": "me"}, "Full run, 3 times, 0 of 3"),
     ],

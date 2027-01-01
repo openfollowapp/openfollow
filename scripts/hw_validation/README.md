@@ -249,7 +249,8 @@ there, and a run waits for a gate or a recording that is going on.
   station show a video the test Pi sends (`video.py`), over RTSP (port 8554), SRT (8555) or RTP
   (5004), also in sizes and rates above what OpenFollow is made for. Only the settings of its
   video source are replaced, and they come back when the command is stopped (`ARGS=stop`) or
-  after 30 minutes. `ARGS="video cut"` interrupts the video for 5 seconds. The pictures are a
+  after 30 minutes; what was set in between is then in `config.toml.station-check-replaced`.
+  `ARGS="video cut"` interrupts the video for 5 seconds. The pictures are a
   clock with a frame counter, the concert OpenFollow brings, and the data sets that are
   `free`. Each combination is encoded once, into `~/test-clips/` on the test Pi, and then only
   played: a Pi 5 has no hardware encoder. That works with the station free or not and rests

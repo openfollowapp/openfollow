@@ -209,8 +209,8 @@ def missing() -> list[str]:
     return list(answer["missing"])
 
 
-def prepare(source: Source, state: State, run: Path) -> Path:
-    """The clip, encoded if it is not there yet. That rests while the run goes on that ``run`` names."""
+def prepare(source: Source, state: State, lock: Path) -> Path:
+    """The clip, encoded if it is not there yet. That rests while something holds ``lock``, a run for one."""
     clip, picture = source.clip(), pictures()[source.picture]
     if clip.exists():
         return clip
@@ -219,7 +219,7 @@ def prepare(source: Source, state: State, run: Path) -> Path:
     CLIPS.mkdir(parents=True, exist_ok=True)
     part, order, ready = clip.with_name(f"{clip.name}.part"), source.encoding(), False
     try:
-        with _program("encode", order | {"clip": str(part), "run": str(run)}, politely=True) as program:
+        with _program("encode", order | {"clip": str(part), "lock": str(lock)}, politely=True) as program:
             for words in program.answers():
                 state.tell(done=round(words["done"] / order["frames"], 3))
                 ready = ready or "ready" in words
@@ -239,18 +239,17 @@ def _says(station: Station) -> dict[str, Any]:
         if not station.connected:
             station.connect()
         video = station.stats()["video"]
-    except (CheckFailed, RigError):
+        return {
+            "answers": True,
+            "connected": video["connected"],
+            "width": video["resolution"]["width"],
+            "height": video["resolution"]["height"],
+            "fps": round(video["source_fps"], 1),
+            "trouble": "" if video["connected"] else video["failure_text"] or video["error_message"],
+            "warning": (video.get("limits") or {}).get("text", ""),
+        }
+    except (CheckFailed, RigError, KeyError, TypeError):  # the last two: an OpenFollow that says it differently
         return {"answers": False}
-    size, limits = video["resolution"], video.get("limits") or {}
-    return {
-        "answers": True,
-        "connected": video["connected"],
-        "width": size["width"],
-        "height": size["height"],
-        "fps": round(video["source_fps"], 1),
-        "trouble": "" if video["connected"] else video["failure_text"] or video["error_message"],
-        "warning": limits.get("text", ""),
-    }
 
 
 def _give_back(station: Station, state: State) -> None:

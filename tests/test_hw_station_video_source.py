@@ -194,18 +194,18 @@ def _state(video: Any, tmp_path: Path, source: Any) -> Any:
 @pytest.mark.integration
 def test_a_clip_is_prepared_once(video: Any, sender: _Sender, tmp_path: Path) -> None:
     source = video.Source("concert", "720p", 25, "h265")
-    state, run = _state(video, tmp_path, source), tmp_path / "running.pid"
+    state, lock = _state(video, tmp_path, source), tmp_path / "running.lock"
     (tmp_path / "clips").mkdir()
     for name in ("concert-720p-25-earlier.h265", "concert-720p-25-other.h264"):
         (tmp_path / "clips" / name).touch()
-    clip = video.prepare(source, state, run)
+    clip = video.prepare(source, state, lock)
     assert clip.read_text() == "whole"
     assert {each.name for each in clip.parent.iterdir()} == {clip.name, "concert-720p-25-other.h264"}
     order = sender.order("encode")
     assert (order["width"], order["height"], order["fps"], order["frames"]) == (1280, 720, 25, 250)
-    assert order["file"] == str(video.CONCERT) and order["run"] == str(run)
+    assert order["file"] == str(video.CONCERT) and order["lock"] == str(lock)
     assert state.words["done"] == 1.0
-    assert video.prepare(source, state, run) == clip
+    assert video.prepare(source, state, lock) == clip
     assert len(sender.told()) == 1
 
 
@@ -214,7 +214,7 @@ def test_nothing_is_left_of_a_clip_that_broke_off(video: Any, sender: _Sender, t
     sender.how(breaks="encode")
     source = video.Source()
     with pytest.raises(video.RigError, match="the video source failed: no space"):
-        video.prepare(source, _state(video, tmp_path, source), tmp_path / "running.pid")
+        video.prepare(source, _state(video, tmp_path, source), tmp_path / "running.lock")
     assert list((tmp_path / "clips").iterdir()) == []
 
 
@@ -223,7 +223,7 @@ def test_a_show_video_that_changed_is_not_sent(video: Any, sender: _Sender, tmp_
     (video.testdata.FOLDER / "ours" / "show.mp4").write_bytes(b"something else")
     source = video.Source("ours")
     with pytest.raises(video.RigError, match="needs the test data ours as it was, but show.mp4 changed"):
-        video.prepare(source, _state(video, tmp_path, source), tmp_path / "running.pid")
+        video.prepare(source, _state(video, tmp_path, source), tmp_path / "running.lock")
     assert sender.told() == []
 
 
@@ -431,6 +431,26 @@ def test_the_station_says_what_it_makes_of_the_video(station: Any, show: Callabl
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("says", [{}, {"connected": True, "resolution": None}])
+def test_an_openfollow_that_says_it_differently_still_shows_it(
+    station: Any, show: Callable[..., int], says: dict[str, Any]
+) -> None:
+    station.web.video = says
+    seen = _once(station, lambda state: bool(state["says"]), _stop)
+    assert show() == 0
+    assert seen["says"] == {"answers": False}
+
+
+@pytest.mark.integration
+def test_who_looks_whether_it_goes_on_does_not_keep_it_from_beginning(station: Any, show: Callable[..., int]) -> None:
+    looking = (station.runs / "video.lock").open("a")
+    fcntl.flock(looking, fcntl.LOCK_SH)
+    threading.Timer(0.15, looking.close).start()
+    _once(station, lambda state: state["phase"] == "shown", _stop)
+    assert show() == 0
+
+
+@pytest.mark.integration
 def test_only_one_video_source_at_a_time(station: Any, show: Callable[..., int], capsys: Any) -> None:
     with (station.runs / "video.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -496,7 +516,7 @@ def _run(what: str, order: dict[str, Any], **more: Any) -> subprocess.Popen[str]
 
 def _tiny(tmp_path: Path, codec: str, file: Path | None = None) -> dict[str, Any]:
     size = {"width": 320, "height": 180, "fps": 10}
-    more = {"file": None if file is None else str(file), "kbit": 300, "frames": 20, "run": str(tmp_path / "run")}
+    more = {"file": None if file is None else str(file), "kbit": 300, "frames": 20, "lock": str(tmp_path / "lock")}
     return size | more | {"codec": codec, "clip": str(tmp_path / f"clip.{codec}")}
 
 
@@ -525,13 +545,12 @@ def test_every_second_of_a_clip_can_be_begun_with(
 
 
 @pytest.mark.integration
-def test_the_encoder_rests_during_a_run(real: Any, tmp_path: Path) -> None:
-    order = _tiny(tmp_path, "h264")
-    (tmp_path / "run").write_text(str(os.getpid()), encoding="utf-8")
-    encoder = _run("encode", order)
-    with pytest.raises(subprocess.TimeoutExpired):
-        encoder.wait(2)
-    (tmp_path / "run").unlink()
+def test_the_encoder_rests_while_the_station_is_used(real: Any, tmp_path: Path) -> None:
+    with (tmp_path / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        encoder = _run("encode", _tiny(tmp_path, "h264"))
+        with pytest.raises(subprocess.TimeoutExpired):
+            encoder.wait(2)
     assert encoder.wait(20) == 0
 
 
@@ -539,16 +558,16 @@ def test_the_encoder_rests_during_a_run(real: Any, tmp_path: Path) -> None:
 @pytest.mark.parametrize("what", ["encode", "send"])
 def test_the_sender_ends_with_whoever_started_it(real: Any, tmp_path: Path, what: str) -> None:
     order = _tiny(tmp_path, "h264")
-    (tmp_path / "run").write_text(str(os.getpid()), encoding="utf-8")
     if what == "send":
-        (tmp_path / "run").unlink()
         assert _run("encode", order).wait(20) == 0
         order |= {"protocol": "srt", "address": "127.0.0.1", "port": _free_port()}
-    program = _run(what, order)
-    if what == "send":
-        assert json.loads(program.stdout.readline()) == {"ready": True}  # type: ignore[union-attr]
-    program.stdin.close()  # type: ignore[union-attr]
-    program.wait(20)
+    with (tmp_path / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        program = _run(what, order)
+        if what == "send":
+            assert json.loads(program.stdout.readline()) == {"ready": True}  # type: ignore[union-attr]
+        program.stdin.close()  # type: ignore[union-attr]
+        program.wait(20)
 
 
 def _free_port() -> int:

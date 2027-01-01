@@ -13,6 +13,7 @@ prints are lines of JSON.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import sys
@@ -101,12 +102,15 @@ def _encoder(order: dict[str, Any]) -> str:
     return f"{encoder} {common} ! {order['codec']}parse config-interval=-1"
 
 
-def _goes_on(run: Path) -> bool:
+def _held(lock: Path) -> bool:
     try:
-        os.kill(int(run.read_text(encoding="utf-8")), 0)
-    except (OSError, ValueError):
+        with lock.open("rb") as file:
+            fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
         return False
-    return True
+    return False
 
 
 def _end_with_input() -> None:
@@ -117,7 +121,7 @@ def _end_with_input() -> None:
 def encode(order: dict[str, Any]) -> None:
     """Write ``order["frames"]`` pictures, or as many as a shorter video has, to ``order["clip"]``.
 
-    While the run goes on whose number is in the file ``order["run"]`` nothing is taken from the encoder, so it rests.
+    While a run or something else holds the file ``order["lock"]`` nothing is taken from the encoder, so it rests.
     """
     threading.Thread(target=_end_with_input, daemon=True).start()
     gst = _gst()
@@ -132,7 +136,7 @@ def encode(order: dict[str, Any]) -> None:
     try:
         with Path(order["clip"]).open("wb") as clip:
             while done < order["frames"]:
-                while _goes_on(Path(order["run"])):
+                while _held(Path(order["lock"])):
                     time.sleep(1)
                 sample = end.emit("try-pull-sample", int(STALLED_S * gst.SECOND))
                 if sample is None:
@@ -143,6 +147,8 @@ def encode(order: dict[str, Any]) -> None:
                 if time.monotonic() - said > 0.5:
                     said = time.monotonic()
                     say(done=done)
+            clip.flush()
+            os.fsync(clip.fileno())  # else a power cut can leave an empty one that counts as ready
         error = line.get_bus().pop_filtered(gst.MessageType.ERROR)
         if error is not None:
             raise RuntimeError(error.parse_error()[0].message)

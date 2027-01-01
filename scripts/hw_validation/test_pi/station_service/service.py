@@ -126,9 +126,7 @@ class Service:
     def _why_busy(self) -> str:
         if (played := self.moving()) is not None:
             return f"a movement run goes on, {played['title']}; wait for it, or stop it"
-        if (shown := self.video_going()) is not None and shown["phase"] == video.PREPARING:
-            return f"a test video is being prepared, {shown['title']}; wait for it, or end it"
-        if shown is not None:
+        if (shown := self._in_use_by_hand()) is not None:
             return f"the station shows a test video, {shown['title']}; end it first"
         going = self.going()
         if going is None:
@@ -355,8 +353,10 @@ class Service:
         except ValueError as exc:
             raise Wrong(str(exc)) from exc
         with self._one_begins():
-            if self.video_going() is not None or self.moving() is not None or self.going() is not None:
+            if self._in_use_by_hand() is not None or self.going() is not None:
                 raise Refused(self._why_busy())
+            if (prepared := self.video_going()) is not None:
+                raise Refused(f"a test video is being prepared, {prepared['title']}; wait for it, or end it")
             self.video_trouble = ""
             words = (f"--{name}={value}" for name, value in asdict(source).items())
             return self._begin("video_trouble", "video", "show", *words)

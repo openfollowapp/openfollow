@@ -105,7 +105,7 @@ def state(
             ),
         ]
     else:
-        words = "OpenFollow starts again to show it. Its settings are kept and come back at the end."
+        words = "OpenFollow starts again to show it, and with its settings of now at the end, so change none meanwhile."
         show = button("Show it on the station", "primary", "video/show", id="video-show", disabled=locked)
         rows = [tags.div(show), small(words)]
         if trouble:

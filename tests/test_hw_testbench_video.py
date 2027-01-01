@@ -154,8 +154,13 @@ def test_everything_goes_on_while_it_is_prepared(rig: Rig) -> None:
     assert rig.ask("POST", "/plugs/camera", {"on": True})[0] == 200
     assert "in_use" not in rig.ask("GET", "/testbench")[1]
     assert rig.ask("POST", "/video", {})[1]["error"].startswith("a test video is being prepared, Clock over RTSP")
+    number = rig.order()
+    rig.until(number, "running")
+    rig.how(exit=4, says="a run or a movement run is going on already; end it with stop")
+    for path, order in (("/plugs/camera", {"on": True}), ("/picos/1/movement", _CIRCLE), ("/video", {})):
+        assert f"order {number} of laptop goes on" in rig.ask("POST", path, order)[1]["error"]
     rig.held.unlink()
-    rig.until(rig.order(), "finished")
+    rig.until(number, "finished")
 
 
 @pytest.mark.integration

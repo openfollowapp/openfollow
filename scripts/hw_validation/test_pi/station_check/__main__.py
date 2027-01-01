@@ -48,6 +48,7 @@ from .runner import Pico, Rig, Run, Runner, Stopped, stop_on_signals
 from .station import CheckFailed, RigError, Station
 
 RUNS = Path.home() / "station-checks"
+LOCK = "running.lock"  # in RUNS, held against every other command
 PID = RUNS / "running.pid"
 MOVING = "moving.json"  # in RUNS, the movement run that goes on
 VIDEO = "video.json"  # in RUNS, what the video source does, or left behind: see ``video.State``
@@ -202,7 +203,7 @@ def _let_go_of(left: dict[str, Any]) -> None:
 def _alone() -> Iterator[None]:
     """Hold the station and the Picos against every other command on this machine."""
     RUNS.mkdir(parents=True, exist_ok=True)
-    with (RUNS / "running.lock").open("a") as file:
+    with (RUNS / LOCK).open("a") as file:
         deadline = time.monotonic() + LOCK_S
         while True:
             try:
@@ -347,16 +348,20 @@ def _video(options: argparse.Namespace) -> int:
     source = video.Source(options.picture, options.size, options.fps, options.codec, options.protocol)
     RUNS.mkdir(parents=True, exist_ok=True)
     with (RUNS / VIDEO_LOCK).open("a") as file, stop_on_signals() as signals:
-        try:
-            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise RigError("the test Pi is a video source already; end that first") from None
+        for left in reversed(range(5)):  # whoever asks whether it is held has it for a moment
+            try:
+                fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if not left:
+                    raise RigError("the test Pi is a video source already; end that first") from None
+            time.sleep(0.1)
         state = video.State(RUNS / VIDEO, source)
         try:
             if absent := video.missing():
                 raise RigError(f"the test Pi needs these packages to be a video source: {' '.join(absent)}")
             print(json.dumps({"title": source.title, "prepared": source.clip().exists()}), flush=True)
-            clip = video.prepare(source, state, PID)
+            clip = video.prepare(source, state, RUNS / LOCK)
             with _alone():
                 state.tell(phase=video.STARTING, done=1.0)
                 video.show(Station(options.station, options.data_dir, options.python), source, clip, state, signals)

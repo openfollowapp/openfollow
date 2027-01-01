@@ -12,6 +12,7 @@ from collections.abc import Callable
 import pytest
 from conftest import PsnStepClock as _StepClock
 
+from openfollow.configuration import MarkerConfig
 from openfollow.otp.server import encode_otp_transform_packet
 from openfollow.psn.marker import Marker
 from openfollow.rttrpm.server import RttrpmServer
@@ -614,6 +615,19 @@ def test_one_lost_sample_keeps_the_lead() -> None:
 
 class TestJumpDetection:
     """The velocity estimate marks a repositioning so the prediction can sit it out."""
+
+    @pytest.mark.parametrize("axes", [(1.0, 0.0), (1.0, 1.0)], ids=["one axis", "both axes"])
+    def test_a_marker_at_the_default_max_speed_keeps_its_prediction(self, axes: tuple[float, float]) -> None:
+        speed = MarkerConfig().max_speed
+        state, x, y = MarkerVelocityState(), 0.0, 0.0
+        leads = []
+        for frame in range(180):
+            dt = _FRAME_DT * (1.1 if frame % 7 == 0 else 1.0)
+            x, y = x + axes[0] * speed * dt, y + axes[1] * speed * dt
+            estimate_marker_velocity(state, (x, y, 0.0), dt)
+            leads.append(math.hypot(*prediction_offset(state, 300, dt, 150)))
+        assert state.since_jump_s == math.inf
+        assert min(leads[90:]) == pytest.approx(PREDICTION_MAX_SPEED_MPS * 0.3, rel=0.02)
 
     def test_a_jump_resets_the_clock_and_motion_advances_it(self) -> None:
         state = MarkerVelocityState()

@@ -5050,7 +5050,16 @@ def _load_speeds(path: Path, marker_toml: str) -> tuple[float, float]:
     return marker.move_speed, marker.max_speed
 
 
-@pytest.mark.parametrize("stored", ["move_speed = 2.0\nmax_speed = 3.0", "move_speed = 2\nmax_speed = 3"])
+@pytest.mark.parametrize(
+    "stored",
+    [
+        "move_speed = 2.0\nmax_speed = 3.0",
+        "move_speed = 2\nmax_speed = 3",
+        "max_speed = 3.0",
+        "move_speed = 2.0",
+        "min_speed = 0.1",
+    ],
+)
 def test_former_speed_defaults_load_as_the_current_ones(temp_config_path: Path, stored: str) -> None:
     assert _load_speeds(temp_config_path, stored) == (5.0, 10.0)
 
@@ -5060,7 +5069,9 @@ def test_former_speed_defaults_load_as_the_current_ones(temp_config_path: Path, 
     [
         ("move_speed = 1.5\nmax_speed = 3.0", (1.5, 3.0)),
         ("move_speed = 2.0\nmax_speed = 4.0", (2.0, 4.0)),
-        ("move_speed = 2.0", (2.0, 10.0)),
+        ("max_speed = 1.0\nmove_speed = 0.5", (0.5, 1.0)),
+        ("max_speed = 4.0", (2.0, 4.0)),
+        ("move_speed = 1.5", (1.5, 3.0)),
         ("move_speed = 2.0\nmax_speed = 3.0\nspeed_defaults_revision = 2", (2.0, 3.0)),
     ],
 )

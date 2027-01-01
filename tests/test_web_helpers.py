@@ -1295,6 +1295,16 @@ def test_apply_import_data_moves_only_a_former_exports_speed_defaults(
     assert data["marker"]["max_speed"] == 3.0
 
 
+def test_apply_import_data_without_speeds_keeps_this_stations() -> None:
+    from openfollow.web.routes import _apply_import_data
+
+    current = AppConfig()
+    current.marker.move_speed, current.marker.max_speed = 1.5, 4.0
+    new = _apply_import_data(current, {"video_source_type": "rtsp", "marker": {"ball_size": 0.2}})
+
+    assert (new.marker.move_speed, new.marker.max_speed) == (1.5, 4.0)
+
+
 def test_import_cannot_move_this_stations_web_ui() -> None:
     """An imported pin names a NIC on the exporting box. Adopting it would
     either dangle or move this station's config UI off the network the

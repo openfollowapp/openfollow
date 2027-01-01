@@ -3094,13 +3094,14 @@ def migrate_speed_defaults(marker_data: dict[str, Any]) -> None:
     """Move a stored ``marker`` section still at the former speed defaults onto the current ones, in place.
 
     Only without ``speed_defaults_revision`` and with both speeds at their former default; anything else
-    is the operator's own and stays.
+    is the operator's own and stays. One speed missing beside the other means its former default.
     """
-    if "speed_defaults_revision" in marker_data:
+    if "speed_defaults_revision" in marker_data or not {"max_speed", "move_speed"} & marker_data.keys():
         return
-    if (marker_data.get("max_speed"), marker_data.get("move_speed")) == (_FORMER_MAX_SPEED, _FORMER_MOVE_SPEED):
-        marker_data["max_speed"] = MarkerConfig.max_speed
-        marker_data["move_speed"] = MarkerConfig.move_speed
+    speeds = (marker_data.get("max_speed", _FORMER_MAX_SPEED), marker_data.get("move_speed", _FORMER_MOVE_SPEED))
+    if speeds == (_FORMER_MAX_SPEED, _FORMER_MOVE_SPEED):
+        speeds = (MarkerConfig.max_speed, MarkerConfig.move_speed)
+    marker_data["max_speed"], marker_data["move_speed"] = speeds
 
 
 def migrate_zone_keys(zone_data: Mapping[str, Any], *, partial: bool = False) -> dict[str, Any]:

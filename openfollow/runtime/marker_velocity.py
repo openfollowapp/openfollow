@@ -89,11 +89,16 @@ class MarkerVelocityState:
     prediction: tuple[float, float] = (0.0, 0.0)
     # How fast that prediction moves while it follows its target with a return time; zero without one.
     prediction_rate: tuple[float, float] = (0.0, 0.0)
+    # Whether it last followed at a stick's rise, and the part of its rate left from that which still fades out.
+    prediction_fast: bool = False
+    prediction_coast: tuple[float, float] = (0.0, 0.0)
     # The target's length smoothed, which the follower's pace is chosen on, and whether it is returning.
     prediction_target_length: float = 0.0
     prediction_returning: bool = False
     # The return time the prediction last followed with, which brings it back once switched off.
     prediction_return_ms: int = 0
+    # Whether a stick made the marker's last move (``marker_prediction.note_stick``).
+    stick: bool = False
     # How long the marker has headed against its prediction (``turn_at_reversal``).
     reversal_s: float = 0.0
     # The headings the marker recently moved in, each with its age in seconds (``turn_at_reversal``).

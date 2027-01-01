@@ -424,6 +424,20 @@ def test_the_stick_moves_the_held_marker_at_the_station_s_max_speed(app: _App) -
 
 
 @pytest.mark.integration
+def test_the_remote_s_stick_moves_are_handed_over_and_its_glides_are_not(app: _App) -> None:
+    token = _held(app)
+    manager = InputManager(app)
+    app._touch_remote.drive(token, 10, (1.0, 0.0), 0)
+    manager.update_touch_remote(0.5)
+    assert manager.take_stick_moves() == {10: ((0.0, 0.0), _pos(app)[:2])}
+    app._touch_remote.drive(token, 10, (0.0, 0.0), 0)
+    app._touch_remote.act(token, 10, RemoteAction(GLIDE, (5.0, 0.0, 1.6)))
+    manager.update_touch_remote(0.5)
+    assert _pos(app)[0] > 1.0
+    assert manager.take_stick_moves() == {}
+
+
+@pytest.mark.integration
 def test_the_remote_moves_and_resets_a_parked_marker_it_holds(app: _App) -> None:
     """A hold names one marker explicitly, like a mouse grab, so parking does not stop it."""
     set_parked(app, [10])

@@ -157,6 +157,21 @@ def test_a_psn_packet_that_grew_is_read_as_far_as_it_is_known(tool: SimpleNamesp
     assert tool.receivers.read_psn(info).names == {4: "Spot"}
 
 
+def _rttrpm_module(kind: int, body: bytes) -> bytes:
+    return struct.pack("!BH", kind, 3 + len(body)) + body
+
+
+@pytest.mark.unit
+def test_rttrpm_modules_of_another_type_do_not_hide_the_position(tool: SimpleNamespace) -> None:
+    """The protocol has a second kind of trackable, with a timestamp, and wants unknown types ignored everywhere."""
+    place = _rttrpm_module(2, struct.pack("!H3d", 0, 1.0, 2.0, 3.0))
+    unknown = _rttrpm_module(0x99, b"?")
+    timed = _rttrpm_module(0x51, b"\x04Spot" + struct.pack("!IB", 77, 2) + unknown + place)
+    body = unknown + timed + unknown
+    data = struct.pack("!HHHIBHIB", 0x4154, 0x4334, 2, 5, 0, 18 + len(body), 0, 3) + body
+    assert tool.receivers.read_rttrpm(data).places == {"Spot": (1.0, 2.0, 3.0)}
+
+
 # What pypsn sends for a position.
 _PSN_POSITION_MARKED_AS_CHUNKS = _chunk(
     0x6755, _psn_header(1) + _chunk(1, _chunk(4, _chunk(0, bytes(12), True), True), True), True
@@ -166,6 +181,10 @@ _PSN_POSITION_MARKED_AS_CHUNKS = _chunk(
 _PSN_TIME_MARKED_AS_CHUNKS = _chunk(
     0x6755, _psn_header(1) + _chunk(1, _chunk(4, _chunk(6, bytes(8), True), True), True), True
 )
+
+
+def _psn_value(number: int, size: int) -> bytes:
+    return _chunk(0x6755, _psn_header(1) + _chunk(1, _chunk(4, _chunk(number, bytes(size)), True), True), True)
 
 
 def _flip(data: bytes, at: int) -> bytes:
@@ -180,6 +199,10 @@ def _flip(data: bytes, at: int) -> bytes:
         ("psn", _chunk(0x6755, _chunk(0, bytes(12), True), True), "the header"),
         ("psn", _chunk(0x6755, _chunk(0, bytes(11)), True), "bytes expected"),
         ("psn", _PSN_TIME_MARKED_AS_CHUNKS, "value 6"),
+        *(("psn", _psn_value(value, size - 1), "expected") for value, size in enumerate((12, 12, 12, 4, 12, 12, 8))),
+        ("psn", _chunk(0x6756, _psn_header(1) + _chunk(1, _chunk(0, b""), True), True), "the system name"),
+        ("psn", _chunk(0x6756, _psn_header(1) + _chunk(1, b"\xff"), True), "UTF-8"),
+        ("psn", _chunk(0x6756, _psn_header(1) + _chunk(1, b"A" * 1477), True), "1501 bytes"),
         ("psn", _chunk(0x6755, _psn_header(1) + _chunk(1, b"")), "the packet"),
         ("psn", _chunk(0x6755, _chunk(1, b"", True), True), "no header"),
         ("psn", _chunk(0x6755, _psn_header(1, version=1), True), "version 1"),
@@ -198,7 +221,7 @@ def _flip(data: bytes, at: int) -> bytes:
         ("rttrpm", _flip(_rttrpm(1, _PLACES), 0), "integer signature"),
         ("rttrpm", _flip(_rttrpm(1, _PLACES), 12), "packet size"),
         ("rttrpm", _rttrpm(1, _PLACES)[:-1], "packet size"),
-        ("rttrpm", _flip(_rttrpm(1, _PLACES), 18), "module type"),
+        ("rttrpm", _rttrpm(1, _PLACES)[:20] + b"\x02" + _rttrpm(1, _PLACES)[21:], "bytes expected"),
         ("osc", _osc(1, _PLACES[1], "/other/"), "address"),
         ("osc", _osc(1, _PLACES[1]).replace(b",fff", b",ffi"), "type tags ,ffi"),
         ("osc", _osc(1, _PLACES[1])[:-1], "bytes expected"),

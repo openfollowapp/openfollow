@@ -89,8 +89,16 @@ def _text(data: bytes) -> str:
         raise Unreadable(f"a name is not UTF-8: {exc}") from exc
 
 
+def _whole_text(body: _Reader) -> str:
+    return _text(body.bytes(body.left()))
+
+
 # -- PosiStageNet 2: little endian chunks of id (16 bit), length (15 bit) and "holds chunks" (1 bit) ---------------
 # The protocol lets a structure grow at its end and wants unknown chunks ignored, so neither is an error.
+
+_PSN_LONGEST = 1500
+# Position, speed, orientation, status, acceleration, target position, timestamp.
+_PSN_VALUES = ("<3f", "<3f", "<3f", "<f", "<3f", "<3f", "<Q")
 
 
 class _Chunk(NamedTuple):
@@ -118,33 +126,38 @@ def _data(chunk: _Chunk, what: str) -> _Reader:
 
 
 def read_psn(data: bytes) -> Frame:
+    if len(data) > _PSN_LONGEST:
+        raise Unreadable(f"PSN: {len(data)} bytes, more than the {_PSN_LONGEST} a packet may have")
     whole = list(_chunks(_Reader(data)))
     if len(whole) != 1 or whole[0].id not in (0x6755, 0x6756):
         raise Unreadable("PSN: not one data or info packet")
     (packet,) = whole
     info = packet.id == 0x6756
     frame = Frame(PSN_INFO if info else PSN)
-    trackers, last_value = (0x0002, 0x0000) if info else (0x0001, 0x0006)
     for chunk in _inside(packet, "the packet"):
         if chunk.id == 0x0000:
             header = _data(chunk, "the header")
             _time, version, _minor, frame.sequence, _count = header.take("<QBBBB")  # type: ignore[assignment]
             if version != 2:
                 raise Unreadable(f"PSN: version {version!r}")
-        elif chunk.id == trackers:
+        elif info and chunk.id == 0x0001:
+            _whole_text(_data(chunk, "the system name"))
+        elif chunk.id == (0x0002 if info else 0x0001):
             for tracker in _inside(chunk, "the tracker list"):
                 for value in _inside(tracker, f"tracker {tracker.id}"):
-                    if value.id > last_value:
+                    if value.id >= (1 if info else len(_PSN_VALUES)):
                         continue
                     body = _data(value, f"value {value.id} of tracker {tracker.id}")
                     if info:
-                        frame.names[tracker.id] = _text(body.bytes(body.left()))
-                    elif value.id == 0x0000:
-                        frame.places[tracker.id] = body.floats("<3f")
+                        frame.names[tracker.id] = _whole_text(body)
+                        continue
+                    numbers = body.floats(_PSN_VALUES[value.id])
+                    if value.id == 0x0000:
+                        frame.places[tracker.id] = numbers
                     elif value.id == 0x0001:
-                        frame.speeds[tracker.id] = body.floats("<3f")
+                        frame.speeds[tracker.id] = numbers
                     elif value.id == 0x0003:
-                        (frame.valid[tracker.id],) = body.floats("<f")
+                        (frame.valid[tracker.id],) = numbers
     if frame.sequence is None:
         raise Unreadable("PSN: no header")
     return frame
@@ -215,7 +228,12 @@ def _advertisement(message: _Reader, frame: Frame) -> None:
         frame.names[number] = _text(names.bytes(32).rstrip(b"\0"))
 
 
-# -- RTTrPM: big endian, a header and one trackable per marker ------------------------------------------------------
+# -- RTTrPM: big endian, a header and one trackable per marker; modules of an unknown type are to be ignored --------
+
+
+def _modules(reader: _Reader) -> Iterator[tuple[int, _Reader]]:
+    for _ in range(reader.number("!B")):
+        yield reader.number("!B"), _Reader(reader.bytes(reader.number("!H") - 3))
 
 
 def read_rttrpm(data: bytes) -> Frame:
@@ -226,14 +244,14 @@ def read_rttrpm(data: bytes) -> Frame:
     reader.expect("!B", 0, "RTTrPM: the packet format")
     reader.expect("!H", len(data), "RTTrPM: the packet size")
     reader.bytes(4)  # context
-    for _ in range(reader.number("!B")):
-        reader.expect("!B", 1, "RTTrPM: the module type")
-        module = _Reader(reader.bytes(reader.number("!H") - 3))
+    for kind, module in _modules(reader):
+        if kind not in (0x01, 0x51):  # a trackable without and with a timestamp
+            continue
         name = _text(module.bytes(module.number("!B")))
-        for _ in range(module.number("!B")):
-            kind = module.number("!B")
-            part = _Reader(module.bytes(module.number("!H") - 3))
-            if kind == 2:
+        if kind == 0x51:
+            module.bytes(4)
+        for part_kind, part in _modules(module):
+            if part_kind == 0x02:
                 part.bytes(2)  # latency
                 frame.places[name] = part.floats("!3d")
                 part.end()

@@ -219,6 +219,10 @@ there, and a run waits for a gate or a recording that is going on.
   last two to the test Pi alone. `receivers.py` reads the packets by the protocol
   descriptions, without OpenFollow or `pypsn`, and refuses what a strict receiver could
   not read.
+- **PSN input**: the test Pi sends marker 2 to the PSN group of the network, and the station
+  only views it meanwhile. The packets in `psn_packets.py` were made by the reference
+  implementation of PSN, not by OpenFollow, and are sent as they are. When another device
+  on the network sends a marker 2, these checks end with `error`.
 - **Operator Screen**: a USB capture card on the station's HDMI output (1920 x 1080). The
   picture has to match what `grim` reads from the station's compositor, the markers have to
   be where the station says they are on the picture, and a movement has to be even, seen at

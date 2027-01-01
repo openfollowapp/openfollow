@@ -93,6 +93,7 @@ systemd units, an installed `.deb`, an image, or another station.
 | Function | Script | By hand, and why |
 |---|---|---|
 | PSN, OTP, RTTrPM, OSC | Received and decoded on a second device: position, axes, rate, size of the datagrams | A console or media server that follows: each reads the protocols in its own way |
+| PSN input | Packets of the PSN reference implementation sent from a second device: position, axes, the picture on HDMI, switched off | A tracking system or console that sends, and several of them at once |
 | ETC Eos templates | `eos_console_probe.py` reads the values back from Eos | – |
 | Interfaces, VLAN, addresses | Created, assigned and removed on the station, traffic captured per interface | Pulling and replacing a cable or an adapter: a link that is switched off in software is not the same as a missing plug |
 | No DHCP, no internet | Routes removed on the station | A start on a network without DHCP |

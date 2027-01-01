@@ -544,7 +544,8 @@ _OUTPUTS = ("psn", "otp", "rttrpm", "osc")
 
 
 def _checks(tool: SimpleNamespace) -> dict[str, Any]:
-    return {name: item for name, item in tool.registry.load_checks().items() if item.area in _OUTPUTS}
+    checks = tool.registry.load_checks()
+    return {n: item for n, item in checks.items() if item.area in _OUTPUTS and not n.startswith("psn.input_")}
 
 
 @pytest.mark.unit

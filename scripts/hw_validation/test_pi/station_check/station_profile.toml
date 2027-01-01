@@ -57,6 +57,8 @@ crosshair_visible = false
 z_line = false
 ground_circle = false
 predicted_position_visible = false
+remote_input_visible = true
+remote_output_visible = false
 
 [controller]
 enabled = true

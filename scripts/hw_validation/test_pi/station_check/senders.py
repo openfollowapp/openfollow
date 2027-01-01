@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 OpenFollow Project
+# Copyright (C) 2026 Paul Hermann and Michel Honold
+"""What the test Pi sends to the network, as another system there would."""
+
+from __future__ import annotations
+
+import contextlib
+import socket
+import threading
+from collections.abc import Iterator, Sequence
+
+from .receivers import PSN_PORT
+from .station import RigError
+
+RATE = 60
+
+
+@contextlib.contextmanager
+def sending_psn(here: str, group: str, datagrams: Sequence[bytes], between: bytes) -> Iterator[None]:
+    """Send ``datagrams`` 60 times a second inside the block, and ``between`` once a second, from address ``here``."""
+    stop = threading.Event()
+    failed: list[OSError] = []
+
+    def send() -> None:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+                sender.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(here))
+                count = 0
+                while not stop.is_set():
+                    for datagram in (between, *datagrams) if count % RATE == 0 else datagrams:
+                        sender.sendto(datagram, (group, PSN_PORT))
+                    count += 1
+                    stop.wait(1 / RATE)
+        except OSError as exc:
+            failed.append(exc)
+
+    thread = threading.Thread(target=send, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join()
+        if failed:  # what the check found without its packets says nothing about OpenFollow
+            raise RigError(f"the test Pi could not send PSN: {failed[0]}") from failed[0]

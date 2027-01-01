@@ -290,6 +290,18 @@ class _FakePsnReceiver:
             self._source_iface = source_iface
 
 
+class _DeadPsnReceiver(_FakePsnReceiver):
+    """A receiver whose port another program holds: it takes the address and never listens."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.running = False
+
+    def rebind(self, source_ip: str, **kwargs: Any) -> None:
+        super().rebind(source_ip, **kwargs)
+        raise OSError("port taken")
+
+
 class _FakeInputManager:
     def __init__(self, app: Any) -> None:
         from openfollow.input.events import InputEventBus
@@ -3887,6 +3899,9 @@ class TestApplyPsnSourceIpChange:
                 self._source_iface = ""
                 self.group = "236.10.10.10"
 
+            def bound_source_ip(self) -> str:
+                return self._source_ip
+
             def rebind(self, source_ip: str, **_kwargs: Any) -> None:
                 self.rebind_calls.append(source_ip)
                 raise OSError(f"failed to bind to {source_ip!r}")
@@ -3904,6 +3919,82 @@ class TestApplyPsnSourceIpChange:
         assert recv.rebind_calls == ["10.99.99.99", "10.0.0.1"]
         # Server NOT touched because receiver raised before we got to it.
         assert server.rebind_calls == []
+
+    @pytest.mark.parametrize("group", [None, "239.0.0.1"])
+    def test_an_input_that_was_not_listening_does_not_hold_the_output_back(
+        self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch, group: str | None
+    ) -> None:
+        """Saving another interface moves the output and keeps the setting; the
+        input takes it too, for the network observer to retry."""
+        recv, server = self._station_with_a_dead_input(services, monkeypatch)
+        app = services._app
+        change = {"psn_source_iface": "eth1"} | ({"psn_mcast_ip": group} if group else {})
+
+        apply_runtime_config_changes(app, replace(app._config, **change))
+
+        assert server.bound_source_ip() == "192.168.1.5"
+        assert server._source_iface == recv._source_iface == "eth1"
+        assert recv._source_ip == "192.168.1.5"
+        assert app._config.psn_source_iface == "eth1"
+        if group:
+            assert (server._mcast_ip, recv.group, app._config.psn_mcast_ip) == (group,) * 3
+
+    def test_an_interface_the_output_cannot_use_is_refused_beside_a_dead_input(
+        self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        recv, server = self._station_with_a_dead_input(services, monkeypatch, refused="192.168.1.5")
+        app = services._app
+
+        apply_runtime_config_changes(app, replace(app._config, psn_source_iface="eth1", psn_mcast_ip="239.0.0.1"))
+
+        assert (server.bound_source_ip(), server._source_iface) == ("10.0.0.1", "eth0")
+        assert (recv._source_ip, recv._source_iface) == ("10.0.0.1", "eth0")
+        assert server._mcast_ip == recv.group == "236.10.10.10"
+        assert (app._config.psn_source_iface, app._config.psn_mcast_ip) == ("eth0", "236.10.10.10")
+
+    def test_a_dead_input_without_an_output_still_refuses_the_change(self, services: AppRuntimeServices) -> None:
+        """Nothing moved, so nothing may read as applied."""
+        recv = _DeadPsnReceiver(source_ip="10.0.0.1", source_iface="eth0")
+        services._app._psn_receiver = recv
+        services._app._server = None
+        services._app._config.psn_source_iface = "eth1"
+
+        with pytest.raises(OSError, match="port taken"):
+            services.apply_psn_source_ip_change("192.168.1.5")
+
+        assert (recv._source_ip, recv._source_iface) == ("10.0.0.1", "eth0")
+
+    @staticmethod
+    def _station_with_a_dead_input(
+        services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch, *, refused: str = ""
+    ) -> tuple[_DeadPsnReceiver, _FakePsnServer]:
+        """A station sending PSN on eth0 whose input never got its port; *refused* is an address PSN cannot open on."""
+        from openfollow import net_utils
+
+        class _Server(_FakePsnServer):
+            def rebind(self, source_ip: str, **kwargs: Any) -> None:
+                self.running = False
+                super().rebind(source_ip, **kwargs)
+                if source_ip == refused:
+                    raise OSError("no route")
+                self.running = True
+
+        addresses = {"eth0": "10.0.0.1", "eth1": "192.168.1.5"}
+        monkeypatch.setattr(
+            net_utils.psutil,
+            "net_if_addrs",
+            lambda: {name: [SimpleNamespace(family=socket.AF_INET, address=ip)] for name, ip in addresses.items()},
+        )
+        monkeypatch.setattr(services, "apply_station_iface_change", lambda: None)
+        app = services._app
+        app._runtime_services = services
+        app._refresh_psn_source_advisory = lambda: None  # type: ignore[method-assign]
+        app._config = replace(app._config, psn_source_iface="eth0", psn_mcast_ip="236.10.10.10")
+        recv = _DeadPsnReceiver(source_ip="10.0.0.1", source_iface="eth0")
+        server = _Server(source_ip="10.0.0.1")
+        server._source_iface, server._mcast_ip = "eth0", "236.10.10.10"
+        app._psn_receiver, app._server = recv, server
+        return recv, server
 
     def test_server_rebind_failure_rolls_receiver_back_to_old_source_ip(self, services: AppRuntimeServices) -> None:
 

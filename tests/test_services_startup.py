@@ -12,6 +12,7 @@ from __future__ import annotations
 import errno
 import logging
 import os
+import socket
 import threading
 import time
 from types import SimpleNamespace
@@ -2494,6 +2495,8 @@ def test_alerts_are_empty_before_the_first_poll(monkeypatch) -> None:
 
 def test_applying_psn_routes_through_the_rebind_orchestrator(monkeypatch) -> None:
     services = _build_services_with_psutil_backend(monkeypatch)
+    services._app._server = None
+    services._app._psn_receiver = None
     applied: list[str] = []
     services.apply_psn_source_ip_change = applied.append  # type: ignore[method-assign]
     psn = next(p for p in services._build_network_planes() if p.label == "PSN")
@@ -2562,6 +2565,99 @@ def test_a_psn_receiver_that_never_bound_is_reported_and_retried(monkeypatch) ->
     observer.poll()
     assert observer.alerts() == []
     assert receiver.bound == "192.168.1.5"
+
+
+def _refuse_psn_input_socket(monkeypatch) -> dict[str, bool]:
+    """Every pinned PSN receive socket is refused, as while another program holds the port, until ``free`` is set."""
+    import openfollow.psn.receiver as receiver_module
+
+    port = {"free": False}
+
+    def _open(_ip: str, _port: int, _iface: str, _group: str = "") -> socket.socket:
+        if not port["free"]:
+            raise OSError(errno.EADDRINUSE, os.strerror(errno.EADDRINUSE))
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.bind(("127.0.0.1", 0))
+        return sock
+
+    monkeypatch.setattr(receiver_module, "_pinned_socket", _open)
+    return port
+
+
+def test_psn_output_returns_after_an_outage_while_input_cannot_bind(monkeypatch) -> None:
+    """Another program holding the PSN port costs the input, never the output:
+    an outage of the interface used to leave both off until the port was free."""
+    from openfollow.psn.receiver import PsnReceiver
+    from openfollow.runtime.network_observer import DOWN_POLLS_BEFORE_SUSPEND
+
+    port = _refuse_psn_input_socket(monkeypatch)
+    receiver = PsnReceiver(source_ip="192.168.1.5", source_iface="eth0")
+    receiver.start()
+    server = _PsnSide("192.168.1.5")
+    observer, now = _psn_observer(monkeypatch, server, receiver)
+    input_failed = ["PSN: eth0 – PSN receiver failed to bind to source_ip='192.168.1.5'"]
+
+    observer.poll()
+    assert (server.bound, observer.alerts()) == ("192.168.1.5", input_failed)
+
+    _fake_ifaces(monkeypatch, {})
+    now[0] += 60.0
+    for _ in range(DOWN_POLLS_BEFORE_SUSPEND):
+        observer.poll(force=True)
+    assert server.bound is None
+
+    _fake_ifaces(monkeypatch, {"eth0": "192.168.1.5"})
+    now[0] += 60.0
+    observer.poll()
+    assert server.bound == "192.168.1.5", "the dead input kept the output off"
+    assert observer.alerts() == input_failed
+
+    # The retries are the input's alone: the running output is not recycled for them.
+    rebinds = len(server.rebinds)
+    now[0] += 60.0
+    observer.poll()
+    assert observer.alerts() == input_failed
+    port["free"] = True
+    now[0] += 60.0
+    observer.poll()
+    try:
+        assert receiver.bound_source_ip() == "192.168.1.5"
+        assert observer.alerts() == []
+        assert len(server.rebinds) == rebinds
+    finally:
+        receiver.stop()
+
+
+def test_psn_output_is_rebuilt_after_an_outage_too_short_to_stop_it(monkeypatch) -> None:
+    """The kernel dropped the socket's route with the address, so an output that
+    still reads bound is rebuilt once, also while the input cannot bind."""
+    server = _PsnSide("192.168.1.5")
+    receiver = _PsnSide(None, bind_ok=False)
+    observer, now = _psn_observer(monkeypatch, server, receiver)
+
+    _fake_ifaces(monkeypatch, {})
+    observer.poll()
+    assert server.bound == "192.168.1.5"
+    _fake_ifaces(monkeypatch, {"eth0": "192.168.1.5"})
+    for _ in range(3):
+        now[0] += 60.0
+        observer.poll()
+
+    assert server.rebinds == ["192.168.1.5"]
+    assert len(receiver.rebinds) == 3
+
+
+def test_psn_output_follows_a_new_address_the_input_cannot(monkeypatch) -> None:
+    """A renewed lease leaves nothing to go back to: the output moves on the same poll."""
+    server = _PsnSide("192.168.1.5")
+    receiver = _PsnSide("192.168.1.5", bind_ok=False)
+    observer, _now = _psn_observer(monkeypatch, server, receiver)
+    _fake_ifaces(monkeypatch, {"eth0": "192.168.1.77"})
+
+    observer.poll()
+
+    assert server.bound == "192.168.1.77"
+    assert observer.alerts() == ["PSN: eth0 – PSN receiver failed to bind to source_ip='192.168.1.77'"]
 
 
 def test_psn_input_switched_off_leaves_the_plane_whole(monkeypatch) -> None:

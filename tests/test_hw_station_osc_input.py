@@ -217,6 +217,10 @@ def _simulated(tool: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, fault: st
                 self.give = lambda *_: []
             if fault == "takes true for a number" and b",T" in packet:
                 packet = tool.osc_packets.MOVES[0].packet
+            if fault == "fills up a short message" and packet.startswith(b"/marker/2\0\0\0,fff") and len(packet) == 28:
+                packet += bytes(4)
+            if fault == "leaves a character out" and b",cfff" in packet:
+                packet = packet.replace(b",cfff\0\0\0", b",fff\0\0\0\0")[:32]
             if fault == "out of order" and self.motion is not None:
                 self.count += 1
                 if 600 < self.count <= 660:
@@ -327,6 +331,8 @@ def test_a_burst_may_lose_one_message_in_a_hundred(tool: SimpleNamespace, monkey
         ("position", "a single axis resets the others", "X alone: marker 2 is at 2.750, 0.000, 0.000"),
         ("position", "deaf to bundles", "both markers in a bundle: marker 1 is at"),
         ("refused", "takes true for a number", "true instead of numbers: marker 2 went from"),
+        ("refused", "fills up a short message", "the first 28 bytes of a message: marker 2 went from"),
+        ("refused", "leaves a character out", "a character before the numbers: marker 2 went from"),
         ("refused", "dies of damage", "the message after noise|the message after the first 1 bytes"),
         ("refused", "deaf", "the message after true instead of numbers: marker 1 is at"),
         ("commands", "a parked marker stays", "parked, and moved over OSC: marker 2 is at"),

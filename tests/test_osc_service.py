@@ -1122,6 +1122,21 @@ def test_guarded_dispatcher_still_matches_patterns() -> None:
     assert seen == [("/marker/2", ())]
 
 
+@pytest.mark.skipif(not _PYTHONOSC_AVAILABLE, reason="python-osc not installed")
+@pytest.mark.parametrize(
+    ("tags", "args"),
+    [(b",I\0\0", ()), (b",Ii\0", (5,)), (b",iI\0", (5,)), (b",N\0\0", (None,))],
+)
+def test_an_impulse_is_no_argument_to_a_handler(tags: bytes, args: tuple[Any, ...]) -> None:
+    """A button that sends an impulse with ``/message/clear`` means the command alone."""
+    svc = OscService()
+    seen: list[tuple[Any, ...]] = []
+    svc.subscribe("/clear", lambda _address, *got: seen.append(got))
+    datagram = b"/clear\0\0" + tags + (b"\0\0\0\5" if b"i" in tags else b"")
+    svc._dispatcher.call_handlers_for_packet(datagram, ("127.0.0.1", 1))
+    assert seen == [args]
+
+
 # ---------------------------------------------------------------------------
 # post(): the sender thread behind the frame loop
 # ---------------------------------------------------------------------------

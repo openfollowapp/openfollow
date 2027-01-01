@@ -86,8 +86,9 @@ def refused(ctx: Context) -> None:
         ("an empty packet", b""),
         ("zeros", bytes(40)),
         ("noise", bytes(range(255, 155, -1))),
-        # Not without its last number alone: python-osc 1 and 2 read a missing float as 0.
-        *((f"the first {length} bytes of a message", whole[:length]) for length in range(1, len(whole) - 4)),
+        # Not cut within its last number: python-osc fills that up, as Reaktor leaves out its closing zeros.
+        *((f"the first {length} bytes of a message", whole[:length]) for length in range(1, len(whole) - 3)),
+        ("a character before the numbers", whole.replace(b",fff\0\0\0\0", b",cfff\0\0\0\0\0\0A")),
         ("a message without the comma", whole.replace(b",fff", b"ffff")),
         ("a bundle with a part of two gigabytes", _bundle(0x7FFFFFFF, whole)),
         ("a bundle with a part of less than nothing", _bundle(0xFFFFFFFC, whole)),

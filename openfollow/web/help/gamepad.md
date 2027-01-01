@@ -5,8 +5,10 @@
 - **Gamepad** – master toggle. Off ignores the controller and keeps its configuration.
 - **Stick Y axis** – forward/back sense of the movement stick. **Push up to move down the screen** is flight-sim style.
 - **Axis Deadzone (0–1)** – stick travel treated as zero. Default `0.05`; the innermost 1 % always is. Raise it if the marker creeps at rest.
-- **Response Curve** – how stick travel maps to speed: **Linear**, **Exponential** (default, fine at small deflections), **Logarithmic** (quick at small deflections), **Quadratic** (finest at small deflections, slowest to start), **S-Law** (gentle at both ends, steep between).
+- **Response Curve** – how stick travel maps to speed, named as dimmer curves are: **Linear** (default), **Square** (finer at small deflections: half the travel gives a quarter of the speed), **Log** (finest: half the travel gives 3 % of the speed, most of it comes at the end).
 - **Button Names** – the pad family whose button names the station shows. Only the names change; every binding stays on its button.
+
+![Response curves: linear rises evenly, square starts slower, log stays low until most of the travel](/assets/help/response-curves.svg)
 
 ## Button Names
 

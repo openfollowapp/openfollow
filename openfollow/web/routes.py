@@ -113,7 +113,6 @@ from openfollow.configuration import (
     is_ipv4_literal,
     load_config_for_save,
     marker_id_list,
-    migrate_curve_keys,
     migrate_ui_keys,
     migrate_zone_keys,
     park_changes_applied,
@@ -3842,12 +3841,6 @@ def _apply_import_data(current_cfg: AppConfig, data: dict[str, Any], *, pushed: 
     if not pushed and "video_source_type" in data and not any(name in data for name in ORIENTATION_FIELDS):
         # Exported before pictures could be turned, so its pose, pins and masks belong to an unturned one.
         data = {**data, **dict.fromkeys(ORIENTATION_FIELDS, DEFAULT_ORIENTATION)}
-    if "video_source_type" in data:
-        # A whole export; a body naming single settings means the curve it names.
-        for section in ("controller", "mouse3d"):
-            if isinstance(data.get(section), dict):
-                data = {**data, section: dict(data[section])}
-                migrate_curve_keys(data[section])
 
     # General section (top-level scalar fields)
     apply_section_data(cfg, "general", strip_device_local_fields("general", data))

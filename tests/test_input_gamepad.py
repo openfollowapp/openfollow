@@ -375,10 +375,9 @@ class TestApplyDeadzone:
         "curve,inp,expected",
         [
             ("linear", 0.5, 0.5),
-            ("quadratic", 0.5, 0.25),
-            ("logarithmic", 1.0, 1.0),
-            ("exponential", 0.5, 1.0 / 3.0),
-            ("s-law", 0.5, 0.5),
+            ("square", 0.5, 0.25),
+            ("log", 2.0 / 3.0, 99.0 / 999.0),
+            ("log", 1.0, 1.0),
             ("unknown", 0.5, 0.5),  # unknown falls back to linear
         ],
     )
@@ -387,10 +386,9 @@ class TestApplyDeadzone:
         handler.curve = curve
         assert handler._apply_curve(inp) == pytest.approx(expected, abs=1e-6)
 
-    def test_logarithmic_monotonic(self, stubbed_pygame) -> None:
+    def test_log_monotonic(self, stubbed_pygame) -> None:
         handler, _ = make_handler(stubbed_pygame)
-        handler.curve = "logarithmic"
-        # y = log10(1+9x) – strictly increasing on [0,1]
+        handler.curve = "log"
         prev = -math.inf
         for x in (0.0, 0.1, 0.3, 0.7, 1.0):
             y = handler._apply_curve(x)
@@ -4286,7 +4284,7 @@ class TestStickPrimingAfterDetection:
         assert bus.calls and bus.calls[-1][0] == 1
 
     @pytest.mark.parametrize("rest", [0.004, -0.004, 0.03])
-    @pytest.mark.parametrize("curve", ["linear", "quadratic"])
+    @pytest.mark.parametrize("curve", ["linear", "square"])
     def test_a_stick_that_never_rests_at_zero_works_without_a_deadzone(self, stubbed_pygame, rest, curve) -> None:
         # An 8-bit axis has no exact centre.
         app = FakeApp(controller_cfg=_cfg(deadzone=0.0, curve=curve))

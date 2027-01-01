@@ -46,10 +46,8 @@ def expect_move(ctx: Context, motion: Motion, what: str, marker: int, direction:
 # What share of the full speed each response curve gives for a share ``x`` of the travel past the deadzone.
 CURVES: dict[str, Callable[[float], float]] = {
     "linear": lambda x: x,
-    "exponential": lambda x: (4**x - 1) / 3,
-    "logarithmic": lambda x: math.log10(1 + 9 * x),
-    "quadratic": lambda x: x * x,
-    "s-law": lambda x: 3 * x**2 - 2 * x**3,
+    "square": lambda x: x * x,
+    "log": lambda x: (1000**x - 1) / 999,
 }
 
 
@@ -58,7 +56,7 @@ def expect_curves(ctx: Context, pico: Pico, axis: str, marker: int, section: str
     for curve, share in CURVES.items():
         ctx.station.submit(f"/section/{section}", enabled="on", curve=curve)  # a checkbox left out is off
         time.sleep(2)  # OpenFollow does not say when it uses them
-        for travel in (0.3, 0.6):
+        for travel in (0.5, 0.8):
             ctx.station.place({marker: HOME})
             motion = push(ctx, pico, f"axis {axis} {round(travel * 1000)}", seconds=1.2)
             wanted = SPEED * share((travel - deadzone) / (1 - deadzone))

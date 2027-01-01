@@ -9,12 +9,13 @@ Configure how a connected USB gamepad drives markers: stick sensitivity and resp
 
     > This is a personal stick-feel preference, separate from **Control frame** under Markers & Zones → Marker Movement, which sets which way every input device steers relative to the camera. Set the frame there, and the stick's feel here.
 - **Axis Deadzone (0–1)** – the fraction of stick travel treated as zero. Default `0.05`; the innermost 1 % always counts as zero, also with `0`. Raise it if the marker creeps when the stick is released; lower it for tighter response on a well-centred stick.
-- **Response Curve** – how stick deflection translates to marker velocity:
-  - `Linear` – velocity scales proportionally with deflection.
-  - `Exponential` – finer movement at small deflections, faster at large ones, and the marker moves from the first deflection. The default.
-  - `Logarithmic` – quick at small deflections, finer toward full deflection: half the deflection gives about three quarters of the speed.
-  - `Quadratic` – finer still at small deflections, but slow to start.
-  - `S-Law` – slow at both ends, fast through the middle.
+- **Response Curve** – how stick deflection translates to marker velocity. The names are those of dimmer curves in lighting:
+  - `Linear` – velocity scales proportionally with deflection. The default.
+  - `Square` – finer at small deflections: half the deflection gives a quarter of the speed.
+  - `Log` – finest at small deflections, steep at the end: half the deflection gives 3 % of the speed, 90 % gives half of it.
+
+  ![Response curves: linear rises evenly, square starts slower, log stays low until most of the travel](/assets/help/response-curves.svg)
+
 - **Button Names** – the pad family whose button names the station shows: on the Operator Screen (its help, key hints and the Button Detection Wizard), in this section's selectors, detection table and notes, in the controller-button trigger of OSC Transmitters, and in the on-device footer. `Standard`, the default, shows the generic names (A, B, Back, Start, Left Bumper, shortened to LB on the Operator Screen); `Xbox`, `PlayStation` and `Nintendo` show what those pads print (see Button Names below). Only the names change: every binding stays on its button. Like the Button Detection Map, it describes this station's pads: a settings file import restores it, and a push from another station leaves it as it is.
 
 ## Button Detection Map

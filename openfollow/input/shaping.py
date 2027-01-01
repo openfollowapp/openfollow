@@ -16,22 +16,16 @@ import math
 def apply_curve(value: float, curve: str) -> float:
     """Response curve for a normalised magnitude in ``[0, 1]``.
 
-    - ``linear``:      ``y = x``
-    - ``logarithmic``: ``y = log(1 + 9x) / log(10)`` (quick from the first deflection)
-    - ``exponential``: ``y = (4^x - 1) / 3`` (fine near centre, no flat start)
-    - ``quadratic``:   ``y = x^2``
-    - ``s-law``:       ``y = 3x^2 - 2x^3`` (smooth ease-in / ease-out)
+    - ``linear``: ``y = x``
+    - ``square``: ``y = x^2``
+    - ``log``:    ``y = (1000^x - 1) / 999``, the dimmer curve of that name
 
     An unknown curve name falls through to linear.
     """
-    if curve == "logarithmic":
-        return math.log1p(9.0 * value) / math.log(10.0)
-    if curve == "exponential":
-        return (math.pow(4.0, value) - 1.0) / 3.0
-    if curve == "quadratic":
+    if curve == "square":
         return value * value
-    if curve == "s-law":
-        return 3.0 * value * value - 2.0 * value * value * value
+    if curve == "log":
+        return (math.pow(1000.0, value) - 1.0) / 999.0
     return value
 
 

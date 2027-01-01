@@ -4043,7 +4043,7 @@ def test_osc_config_listen_iface_rejects_non_strings(raw: object) -> None:
 def test_mouse3d_config_defaults() -> None:
     cfg = Mouse3DConfig()
     assert cfg.enabled is False
-    assert cfg.curve == "exponential"
+    assert cfg.curve == "linear"
     # Translations drive x/y/z, yaw ramps speed, pitch/roll are off.
     assert (cfg.map_pan_x, cfg.map_pan_y, cfg.map_lift) == ("x", "y", "z")
     assert cfg.map_yaw == "speed"
@@ -4116,7 +4116,7 @@ def test_mouse3d_config_clamps_sensitivity(bad: object, expected: float) -> None
 
 @pytest.mark.parametrize("bad", ["wobble", 5, None, True, ""])
 def test_mouse3d_config_falls_back_on_unknown_curve(bad: object) -> None:
-    assert Mouse3DConfig(curve=bad).curve == "exponential"  # type: ignore[arg-type]
+    assert Mouse3DConfig(curve=bad).curve == "linear"  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("bad", ["sideways", "X", 1, None, True])
@@ -4157,7 +4157,7 @@ def test_mouse3d_config_survives_save_reload(temp_config_path) -> None:
         mouse3d=Mouse3DConfig(
             enabled=True,
             deadzone_pitch=0.25,
-            curve="s-law",
+            curve="log",
             map_pitch="speed",
             sens_pitch=2.5,
             invert_pan_y=True,
@@ -4168,7 +4168,7 @@ def test_mouse3d_config_survives_save_reload(temp_config_path) -> None:
     reloaded = load_config(str(temp_config_path)).mouse3d
     assert reloaded.enabled is True
     assert reloaded.deadzone_pitch == 0.25
-    assert reloaded.curve == "s-law"
+    assert reloaded.curve == "log"
     assert reloaded.map_pitch == "speed"
     assert reloaded.sens_pitch == 2.5
     assert reloaded.invert_pan_y is True
@@ -5946,14 +5946,14 @@ def test_detection_config_masks_default_empty() -> None:
 
 
 @pytest.mark.parametrize("bad", ["wobble", 5, None, True, "", ["linear"]])
-def test_controller_invalid_curve_falls_back_to_exponential(bad: object, caplog) -> None:
+def test_controller_invalid_curve_falls_back_to_linear(bad: object, caplog) -> None:
     with caplog.at_level("WARNING", logger="openfollow.configuration"):
         cfg = ControllerConfig(curve=bad)  # type: ignore[arg-type]
-    assert cfg.curve == "exponential"
+    assert cfg.curve == "linear"
     assert any("Invalid controller curve" in r.message for r in caplog.records)
 
 
-@pytest.mark.parametrize("curve", ["linear", "exponential", "logarithmic", "quadratic", "s-law"])
+@pytest.mark.parametrize("curve", ["linear", "square", "log"])
 def test_controller_accepts_valid_curves(curve: str) -> None:
     cfg = ControllerConfig(curve=curve)
     assert cfg.curve == curve
@@ -5966,50 +5966,22 @@ _CURVE_SECTIONS = pytest.mark.parametrize("section", ["controller", "mouse3d"])
 @pytest.mark.parametrize(
     ("stored", "loaded"),
     [
-        ("enabled = true\n", "exponential"),
-        ('curve = "logarithmic"\n', "exponential"),
+        ("enabled = true\n", "linear"),
         ('curve = "linear"\n', "linear"),
-        ('curve = "quadratic"\n', "quadratic"),
-        ('curve = "s-law"\n', "s-law"),
-        ('curve = "logarithmic"\nknown_curves = ["linear", "exponential", "logarithmic"]\n', "logarithmic"),
-        ('curve = "logarithmic"\nknown_curves = 3\n', "logarithmic"),
+        ('curve = "square"\n', "square"),
+        ('curve = "log"\n', "log"),
+        # The names of older configs: only the same curve under another name is kept.
+        ('curve = "quadratic"\n', "square"),
+        ('curve = "logarithmic"\n', "linear"),
+        ('curve = "s-law"\n', "linear"),
     ],
 )
-def test_a_logarithmic_curve_stored_before_exponential_existed_loads_as_the_default(
-    section: str, stored: str, loaded: str, temp_config_path
-) -> None:
-    """Every save writes the curve, so an older file says ``logarithmic`` on a station that never chose one."""
+def test_a_stored_curve_loads_and_survives_a_save(section: str, stored: str, loaded: str, temp_config_path) -> None:
     temp_config_path.write_text(f"[{section}]\n{stored}", encoding="utf-8")
+    cfg = load_config(str(temp_config_path))
+    assert getattr(cfg, section).curve == loaded
+    save_config(cfg, str(temp_config_path))
     assert getattr(load_config(str(temp_config_path)), section).curve == loaded
-
-
-@_CURVE_SECTIONS
-def test_a_logarithmic_curve_chosen_since_survives_save_and_load(section: str, temp_config_path) -> None:
-    cfg = AppConfig()
-    getattr(cfg, section).curve = "logarithmic"
-    for _ in range(2):
-        save_config(cfg, str(temp_config_path))
-        cfg = load_config(str(temp_config_path))
-        assert getattr(cfg, section).curve == "logarithmic"
-
-
-@_CURVE_SECTIONS
-def test_example_config_knows_every_curve_so_a_curve_edited_in_it_stays(section: str) -> None:
-    from pathlib import Path
-
-    from openfollow.configuration import VALID_CURVES
-
-    text = (Path(__file__).resolve().parents[1] / "config.example.toml").read_text(encoding="utf-8")
-    assert tomllib.loads(text)[section]["known_curves"] == list(VALID_CURVES)
-
-
-@_CURVE_SECTIONS
-@pytest.mark.parametrize("raw", [None, "linear", [], ["warp"]])
-def test_known_curves_always_reads_as_every_curve(section: str, raw: object) -> None:
-    from openfollow.configuration import VALID_CURVES
-
-    cls = {"controller": ControllerConfig, "mouse3d": Mouse3DConfig}[section]
-    assert cls(known_curves=raw).known_curves == list(VALID_CURVES)  # type: ignore[arg-type]
 
 
 def test_controller_button_names_default_to_standard() -> None:

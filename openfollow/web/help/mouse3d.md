@@ -32,7 +32,9 @@ Each of the six motions has its own row:
 
 To follow the camera's view, use **Control frame** under Marker Movement instead of inverting axes.
 
-**Response curve** – how deflection maps to speed, for all axes: **linear**, **exponential** (default, fine near centre), **logarithmic** (quick near centre), **quadratic** (finest near centre, slowest to start), **s-law** (gentle at both ends, steep between).
+**Response curve** – how deflection maps to speed, for all axes, named as dimmer curves are: **linear** (default), **square** (finer near centre: half the deflection gives a quarter of the speed), **log** (finest: half the deflection gives 3 % of the speed, most of it comes at the end).
+
+![Response curves: linear rises evenly, square starts slower, log stays low until most of the travel](/assets/help/response-curves.svg)
 
 ## Buttons
 

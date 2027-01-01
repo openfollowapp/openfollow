@@ -9,7 +9,6 @@ from __future__ import annotations
 import ctypes
 import functools
 import logging
-import math
 import os
 import sys
 import threading
@@ -1571,12 +1570,6 @@ class GamepadHandler:
                 # Counted as use only once it can reach the marker.
                 if dx or dy:
                     self._last_input[controller_idx] = self._clock()
-
-                # Normalize diagonal stick input to prevent faster diagonal movement
-                mag_xy = math.sqrt(dx * dx + dy * dy)
-                if mag_xy > 1.0:
-                    dx /= mag_xy
-                    dy /= mag_xy
 
                 # Read analog triggers for Z (height); disabled for controllers without them
                 dz = self._read_trigger_height(controller_idx, joystick)

@@ -46,7 +46,7 @@ Each row has four controls:
 
 The defaults are in the table above (push drives x / y / z with the up/down motion geared down for gentler height, twist ramps the move-speed, the two tilts are off). Re-point any motion at any target – e.g. send twist to z if you'd rather twist for height.
 
-**Sensitivity** – a per-axis multiplier (0–10). `1` means full deflection moves at the marker's configured move-speed; `2` doubles it; values below `1` make that axis finer. Set it per axis so, say, height is gentler than lateral movement.
+**Sensitivity** – a per-axis multiplier (0–10). `1` means full deflection moves at the marker's configured move-speed; `2` doubles it, up to **Max Speed** under Markers & Zones → Marker Movement; values below `1` make that axis finer. Set it per axis so, say, height is gentler than lateral movement.
 
 **Deadzone** (0–1) – a per-axis dead band near centre: deflection below it is ignored so the marker doesn't creep when your hand rests on the puck. Set it per axis – e.g. a larger deadzone on a twitchy rotation axis than on the translations. Raise an axis's deadzone if the marker drifts at rest on it.
 

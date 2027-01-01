@@ -7,10 +7,10 @@ Speed limits, reset position, control direction and the prediction profiles. Spe
 In metres per second, or feet per second on a station set to imperial units.
 
 - **Min Speed** – the slowest the marker can travel; the bottom of the range the Speed controls step through. Default `0.1` m/s.
-- **Max Speed** – the fastest the marker can travel; not lower than Min Speed. Default `3.0` m/s.
+- **Max Speed** – the fastest a marker travels by keyboard, gamepad, 3D Mouse or Touch Remote, across the stage and in height each; not lower than Min Speed. Default `3.0` m/s.
 - **Default Speed** – the speed of every marker at start, and of any marker whose speed was not adjusted. Must lie within Min–Max. Default `2.0` m/s.
 
-Each marker keeps its own live speed during a show. Changing Min or Max Speed takes effect the next time an operator adjusts speed.
+Each marker keeps its own live speed during a show. A lower Max Speed applies at once; a new Min Speed the next time an operator adjusts speed.
 
 ## Default Position (on reset)
 

@@ -937,6 +937,40 @@ def test_enabled_mouse3d_moves_selected_marker_scaled_by_speed(wired) -> None:  
     assert app._server.get_marker(11).pos == pytest.approx((0.0, 0.0, 0.0))
 
 
+@pytest.mark.parametrize(
+    ("velocity", "expected"),
+    [
+        ((10.0, 0.0, 0.0), (3.0, 0.0, 0.0)),
+        ((3.0, 4.0, 0.0), (1.8, 2.4, 0.0)),
+        ((1.0, 0.0, -10.0), (2.0, 0.0, -3.0)),
+    ],
+)
+def test_no_sensitivity_takes_a_marker_past_max_speed(wired, velocity, expected) -> None:  # noqa: ANN001
+    manager, app = wired
+    app._config.mouse3d.enabled = True
+    app._config.marker.max_speed = 3.0
+    manager.mouse3d_manager.next_update = Mouse3DUpdate(velocity=velocity)
+    manager.update(1.0)
+    assert app._server.get_marker(10).pos == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(
+    ("push", "expected"),
+    [(1.0, 2.0), (0.0, -2.0), (0.05, -1.9)],  # a puck off centre is no push
+)
+def test_a_3d_mouse_push_goes_before_the_keyboard(wired, monkeypatch, push, expected) -> None:  # noqa: ANN001
+    manager, app = wired
+    app._config.mouse3d.enabled = True
+    monkeypatch.setattr(manager.keyboard_handler, "update", lambda _dt: (-2.0, 0.0, 0.0))
+    manager.mouse3d_manager.next_update = Mouse3DUpdate(velocity=(push, 0.0, 0.0))
+    manager.update(1.0)
+    assert app._server.get_marker(10).pos == pytest.approx((expected, 0.0, 0.0))
+    # Let go, and the key moves it from the next frame on.
+    manager.mouse3d_manager.next_update = Mouse3DUpdate()
+    manager.update(1.0)
+    assert app._server.get_marker(10).pos == pytest.approx((expected - 2.0, 0.0, 0.0))
+
+
 def test_mouse3d_leaves_a_marker_the_touch_remote_holds(wired) -> None:  # noqa: ANN001
     from openfollow.input.touch_remote import TouchRemote
 
@@ -2131,6 +2165,7 @@ def test_control_frame_turns_mouse3d_xy_not_z(wired) -> None:  # noqa: ANN001
     app._config.mouse3d.enabled = True
     app._config.marker.control_frame = "heading"
     app._config.marker.control_heading = 180.0
+    app._config.marker.max_speed = 10.0
     manager.mouse3d_manager.next_update = Mouse3DUpdate(velocity=(1.0, 2.0, 3.0))
     manager.update(1.0)  # dt=1, move_speed=2.0
     assert app._server.get_marker(10).pos == pytest.approx((-2.0, -4.0, 6.0))

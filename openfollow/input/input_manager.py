@@ -174,6 +174,9 @@ class InputManager:
         )
         self.mouse_handler = MouseHandler(app)
         self.control_frame = ControlFrame(app)
+        # This frame's velocity per marker from keyboard and controllers, and the markers a 3D Mouse pushes.
+        self._driven: dict[int, tuple[float, float, float]] = {}
+        self._puck_pushed: set[int] = set()
         # The mouse glide runs every frame; a persistent failure must not flood
         # the log at the frame rate.
         self._mouse_update_err_log = ThrottledExceptionLogger(logger, "Mouse update failed this tick.")
@@ -275,6 +278,31 @@ class InputManager:
 
     def _paths(self) -> PathEngine | None:
         return getattr(self.app, "_paths", None)
+
+    def _drive(self, marker_id: int, marker: Marker, vx: float, vy: float, vz: float, dt: float) -> None:
+        """``_move`` for keyboard, gamepad and 3D Mouse: together at most ``marker.max_speed`` per frame.
+
+        Height counts on its own, so raising a marker does not slow it down across the stage.
+        """
+        limit = self.app._config.marker.max_speed
+        px, py, pz = self._driven.get(marker_id, (0.0, 0.0, 0.0))
+        x, y, z = px + vx, py + vy, max(-limit, min(limit, pz + vz))
+        speed = math.hypot(x, y)
+        if speed > limit:
+            x, y = x * limit / speed, y * limit / speed
+        self._driven[marker_id] = (x, y, z)
+        self._move(marker_id, marker, x - px, y - py, z - pz, dt)
+
+    def _is_push(self, marker_id: int, vx: float, vy: float, vz: float) -> bool:
+        """Whether a controller's velocity is a push, not a stick or puck resting off centre."""
+        return max(math.hypot(vx, vy), abs(vz)) > _TAKE_OVER_SHARE * self.app.get_marker_move_speed(marker_id)
+
+    def _controller_pushes(self, marker_id: int, result: GamepadUpdate, slots: tuple[SlotEntry, ...]) -> bool:
+        """Whether a gamepad or 3D Mouse moves ``marker_id`` this frame, which keeps the keyboard off it."""
+        return marker_id in self._puck_pushed or any(
+            self._gamepad_marker_id(idx, slots) == marker_id and self._is_push(marker_id, *velocity)
+            for idx, velocity in result.movements.items()
+        )
 
     def _move(self, marker_id: int, marker: Marker, vx: float, vy: float, vz: float, dt: float) -> None:
         """Move by a velocity: along its path for a locked marker, freely otherwise."""
@@ -475,6 +503,8 @@ class InputManager:
             gamepad_result.prev_marker_pressed = False
 
         self.control_frame.begin_frame()
+        self._driven.clear()
+        self._puck_pushed.clear()
 
         # 3D Mouse (6DOF): consume the latest device snapshot. Button edges fold
         # into the shared action flags; movement/reset/speed route to the marker
@@ -534,7 +564,9 @@ class InputManager:
                 if marker:
                     vx, vy, vz = keyboard_velocity
                     vx, vy = self.control_frame.orient(("keyboard", self.app._selected_id), vx, vy, marker.pos)
-                    self._move(self.app._selected_id, marker, vx, vy, vz, dt)
+                    # Oriented even while a controller moves the marker, so a held key keeps its direction.
+                    if not self._controller_pushes(self.app._selected_id, gamepad_result, slots):
+                        self._drive(self.app._selected_id, marker, vx, vy, vz, dt)
         except Exception:
             self._keyboard_update_err_log.log()
 
@@ -566,7 +598,7 @@ class InputManager:
                 # One pad's failure never costs the rest of the frame (other pads, OSC, paths).
                 try:
                     ovx, ovy = self.control_frame.orient(("gamepad", controller_idx, marker_id), vx, vy, marker.pos)
-                    self._move(marker_id, marker, ovx, ovy, vz, dt)
+                    self._drive(marker_id, marker, ovx, ovy, vz, dt)
                 except Exception:
                     self._gamepad_move_err_log.log()
 
@@ -952,7 +984,10 @@ class InputManager:
         if (vx or vy or vz) and not held:
             vx, vy = self.control_frame.orient(("mouse3d", local_idx, marker_id), vx, vy, marker.pos)
             speed = self.app.get_marker_move_speed(marker_id)
-            self._move(marker_id, marker, vx * speed, vy * speed, vz * speed, dt)
+            vx, vy, vz = vx * speed, vy * speed, vz * speed
+            if self._is_push(marker_id, vx, vy, vz):
+                self._puck_pushed.add(marker_id)
+            self._drive(marker_id, marker, vx, vy, vz, dt)
         if m3d.fader_signal:
             # ``fader``-mapped axes integrate into the marker's fader, mirroring
             # the gamepad marker-fader stick: delta = signal × dt / max_speed_s.

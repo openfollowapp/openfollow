@@ -26,7 +26,7 @@ Each of the six motions has its own row:
 | ![Cap tilted left and right](/assets/help/mouse3d-roll.svg) | **Tilt left / right** | off |
 
 - **Target** – **x / y / z** moves the marker along that axis; **speed** ramps its move-speed while held; **fader** raises or lowers its fader (0–1); **none** ignores the axis.
-- **Sensitivity** – per-axis multiplier, 0–10. `1` moves at the marker's configured move-speed at full deflection.
+- **Sensitivity** – per-axis multiplier, 0–10. `1` moves at the marker's configured move-speed at full deflection; never past **Max Speed**.
 - **Deadzone** – per-axis dead band near centre, 0–1. Raise it if the marker drifts at rest.
 - **Direction** – **Normal** or **Inverted**.
 

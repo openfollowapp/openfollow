@@ -179,6 +179,217 @@ class TestRequestDelta:
         assert sync._consume_pending_ids() == set()
 
 
+class TestAStationThatJoins:
+    """A station brings its own catalog along; the running show's markers stay as they are."""
+
+    _OWN = ("Anna", "#ff0000")
+
+    def _running(self, *, controlled=(2,), up_s: float = 600.0):
+        cat = MarkerCatalog()
+        for marker_id in (1, 2, 3):
+            cat.upsert(marker_id, *self._OWN, origin="station-A")
+        changes: list[list[int]] = []
+        sync = _make_sync(cat, on_change=changes.append, selection_provider=lambda: (list(controlled), [1, 2, 3]))
+        sync._listening_since = time.monotonic() - up_s
+        return sync, cat, changes
+
+    @staticmethod
+    def _beacon(
+        *entries: MarkerEntry,
+        sender: str = "station-B",
+        kind: str = "heartbeat",
+        controlled=(),
+        instance: str = "",
+        listening_s: int = 0,
+    ) -> bytes:
+        return _build_beacon(
+            kind=kind,
+            station_id=sender,
+            station_name="Rental",
+            controlled_ids=list(controlled),
+            viewer_ids=[],
+            entries=list(entries),
+            instance=instance,
+            listening_s=listening_s,
+        )
+
+    @staticmethod
+    def _entry(marker_id: int, version: int, *, name: str = "Old", tombstone: bool = False) -> MarkerEntry:
+        return MarkerEntry(
+            id=marker_id,
+            name=name,
+            color="#00ff00",
+            updated_at=5.0,
+            tombstone=tombstone,
+            version=version,
+            origin="station-B",
+        )
+
+    @pytest.mark.parametrize("tombstone", [True, False], ids=["deleted there", "named there"])
+    def test_a_marker_controlled_here_stays_and_wins_on_every_station(self, tombstone: bool) -> None:
+        sync, cat, changes = self._running()
+        theirs = self._entry(2, 90, tombstone=tombstone)
+
+        sync._handle_packet(self._beacon(theirs))
+
+        kept = cat.get(2)
+        assert kept is not None
+        assert (kept.name, kept.color) == self._OWN
+        assert changes == [[2]], "the new version is saved"
+        assert sync._consume_pending_ids() == {2}
+        joined = MarkerCatalog()
+        joined.merge_entry(self._entry(2, 1))
+        joined.merge_entry(theirs)
+        assert joined.merge_entry(kept), "the joining station takes it over"
+
+    def test_every_other_marker_follows_the_higher_version_as_ever(self) -> None:
+        sync, cat, changes = self._running()
+        sync._handle_packet(self._beacon(self._entry(1, 90), self._entry(3, 91, tombstone=True)))
+        assert cat.get(1).name == "Old"
+        assert cat.get(3) is None
+        assert changes == [[1, 3]]
+
+    def test_an_edit_made_in_contact_still_arrives_by_delta(self) -> None:
+        sync, cat, _changes = self._running()
+        sync._handle_packet(self._beacon(self._entry(2, 90, name="Berta"), kind="delta"))
+        assert cat.get(2).name == "Berta"
+
+    def test_an_edit_made_in_contact_arrives_by_heartbeat_when_its_delta_was_lost(self) -> None:
+        sync, cat, _changes = self._running()
+        sync._handle_packet(self._beacon(self._entry(2, 1)))
+        sync._handle_packet(self._beacon(self._entry(2, 90, tombstone=True)))
+        assert cat.get(2) is None
+
+    def test_a_station_silent_for_a_while_has_not_joined_anew(self, monkeypatch) -> None:
+        sync, cat, _changes = self._running()
+        sync._handle_packet(self._beacon(self._entry(2, 1)))
+        now = time.monotonic()
+        monkeypatch.setattr("openfollow.marker_catalog.sync.time.monotonic", lambda: now + 600.0)
+        sync._handle_packet(self._beacon(self._entry(2, 90, name="Berta")))
+        assert cat.get(2).name == "Berta"
+
+    @pytest.mark.parametrize(
+        ("up_s", "sender_s", "name"),
+        [(5.0, 0, "Berta"), (600.0, 571, "Berta"), (600.0, 569, "Anna"), (40.0, 3600, "Berta"), (40.0, 0, "Anna")],
+        ids=["both new", "about as long", "longer here", "restarted here", "a station that does not say"],
+    )
+    def test_the_station_that_has_listened_longer_keeps_its_marker(self, up_s: float, sender_s: int, name: str) -> None:
+        """However late the first packet arrives, a restarted station takes over a rename it missed."""
+        sync, cat, _changes = self._running(up_s=up_s)
+        sync._handle_packet(self._beacon(self._entry(2, 90, name="Berta"), listening_s=sender_s))
+        assert cat.get(2).name == name
+
+    @pytest.mark.parametrize("said", [None, True, "600", -1, 10**10, float("nan"), float("inf")])
+    def test_a_sender_that_says_no_usable_time_counts_as_the_one_joining(self, said: object) -> None:
+        sync, cat, _changes = self._running()
+        decoded = json.loads(self._beacon(self._entry(2, 90, name="Berta")))
+        sync._handle_packet(json.dumps({**decoded, "listening_s": said}).encode())
+        assert cat.get(2).name == "Anna"
+
+    def test_a_linked_rack_that_ran_alone_does_not_undo_the_show(self) -> None:
+        """Both control marker 2 and both have run for long; the show for longer, and edited it more often."""
+        show, cat_show, _ = self._running(up_s=7200.0)
+        for name in ("Ben", "Cleo"):
+            cat_show.upsert(2, name, "#ff0000", origin="station-A")
+        rack, cat_rack, _ = self._running(up_s=600.0)
+        rack._station_id = "station-B"
+        cat_rack.upsert(2, "Old", "#00ff00", origin="station-B")
+        for _round in range(3):
+            from_show, from_rack = cat_show.get(2), cat_rack.get(2)
+            rack._handle_packet(self._beacon(from_show, sender="station-A", controlled=[2], listening_s=7200))
+            show._handle_packet(self._beacon(from_rack, sender="station-B", controlled=[2], listening_s=600))
+        assert cat_show.get(2).name == cat_rack.get(2).name == "Cleo"
+
+    def test_a_station_back_from_a_restart_has_joined_anew(self) -> None:
+        sync, cat, _changes = self._running()
+        sync._handle_packet(self._beacon(self._entry(2, 1), instance="a1", listening_s=500))
+        sync._handle_packet(self._beacon(self._entry(2, 90, tombstone=True), instance="b2", listening_s=3))
+        assert cat.get(2).name == "Anna"
+
+    def test_a_marker_another_station_controls_stays_here_too(self) -> None:
+        """Dropping it here would take it out of this station's view, which its return would not restore."""
+        sync, cat, changes = self._running(controlled=())
+        sync._handle_packet(self._beacon(sender="station-C", controlled=[2]))
+        sync._handle_packet(self._beacon(self._entry(2, 90, tombstone=True)))
+        assert cat.get(2).name == "Anna"
+        assert changes == []
+        assert sync._consume_pending_ids() == set(), "its controller answers"
+        sync._handle_packet(self._beacon(self._entry(2, 90, tombstone=True)))
+        assert cat.get(2).name == "Anna", "heard again, it is still what the station came with"
+
+    def test_a_marker_its_controller_left_follows_the_version_again(self, monkeypatch) -> None:
+        sync, cat, _changes = self._running(controlled=())
+        sync._handle_packet(self._beacon(sender="station-C", controlled=[2]))
+        now = time.monotonic()
+        monkeypatch.setattr("openfollow.marker_catalog.sync.time.monotonic", lambda: now + marker_sync.PEER_TIMEOUT + 1)
+        sync._handle_packet(self._beacon(self._entry(2, 90, name="Berta")))
+        assert cat.get(2).name == "Berta"
+
+    def test_a_viewing_station_follows_two_that_control_the_marker(self) -> None:
+        """Refusing each for the other's sake would leave this station with its old entry for good."""
+        sync, cat, _changes = self._running(controlled=())
+        sync._handle_packet(self._beacon(sender="station-C", controlled=[2]))
+        sync._handle_packet(self._beacon(self._entry(2, 90, name="Berta"), controlled=[2]))
+        assert cat.get(2).name == "Berta"
+
+    def test_an_edit_made_here_after_keeping_an_entry_wins_over_it(self) -> None:
+        sync, cat, _changes = self._running(controlled=())
+        sync._handle_packet(self._beacon(sender="station-C", controlled=[2]))
+        theirs = self._entry(2, 90, name="Berta")
+        sync._handle_packet(self._beacon(theirs))
+        cat.upsert(2, "Cleo", "#ff0000", origin="station-A")
+        joined = MarkerCatalog()
+        joined.merge_entry(theirs)
+        assert joined.merge_entry(cat.get(2))
+
+    def test_a_version_nothing_can_follow_is_merged(self) -> None:
+        sync, cat, _changes = self._running()
+        sync._handle_packet(self._beacon(self._entry(2, 2**63 - 1, name="Berta")))
+        assert cat.get(2).name == "Berta"
+
+    def test_the_joining_stations_own_claim_protects_nothing(self) -> None:
+        sync, cat, _changes = self._running(controlled=())
+        sync._handle_packet(self._beacon(self._entry(2, 90, name="Berta"), controlled=[2]))
+        assert cat.get(2).name == "Berta"
+
+    def test_a_placeholder_takes_the_name_a_joining_station_brings(self) -> None:
+        sync, cat, _changes = self._running(controlled=(7,))
+        cat.seed(7, "Marker 7", "#ff0000")
+        sync._handle_packet(self._beacon(self._entry(7, 4, name="Berta")))
+        assert cat.get(7).name == "Berta"
+
+    def test_a_placeholder_under_control_is_not_deleted(self) -> None:
+        sync, cat, _changes = self._running(controlled=(7,))
+        cat.seed(7, "Marker 7", "#ff0000")
+        sync._handle_packet(self._beacon(self._entry(7, 4, tombstone=True)))
+        assert cat.get(7).name == "Marker 7"
+
+    def test_an_entry_that_says_the_same_is_merged_without_an_answer(self) -> None:
+        sync, cat, _changes = self._running()
+        same = MarkerEntry(id=2, name="Anna", color="#ff0000", updated_at=5.0, version=90, origin="station-B")
+        sync._handle_packet(self._beacon(same))
+        assert cat.get(2).version == 90
+        assert sync._consume_pending_ids() == set()
+
+    def test_two_controlling_stations_end_with_one_name(self) -> None:
+        """A healed network: each keeps its own entry at first, then the later stamp wins on both."""
+        a, cat_a, _ = self._running()
+        b, cat_b, _ = self._running()
+        b._station_id = "station-B"
+        cat_b.upsert(2, "Berta", "#00ff00", origin="station-B")
+        for _round in range(3):
+            from_a, from_b = cat_a.get(2), cat_b.get(2)
+            b._handle_packet(self._beacon(from_a, sender="station-A", controlled=[2]))
+            a._handle_packet(self._beacon(from_b, sender="station-B", controlled=[2]))
+        assert cat_a.get(2) == cat_b.get(2)
+
+    def test_what_was_first_heard_is_bounded(self, monkeypatch) -> None:
+        monkeypatch.setattr("openfollow.marker_catalog.sync._MAX_FIRST_HEARD", 2)
+        sync, _cat, _changes = self._running()
+        sync._handle_packet(self._beacon(*(self._entry(i, 1) for i in range(10, 20))))
+        assert len(sync._first_heard) == 2
+
+
 class TestPacketHandling:
     def test_self_packets_are_ignored(self) -> None:
         cat = MarkerCatalog()
@@ -472,6 +683,17 @@ class TestSendPacket:
         decoded = _parse_beacon(data)
         assert decoded is not None
         assert decoded["station_id"] == "station-A"
+
+    @pytest.mark.parametrize(
+        ("listening_since", "said"), [(70.5, 29), (float("inf"), 0), (-1e12, 10**9)], ids=["running", "not yet", "cap"]
+    )
+    def test_it_says_how_long_the_station_has_listened(self, monkeypatch, listening_since: float, said: int) -> None:
+        sync = self._sync()
+        monkeypatch.setattr("openfollow.marker_catalog.sync.time.monotonic", lambda: 100.0)
+        sync._listening_since = listening_since
+        sock = MagicMock()
+        sync._send_packet(sock, kind="heartbeat", entries=[])
+        assert _parse_beacon(sock.sendto.call_args[0][0])["listening_s"] == said
 
     def test_station_name_provider_raises_falls_back_to_empty(self) -> None:
         def bad_provider() -> str:
@@ -1503,6 +1725,17 @@ class TestRecvLoopOneIteration:
         # The peer beacon registered in the peer table, with the address it came from.
         peers = sync.get_peer_selections()
         assert [(p.station_id, p.address) for p in peers] == [("station-B", "192.0.2.21")]
+
+    def test_a_station_counts_as_joining_from_when_it_first_listens(self, monkeypatch) -> None:
+        """Not from a later repoint: a running station whose interface came back is no new one."""
+        sync = self._sync()
+        now = [1000.0]
+        monkeypatch.setattr(marker_sync.time, "monotonic", lambda: now[0])
+        self._receive(sync)
+        now[0] += 500.0
+        sync._stop_event.clear()
+        self._receive(sync)
+        assert sync._listening_since == 1000.0
 
     def _receive(self, sync: MarkerCatalogSync, *packets: bytes) -> None:
         """Run the receive loop over *packets*, then stop it."""

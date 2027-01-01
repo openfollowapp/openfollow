@@ -24,6 +24,8 @@ Controllers follow the order markers were set to View & Control: **C1** drives t
 
 > Deleting a marker another station still has selected removes it from that station on the next sync – coordinate before removing catalog entries during a show.
 
+A station that joins a running show with a catalog of its own, such as a rental unit, does not rename, recolour or delete a marker that a running station controls: it takes over that station's entry. The running station is the one that has been on for longer, by at least 30 seconds. Markers no station controls take the entry that was edited more often. So enter names on the running stations, and start a station that joins after them.
+
 ## Output prediction
 
 Each controlled marker can be sent ahead of where it is, so a moving light with slow pan / tilt or a long fade lands on the performer instead of behind them. The marker's profile picks how far ahead, how the sent point comes back after a stop or a reversal, and how much it is smoothed; the profiles' values are set under Marker Movement. As a start: **Slow** for a performer who walks slowly or stands a lot, **Medium** for normal walking, **Fast** for running. **Off** sends the real position.

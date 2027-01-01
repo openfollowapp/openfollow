@@ -21,6 +21,11 @@ bright-fox") and for the control-conflict check (``control_conflicts``);
 it's never applied as a remote write. So are the control values of each
 controlled marker (move speed, speed range, prediction profile), which a
 viewing station draws on that marker's card.
+
+Versions order only the edits of stations in contact. So what a station brings
+along when it joins one that has listened for longer never renames, recolours or
+deletes a marker under control there: the controlling station keeps its entry
+and stamps it anew for everybody.
 """
 
 from __future__ import annotations
@@ -37,7 +42,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from openfollow.marker_catalog.catalog import MarkerCatalog, MarkerEntry, _sanitize_text
+from openfollow.marker_catalog.catalog import MarkerCatalog, MarkerEntry, _sanitize_text, entry_rank
 from openfollow.net_utils import (
     InterfaceUnavailable,
     bind_multicast_send_iface,
@@ -53,6 +58,12 @@ CATALOG_PORT = 50506
 HEARTBEAT_INTERVAL = 5.0
 DELTA_DEBOUNCE = 0.3
 PEER_TIMEOUT = 15.0  # 3 missed heartbeats
+# How much longer than another station one must have listened for the other to be the one joining.
+JOIN_MARGIN_S = 30.0
+# Bound on what a beacon says it has listened for, and on its length in one.
+_MAX_LISTENING_S = 10**9
+# Bound on the (station run, marker) pairs whose first heard entry is remembered.
+_MAX_FIRST_HEARD = 65536
 
 # Cap the untrusted-keyed peer-selection table so a flood of unique
 # station_ids can't grow it without bound (mirrors web.discovery.MAX_PEERS).
@@ -198,12 +209,14 @@ def _build_beacon(
     entries: list[MarkerEntry],
     instance: str = "",
     control_values: dict[int, ControlValues] | None = None,
+    listening_s: int = 0,
 ) -> bytes:
     payload: dict[str, object] = {
         "type": "openfollow-markers",
         "kind": kind,
         "station_id": station_id,
         "instance": instance,
+        "listening_s": listening_s,
         "station_name": station_name,
         "controlled_ids": list(controlled_ids),
         "viewer_ids": list(viewer_ids),
@@ -291,6 +304,7 @@ def _fit_envelope(
                 entries=[],
                 instance=instance,
                 control_values=values,
+                listening_s=_MAX_LISTENING_S,
             )
         )
 
@@ -362,6 +376,13 @@ def _control_values_from_wire(raw: object) -> ControlValues | None:
     return ControlValues(speed=speed, min_speed=lo, max_speed=hi, profile=profile)
 
 
+def _coerce_listening_s(value: object) -> float:
+    """Seconds a station says it has listened; 0 for one that says nothing usable."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= _MAX_LISTENING_S:
+        return 0.0
+    return float(value)
+
+
 def _coerce_control_values(value: object, controlled_ids: list[int]) -> dict[int, ControlValues]:
     """A peer's control values, per marker: malformed entries and ids it does not control are dropped."""
     if not isinstance(value, dict):
@@ -430,6 +451,10 @@ class MarkerCatalogSync:
 
         self._peer_selections: dict[str, PeerSelection] = {}
         self._peer_lock = threading.Lock()
+        # Receive thread only. The rank of the first entry heard from each station per marker: what it came with.
+        # Keyed by the run of the station too: after a restart it joins anew.
+        self._first_heard: dict[tuple[str, int], tuple[int, float, str]] = {}
+        self._listening_since = math.inf
         # -inf so the first cap warning always fires: time.monotonic() can start
         # below _PEER_CAP_LOG_INTERVAL at boot, which 0.0 would suppress for ~30s
         # during a startup flood. Mirrors web.discovery.
@@ -446,6 +471,26 @@ class MarkerCatalogSync:
         # counters because the two loops retry on different periods.
         self._tx_down_log_ts = float("-inf")
         self._rx_down_log_ts = float("-inf")
+
+    def _came_with(self, sender_run: str, entry: MarkerEntry) -> bool:
+        """Whether *entry* is what its station had for that marker when first heard, not an edit made since."""
+        key, rank = (sender_run, entry.id), entry_rank(entry)
+        first = self._first_heard.get(key)
+        if first is None and len(self._first_heard) < _MAX_FIRST_HEARD:
+            self._first_heard[key] = rank
+        return first is None or first == rank
+
+    def _protected_from(self, sender: PeerSelection, now: float) -> tuple[set[int], set[int]]:
+        """The markers *sender* may not change by what it came with: those under control here, and on another station.
+
+        The latter leave out what *sender* controls too: that is for the two controlling stations to settle.
+        """
+        own = set(self._selection_provider()[0])
+        with self._peer_lock:
+            self._prune_stale_peers_locked(now)
+            peers = [peer for key, peer in self._peer_selections.items() if key != sender.station_id]
+        others = {marker_id for peer in peers for marker_id in peer.controlled_ids}
+        return own, others - set(sender.controlled_ids)
 
     # -- Public API ----------------------------------------------------------
 
@@ -788,6 +833,8 @@ class MarkerCatalogSync:
         if trimmed:
             self._note_envelope_trim()
 
+        listening_s = min(int(max(0.0, time.monotonic() - self._listening_since)), _MAX_LISTENING_S)
+
         def build(chunk: list[MarkerEntry]) -> bytes:
             return _build_beacon(
                 kind=kind,
@@ -798,6 +845,7 @@ class MarkerCatalogSync:
                 entries=chunk,
                 instance=self._instance,
                 control_values=values,
+                listening_s=listening_s,
             )
 
         shell = build([])
@@ -959,6 +1007,7 @@ class MarkerCatalogSync:
                 self._stop_event.wait(_RX_OPEN_RETRY_S)
                 continue
             failures = 0
+            self._listening_since = min(self._listening_since, time.monotonic())
             try:
                 while not self._stop_event.is_set() and not self._rx_reopen.is_set():
                     try:
@@ -984,12 +1033,13 @@ class MarkerCatalogSync:
         sender_id = _sanitize_text(sender_id, _STATION_ID_MAX_LEN)
         if not sender_id:
             return  # became empty after dropping control characters
+        instance = _sanitize_text(decoded.get("instance"), _INSTANCE_LEN)
+        sender_run = f"{sender_id}#{instance}"
         if sender_id == self._station_id:
-            instance = _sanitize_text(decoded.get("instance"), _INSTANCE_LEN)
             if instance in ("", self._instance):
                 return  # ignore our own beacons
             self._note_same_id(sender_ip)
-            sender_id = f"{sender_id}#{instance}"
+            sender_id = sender_run
 
         # Record peer selection for UI display (subject to MAX_PEER_SELECTIONS cap), regardless of catalog merge.
         station_name = _sanitize_text(decoded.get("station_name", ""), _STATION_NAME_MAX_LEN)
@@ -1022,13 +1072,35 @@ class MarkerCatalogSync:
         raw_entries = decoded.get("entries", [])
         if not isinstance(raw_entries, list):
             return
+        # A delta carries an edit made just now, so only a heartbeat can hold what its station came with.
+        own: set[int] = set()
+        others: set[int] = set()
+        longer = now - self._listening_since - _coerce_listening_s(decoded.get("listening_s"))
+        if decoded.get("kind") != "delta" and longer >= JOIN_MARGIN_S:
+            own, others = self._protected_from(peer, now)
         changed: list[int] = []
+        kept: list[int] = []
         for raw in raw_entries:
             entry = _entry_from_dict(raw)
             if entry is None:
                 continue
+            brought = self._came_with(sender_run, entry)
+            if brought and (entry.id in own or entry.id in others):
+                mine = entry.id in own
+                if self._catalog.keep_entry(entry, restamp_origin=self._station_id if mine else None):
+                    if mine:
+                        kept.append(entry.id)
+                    continue
             if self._catalog.merge_entry(entry):
                 changed.append(entry.id)
+        if kept:
+            logger.info(
+                "MarkerCatalogSync: markers %s are controlled here and stay as they are; %s joined with other entries.",
+                kept,
+                station_name or sender_id,
+            )
+            self.request_delta(kept)
+            changed += kept
         # Rate ceiling: on_change fires synchronously on the recv thread once
         # per *datagram* that merges any change - so up to _MAX_HEARTBEAT_CHUNKS
         # times per peer heartbeat while a station converges on a large catalog,

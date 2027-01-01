@@ -7,6 +7,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import queue
 import threading
 import time
 import zipfile
@@ -430,6 +431,8 @@ class TestTrackWriter:
         writer.add(0.0, 0.0, _SNAPSHOT)
         writer.close(wait_s=0.05)
         assert writer.closing
+        # A row still waiting for the disk is not a dropped one.
+        assert writer.dropped == 0
         started = time.monotonic()
         writer.wait(0.2)
         assert time.monotonic() - started < 1.0
@@ -490,6 +493,60 @@ class TestTrackWriter:
         writer.close(wait_s=5.0)
         assert time.monotonic() - started < 1.0
         assert (writer.written, writer.dropped) == (0, 5)
+
+    def test_a_track_closed_while_it_fails_counts_only_its_rows(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        failing, closed = threading.Event(), threading.Event()
+
+        def hold_the_writer(*_args: Any) -> None:
+            failing.set()
+            closed.wait(5.0)
+
+        monkeypatch.setattr(track.logger, "warning", hold_the_writer)
+        writer = TrackWriter(tmp_path / "missing" / "t.jsonl", None)
+        assert failing.wait(5.0)
+        for _ in range(5):
+            writer.add(0.0, 0.0, track.EMPTY_SNAPSHOT)
+        writer.close()
+        closed.set()
+        writer.wait(5.0)
+        assert not writer.closing
+        assert (writer.written, writer.dropped) == (0, 5)
+
+    def test_a_row_handed_over_as_the_track_fails_is_counted(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        handing_over = threading.Event()
+
+        def fail_to_open(*_args: Any, **_kwargs: Any) -> None:
+            handing_over.wait(5.0)
+            raise OSError("disk gone")
+
+        class LateQueue(queue.Queue[Any]):
+            def put_nowait(self, item: Any) -> None:
+                # The caller found no error; the writer gives up before the row is in.
+                handing_over.set()
+                writer.wait(5.0)
+                super().put_nowait(item)
+
+        monkeypatch.setattr(track.queue, "Queue", LateQueue)
+        monkeypatch.setattr(Path, "open", fail_to_open)
+        writer = TrackWriter(tmp_path / "t.jsonl", None)
+        writer.add(0.0, 0.0, track.EMPTY_SNAPSHOT)
+        assert writer.error == "disk gone"
+        assert (writer.written, writer.dropped) == (0, 1)
+
+    def test_the_row_whose_write_failed_is_counted(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        def disk_full(*_args: Any) -> dict[str, Any]:
+            raise OSError("disk full")
+
+        monkeypatch.setattr(track, "track_row", disk_full)
+        writer = TrackWriter(tmp_path / "t.jsonl", None)
+        writer.add(0.0, 0.0, _SNAPSHOT)
+        writer.wait(5.0)
+        assert writer.error == "disk full"
+        assert (writer.written, writer.dropped) == (0, 1)
 
     def test_a_discarded_track_is_removed_by_its_own_thread(self, tmp_path: Path) -> None:
         path = tmp_path / "t.jsonl"

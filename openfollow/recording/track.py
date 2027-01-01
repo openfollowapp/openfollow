@@ -154,7 +154,9 @@ class TrackWriter:
         self._started_at = started_at
         # None wakes the thread to close.
         self._queue: queue.Queue[tuple[float, float, MarkerSnapshot] | None] = queue.Queue(maxsize=_QUEUE_ROWS)
-        self._dropped = 0
+        # One writing thread per counter: the caller's for the first two, the track's own for the third.
+        self._added = 0
+        self._refused = 0
         self._written = 0
         self._error = ""
         self._closing = threading.Event()
@@ -175,7 +177,8 @@ class TrackWriter:
 
     @property
     def dropped(self) -> int:
-        return self._dropped
+        """Rows that found the queue full or, once the track failed, every row not written."""
+        return self._added - self._written if self._error else self._refused
 
     @property
     def written(self) -> int:
@@ -186,13 +189,13 @@ class TrackWriter:
         return self._error
 
     def add(self, pts_s: float, t_s: float, snapshot: MarkerSnapshot) -> None:
+        self._added += 1
         if self._error:
-            self._dropped += 1
             return
         try:
             self._queue.put_nowait((pts_s, t_s, snapshot))
         except queue.Full:
-            self._dropped += 1
+            self._refused += 1
 
     def close(self, wait_s: float = 0.0, *, discard: bool = False) -> None:
         """Let the thread write what is queued and close the file, or remove it with *discard*.
@@ -213,8 +216,8 @@ class TrackWriter:
 
     def _run(self) -> None:
         self._write_rows()
-        if self._dropped:
-            logger.warning("Recording track %s dropped %d rows", self._path.stem, self._dropped)
+        if dropped := self.dropped:
+            logger.warning("Recording track %s dropped %d rows", self._path.stem, dropped)
         if self._discard:
             sync.discard(self._path)
         elif not self._error:
@@ -242,6 +245,5 @@ class TrackWriter:
         except OSError as exc:
             self._error = str(exc)
             logger.warning("Recording track %s stopped: %s", self._path.name, exc)
-            self._dropped += self._queue.qsize()
         finally:
             self._file_closed.set()

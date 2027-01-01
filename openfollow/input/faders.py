@@ -19,7 +19,7 @@ Public API:
 - :meth:`value` / :meth:`name` / :meth:`is_picked_up` / :meth:`show_on_display`:
   Render and diagnostic reads (1..8 indexing).
 - :meth:`set_from_midi_normalized`: Incoming MIDI (0-127 → 0-1). Pickup gate engages
-  when hardware position crosses the stored fader value.
+  when the hardware position reaches or crosses the stored fader value.
 - :meth:`provision_marker_faders` / :meth:`marker_fader_value` /
   :meth:`set_marker_fader_from_velocity_delta`: Per-controlled-marker faders (keyed
   by marker id). Gamepad computes ``deflection × dt × (1 / max_speed_s)`` and drives
@@ -149,7 +149,7 @@ class VirtualFaderBus:
         Startup-only: every fader resets to its persisted default;
         ``picked_up`` defaults to ``True`` for gamepad / unsourced
         faders (no pickup needed) and ``False`` for MIDI-sourced
-        faders (the operator must move the hardware past the default
+        faders (the hardware must reach or cross the default
         before the bus accepts hardware values).
         """
         states: list[_FaderState] = []

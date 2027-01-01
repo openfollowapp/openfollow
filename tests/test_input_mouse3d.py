@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import itertools
 import logging
+import math
 import sys
 import threading
 import time
@@ -196,6 +197,33 @@ def test_deadzone_is_per_axis() -> None:
     vx, vy, _ = h.update(0.016).velocity
     assert vx == 0.0
     assert vy == pytest.approx(0.5)
+
+
+@pytest.mark.parametrize("curve", ["linear", "logarithmic", "quadratic", "s-law"])
+@pytest.mark.parametrize(
+    "mapping,axes",
+    [
+        ({}, ("x", "y")),
+        ({"map_pan_x": "none", "map_pan_y": "none", "map_roll": "x", "map_pitch": "y"}, ("roll", "pitch")),
+    ],
+)
+def test_diagonal_moves_the_marker_where_the_puck_is_pushed(curve: str, mapping: dict, axes: tuple) -> None:
+    angle = math.radians(20)
+    state = _state(**{axes[0]: 0.8 * math.cos(angle), axes[1]: 0.8 * math.sin(angle)})
+    h = _handler(_cfg(curve=curve, deadzone_pan_x=0.05, deadzone_pan_y=0.05, **mapping), snapshot=state)
+    vx, vy, _ = h.update(0.016).velocity
+    assert math.degrees(math.atan2(vy, vx)) == pytest.approx(20)
+
+
+def test_sensitivity_still_scales_each_axis_of_a_diagonal() -> None:
+    h = _handler(_cfg(sens_pan_x=2.0), snapshot=_state(x=0.3, y=0.3))
+    vx, vy, _ = h.update(0.016).velocity
+    assert vx == pytest.approx(2 * vy)
+
+
+def test_axes_that_do_not_steer_together_are_shaped_alone() -> None:
+    h = _handler(_cfg(curve="quadratic", map_pan_y="z"), snapshot=_state(x=0.5, y=0.5))
+    assert h.update(0.016).velocity == pytest.approx((0.25, 0.0, 0.25))
 
 
 def test_quadratic_curve_shapes_magnitude() -> None:

@@ -56,7 +56,7 @@ The defaults are in the table above (push drives x / y / z with the up/down moti
 
 ## Response curve
 
-**Response curve** – shapes how deflection maps to speed, shared across all axes:
+**Response curve** – shapes how deflection maps to speed, shared across all axes. Where a push, or a tilt, steers both X and Y, the marker moves in the direction you push, and a diagonal push is as fast as a straight one; a different deadzone or sensitivity on the two axes still changes that direction:
 
 - **linear** – direct 1:1.
 - **logarithmic** – fine control near centre, fast at the edges.

@@ -32,7 +32,7 @@ from openfollow.input.controller_slots import (
     NOTE_BUTTONS_UNRECOGNISED,
     NOTE_CANNOT_IDENTIFY,
 )
-from openfollow.input.shaping import apply_curve, shape_axis
+from openfollow.input.shaping import apply_curve, shape_axis, shape_pair
 
 if TYPE_CHECKING:
     from openfollow.app import OpenFollowApp
@@ -922,6 +922,13 @@ class GamepadHandler:
         """Deadzone (the configured one unless given) + response curve for a raw stick value."""
         return shape_axis(value, self.deadzone if deadzone is None else deadzone, self.curve)
 
+    def _shape_stick(self, x: float, y: float, deadzone: float | None = None) -> tuple[float, float]:
+        """Deadzone (the configured one unless given) + response curve for both axes of a stick."""
+        band = self.deadzone if deadzone is None else deadzone
+        # An axis that only misses its centre must not tilt a straight push.
+        x, y = (0.0 if abs(value) < MIN_STICK_DEADZONE else value for value in (x, y))
+        return shape_pair(x, y, band, band, self.curve)
+
     def _apply_curve(self, value: float) -> float:
         """Response curve for a normalised magnitude in [0, 1] (shared helper)."""
         return apply_curve(value, self.curve)
@@ -945,8 +952,11 @@ class GamepadHandler:
             ax_x, ax_y = CONTROLLER_AXIS_RIGHTX, CONTROLLER_AXIS_RIGHTY
         else:
             ax_x, ax_y = CONTROLLER_AXIS_LEFTX, CONTROLLER_AXIS_LEFTY
-        stick_x = self._apply_deadzone(self._normalize_controller_axis(controller.get_axis(ax_x)), deadzone)
-        stick_y = self._apply_deadzone(self._normalize_controller_axis(controller.get_axis(ax_y)), deadzone)
+        stick_x, stick_y = self._shape_stick(
+            self._normalize_controller_axis(controller.get_axis(ax_x)),
+            self._normalize_controller_axis(controller.get_axis(ax_y)),
+            deadzone,
+        )
 
         if self.invert_y:
             return (stick_x, stick_y, 0.0)
@@ -968,8 +978,7 @@ class GamepadHandler:
         if num_axes <= max(x_idx, y_idx):
             return (0.0, 0.0, 0.0)
 
-        stick_x = self._apply_deadzone(joystick.get_axis(x_idx), deadzone)
-        stick_y = self._apply_deadzone(joystick.get_axis(y_idx), deadzone)
+        stick_x, stick_y = self._shape_stick(joystick.get_axis(x_idx), joystick.get_axis(y_idx), deadzone)
 
         if self.invert_y:
             return (stick_x, stick_y, 0.0)

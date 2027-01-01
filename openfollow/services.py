@@ -58,7 +58,6 @@ from openfollow.osc.egress import OscEgressTable
 from openfollow.otp import OtpServer
 from openfollow.power_health import PowerState, system_power_monitor
 from openfollow.psn import MARKER_STALE_AFTER_S, PsnReceiver, PsnServer
-from openfollow.psn.receiver import RECEIVE_GROUP as PSN_RECEIVE_GROUP
 from openfollow.psn.server import _UNCHANGED, _Unchanged
 from openfollow.recording import store as recording_store
 from openfollow.recording.service import RecordingRefused, RecordingService
@@ -143,10 +142,8 @@ PSN_AXES_FLAG = "psn_axes"
 
 
 def _psn_streams_meet(own_group: str, peer_group: str) -> bool:
-    """Whether one station's PSN reaches the other or a receiver of both; an unknown group may."""
-    if not own_group or not peer_group or own_group == peer_group:
-        return True
-    return PSN_RECEIVE_GROUP in (own_group, peer_group)
+    """Whether two stations share a PSN group, and so read each other; an unknown group may."""
+    return not own_group or not peer_group or own_group == peer_group
 
 
 logger = logging.getLogger(__name__)
@@ -1055,6 +1052,8 @@ class AppRuntimeServices:
         # whether the followers have already been told to go quiet for it.
         self._station_down_polls = 0
         self._station_suspended = False
+        # Whether the station interface lost its address since PSN output last opened on it.
+        self._psn_output_stale = False
 
         backend_choice = self._network_backend_choice(app)
         self._network_adapter = _select_network_adapter(
@@ -1461,8 +1460,22 @@ class AppRuntimeServices:
 
             return _resolve
 
+        def _psn_outage() -> None:
+            self._psn_output_stale = True
+
         def _apply_psn(address: str) -> None:
-            self.apply_psn_source_ip_change(address)
+            server = self._app._server
+            receiver = self._app._psn_receiver
+            if receiver is not None:
+                if server is not None and server.bound_source_ip() == address and not self._psn_output_stale:
+                    # Only the input is missing: its retries must not interrupt the output.
+                    receiver.rebind(address, source_iface=self._app._config.psn_source_iface)
+                    return
+                # Its old binding died with the address, so there is none to hold the output back for.
+                receiver.stop()
+            input_failure = self.apply_psn_source_ip_change(address)
+            if input_failure is not None:
+                raise input_failure
 
         def _current_psn() -> str | None:
             # The output's address; the input's alone when the output never started.
@@ -1639,6 +1652,7 @@ class AppRuntimeServices:
                 current=_current_psn,
                 apply=_apply_psn,
                 suspend=_suspend_psn,
+                outage=_psn_outage,
                 complete=_psn_complete,
             ),
             Plane(
@@ -2358,6 +2372,7 @@ class AppRuntimeServices:
             ignore_ids=self._app._controlled_ids,
             source_ip=source_ip or "",
             source_iface=self._app._config.psn_source_iface,
+            group=self._app._config.psn_mcast_ip,
             enabled=self._app._config.ui.feature_on("psn_input"),
             own_source=server.source_address if server is not None else lambda: None,
             axes=self._app._config.psn_axis_map,
@@ -2941,7 +2956,7 @@ class AppRuntimeServices:
         an interface that is currently down must leave PSN sending nowhere, not
         rebind it to whatever the OS routing table picks. Both sides stop so the
         station cannot answer on one interface while advertising another. A group
-        given with it is where output resumes once the interface returns.
+        given with it is where both resume once the interface returns.
         """
         logger.error(
             "Configured psn_source_iface %s has no address; PSN input and output are stopped "
@@ -2954,15 +2969,19 @@ class AppRuntimeServices:
         receiver = self._app._psn_receiver
         if receiver is not None:
             receiver.stop()
-        if server is not None and not isinstance(mcast_ip, _Unchanged):
+        if isinstance(mcast_ip, _Unchanged):
+            return
+        if server is not None:
             server.set_mcast_ip(mcast_ip)
+        if receiver is not None:
+            receiver.set_group(mcast_ip)
 
     def apply_psn_source_ip_change(
         self,
         new_source_ip: str,
         *,
-        new_mcast_ip: str | None | _Unchanged = _UNCHANGED,
-    ) -> None:
+        new_mcast_ip: str | _Unchanged = _UNCHANGED,
+    ) -> Exception | None:
         """Apply a ``psn_source_ip`` change live by rebinding both the
         PSN input (receiver) and PSN output (server) sockets.
 
@@ -2973,14 +2992,20 @@ class AppRuntimeServices:
         the new IP, output stuck on the old one).
 
         ``new_mcast_ip`` is optional: pass it together with
-        ``new_source_ip`` to apply both changes in a single server
-        stop/start cycle. Without it, the first server rebind would
-        briefly bind one new value against the other's old value before a
-        second rebind corrected it.
+        ``new_source_ip`` to apply both changes in a single stop/start
+        cycle of each side. Without it, the first rebind would briefly
+        bind one new value against the other's old value before a second
+        rebind corrected it.
 
         Receiver is rebound first because its ``rebind`` raises on
         failure: if the new interface IP is bad, ``_apply_with_fallback``
         catches the exception before we touch the working server.
+
+        **An input that was not listening never holds the output back**:
+        its failure is returned instead of raised once the output has
+        moved, and the receiver keeps the new values for the network
+        observer to retry. Only an output that cannot move, or none to
+        move, then fails the change.
 
         **Transactional rollback**: a successful receiver rebind makes
         a server rebind extremely likely to succeed too (same kernel
@@ -3008,26 +3033,36 @@ class AppRuntimeServices:
         server = self._app._server
         old_recv_ip = receiver._source_ip if receiver is not None else None
         old_recv_iface = receiver._source_iface if receiver is not None else ""
+        old_recv_group = receiver.group if receiver is not None else None
+        new_group = None if isinstance(new_mcast_ip, _Unchanged) else new_mcast_ip
         old_srv_ip = server._source_ip if server is not None else None
         old_srv_iface = server._source_iface if server is not None else ""
         old_srv_mcast = server._mcast_ip if server is not None else None
         new_iface = self._app._config.psn_source_iface
+        listening = receiver is not None and receiver.bound_source_ip() is not None
+        input_failure: Exception | None = None
         receiver_attempted = False
         server_attempted = False
         try:
             if receiver is not None:
                 receiver_attempted = True
-                receiver.rebind(new_source_ip, source_iface=new_iface)
+                try:
+                    receiver.rebind(new_source_ip, source_iface=new_iface, group=new_group)
+                except Exception as exc:
+                    if listening or server is None:
+                        raise
+                    input_failure = exc
             if server is not None:
                 server_attempted = True
                 if isinstance(new_mcast_ip, _Unchanged):
                     server.rebind(new_source_ip, source_iface=new_iface)
                 else:
                     server.rebind(new_source_ip, source_iface=new_iface, mcast_ip=new_mcast_ip)
+                self._psn_output_stale = False
         except Exception:
             if receiver_attempted and receiver is not None and old_recv_ip is not None:
                 try:
-                    receiver.rebind(old_recv_ip, source_iface=old_recv_iface)
+                    receiver.rebind(old_recv_ip, source_iface=old_recv_iface, group=old_recv_group)
                 except Exception:
                     logger.exception(
                         "PSN receiver rollback to source_ip=%r failed",
@@ -3045,48 +3080,56 @@ class AppRuntimeServices:
                         old_srv_ip,
                     )
             raise
+        if input_failure is not None:
+            logger.warning("PSN output is on source_ip=%r without PSN input: %s", new_source_ip, input_failure)
+        return input_failure
 
     def apply_psn_mcast_ip_change(self, new_mcast_ip: str) -> None:
-        """Apply a ``psn_mcast_ip`` change live by rebinding the PSN
-        output socket onto the new multicast group.
+        """Move PSN input and output to another multicast group, live.
 
-        Mirrors ``apply_psn_source_ip_change``'s shape: the running
-        ``PsnServer`` is recycled in place via ``rebind_mcast_ip`` so
-        the next data/info packet broadcasts on the new group.
-        Marker registrations survive – only the socket and worker
-        threads recycle.
+        Both sockets are recycled in place; marker registrations survive. A
+        side that is stopped only takes the group for its next start: the
+        network observer starts it on the right interface, and an input that
+        could not bind must not keep the output off the new group.
 
-        Best-effort transactional rollback: if ``rebind_mcast_ip``
-        raises (e.g. multicast bind fails on the new group / interface
-        combo), restore the prior ``mcast_ip`` so output keeps running
-        on the working group while the dispatcher reverts
-        ``app._config.psn_mcast_ip``. If rollback also fails, log and
-        re-raise the original failure so ``_apply_with_fallback`` still
-        reverts stored config and the next reload retries.
-
-        Defensive on ``server is None``: live-apply that arrives during
-        a brief teardown window must not ``AttributeError`` on
-        ``None.rebind_mcast_ip``. A stopped server only takes the new
-        group and stays stopped.
+        When a side cannot move, both go back to the group they were on and the
+        failure is raised, so the dispatcher keeps the old group in the config.
+        The input goes first: one that cannot join leaves the output untouched.
         """
+        receiver = self._app._psn_receiver
         server = self._app._server
-        if server is None:
-            return
-        if server.bound_source_ip() is None:
-            # The network observer starts it on the right interface, with this group.
-            server.set_mcast_ip(new_mcast_ip)
-            return
-        old_mcast_ip = server._mcast_ip
+        listening = receiver.bound_source_ip() if receiver is not None else None
+
+        def _move_input(group: str) -> None:
+            if receiver is None:
+                return
+            if listening is None:
+                receiver.set_group(group)
+            else:
+                receiver.rebind(listening, group=group)
+
+        old_group = receiver.group if receiver is not None else ""
+        old_mcast_ip = server._mcast_ip if server is not None else None
+        server_attempted = False
         try:
+            _move_input(new_mcast_ip)
+            if server is None:
+                return
+            if server.bound_source_ip() is None:
+                server.set_mcast_ip(new_mcast_ip)
+                return
+            server_attempted = True
             server.rebind_mcast_ip(new_mcast_ip)
         except Exception:
             try:
-                server.rebind_mcast_ip(old_mcast_ip)
+                _move_input(old_group)
             except Exception:
-                logger.exception(
-                    "PSN server rollback to mcast_ip=%r failed",
-                    old_mcast_ip,
-                )
+                logger.exception("PSN receiver rollback to group=%r failed", old_group)
+            if server_attempted and server is not None:
+                try:
+                    server.rebind_mcast_ip(old_mcast_ip)
+                except Exception:
+                    logger.exception("PSN server rollback to mcast_ip=%r failed", old_mcast_ip)
             raise
 
     def apply_psn_axes_change(self) -> None:

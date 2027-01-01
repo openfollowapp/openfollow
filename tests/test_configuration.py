@@ -4282,13 +4282,22 @@ def test_app_config_normalises_psn_source_iface(
         (123, "236.10.10.10"),  # non-string falls back to default
         (None, "236.10.10.10"),
         (True, "236.10.10.10"),
+        ("", "236.10.10.10"),
+        ("   ", "236.10.10.10"),
+        ("192.0.2.5", "236.10.10.10"),  # unicast
+        ("0.0.0.0", "236.10.10.10"),
+        ("255.255.255.255", "236.10.10.10"),
+        ("240.0.0.1", "236.10.10.10"),  # just past the multicast range
+        ("239.255.255.255", "239.255.255.255"),
+        ("ff02::1", "236.10.10.10"),  # multicast, but not IPv4
+        ("host.example.com", "236.10.10.10"),
     ],
 )
 def test_app_config_normalises_psn_mcast_ip(
     raw: object,
     expected: str,
 ) -> None:
-    """Non-string multicast IP must be normalised."""
+    """Anything but an IPv4 multicast address falls back to the standard group."""
     cfg = AppConfig(psn_mcast_ip=raw)  # type: ignore[arg-type]
     assert cfg.psn_mcast_ip == expected
 

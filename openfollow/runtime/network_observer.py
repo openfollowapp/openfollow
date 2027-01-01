@@ -104,7 +104,7 @@ class Plane:
     enabled: Callable[[], bool] = _always_enabled
     # False while a part of a bound plane is not up beside it (PSN input next to
     # PSN output): rebound like an unbound plane, so its failure is reported and
-    # retried with the backoff.
+    # retried with the backoff, which never delays a rebind or stop of the plane.
     complete: Callable[[], bool] = _always_complete
     # Identity across polls when labels repeat or change; defaults to the label.
     key: str = ""
@@ -127,6 +127,10 @@ class _PlaneState:
     retry_at: float = 0.0
     # After a failed apply/suspend, so a backend that keeps raising isn't retried once a second.
     backoff: float = RETRY_BACKOFF_S
+    # The failure is a part's alone (see ``Plane.complete``): the plane itself is bound.
+    part_failed: bool = False
+    # The address a failed apply was for; empty after any other failure.
+    failed_address: str = ""
     # Interface name from the last resolve, so ``alerts()`` can name it without
     # re-resolving. ``alerts()`` runs on the render path.
     iface: str = ""
@@ -306,6 +310,12 @@ class NetworkPlaneObserver:
     def _clear_failure(state: _PlaneState) -> None:
         state.failure = ""
         state.superseded = False
+        NetworkPlaneObserver._reset_backoff(state)
+
+    @staticmethod
+    def _reset_backoff(state: _PlaneState) -> None:
+        state.part_failed = False
+        state.failed_address = ""
         state.retry_at = 0.0
         state.backoff = RETRY_BACKOFF_S
 
@@ -328,7 +338,14 @@ class NetworkPlaneObserver:
         # "none" is nothing configured and nothing to auto-detect: the station
         # has no address at all. Binding "" would hand the plane INADDR_ANY,
         # which is the wrong network by definition.
-        if status in ("down", "none"):
+        addressless = status in ("down", "none")
+        other_address = bool(state.failed_address) and state.failed_address != address
+        if (state.part_failed and (addressless or plane.current() != address)) or (other_address and not addressless):
+            # The backoff spaces out a part's retries, or the tries on another
+            # address; neither may delay moving or stopping the plane now.
+            self._reset_backoff(state)
+            backing_off = False
+        if addressless:
             state.present = not iface or self._present(iface)
             self._handle_down(plane, state, iface, backing_off=backing_off)
             return
@@ -346,17 +363,27 @@ class NetworkPlaneObserver:
         if backing_off:
             return
 
-        plane.apply(address)
+        try:
+            plane.apply(address)
+        except Exception:
+            state.failed_address = address
+            state.part_failed = plane.current() == address and not plane.complete()
+            if state.part_failed:
+                self._end_outage(plane, state)
+            raise
+        self._end_outage(plane, state)
+        self._clear_failure(state)
+
+    def _end_outage(self, plane: Plane, state: _PlaneState) -> None:
         if state.suspended or state.saw_outage:
             logger.info(
                 "%s: interface %s is back at %s; output resumed.",
                 plane.label,
-                self._name(iface) or "auto-detect",
-                address,
+                self._name(state.iface) or "auto-detect",
+                state.address,
             )
         state.suspended = False
         state.saw_outage = False
-        self._clear_failure(state)
 
     def _handle_down(self, plane: Plane, state: _PlaneState, iface: str, *, backing_off: bool) -> None:
         if state.down_polls == 0:

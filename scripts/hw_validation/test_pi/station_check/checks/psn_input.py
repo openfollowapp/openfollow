@@ -21,7 +21,7 @@ ARRIVE_S = 1.0
 GONE_S = 2.0  # a marker that is no longer sent keeps its place this long
 LIVE_S = 5.0  # until saved settings work
 LOOKS = 10
-OWN_PLACE = (-2.1, 2.4, 0.7)  # of marker 2 while the station controls it; nobody sends it from there
+ELSEWHERE = (-2.1, 2.4, 0.7)
 
 
 def _seen(ctx: Context) -> tuple[float, float, float] | None:
@@ -44,15 +44,17 @@ def _view(ctx: Context) -> None:
             time.sleep(0.05)
         return True
 
-    ctx.station.place({2: OWN_PLACE})
     ctx.spend_settings()
     ctx.station.post("/api/markers/selection", {"changes": {"2": "view"}})
     try:
         ctx.station.wait_until("marker 2 without a place", nobody_sends, LIVE_S)
     except StationError as exc:
         place = _seen(ctx) or ()
-        ctx.expect(not _near(place, OWN_PLACE), "the station still controls marker 2, which it is only to view")
-        raise RigError(f"another device on the network sends marker 2 over PSN, at {_text(place)}") from exc
+        try:
+            ctx.station.place({2: ELSEWHERE})  # only a marker the station controls follows
+        except StationError:
+            raise RigError(f"another device on the network sends marker 2 over PSN, at {_text(place)}") from exc
+        ctx.expect(False, "the station still controls marker 2, which it is only to view")
 
 
 @contextlib.contextmanager

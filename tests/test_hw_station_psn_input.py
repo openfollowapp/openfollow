@@ -171,7 +171,8 @@ def _simulated(tool: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, fault: st
                 }  # fmt: skip
             if op == "osc":
                 for address, *place in values["messages"]:  # OSC carries them in 32 bits
-                    self.controls[int(address.rpartition("/")[2])] = struct.unpack("<3f", struct.pack("<3f", *place))
+                    if (marker := int(address.rpartition("/")[2])) in self.controls:
+                        self.controls[marker] = struct.unpack("<3f", struct.pack("<3f", *place))
                 return None
             assert op == "http"
             path, body = values["path"], values.get("body")

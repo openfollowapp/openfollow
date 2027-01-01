@@ -66,6 +66,10 @@ class ZoneHeights:
     def __init__(self) -> None:
         self._lifts: dict[int, _Lift] = {}
 
+    def begin(self, marker_id: int, lift: float) -> None:
+        """Start ``marker_id`` lifted by ``lift``; the next step eases it to the height of the zone it is in."""
+        self._lifts[marker_id] = _Lift(value=lift, target=lift)
+
     def step(
         self, positions: Mapping[int, tuple[float, float]], zones: Sequence[TriggerZoneConfig], dt: float
     ) -> dict[int, float]:

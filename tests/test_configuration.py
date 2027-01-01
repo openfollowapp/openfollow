@@ -95,6 +95,18 @@ class _DummyRuntimeServices:
         self.output_axes_changes = 0
         self.psn_group_adverts = 0
 
+        self.released: list[int] = []
+        self.sent_before: dict[int, tuple[float, float, float]] = {}
+
+    def note_released_marker(self, marker_id: int) -> None:
+        self.released.append(marker_id)
+
+    def place_taken_over_marker(self, marker: _DummyMarker) -> bool:
+        if marker.marker_id not in self.sent_before:
+            return False
+        marker.set_pos(*self.sent_before[marker.marker_id])
+        return True
+
     def advertise_psn_group(self) -> None:
         self.psn_group_adverts += 1
 
@@ -3898,6 +3910,18 @@ def test_apply_runtime_seeds_a_live_added_marker_with_the_default_position() -> 
     assert app._server.markers[305].pos == (1.5, -2.0, 1.6)
 
 
+def test_taking_control_keeps_a_marker_where_it_was_last_sent() -> None:
+    """Another station steers marker 305 on a performer: the first own position must be that one."""
+    app = _DummyApp(AppConfig(controlled_marker_ids=[1]))
+    app._runtime_services.sent_before[305] = (-4.0, 2.5, 1.2)
+
+    apply_runtime_config_changes(app, AppConfig(controlled_marker_ids=[305, 306]))
+
+    assert app._server.markers[305].pos == (-4.0, 2.5, 1.2)
+    assert app._server.markers[306].pos == (0.0, 0.0, 1.6)
+    assert app._runtime_services.released == [1]
+
+
 def test_apply_runtime_seeds_a_marker_restored_by_a_rolled_back_add() -> None:
     """The rollback re-registers a removed marker; its position went with the
     discarded Marker, so it needs the same seed the forward path gives."""
@@ -3916,6 +3940,10 @@ def test_apply_runtime_seeds_a_marker_restored_by_a_rolled_back_add() -> None:
 
     # Marker 2 is back after the rollback, seeded rather than left at the origin.
     assert app._server.markers[2].pos == (0.0, 0.0, 1.6)
+
+    app._runtime_services.sent_before[2] = (-4.0, 2.5, 1.2)
+    apply_runtime_config_changes(app, new_config)
+    assert app._server.markers[2].pos == (-4.0, 2.5, 1.2), "where it was sent before"
 
 
 def test_apply_runtime_filters_non_int_and_bool_marker_ids() -> None:

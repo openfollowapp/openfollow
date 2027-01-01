@@ -771,10 +771,9 @@ class TestSetIgnoreIds:
                 ]
             )
         )
-        # Position from the second packet must not have applied.
-        marker = recv.get_marker(7)
-        assert marker is not None
-        assert marker.pos == pytest.approx((1.0, 2.0, 3.0))
+        # Neither the second packet nor what was received before: a marker released later shows no old position.
+        assert recv.get_marker(7) is None
+        assert recv.is_marker_online(7) is False
 
 
 # --------------------------------------------------------------------------- #

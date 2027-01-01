@@ -338,6 +338,113 @@ def _raised_app(
     return app
 
 
+class TestTakingOverAMarker:
+    """Marker 1, newly controlled here, was at (1, 1), inside the zone that raises by 0.5 m."""
+
+    _FEATURES = [("zones", "zone_heights"), ("zones",)]
+
+    def _taken(
+        self,
+        services: AppRuntimeServices,
+        received: tuple[float, float, float] | None,
+        *,
+        status: float = 1.0,
+        features: tuple[str, ...] = ("zones", "zone_heights"),
+    ) -> Any:
+        from openfollow.psn.marker import Marker
+
+        services._app = app = _raised_app(features=features, transition=0.4)
+        if received is not None:
+            remote = Marker(1, "Remote", remote=True)
+            remote.apply_remote(received, timestamp=1, status=status)
+            app._psn_receiver._markers[1] = remote
+        return app._server.get_marker(1)
+
+    def _settle(self, services: AppRuntimeServices) -> None:
+        for _ in range(60):
+            services.update_zone_triggers(1 / 60)
+
+    @pytest.mark.parametrize("features", _FEATURES)
+    def test_it_is_sent_where_it_was_received(self, services: AppRuntimeServices, features: tuple[str, ...]) -> None:
+        own = self._taken(services, (1.0, 1.0, 2.0), features=features)
+        assert services.place_taken_over_marker(own) is True
+        assert own.sent_pos == (1.0, 1.0, 2.0)
+        self._settle(services)
+        assert own.sent_pos == (1.0, 1.0, 2.0), "a height the Z holds already is not added again"
+
+    def test_taken_over_from_a_station_with_the_same_zone_it_keeps_its_own_height(
+        self, services: AppRuntimeServices
+    ) -> None:
+        from openfollow.psn.marker import Marker
+
+        sender = Marker(1, "Theirs")
+        sender.set_pos(1.0, 1.0, 1.6)
+        sender.set_lift(0.5)
+        own = self._taken(services, sender.sent_pos)
+        assert services.place_taken_over_marker(own) is True
+        self._settle(services)
+        assert own.sent_pos == pytest.approx((1.0, 1.0, 2.1))
+        own.set_pos(5.0, 5.0, own.pos[2])
+        self._settle(services)
+        assert own.sent_pos == pytest.approx((5.0, 5.0, 1.6))
+
+    @pytest.mark.parametrize(
+        ("received", "status"),
+        [
+            (None, 1.0),
+            ((float("nan"), 1.0, 1.0), 1.0),
+            ((1.0, 20_000.0, 1.0), 1.0),
+            ((0.0, 0.0, 0.0), 0.0),
+        ],
+        ids=["nothing received", "no number", "out of reach", "a tracker never placed"],
+    )
+    def test_without_a_usable_position_it_is_left_to_the_default(
+        self, services: AppRuntimeServices, received: tuple[float, float, float] | None, status: float
+    ) -> None:
+        own = self._taken(services, received, status=status)
+        assert services.place_taken_over_marker(own) is False
+        assert own.pos == (1.0, 1.0, 1.5)
+
+    def test_a_position_its_sender_lost_sight_of_still_counts(self, services: AppRuntimeServices) -> None:
+        own = self._taken(services, (3.0, 4.0, 1.7), status=0.0)
+        assert services.place_taken_over_marker(own) is True
+        assert own.pos == (3.0, 4.0, 1.7)
+
+    def test_a_marker_released_by_mistake_returns_to_where_it_was_sent(
+        self, services: AppRuntimeServices, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from openfollow.psn.marker import Marker
+
+        own = self._taken(services, None)
+        self._settle(services)
+        assert own.sent_pos == (1.0, 1.0, 2.0)
+        now = [100.0]
+        monkeypatch.setattr(services_module.time, "monotonic", lambda: now[0])
+        services.note_released_marker(1)
+        now[0] += 59.0
+        again = Marker(1, "Own")
+        assert services.place_taken_over_marker(again) is True
+        assert (again.pos, again.sent_pos) == ((1.0, 1.0, 1.5), (1.0, 1.0, 2.0))
+        now[0] += 2.0
+        assert services.place_taken_over_marker(Marker(1, "Own")) is False
+
+    def test_what_another_station_sent_since_counts_more_than_the_own_release(
+        self, services: AppRuntimeServices
+    ) -> None:
+        own = self._taken(services, (3.0, 4.0, 1.7))
+        services.note_released_marker(1)
+        assert services.place_taken_over_marker(own) is True
+        assert own.pos == (3.0, 4.0, 1.7)
+
+    def test_without_a_server_or_receiver_nothing_is_kept_or_placed(self, services: AppRuntimeServices) -> None:
+        own = self._taken(services, None)
+        services._app._psn_receiver = None
+        services.note_released_marker(9)
+        services._app._server = None
+        services.note_released_marker(1)
+        assert services.place_taken_over_marker(own) is False
+
+
 class TestZoneHeights:
     def test_a_controlled_marker_inside_is_sent_lifted(self, services: AppRuntimeServices) -> None:
         services._app = _raised_app()

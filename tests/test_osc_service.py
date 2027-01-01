@@ -1064,9 +1064,9 @@ def test_subscribe_during_dispatch_does_not_break_iteration() -> None:
 
     Reproduces the steady-state race: an inbound packet is being dispatched
     (``call_handlers_for_packet`` iterates the dispatcher map) at the exact
-    instant a config toggle calls ``subscribe`` and seats a new map key. On a
-    bare ``pythonosc.Dispatcher`` the live generator trips over the resized
-    dict; the guarded dispatcher snapshots its match set first."""
+    instant a config toggle calls ``subscribe`` and seats a new map key. The
+    guarded dispatcher snapshots its match set first, where a live iteration
+    would trip over the resized dict."""
     from pythonosc.osc_message_builder import OscMessageBuilder
 
     svc = OscService()

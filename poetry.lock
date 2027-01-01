@@ -3190,14 +3190,14 @@ filelock = ">=3.16.1"
 
 [[package]]
 name = "python-osc"
-version = "1.10.3"
+version = "3.0.1"
 description = "Open Sound Control server and client implementations in pure Python"
 optional = false
-python-versions = ">=3.10"
+python-versions = ">=3.11"
 groups = ["main"]
 files = [
-    {file = "python_osc-1.10.3-py3-none-any.whl", hash = "sha256:1777a12c3a794f78f42ea072bb77fff7c774b29d6edf7ee95860582c958339df"},
-    {file = "python_osc-1.10.3.tar.gz", hash = "sha256:ef3333952b6b496d0458511edbdb6966a5e3b2ed1d8b6f2373e6005ea76f08cd"},
+    {file = "python_osc-3.0.1-py3-none-any.whl", hash = "sha256:a701d5c9cddeb45361092caf8d723920a388d0960b06673b624f81038ecbf5cb"},
+    {file = "python_osc-3.0.1.tar.gz", hash = "sha256:4caefc9d6cd40f2c5950da43d765ddf44d2ea2bbc3605711a38a795a86e7ab46"},
 ]
 
 [[package]]
@@ -3992,4 +3992,4 @@ export = ["ultralytics"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.13,<3.14"
-content-hash = "16471d7240106ad7336b31054710007622f658a8b6b2efea0280d3b6d3c75df3"
+content-hash = "e7a8feca022f20896899c0ee2eb6eb91f3bc2c629d286a51800c78f6b39ad0e7"

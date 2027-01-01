@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import math
 import socket
+import struct
 import time
 from typing import Any
 
@@ -373,6 +374,45 @@ def test_real_udp_send_round_trips_through_adapter() -> None:
             if not updates:
                 time.sleep(0.01)
         assert updates == {2: {"x": 3.5, "y": -1.25, "z": 0.0}}
+    finally:
+        adapter.stop()
+        svc.shutdown()
+
+
+def _packet(address: bytes, tags: bytes, data: bytes) -> bytes:
+    """An OSC message written by hand, so a packet no builder makes can be sent."""
+    return b"".join(text + b"\0" * (4 - len(text) % 4) for text in (address, tags)) + data
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(not _PYTHONOSC_AVAILABLE, reason="python-osc not installed")
+@pytest.mark.parametrize(
+    "packet",
+    [
+        pytest.param(
+            _packet(b"/marker/2", b",cfff", struct.pack(">Ifff", ord("A"), 1.0, 2.0, 3.0)),
+            id="character-before-the-position",
+        ),
+        pytest.param(_packet(b"/marker/2", b",qfff", struct.pack(">Ifff", 7, 1.0, 2.0, 3.0)), id="unknown-type-tag"),
+        pytest.param(_packet(b"/marker/2", b",fff", struct.pack(">ff", 1.0, 2.0)), id="third-float-missing"),
+        pytest.param(_packet(b"/marker/2/z", b",f", b""), id="only-float-missing"),
+    ],
+)
+def test_a_packet_that_does_not_start_with_a_whole_position_moves_no_marker(packet: bytes) -> None:
+    svc = OscService()
+    adapter, port = _listening_adapter(svc)
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+            sender.sendto(packet, ("127.0.0.1", port))
+            # Read in order, so its arrival says the packet before it was handled.
+            sender.sendto(_packet(b"/marker/9", b",fff", struct.pack(">fff", 4.0, 5.0, 6.0)), ("127.0.0.1", port))
+        deadline = time.monotonic() + 1.0
+        updates: dict[int, dict[str, float]] = {}
+        while time.monotonic() < deadline and 9 not in updates:
+            updates |= adapter.flush_updates()
+            if 9 not in updates:
+                time.sleep(0.01)
+        assert updates == {9: {"x": 4.0, "y": 5.0, "z": 6.0}}
     finally:
         adapter.stop()
         svc.shutdown()

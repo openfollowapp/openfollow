@@ -234,10 +234,9 @@ if _PYTHONOSC_AVAILABLE:  # pragma: no branch
     class _GuardedDispatcher(Dispatcher):
         """Dispatcher whose map mutation and dispatch iteration share one lock.
 
-        ``pythonosc.Dispatcher`` iterates ``self._map.items()`` in
-        ``handlers_for_address`` without any lock, while ``map``/``unmap``
-        mutate that ``defaultdict``. A ``subscribe`` adding a new pattern
-        (new dict key) concurrent with an in-flight dispatch raises
+        ``handlers_for_address`` matches with :func:`reaches`, so it iterates
+        ``self._map`` itself, outside the library's own lock. A ``subscribe``
+        adding a new pattern (new dict key) during that iteration would raise
         ``RuntimeError: dictionary changed size during iteration``.
 
         Mutations hold ``_map_lock``; ``handlers_for_address`` snapshots the

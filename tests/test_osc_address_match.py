@@ -78,16 +78,24 @@ def test_an_address_over_the_limit_reaches_nobody() -> None:
 
 
 def test_well_formed_patterns_match_as_python_osc_does() -> None:
-    """Short patterns, where its regular expressions are still quick."""
+    """``//`` is left out: python-osc reads it as the wildcard of OSC 1.1, OpenFollow as plain text."""
     rng = random.Random(7)
     subscribed = ["/marker/*", "/marker/*/x", "/message", "/message/clear", "/surface/lock", "/recording/stop"]
     parts = ["*", "?", "[a-m]", "[st]", "{lock,stop}", "{r,c}", "/", "/", "m", "s", "o", "marker", "message", "1", "x"]
     for _ in range(4000):
         received = "/" + "".join(rng.choices(parts, k=rng.randint(1, 5)))
+        if "//" in received:
+            continue
         for address in subscribed:
             theirs = Dispatcher()
             theirs.map(address, print)
             assert reaches(received, address) is bool(list(theirs.handlers_for_address(received))), (received, address)
+
+
+@pytest.mark.parametrize("received", ["//x", "//message", "//"])
+def test_a_double_slash_is_no_wildcard(received: str) -> None:
+    for subscribed in ("/marker/*/x", "/message", "/message/clear"):
+        assert not reaches(received, subscribed)
 
 
 @pytest.mark.parametrize("unit", ["*", "*?", "*{,}", "*{a,}", "*[a-z]", "{,a}", "*o"])

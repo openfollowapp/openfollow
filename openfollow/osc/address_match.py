@@ -2,10 +2,11 @@
 # Copyright (C) 2026 OpenFollow Project
 """Which subscriptions a received OSC address reaches.
 
-python-osc matches with regular expressions, and a received address full of
-wildcards makes those backtrack for minutes while the interpreter lock is held.
-Here a pattern is walked once against a set of positions, so the work is
-bounded by the product of the two lengths.
+A received address is never used as a regular expression: one full of wildcards
+can backtrack for minutes while the interpreter lock is held. Here a pattern is
+walked once against a set of positions, so the work is bounded by the product
+of the two lengths. The wildcards are those of OSC 1.0; the ``//`` of OSC 1.1,
+which python-osc's own matching knows, is plain text here.
 """
 
 from __future__ import annotations

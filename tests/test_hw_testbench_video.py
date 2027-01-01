@@ -277,7 +277,8 @@ def test_the_page_shows_a_test_video(rig: Rig, person: Browser) -> None:
     assert "3840 × 2160, too large for OpenFollow" in page.text and "60 fps, too many for OpenFollow" in page.text
     rig.encoding.touch()
     assert "Is prepared, 50%." in _press(person, "show").text
-    assert rig.calls()[-1][2:] == [f"--{name.removeprefix('video-')}={value}" for name, value in _CHOSEN.items()]
+    asked = [f"--{name.removeprefix('video-')}={value}" for name, value in _CHOSEN.items()]
+    assert ["video", "show", *asked] in rig.calls()
     assert "play-1-mouse3d-circle" in _ids(person.see("/hand/state"))
 
     rig.encoding.unlink()

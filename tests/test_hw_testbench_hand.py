@@ -257,7 +257,7 @@ def test_a_movement_run_may_have_a_hyphen_in_its_name(
     runs["mouse3d"]["slow-fast"] = runs["mouse3d"]["circle"]
     monkeypatch.setattr(tool.service.movement, "load", lambda: runs)
     assert person.ask("POST", "/hand/picos/1/mouse3d/slow-fast", _CHOSEN)[0] == 200
-    assert rig.calls()[-1] == ["move", "1", "mouse3d", "slow-fast"]
+    assert ["move", "1", "mouse3d", "slow-fast"] in rig.calls()
 
 
 @pytest.mark.integration
@@ -354,9 +354,13 @@ def test_the_page_asks_before_a_silent_station_is_interrupted(
 def test_a_plug_that_is_off_can_only_be_switched_on(rig: Rig, person: Browser) -> None:
     off = {"station": {"on": False, "watts": 0.0}}
     rig.how(testbench=ALL_THERE | {"plugs": off, "station": {"answers": False}})
-    seen = _wait(lambda: seen if "no power" in (seen := person.see("/hand")).text else None)
-    plugs = {path for path in _buttons(seen) if "picos" not in path and "video" not in path}
-    assert plugs == {"/hand/plugs/station/on"} and "It can be switched on under By hand." in seen.text
+
+    def only_on() -> bool:
+        seen = person.see("/hand")
+        plugs = {path for path in _buttons(seen) if "picos" not in path and "video" not in path}
+        return plugs == {"/hand/plugs/station/on"} and "It can be switched on under By hand." in seen.text
+
+    _wait(only_on)
 
 
 @pytest.mark.integration

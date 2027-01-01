@@ -367,6 +367,8 @@ class Runner:
             finally:
                 signals.shield()
                 self.run.now = self.run.waits_for = ""
+                with contextlib.suppress(OSError):  # a full disk must not keep the station from its settings
+                    self.progress()
                 self._end()
 
     def _begin(self) -> None:

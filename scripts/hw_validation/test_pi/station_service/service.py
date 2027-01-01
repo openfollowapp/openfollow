@@ -16,7 +16,7 @@ from typing import Any
 
 from .access import Access, Caller
 from .jobs import BUSY, RESTORE, RUN, RUNNING, WAITING, Jobs, Refused
-from .reports import INTERNAL, RELEASED, ROOM, Reports, compare, missed, outcomes
+from .reports import INTERNAL, RELEASED, ROOM, Reports, compare, missed, outcomes, time_of
 from .versions import MAIN, Version, Versions
 
 LIST_S, TESTBENCH_S, HAND_S = 30.0, 120.0, 240.0
@@ -116,13 +116,13 @@ class Service:
 
     def going(self) -> dict[str, Any] | None:
         """The run that goes on, without an ``id`` when it is one from the command line."""
-        if (job := self._jobs.running()) is not None:
-            return self._shown(job)
-        if not self._jobs.unordered():
-            return None
+        if (since := self._jobs.unordered()) is None:  # first: an order only finds out about that one when it starts
+            job = self._jobs.running()
+            return None if job is None else self._shown(job)
         going: dict[str, Any] = {"kind": RUN, "state": RUNNING, "by": COMMAND_LINE}
         name = next(iter(self._reports.names()), "")
-        if (head := self._reports.head(name)) is not None and not head["finished"]:
+        fresh = name and abs(time_of(name).timestamp() - since) < 5  # else one of a run that died before
+        if fresh and (head := self._reports.head(name)) is not None and not head["finished"]:
             going |= {"by": head["by"] or COMMAND_LINE, **head["wanted"], **self._progress(head)}
         return going
 

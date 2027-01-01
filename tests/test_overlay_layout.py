@@ -53,8 +53,8 @@ def test_build_help_sections_normal_mode_advertises_settings_menu() -> None:
     section_dict = dict(sections)
     keyboard = section_dict["Keyboard"]
     controller = section_dict["Controller"]
-    assert any(line == "M: Settings menu" for line in keyboard)
-    assert any(line == "Back: Settings menu" for line in controller)
+    assert any(line == "M: Settings Menu" for line in keyboard)
+    assert any(line == "Back: Settings Menu" for line in controller)
     # Legacy direct shortcuts must be gone now that the Settings menu owns the entry points.
     assert not any("Network interface" in line for line in keyboard)
     assert not any(line.startswith("C: Calibration") for line in keyboard)
@@ -73,7 +73,7 @@ def test_build_help_sections_normal_mode_keyboard_without_settings_key_omits_lin
         keyboard_labels={"settings": ""},
     )
     keyboard = dict(sections)["Keyboard"]
-    assert not any("Settings menu" in line for line in keyboard)
+    assert not any("Settings Menu" in line for line in keyboard)
 
 
 def test_build_help_sections_mouse_uses_grab_release_wording() -> None:
@@ -578,7 +578,7 @@ def test_build_help_sections_normal_drops_lines_for_empty_keyboard_actions() -> 
     keyboard = next(lines for title, lines in sections if title == "Keyboard")
     assert not any("Reset marker" in line for line in keyboard)
     assert not any("Hide help" in line for line in keyboard)
-    assert not any("Settings menu" in line for line in keyboard)
+    assert not any("Settings Menu" in line for line in keyboard)
     # Movement still rendered (non-empty defaults).
     assert any("Move X/Y" in line for line in keyboard)
 
@@ -620,7 +620,7 @@ def test_build_help_sections_normal_btn_returns_empty_when_action_explicitly_cle
     controller = next(lines for title, lines in sections if title == "Controller")
     assert not any("Reset marker" in line for line in controller)
     assert not any("Hide help" in line for line in controller)
-    assert not any("Settings menu" in line for line in controller)
+    assert not any("Settings Menu" in line for line in controller)
     # The L-Stick movement line is unconditional.
     assert any("Move X/Y" in line for line in controller)
 
@@ -770,7 +770,7 @@ def test_build_help_sections_lists_the_toggles_as_one_group(section: str) -> Non
     rows = [next((i for i, line in enumerate(lines) if label in line), None) for label in labels]
     assert None not in rows, f"{section} lacks {labels[rows.index(None)]!r}: {lines}"
     assert rows == list(range(rows[0], rows[0] + len(labels))), lines
-    settings = [i for i, line in enumerate(lines) if "Settings menu" in line]
+    settings = [i for i, line in enumerate(lines) if "Settings Menu" in line]
     assert all(i > rows[-1] for i in settings), lines
 
 
@@ -797,10 +797,10 @@ def test_the_menus_list_names_buttons_in_the_stations_style(style: ButtonNameSty
 @pytest.mark.parametrize(
     ("style", "expected"),
     [
-        (ButtonNameStyle.STANDARD, ["RT: Z+", "LB/RB: Speed - / +", "X: Reset marker", "Back: Settings menu"]),
+        (ButtonNameStyle.STANDARD, ["RT: Z+", "LB/RB: Speed - / +", "X: Reset marker", "Back: Settings Menu"]),
         (
             ButtonNameStyle.XBOX,
-            ["RT: Z+", "LB/RB: Speed - / +", "X: Reset marker", f"{SYMBOL_CHARS['view']}: Settings menu"],
+            ["RT: Z+", "LB/RB: Speed - / +", "X: Reset marker", f"{SYMBOL_CHARS['view']}: Settings Menu"],
         ),
         (
             ButtonNameStyle.PLAYSTATION,
@@ -810,7 +810,7 @@ def test_the_menus_list_names_buttons_in_the_stations_style(style: ButtonNameSty
                 "L1/R1: Speed - / +",
                 f"{_SQUARE}: Reset marker",
                 f"{_TRIANGLE}: Hide help",
-                "Create: Settings menu",
+                "Create: Settings Menu",
             ],
         ),
         (
@@ -821,7 +821,7 @@ def test_the_menus_list_names_buttons_in_the_stations_style(style: ButtonNameSty
                 "L/R: Speed - / +",
                 "X: Reset marker",
                 "Y: Hide help",
-                "-: Settings menu",
+                "-: Settings Menu",
             ],
         ),
     ],

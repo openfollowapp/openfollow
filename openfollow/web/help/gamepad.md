@@ -47,7 +47,7 @@ The default bindings, by the names an Xbox and a PlayStation pad print.
 
 - **Reset Marker** – active marker to its default position. Default `X`.
 - **Toggle Help** – opens or closes the key list on the Operator Screen; it starts closed as a Show help chip. Default `Y`.
-- **Settings Menu** – opens the Settings menu; in any menu it closes them all. Default `Back`.
+- **Settings Menu** – opens the Settings Menu; in any menu it closes them all. While it is open, no gamepad, keyboard, mouse or 3D Mouse of this station steers a marker. Default `Back`.
 - **Move X/Y** – `Left Stick` or `Right Stick`. Default `Right Stick`.
 - **Marker fader stick** – which stick Y axis drives the marker's fader value, or `– (unused)`.
 - **Marker fader speed (s)** – full-deflection sweep time, 0.05–60. Default `1.0`.

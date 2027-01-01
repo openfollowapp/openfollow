@@ -948,8 +948,8 @@ class TestSelectionMenus:
 # --------------------------------------------------------------------------- #
 
 
-# The menus' list with both devices connected: two headings and ten lines.
-_MENU_LIST_TEXTS = 12
+# The menus' list with both devices connected: two headings and ten lines, then the notice's two.
+_MENU_LIST_TEXTS = 14
 
 
 class TestMenuHelp:
@@ -996,6 +996,27 @@ class TestMenuHelp:
         cr = FakeCairo()
         draw_menu_help(FakeRenderer(state=state), cr, state, 1920, 1080)
         assert cr.texts == []
+
+    @pytest.mark.parametrize("w", [960, 1280, 1920])
+    def test_the_list_ends_with_the_pause_notice_inside_the_panel(self, w: int) -> None:
+        from openfollow.runtime.overlay_draw_hud import draw_menu_help
+
+        state = _base_state(keyboard_connected=True, controller_connected=True)
+        cr = FakeCairo()
+        draw_menu_help(FakeRenderer(state=state), cr, state, w, 720)
+        dividers = sorted(y for _x, y, _w, h in cr.rects if h == 1.0)
+        assert len(dividers) == 2, "one under the logo, one over the notice"
+        notice = [t for t in cr.texts if t.y > dividers[1]]
+        assert " ".join(t.text for t in notice) == "Local marker control is paused while the Settings Menu is open."
+        assert max(t.y for t in notice) < max(cy + r for _cx, cy, r in cr.arcs)
+        assert max(t.y for t in cr.texts if t not in notice) < dividers[1]
+
+    def test_the_hud_help_has_no_pause_notice(self) -> None:
+        state = _base_state(keyboard_connected=True, controller_connected=True, show_hud_help=True)
+        cr = FakeCairo()
+        draw_hud(FakeRenderer(state=state), cr, state, 1920, 1080)
+        assert "KEYBOARD" in cr.show_text_strings()
+        assert not any("paused" in t for t in cr.show_text_strings())
 
 
 class TestDrawHud:
@@ -1071,7 +1092,7 @@ class TestDrawHud:
         cr = FakeCairo()
         draw_hud(FakeRenderer(state=state), cr, state, 1920, 1080)
         texts = cr.show_text_strings()
-        assert "Settings menu" in texts
+        assert "Settings Menu" in texts
         assert key is None or key in texts
         assert not any(0xE000 <= ord(ch) <= 0xF8FF for t in texts for ch in t)
         # PlayStation: Square (reset) and Triangle (help); Xbox: View (settings).

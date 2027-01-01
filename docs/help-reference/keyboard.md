@@ -37,7 +37,7 @@ Arrow keys are reserved for navigating the on-screen menu and cannot be used for
 - **Toggle Help** – show or hide the help overlay on the Operator Screen. Default: `h`.
 - **Toggle Zone Overlay** – show or hide the zone overlay on the Operator Screen. Default: `z`.
 - **Speed -** / **Speed +** – step movement speed down or up through the configured range. Defaults: `r` / `t`.
-- **Settings Menu** – open the Settings menu on the Operator Screen; pressed in any menu, it closes them all. While a menu is open, the Operator Screen lists the menu keys in its top-left corner. Default: `m`.
+- **Settings Menu** – open the Settings Menu on the Operator Screen; pressed in any menu, it closes them all. While it or one of its screens is open, no keyboard, mouse, gamepad or 3D Mouse of this station steers a marker, whoever opened it; OSC, person detection and the touch remote still do. The Operator Screen lists the menu keys in its top-left corner meanwhile, and under them says that local marker control is paused. Default: `m`.
 - **Clear Messages** – clear every operator-message card. Default: *(unset)*.
 - **Next Marker** / **Prev Marker** – cycle which marker your inputs drive, when more than one controlled marker is configured. Defaults: `Tab` / *(unset)*.
 - **Pathfinder** *(experimental)* – slide the selected marker onto the nearest active path, where it stays until pressed again or moved past an end of the path that releases it; while a path is recording, add the marker's position to it instead. Default: *(unset)*.

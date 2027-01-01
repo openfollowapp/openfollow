@@ -62,7 +62,7 @@ Controls active during show operation.
 
 - **Reset Marker** – snaps the active marker to its configured default position. Default: `X`.
 - **Toggle Help** – shows or hides the help overlay on the Operator Screen. Default: `Y`.
-- **Settings Menu** – opens the on-screen Settings menu; pressed in any menu, it closes them all. Default: `Back`.
+- **Settings Menu** – opens the on-screen Settings Menu; pressed in any menu, it closes them all. While it or one of its screens is open, no gamepad, keyboard, mouse or 3D Mouse of this station steers a marker, whoever opened it; OSC, person detection and the touch remote still do. Default: `Back`.
 - **Move X/Y** – which stick drives the marker's horizontal position: `Left Stick` or `Right Stick`. Default: `Right Stick`. The deadzone and response curve above apply to the chosen stick. The marker moves in the direction you push, and a diagonal push is as fast as a straight one.
 - **Marker fader stick** – which stick Y axis continuously drives the fader value of the marker this controller currently controls: `Left Stick Y`, `Right Stick Y`, or `– (unused)`. The same deadzone and response curve apply. See Hardware Inputs → Marker Faders to send this value via OSC.
 - **Marker fader speed (s)** – seconds a full stick deflection takes to sweep the fader end to end. Range 0.05–60 s. Default: `1.0`. Lower values give faster response; higher values give finer resolution over slow sweeps.

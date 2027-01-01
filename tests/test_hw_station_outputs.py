@@ -307,9 +307,9 @@ def _flip(data: bytes, at: int) -> bytes:
             ("otp", _otp_layer(1, _otp_point(_otp_module(kind, size + 1))), f"module {kind} has {size + 1} bytes")
             for kind, size in enumerate((13, 24, 12, 24, 12, 7), 1)
         ),
-        ("otp", _otp_layer(1, _otp_point(_otp_module(9, 1400))), "1527 bytes"),
+        ("otp", _otp_layer(1, _otp_point(_otp_module(9, 1346))), "1473 bytes"),
         ("otp", _otp_layer(1, b""), "97 bytes, less than"),
-        ("otp", _otp_layer(1, _otp_point(b"")), "121 bytes, less than"),
+        ("otp", _otp_layer(1, _otp_point(_otp_module(9, 0))), "127 bytes, less than"),
         ("otp", _otp_message(1, _otp_pdu(1, b"\1" + bytes(13) + _otp_point(_otp_module(9, 9))) + b"?"), "1 bytes too"),
         ("otp", _flip(PACKETS["otp modules"].data, 88), "advertised list"),
         ("otp", _flip(PACKETS["otp systems"].data, 88), "advertised list"),

@@ -353,7 +353,7 @@ class Agent:
         """
         if self._gate():
             return "a gate"
-        if subprocess.run(["systemctl", "is-active", "--quiet", UPDATE_UNIT], timeout=10).returncode == 0:
+        if self._updating():
             return "an update"
         listed = subprocess.run(
             ["loginctl", "list-sessions", "--no-legend"], capture_output=True, text=True, timeout=10, check=True
@@ -369,6 +369,13 @@ class Agent:
         # Last, since OpenFollow does not answer during an update or a repair.
         recording = self.op_http("/api/recording")
         return "a recording" if recording["state"] != "idle" and recording["name"] != own_recording else ""
+
+    def _updating(self) -> bool:
+        return subprocess.run(["systemctl", "is-active", "--quiet", UPDATE_UNIT], timeout=10).returncode == 0
+
+    def op_restartable(self) -> str:
+        """What a restart of OpenFollow would disturb; empty with nothing."""
+        return "an update" if self._updating() else self.op_occupied()
 
     def _gate(self) -> bool:
         try:
@@ -406,6 +413,30 @@ class Agent:
             return []
 
     # -- the settings ----------------------------------------------------------
+
+    def op_feel(self, device: str) -> dict[str, Any]:
+        """How a simulated device moves the first marker with the settings the station has.
+
+        ``deflections`` are those for 0 to 100 percent of ``speed``, in thousandths.
+        """
+        from openfollow.input.shaping import shape_axis
+
+        settings = tomllib.loads(self.config.read_text(encoding="utf-8"))
+        pads, mouse3d = settings.get("controller", {}), settings.get("mouse3d", {})
+        marker = (settings.get("controlled_marker_ids") or [1])[0]
+        speed = settings.get("marker_move_speeds", {}).get(str(marker), settings.get("marker", {}).get("move_speed", 2))
+        own = mouse3d if device == "mouse3d" else pads
+        dead = float(own.get("deadzone_pan_x" if device == "mouse3d" else "deadzone", 0.0))
+        gain = float(mouse3d.get("sens_pan_x", 1.0)) if device == "mouse3d" else 1.0
+        curve = own.get("curve", "linear")
+        moved = [shape_axis(step / 1000, dead, curve) * gain for step in range(1001)]
+        needed = [next((i for i, got in enumerate(moved) if got >= share / 100), 1000) for share in range(101)]
+        return {
+            "marker": marker,
+            "speed": float(speed),
+            "stick": pads.get("move_xy_stick", "right"),
+            "deflections": needed,
+        }
 
     def _service(self, action: str) -> None:
         done = subprocess.run(

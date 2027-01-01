@@ -12,6 +12,7 @@ openfollow/              # Single unified package
 ├── system_stats.py      # Runtime system stats collector
 ├── runtime_metrics.py   # Frame metrics
 ├── net_utils.py         # Local IP/network helpers
+├── auto_interface.py    # The interface an Automatic station interface stays on
 ├── packet_chunking.py   # MTU-budgeted datagram split shared by every output
 ├── paths/               # Paths (the experimental `paths` feature)
 │   ├── geometry.py      # A path's curve: straight runs, rounded corners

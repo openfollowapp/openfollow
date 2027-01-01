@@ -173,6 +173,33 @@ def test_a_usb_adapter_reads_its_socket_model_and_mac(tmp_path: Path) -> None:
     assert adapter.where({}) == "USB 2, port 2"
 
 
+def test_a_usb_wifi_adapter_is_wireless(tmp_path: Path) -> None:
+    _usb_adapter(tmp_path, "wlx001122334455")
+    assert not _linux(tmp_path).read("wlx001122334455").wireless
+    (tmp_path / "class" / "net" / "wlx001122334455" / "phy80211").mkdir()
+    assert _linux(tmp_path).read("wlx001122334455").wireless
+
+
+@pytest.mark.parametrize(
+    ("adapter", "physical"),
+    [
+        (Adapter("eth0", port="Built-in Ethernet"), True),
+        (Adapter("eth0.20", vlan_parent="eth0", vlan_id=20), True),
+        (Adapter("docker0", mac="02:42:00:00:00:01"), False),
+        (Adapter("gone"), False),
+    ],
+)
+def test_a_bridge_or_tunnel_is_no_physical_adapter(adapter: Adapter, physical: bool) -> None:
+    assert adapter.physical is physical
+
+
+def test_macos_names_its_wifi_by_the_hardware_port() -> None:
+    listing = "Hardware Port: Wi-Fi\nDevice: en0\nEthernet Address: 01:02:03:04:05:06\n"
+    reader = AdapterReader(platform="darwin", run=lambda *_a, **_k: SimpleNamespace(stdout=listing))
+    assert reader.read("en0").wireless
+    assert not reader.read("utun8").physical
+
+
 def test_an_interface_named_like_an_input_device_reads_its_own_socket(tmp_path: Path) -> None:
     """Names are unique per sysfs class only: a gamepad's event0 in another socket
     must not lend the interface called event0 its port."""
@@ -211,7 +238,7 @@ def test_an_adapter_on_the_board_is_built_in(tmp_path: Path, wireless: bool, por
     base = _iface(tmp_path, "eth0", ifindex=2, device=tmp_path / "devices" / _BUILT_IN, mac="88:A2:9E:DF:04:E3")
     if wireless:
         (base / "wireless").mkdir()
-    assert _linux(tmp_path).read("eth0") == Adapter("eth0", port=port, mac="88:a2:9e:df:04:e3")
+    assert _linux(tmp_path).read("eth0") == Adapter("eth0", port=port, mac="88:a2:9e:df:04:e3", wireless=wireless)
 
 
 def test_a_vlan_names_its_parent_and_id(tmp_path: Path) -> None:

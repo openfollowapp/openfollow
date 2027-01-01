@@ -42,17 +42,69 @@ ResolveStatus = Literal["iface", "station", "primary", "down", "none"]
 logger = logging.getLogger(__name__)
 
 
+# The interface Automatic settled on, kept by ``auto_interface`` in the running app; "" picks afresh each time.
+_home_iface = ""
+# The last address in use there: an interface can hold several.
+_home_address = ""
+
+
+def home_interface() -> str:
+    return _home_iface
+
+
+def set_home_interface(name: str) -> None:
+    global _home_iface, _home_address
+    _home_iface, _home_address = name, ""
+
+
 def get_primary_local_ipv4(default: str = "N/A") -> str:
-    """Return the primary local IPv4 address, or *default* on failure."""
-    # Try outbound interface via dummy connection; fall back to first non-loopback address.
+    """Return the primary local IPv4 address, or *default* on failure.
+
+    The home interface's, while it has one; else what the routes and addresses of the moment pick.
+    """
+    return _at_home(pick_primary_ipv4()) or default
+
+
+def _at_home(picked: str) -> str:
+    """*picked*, or the home interface's address when the pick left it although it has one."""
+    global _home_address
+    home = _home_iface
+    if not home:
+        return picked
+    own = [
+        str(addr.address)
+        for addr in psutil.net_if_addrs().get(home, [])
+        if addr.family == socket.AF_INET and not addr.address.startswith("127.")
+    ]
+    if picked not in own:
+        own = [ip for ip in own if is_link_local(picked) or not is_link_local(ip)]
+        if not own:
+            return picked
+        picked = _home_address if _home_address in own else min(own, key=_address_preference)
+    _home_address = picked
+    return picked
+
+
+def is_link_local(ip: str) -> bool:
+    return ip.startswith("169.254.")
+
+
+def default_route_ipv4() -> str:
+    """The address on the interface with the default route, or "" without one. Sends nothing."""
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             sock.connect(("8.8.8.8", 80))
             ip = str(sock.getsockname()[0])
-            if ip and not ip.startswith("127."):
-                return ip
     except OSError:
-        pass
+        return ""
+    return "" if ip.startswith("127.") else ip
+
+
+def pick_primary_ipv4() -> str:
+    """What the routes and addresses of the moment pick, whatever the home interface; "" when nothing has an address."""
+    routed = default_route_ipv4()
+    if routed:
+        return routed
 
     # Ordered, not set-iteration order: on an offline show LAN the probe above
     # always fails, so this branch decides the station's address. Unordered
@@ -69,7 +121,7 @@ def get_primary_local_ipv4(default: str = "N/A") -> str:
         if not ip.startswith("127."):
             return ip
 
-    return default
+    return ""
 
 
 def _address_preference(ip: str) -> tuple[int, tuple[int, ...]]:
@@ -82,7 +134,7 @@ def _address_preference(ip: str) -> tuple[int, tuple[int, ...]]:
         octets = tuple(int(part) for part in ip.split("."))
     except ValueError:
         octets = ()
-    return (1 if ip.startswith("169.254.") else 0, octets)
+    return (1 if is_link_local(ip) else 0, octets)
 
 
 def get_local_ipv4_addresses() -> set[str]:

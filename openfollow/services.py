@@ -29,6 +29,8 @@ from typing import TYPE_CHECKING, Any, cast
 import numpy as np
 
 from openfollow import kiosk_display, platform_support
+from openfollow.auto_interface import STATE_FILE as AUTOMATIC_INTERFACE_FILE
+from openfollow.auto_interface import AutomaticInterface
 from openfollow.axes import psn_axes_row
 from openfollow.configuration import (
     ControllerButtonTrigger,
@@ -1062,6 +1064,7 @@ class AppRuntimeServices:
         # Built lazily on the first housekeeping poll so construction stays
         # free of interface enumeration.
         self._network_observer: NetworkPlaneObserver | None = None
+        self._automatic_interface: AutomaticInterface | None = None
         # Whether the station interface has been seen without an address since
         # the followers were last repointed.
         self._station_saw_outage = False
@@ -1881,6 +1884,8 @@ class AppRuntimeServices:
         # Inside the same throttle: resolving the station address enumerates
         # every adapter, and housekeeping runs at 100 ms.
         if observer.poll():
+            if self._automatic_interface is not None:
+                self._automatic_interface.observe(self._app._config.psn_source_iface)
             self._follow_station_ip()
             self._follow_web_bind()
 
@@ -2050,6 +2055,12 @@ class AppRuntimeServices:
     def _hears_stations(self) -> bool:
         web = getattr(self._app, "_web_server", None)
         return web is not None and web.beacon_receiver.is_alive
+
+    def init_automatic_interface(self) -> None:
+        """Before anything resolves the station's address; the choice is kept beside the config file."""
+        path = Path(self._app._config_path).resolve().parent / AUTOMATIC_INTERFACE_FILE
+        self._automatic_interface = AutomaticInterface(path)
+        self._automatic_interface.load()
 
     def init_clock_sync(self) -> None:
         """Start keeping the clock in step; its source is kept beside the config file across a restart."""

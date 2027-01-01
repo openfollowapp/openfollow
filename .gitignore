@@ -72,6 +72,9 @@ markers.toml.*
 # The clock source a dev station keeps across a restart (runtime/clock_sync.py)
 /clock-source.json
 
+# The interface Automatic settled on (auto_interface.py)
+/automatic-interface.txt
+
 # Settings archives the dev server writes beside ``config.toml`` before an
 # import or a restore to defaults; they hold the web PIN.
 /backups/

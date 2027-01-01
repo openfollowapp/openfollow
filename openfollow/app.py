@@ -508,6 +508,7 @@ class OpenFollowApp:
 
         from openfollow.net_utils import SourceIpWait
 
+        svc.init_automatic_interface()
         # Polled from the main loop, so the Operator Screen paints while the network comes up.
         cfg = self._config
         self._network_wait = SourceIpWait(

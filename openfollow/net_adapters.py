@@ -106,6 +106,12 @@ class Adapter:
     mac: str = ""
     vlan_parent: str = ""
     vlan_id: int | None = None
+    wireless: bool = False
+
+    @property
+    def physical(self) -> bool:
+        """Known as a port or radio of this station or a VLAN on one, not a bridge, bond, tunnel or container net."""
+        return bool(self.port or self.vlan_parent)
 
     def vlan_text(self, labels: Mapping[str, str]) -> str:
         """``13 on Production (eth0)``; empty for anything but a VLAN."""
@@ -171,7 +177,7 @@ class AdapterReader:
             return self._read_linux(name)
         if self._platform == "darwin":
             port, mac = self._macos_ports(name).get(name, ("", ""))
-            return Adapter(name, port=port, mac=mac)
+            return Adapter(name, port=port, mac=mac, wireless=port in ("Wi-Fi", "AirPort"))
         return Adapter(name)
 
     def _read_linux(self, name: str) -> Adapter:
@@ -203,12 +209,12 @@ class AdapterReader:
         # Deferred: the input package's own imports reach back into configuration, which imports this.
         from openfollow.input.controller_identity import port_label, resolve_key, usb_host_paths
 
+        wireless = (base / "wireless").exists() or (base / "phy80211").exists()
         usb_key = resolve_key(name, sysfs_root=self._root, classes=("net",))
         if usb_key is not None:
             port = port_label(usb_key, usb_host_paths(self._hosts_root))
-            return Adapter(name, port=port, model=_usb_model(device, self._root), mac=mac)
-        wireless = (base / "wireless").exists() or (base / "phy80211").exists()
-        return Adapter(name, port="Built-in Wi-Fi" if wireless else "Built-in Ethernet", mac=mac)
+            return Adapter(name, port=port, model=_usb_model(device, self._root), mac=mac, wireless=wireless)
+        return Adapter(name, port="Built-in Wi-Fi" if wireless else "Built-in Ethernet", mac=mac, wireless=wireless)
 
     def _vlan_id(self, name: str) -> int | None:
         try:

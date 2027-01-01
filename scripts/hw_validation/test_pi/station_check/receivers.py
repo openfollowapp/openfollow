@@ -4,12 +4,15 @@
 """What the station sends to the network, received and read.
 
 The decoders follow the protocol descriptions and take nothing from OpenFollow or ``pypsn``: an error the sender
-shares with its own decoder would never show. They refuse what a strict receiver could not read.
+shares with its own decoder would never show. They refuse what a strict receiver could not read, and what a sender
+must not send. The unit tests hold them against packets from elsewhere and against readers written blind.
 """
 
 from __future__ import annotations
 
 import contextlib
+import itertools
+import re
 import select
 import socket
 import struct
@@ -17,7 +20,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 PSN, PSN_INFO, OTP, OTP_NAMES, RTTRPM, OSC = "psn", "psn info", "otp", "otp names", "rttrpm", "osc"
 PSN_PORT, OTP_PORT = 56565, 5568
@@ -89,8 +92,16 @@ def _text(data: bytes) -> str:
         raise Unreadable(f"a name is not UTF-8: {exc}") from exc
 
 
+def _whole_text(body: _Reader) -> str:
+    return _text(body.bytes(body.left()))
+
+
 # -- PosiStageNet 2: little endian chunks of id (16 bit), length (15 bit) and "holds chunks" (1 bit) ---------------
 # The protocol lets a structure grow at its end and wants unknown chunks ignored, so neither is an error.
+
+_PSN_LONGEST = 1500
+# Position, speed, orientation, status, acceleration, target position, timestamp.
+_PSN_VALUES = ("<3f", "<3f", "<3f", "<f", "<3f", "<3f", "<Q")
 
 
 class _Chunk(NamedTuple):
@@ -118,39 +129,49 @@ def _data(chunk: _Chunk, what: str) -> _Reader:
 
 
 def read_psn(data: bytes) -> Frame:
+    if len(data) > _PSN_LONGEST:
+        raise Unreadable(f"PSN: {len(data)} bytes, more than the {_PSN_LONGEST} a packet may have")
     whole = list(_chunks(_Reader(data)))
     if len(whole) != 1 or whole[0].id not in (0x6755, 0x6756):
         raise Unreadable("PSN: not one data or info packet")
     (packet,) = whole
     info = packet.id == 0x6756
     frame = Frame(PSN_INFO if info else PSN)
-    trackers, last_value = (0x0002, 0x0000) if info else (0x0001, 0x0006)
     for chunk in _inside(packet, "the packet"):
         if chunk.id == 0x0000:
             header = _data(chunk, "the header")
             _time, version, _minor, frame.sequence, _count = header.take("<QBBBB")  # type: ignore[assignment]
             if version != 2:
                 raise Unreadable(f"PSN: version {version!r}")
-        elif chunk.id == trackers:
+        elif info and chunk.id == 0x0001:
+            _whole_text(_data(chunk, "the system name"))
+        elif chunk.id == (0x0002 if info else 0x0001):
             for tracker in _inside(chunk, "the tracker list"):
                 for value in _inside(tracker, f"tracker {tracker.id}"):
-                    if value.id > last_value:
+                    if value.id >= (1 if info else len(_PSN_VALUES)):
                         continue
                     body = _data(value, f"value {value.id} of tracker {tracker.id}")
                     if info:
-                        frame.names[tracker.id] = _text(body.bytes(body.left()))
-                    elif value.id == 0x0000:
-                        frame.places[tracker.id] = body.floats("<3f")
+                        frame.names[tracker.id] = _whole_text(body)
+                        continue
+                    numbers = body.floats(_PSN_VALUES[value.id])
+                    if value.id == 0x0000:
+                        frame.places[tracker.id] = numbers
                     elif value.id == 0x0001:
-                        frame.speeds[tracker.id] = body.floats("<3f")
+                        frame.speeds[tracker.id] = numbers
                     elif value.id == 0x0003:
-                        (frame.valid[tracker.id],) = body.floats("<f")
+                        (frame.valid[tracker.id],) = numbers
     if frame.sequence is None:
         raise Unreadable("PSN: no header")
     return frame
 
 
 # -- OTP, ANSI E1.59: big endian layers, each with a vector and the length of what follows it ----------------------
+# What only a later version may fill, options and reserved fields, a receiver ignores. Numbers are sections.
+
+_OTP_LONGEST = 1472  # 6.3.1
+_OTP_SHORTEST_TRANSFORM = 128  # one point with one module, table 6-4
+_OTP_MODULE_SIZES = {1: 13, 2: 24, 3: 12, 4: 24, 5: 12, 6: 7}  # 16.1 to 16.6
 
 
 def _layer(reader: _Reader, vector: int, what: str) -> _Reader:
@@ -158,22 +179,58 @@ def _layer(reader: _Reader, vector: int, what: str) -> _Reader:
     return _Reader(reader.bytes(reader.number("!H")))
 
 
+def _padded_text(data: bytes) -> str:
+    name, _, padding = data.partition(b"\0")
+    if padding.strip(b"\0"):
+        raise Unreadable("OTP: a name not filled up with zeros")
+    return _text(name)
+
+
+def _within(number: int, lowest: int, highest: int, what: str) -> int:
+    if not lowest <= number <= highest:
+        raise Unreadable(f"OTP: {what} {number}, not {lowest} to {highest}")
+    return number
+
+
+def _otp_system(reader: _Reader) -> int:
+    return _within(reader.number("!B"), 1, 200, "system")  # 8.3
+
+
+def _otp_point(reader: _Reader) -> tuple[int, int]:
+    group = _within(reader.number("!H"), 1, 60_000, "group")  # 9.4
+    return group, _within(reader.number("!I"), 1, 4_000_000_000, "point")  # 9.5
+
+
+def _sorted_list(entries: Sequence[Any], what: str) -> None:  # 12.4, 13.5, 14.5
+    if not entries or any(after <= before for before, after in itertools.pairwise(entries)):
+        raise Unreadable(f"OTP: the list of {what} is empty, not sorted or names one twice")
+
+
 def read_otp(data: bytes) -> Frame:
     reader = _Reader(data)
     if reader.bytes(12) != b"OTP-E1.59\0\0\0":
         raise Unreadable("OTP: wrong packet identifier")
+    if len(data) > _OTP_LONGEST:
+        raise Unreadable(f"OTP: {len(data)} bytes, more than the {_OTP_LONGEST} a message may have")
     vector = reader.number("!H")
     if vector not in (1, 2):
         raise Unreadable(f"OTP: message type {vector}")
     message = _Reader(reader.bytes(reader.number("!H")))
     reader.end()
-    message.expect("!H", 0, "OTP: the footer")
-    message.bytes(16)  # component id
+    message.bytes(1)  # footer options
+    message.expect("!B", 0, "OTP: the length of the footer")
+    if not any(message.bytes(16)):
+        raise Unreadable("OTP: the component id is all zero")
     frame = Frame(OTP if vector == 1 else OTP_NAMES, sequence=message.number("!I"))
-    message.bytes(4 + 5)  # page, last page, options, reserved
-    _text(message.bytes(32).rstrip(b"\0"))
+    page = message.number("!H")
+    _within(page, 0, message.number("!H"), "page")  # 6.9
+    message.bytes(5)  # options, reserved
+    _padded_text(message.bytes(32))
     if vector == 1:
-        _transforms(_layer(message, 1, "transform layer"), frame)
+        layer = _layer(message, 1, "transform layer")
+        if len(data) < _OTP_SHORTEST_TRANSFORM:
+            raise Unreadable(f"OTP: {len(data)} bytes, less than a point with a module needs")
+        _transforms(layer, frame)
     else:
         _advertisement(message, frame)
     message.end()
@@ -181,20 +238,34 @@ def read_otp(data: bytes) -> Frame:
 
 
 def _transforms(layer: _Reader, frame: Frame) -> None:
-    frame.systems.add(layer.number("!B"))
+    frame.systems.add(_otp_system(layer))
     layer.bytes(8 + 1 + 4)  # timestamp, options, reserved
+    points = set()
+    highest: dict[int, int] = {}
     while layer.left():
         point = _layer(layer, 1, "point layer")
-        point.bytes(1 + 2)  # priority, group
-        number = point.number("!I")
+        priority = _within(point.number("!B"), 0, 200, "priority")  # 9.3
+        group, number = _otp_point(point)
+        if (priority, group, number) in points:  # 7.1.2.2
+            raise Unreadable(f"OTP: point {number} of group {group} comes twice")
+        points.add((priority, group, number))
         point.bytes(8 + 1 + 4)  # when it was sampled, options, reserved
+        modules = set()
         while point.left():
             maker, length = point.number("!H"), point.number("!H")
             module = _Reader(point.bytes(length))
-            if (maker, module.number("!H")) == (0, 1):  # ESTA, position
+            kind = module.number("!H")
+            if (maker, kind) in modules:  # 10
+                raise Unreadable(f"OTP: module {kind} of point {number} comes twice")
+            modules.add((maker, kind))
+            if maker != 0 or kind not in _OTP_MODULE_SIZES:  # 0 is ESTA
+                continue
+            if module.left() != _OTP_MODULE_SIZES[kind]:
+                raise Unreadable(f"OTP: module {kind} has {module.left()} bytes, not {_OTP_MODULE_SIZES[kind]}")
+            if kind == 1 and priority >= highest.get(number, 0):  # the position; the highest priority counts, 9.3
+                highest[number] = priority
                 unit = 1e3 if module.number("!B") & 0x80 else 1e6
                 frame.places[number] = tuple(value / unit for value in module.floats("!3i"))
-                module.end()
 
 
 def _advertisement(message: _Reader, frame: Frame) -> None:
@@ -203,19 +274,46 @@ def _advertisement(message: _Reader, frame: Frame) -> None:
         raise Unreadable(f"OTP: advertisement {kind}")
     layer = _Reader(message.bytes(message.number("!H")))
     layer.bytes(4)
-    if kind != 2:  # only the names matter here
-        return
-    names = _layer(layer, 1, "name advertisement")
+    entries = _layer(layer, 1, "advertised list")
     layer.end()
-    names.bytes(1 + 4)
-    while names.left():
-        frame.systems.add(names.number("!B"))
-        names.bytes(2)  # group
-        number = names.number("!I")
-        frame.names[number] = _text(names.bytes(32).rstrip(b"\0"))
+    if kind == 1:  # the modules a receiver wants
+        entries.bytes(4)
+        modules = []
+        while entries.left():
+            modules.append(entries.take("!HH"))
+        _sorted_list(modules, "modules")
+        return
+    answer = entries.number("!B") & 0x80
+    entries.bytes(4)
+    if not answer:  # the list of a request is ignored, 13.5 and 14.5
+        return
+    if kind == 3:
+        systems = []
+        while entries.left():
+            systems.append(_otp_system(entries))
+        _sorted_list(systems, "systems")
+        frame.systems.update(systems)
+        return
+    points = []
+    while entries.left():
+        system = _otp_system(entries)
+        group, number = _otp_point(entries)
+        points.append((system, group, number))
+        frame.systems.add(system)
+        frame.names[number] = _padded_text(entries.bytes(32))
+    _sorted_list(points, "points")
 
 
-# -- RTTrPM: big endian, a header and one trackable per marker ------------------------------------------------------
+# -- RTTrPM: big endian, a header and one trackable per marker; modules of an unknown type are to be ignored --------
+
+# Position, quaternion, Euler angles, tracked point, motion of the centroid and of a tracked point; without the
+# 3 bytes of type and size.
+_RTTRPM_MODULE_SIZES = {0x02: 26, 0x03: 34, 0x04: 28, 0x06: 27, 0x20: 48, 0x21: 49}
+
+
+def _modules(reader: _Reader) -> Iterator[tuple[int, _Reader]]:
+    for _ in range(reader.number("!B")):
+        yield reader.number("!B"), _Reader(reader.bytes(reader.number("!H") - 3))
 
 
 def read_rttrpm(data: bytes) -> Frame:
@@ -226,17 +324,19 @@ def read_rttrpm(data: bytes) -> Frame:
     reader.expect("!B", 0, "RTTrPM: the packet format")
     reader.expect("!H", len(data), "RTTrPM: the packet size")
     reader.bytes(4)  # context
-    for _ in range(reader.number("!B")):
-        reader.expect("!B", 1, "RTTrPM: the module type")
-        module = _Reader(reader.bytes(reader.number("!H") - 3))
+    for kind, module in _modules(reader):
+        if kind not in (0x01, 0x51):  # a trackable without and with a timestamp
+            continue
         name = _text(module.bytes(module.number("!B")))
-        for _ in range(module.number("!B")):
-            kind = module.number("!B")
-            part = _Reader(module.bytes(module.number("!H") - 3))
-            if kind == 2:
+        if kind == 0x51:
+            module.bytes(4)
+        for part_kind, part in _modules(module):
+            size = _RTTRPM_MODULE_SIZES.get(part_kind, part.left())
+            if part.left() != size:
+                raise Unreadable(f"RTTrPM: module {part_kind} has {part.left()} bytes, not {size}")
+            if part_kind == 0x02:
                 part.bytes(2)  # latency
                 frame.places[name] = part.floats("!3d")
-                part.end()
         module.end()
     reader.end()
     return frame
@@ -259,7 +359,7 @@ def read_osc(data: bytes) -> Frame:
     """``/station-check/<marker>`` with x, y and z, as the test settings have it sent."""
     reader = _Reader(data)
     head, _, number = _osc_text(reader).rpartition("/")
-    if head != "/station-check" or not number.isdecimal():
+    if head != "/station-check" or not re.fullmatch("[0-9]{1,9}", number):
         raise Unreadable("OSC: not the address of the test settings")
     if (tags := _osc_text(reader)) != ",fff":
         raise Unreadable(f"OSC: type tags {tags}")

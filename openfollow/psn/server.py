@@ -24,6 +24,7 @@ import pypsn
 
 from openfollow.axes import IDENTITY, AxisMap
 from openfollow.packet_chunking import MAX_DATAGRAM_BYTES, chunk_to_datagrams
+from openfollow.psn.chunk_flags import clear_data_chunk_bits
 from openfollow.psn.clock import psn_timestamp_usec
 from openfollow.psn.marker import Marker, is_marker_stale
 from openfollow.psn.viewer import VIEWER_GROUP, VIEWER_PORT, viewer_system_name
@@ -469,7 +470,7 @@ class PsnServer:
         single_header = self._make_psn_info(frame_id, timestamp, 1)
         single = encode(single_header, trackers)
         if len(single) <= MAX_DATAGRAM_BYTES:
-            self._send(single, stop_event)
+            self._send(clear_data_chunk_bits(single), stop_event)
             return
         chunks = chunk_to_datagrams(
             trackers,
@@ -494,7 +495,7 @@ class PsnServer:
             chunks = chunks[:_MAX_FRAME_PACKETS]
         header = self._make_psn_info(frame_id, timestamp, len(chunks))
         for chunk in chunks:
-            self._send(encode(header, chunk), stop_event)
+            self._send(clear_data_chunk_bits(encode(header, chunk)), stop_event)
 
     def _snapshot_markers(self) -> list[Marker]:
         """Return a consistent copy of the marker list under the lock."""

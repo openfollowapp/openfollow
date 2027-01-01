@@ -217,8 +217,6 @@ def read_otp(data: bytes) -> Frame:
         raise Unreadable(f"OTP: message type {vector}")
     message = _Reader(reader.bytes(reader.number("!H")))
     reader.end()
-    if vector == 1 and len(data) < _OTP_SHORTEST_TRANSFORM:
-        raise Unreadable(f"OTP: {len(data)} bytes, less than a point with a module needs")
     message.bytes(1)  # footer options
     message.expect("!B", 0, "OTP: the length of the footer")
     if not any(message.bytes(16)):
@@ -229,7 +227,10 @@ def read_otp(data: bytes) -> Frame:
     message.bytes(5)  # options, reserved
     _padded_text(message.bytes(32))
     if vector == 1:
-        _transforms(_layer(message, 1, "transform layer"), frame)
+        layer = _layer(message, 1, "transform layer")
+        if len(data) < _OTP_SHORTEST_TRANSFORM:
+            raise Unreadable(f"OTP: {len(data)} bytes, less than a point with a module needs")
+        _transforms(layer, frame)
     else:
         _advertisement(message, frame)
     message.end()

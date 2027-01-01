@@ -6,8 +6,10 @@
 from __future__ import annotations
 
 import importlib
+import itertools
 import random
 import re
+import uuid
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import ModuleType
@@ -129,9 +131,11 @@ def _openfollow(count: int) -> Iterator[tuple[str, bytes]]:
     """Every kind of packet OpenFollow sends for so many markers, enough of them split over several packets."""
     names = {number: _name(number) for number in range(1, count + 1)}
     sent: list[tuple[str, bytes]] = []
-    psn = PsnServer(system_name="Stätion", name_of=names.__getitem__)
+    clock = itertools.count(1_000_000, 1000).__next__
+    psn = PsnServer(system_name="Stätion", name_of=names.__getitem__, clock=clock)
     psn._send = lambda data, stop_event=None: sent.append(("psn", data))  # type: ignore[method-assign]
     otp = OtpServer(system_name="Stätion", system_number=200, priority=200)
+    otp._cid, otp._current_timestamp = uuid.UUID(int=1, version=4).bytes, clock  # type: ignore[method-assign]
     otp._send = lambda data, dest_ip, stop_event=None: sent.append(("otp", data))  # type: ignore[method-assign]
     markers = [psn.add_marker(number, name) for number, name in names.items()]
     for marker in markers:

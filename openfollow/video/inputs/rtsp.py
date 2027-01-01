@@ -7,12 +7,13 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from openfollow.runtime.receiver_bus import BusError
-from openfollow.uri_redaction import redact_uri, strip_uri_userinfo
+from openfollow.uri_redaction import redact_uri
 from openfollow.video.failure import ConnectionPhase, SourceKind, address_family_mismatch
 from openfollow.video.inputs._base import (
     RECORD_TAP,
@@ -69,6 +70,17 @@ def _endpoint_from_url(
             problem="the URL's port is not a usable number",
         )
     return SourceEndpoint(host=host, port=port, connection_oriented=connection_oriented)
+
+
+def _with_login(location: str, user: str, password: str) -> str:
+    """*location* carrying this login instead of its own, percent-encoded so that any character reaches the camera."""
+    scheme, sep, rest = location.partition("://")
+    if not sep:
+        return location
+    # Up to the first "/" or "?", as rtspsrc reads it: a "#" is part of a login typed into the URL.
+    authority = re.match(r"[^/?]*", rest)[0]  # type: ignore[index]  # matches anything
+    bare = rest[authority.rfind("@") + 1 :]
+    return f"{scheme}{sep}{quote(user, safe='')}:{quote(password, safe='')}@{bare}"
 
 
 class RtspInput(VideoInputBase):
@@ -156,6 +168,33 @@ class RtspInput(VideoInputBase):
         password = str(config.get("rtsp_password", "") or "")
         return user, password
 
+    @staticmethod
+    def _repeat_accepted_login(rtspsrc: Any, user: str, password: str) -> None:
+        """Let *rtspsrc* answer a camera that asks again for a login it took; the location's answers once only."""
+        import gi
+
+        gi.require_version("GstRtsp", "1.0")
+        from gi.repository import GstRtsp
+
+        options_sent = 0
+
+        def repeat(element: Any) -> None:
+            element.set_property("user-id", user)
+            element.set_property("user-pw", password)
+
+        def before_send(element: Any, message: Any) -> bool:
+            nonlocal options_sent
+            method = message.parse_request()[1]
+            if method == GstRtsp.RTSPMethod.OPTIONS:
+                options_sent += 1
+            elif method == GstRtsp.RTSPMethod.DESCRIBE and options_sent > 1:
+                # Most likely the camera asked for the login on OPTIONS and took it; a redirect looks the same.
+                repeat(element)
+            return True  # anything else keeps the message from being sent
+
+        rtspsrc.connect("before-send", before_send)
+        rtspsrc.connect("on-sdp", lambda element, _sdp: repeat(element))
+
     def create_pipeline(
         self,
         config: dict[str, Any],
@@ -183,14 +222,12 @@ class RtspInput(VideoInputBase):
         rtspsrc = Gst.ElementFactory.make("rtspsrc", "rtspsrc")
         if rtspsrc is None:
             raise RuntimeError("rtspsrc GStreamer element not found -- install gst-plugins-good")
-        # With explicit credentials, hand over a bare location: rtspsrc tries
-        # the URL's own userinfo first, so a stale one left in the URL would
-        # outrank what the operator typed into the login fields.
-        location = strip_uri_userinfo(rtsp_url) if (user or password) else rtsp_url
+        # In the location, where rtspsrc offers a rejected login once; from its
+        # user-id / user-pw it offers it eight times, enough to lock a camera.
+        location = _with_login(rtsp_url, user, password) if (user or password) else rtsp_url
         rtspsrc.set_property("location", location)
         if user or password:
-            rtspsrc.set_property("user-id", user)
-            rtspsrc.set_property("user-pw", password)
+            self._repeat_accepted_login(rtspsrc, user, password)
         # Must expire before our connection timeout, or we tear the pipeline
         # down before the element can say why it failed.
         rtspsrc.set_property("tcp-timeout", _TCP_TIMEOUT_US)

@@ -48,6 +48,7 @@ hiddenimports = [
     "gi.repository.GdkPixbuf",
     "gi.repository.Gst",
     "gi.repository.GstApp",
+    "gi.repository.GstRtsp",
     "gi.repository.GstVideo",
     "gi.repository.Rsvg",
     "cairo",

@@ -12,6 +12,9 @@ from dataclasses import dataclass
 from openfollow.video.failure import ConnectionPhase
 from openfollow.video.inputs._base import ReconnectPolicy
 
+# Waits after one, two, ... rejected logins in a row. Cameras lock the login after a handful of them.
+LOGIN_RETRY_S = (30.0, 60.0, 120.0, 240.0, 300.0)
+
 
 @dataclass(frozen=True)
 class ReconnectSchedule:
@@ -30,6 +33,9 @@ class ReceiverStateMachine:
         self.reconnect_attempt = 0
         self.reconnect_source_id: int | None = None
         self.connection_timeout_id: int | None = None
+
+        # Rejected logins since a frame arrived or the source was set.
+        self.login_rejections = 0
 
         self.connected = False
         self.video_flow_detected = False
@@ -169,6 +175,7 @@ class ReceiverStateMachine:
         self.note_phase(ConnectionPhase.DECODING)
         if not self.connected:
             self.connected = True
+            self.login_rejections = 0
             return True
         return False
 
@@ -207,6 +214,19 @@ class ReceiverStateMachine:
             policy.max_delay,
         )
         return ReconnectSchedule(attempt=self.reconnect_attempt, delay_ms=delay_ms)
+
+    def note_login_rejected(self, policy: ReconnectPolicy) -> None:
+        """Count the rejection and end the quick attempts: the background retry waits ``login_retry_s``."""
+        self.login_rejections += 1
+        if policy.heal_interval > 0:
+            self.reconnect_attempt = max(self.reconnect_attempt, policy.max_attempts - 1)
+
+    @property
+    def login_retry_s(self) -> float:
+        """The least wait before the login is offered again, 0 for none."""
+        # A camera that showed video may refuse the login once while it restarts.
+        counted = self.login_rejections - self.video_seen
+        return LOGIN_RETRY_S[min(counted, len(LOGIN_RETRY_S)) - 1] if counted > 0 else 0.0
 
     def should_fallback_to_placeholder(self, policy: ReconnectPolicy) -> bool:
         max_attempts = policy.max_attempts

@@ -646,6 +646,7 @@ class GstNativeSinkReceiver:
         if source_type != self._source_type or not self._is_current_source(primary):
             self._state.forget_video_history()
         self._state.reset_reconnect_backoff()
+        self._state.login_rejections = 0
         self._state.deactivate_source_selection()
         self._input.cleanup()
 
@@ -1097,6 +1098,7 @@ class GstNativeSinkReceiver:
             self._input_config[fields[0].name] = source_name
 
         self._state.reset_reconnect_backoff()
+        self._state.login_rejections = 0
         self._state.deactivate_source_selection()
 
         self._cancel_connection_timeout()
@@ -1387,6 +1389,8 @@ class GstNativeSinkReceiver:
         if lost:
             self._state.mark_video_lost()
 
+        if failure is VideoFailure.UNAUTHORIZED:
+            self._state.note_login_rejected(self._reconnect_policy)
         # Looked up again during the backoff when the answer has expired.
         self._input.__class__.prefetch(self._input_config)
         schedule = self._state.build_reconnect_schedule(self._reconnect_policy)
@@ -1459,13 +1463,6 @@ class GstNativeSinkReceiver:
         should_fallback = self._state.should_fallback_to_placeholder(self._reconnect_policy)
 
         if should_fallback:
-            source_label = self._input.get_source_label(self._input_config)
-            logger.warning(
-                "Max reconnect attempts (%d) reached for source '%s'. Falling back to no-signal placeholder.",
-                max_attempts,
-                source_label,
-            )
-
             self._state.reset_reconnect_backoff()
             # Keep the reason that actually got us here. The last attempt's
             # error is what tells the operator whether to check the password,
@@ -1477,6 +1474,15 @@ class GstNativeSinkReceiver:
             # thread, so three property reads could compose the terminal state
             # out of two different ones.
             prior = self._status_marker.snapshot()
+            source_label = self._input.get_source_label(self._input_config)
+            if prior.failure is VideoFailure.UNAUTHORIZED:
+                logger.warning("Source '%s' rejected the login. Falling back to no-signal placeholder.", source_label)
+            else:
+                logger.warning(
+                    "Max reconnect attempts (%d) reached for source '%s'. Falling back to no-signal placeholder.",
+                    max_attempts,
+                    source_label,
+                )
             reason = prior.error_message or f"No {self._input.display_name} connection"
             held = self._state.video_seen
             if self._input_caps.has_source_selection:
@@ -1572,6 +1578,9 @@ class GstNativeSinkReceiver:
         interval = self._reconnect_policy.heal_interval
         if interval <= 0:
             return
+        if self._status_marker.failure is VideoFailure.UNAUTHORIZED:
+            interval = max(interval, self._state.login_retry_s)
+            logger.info("The login is offered again in %.0f s.", interval)
         # Mirror _schedule_reconnect's full cancel set so a heal tick starts
         # from a known-clean timer state. _do_heal calls _do_reconnect, which
         # arms a connection timeout; without cancelling the connection-timeout

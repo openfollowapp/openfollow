@@ -320,7 +320,10 @@ Each of these has broken before or would break silently. The guides hold the why
 - SRT `decodebin` pads are `src_0`: don't filter by pad name.
 - Pi Camera caps pin `format=I420`, never colorimetry. Never unload a camera
   overlay under a streaming pipeline.
-- URL credentials are stripped before the URL reaches the element, and every
+- The login fields replace a credential in the URL before it reaches the
+  element. `rtspsrc` gets the login in its `location`, and in `user-id` /
+  `user-pw` only once the camera seems to have taken it: from those it repeats a rejected
+  one until the camera locks. Every
   surface that shows, logs or exports a stream URL goes through
   `uri_redaction` (logs through `redact_log_line`).
 

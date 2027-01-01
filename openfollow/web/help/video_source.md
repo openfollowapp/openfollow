@@ -72,7 +72,7 @@ A change rebuilds the video input and clears the camera calibration, so run the 
 ## Connection recovery
 
 - **Stall Timeout (s)** – a feed that delivers no frame for this long is rebuilt. Default `3.0`; `0` disables it.
-- **Heal Interval (s)** – how often a lost network feed is retried. Default `5.0`; `0` disables it.
+- **Heal Interval (s)** – how often a lost network feed is retried. Default `5.0`; `0` disables it. A rejected login waits 30 s to 5 min, so that the camera does not lock it; saving a new one tries at once.
 - A source that has shown video keeps its last picture while it is lost, under a red **LIVE VIDEO LOST** card; **Video recovered** shows when it returns.
 - **Preview** – a snapshot of the input, every two seconds.
 

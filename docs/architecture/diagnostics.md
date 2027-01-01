@@ -5,7 +5,7 @@ Covers `uri_redaction.py`, `power_health.py`, `web/diagnostics.py`, `runtime/rem
 ## Credential redaction (`uri_redaction.py`)
 Stream URLs carry credentials inline (RTSP userinfo, the SRT `?passphrase=`, a camera login as `user=` / `password=` in the query or the path), so [`openfollow/uri_redaction.py`](../../openfollow/uri_redaction.py) is the one home for stripping them. It sits outside both the video and web packages because both reach for it, and it depends on nothing but the stdlib.
 
-- `redact_uri(uri)` – a whole URI, for labels and our own log formatting. `strip_uri_userinfo` / `strip_uri_query_key` hand a *bare* URI to an element that authenticates from explicit properties instead. Both operate on the query **textually**: a round trip through `urlencode` would percent-escape an SRT `?streamid=r=0,m=request` purely because an unrelated field was filled in, and would render the `***` mask as `%2A%2A%2A`.
+- `redact_uri(uri)` – a whole URI, for labels and our own log formatting. `strip_uri_userinfo` and `strip_uri_query_key` take a credential out of a URI; the second also makes room for the SRT passphrase typed into the form. Both operate on the query **textually**: a round trip through `urlencode` would percent-escape an SRT `?streamid=r=0,m=request` purely because an unrelated field was filled in, and would render the `***` mask as `%2A%2A%2A`.
 - `redact_uris_in_text(text)` – for free text where a URI is one token among many. It matches `scheme://userinfo@` rather than extracting a whole URI, so two URIs adjacent on one line are each redacted instead of being swallowed as a single run.
 
 Three surfaces consume it, and **a new one that displays, logs, or exports a stream URL must too**:

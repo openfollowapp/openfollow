@@ -47,6 +47,16 @@ class TestPhaseOrdering:
 
 
 class TestClassification:
+    @pytest.mark.parametrize("answer", ["Forbidden (403)", "Error (403): Forbidden", "Error (401): Unauthorized"])
+    def test_a_refused_login_is_named_whatever_code_it_comes_with(self, answer: str) -> None:
+        failure = classify_failure(
+            phase=ConnectionPhase.STARTING,
+            domain=RESOURCE_DOMAIN,
+            code=RESOURCE_OPEN_READ,
+            debug=f"gstrtspsrc.c: {answer}",
+        )
+        assert failure is VideoFailure.UNAUTHORIZED
+
     @pytest.mark.parametrize(
         ("phase", "domain", "code", "message", "expected"),
         [

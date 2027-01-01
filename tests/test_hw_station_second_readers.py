@@ -1,0 +1,245 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 OpenFollow Project
+# Copyright (C) 2026 Paul Hermann and Michel Honold
+"""OpenFollow's packets and the readers of the station checks, held against readers written from the documents alone."""
+
+from __future__ import annotations
+
+import importlib
+import random
+import re
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import pytest
+from pythonosc.osc_message_builder import OscMessageBuilder
+
+from openfollow.otp.server import OtpServer
+from openfollow.psn.server import PsnServer
+from openfollow.rttrpm.server import encode_rttrpm_packet
+from tests import _blind_otp, _blind_readers
+from tests._outside_packets import PACKETS
+
+_TEST_PI = Path(__file__).resolve().parents[1] / "scripts" / "hw_validation" / "test_pi"
+
+Said = dict[str, Any]  # what a reader says of a packet, by the names of the fields of ``Frame``
+
+
+@pytest.fixture
+def receivers(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    monkeypatch.syspath_prepend(str(_TEST_PI))
+    return importlib.import_module("station_check.receivers")
+
+
+# --------------------------------------------------------------------------- #
+# What the second readers say, in the words of the first
+# --------------------------------------------------------------------------- #
+
+
+class _Open(Exception):
+    """The document does not say what this packet means."""
+
+
+def _axes(values: dict[str, Any], prefix: str = "") -> tuple[float, ...]:
+    return tuple(values[f"{prefix}{axis}"] for axis in "xyz")
+
+
+def _psn(data: bytes) -> Said:
+    packet = _blind_readers.read_psn(data)
+    trackers = packet.get("tracker_list", [])
+    if any("repeated" in part for part in (packet, *trackers)):
+        raise _Open("a chunk comes twice")
+    return {
+        "output": "psn" if packet["packet"] == "psn_data_packet" else "psn info",
+        "sequence": packet["packet_header"]["frame_id"],
+        "places": {t["tracker_id"]: _axes(t["pos"], "pos_") for t in trackers if "pos" in t},
+        "speeds": {t["tracker_id"]: _axes(t["speed"], "speed_") for t in trackers if "speed" in t},
+        "valid": {t["tracker_id"]: t["status"]["validity"] for t in trackers if "status" in t},
+        "names": {t["tracker_id"]: t["tracker_name"] for t in trackers if "tracker_name" in t},
+    }
+
+
+def _otp(data: bytes) -> Said:
+    packet = _blind_otp.read_otp(data)
+    said: Said = {"output": "otp names", "sequence": packet["otp_layer"]["folio_number"]}
+    if packet["message_type"] == "transform":
+        layer = packet["transform_layer"]
+        modules = [(p["point_number"], m) for p in layer.get("points", []) for m in p["modules"]]
+        said["output"] = "otp"
+        said["systems"] = {layer.get("system_number")}
+        said["places"] = {
+            number: tuple(value / (1e3 if module["scaling"] else 1e6) for value in _axes(module))
+            for number, module in modules
+            if module["module"] == "position"
+        }
+    elif packet["message_type"] == "name_advertisement":
+        points = packet["name_advertisement_layer"]["list_of_address_point_descriptions"]
+        said["names"] = {point["point_number"]: point["point_name"] for point in points}
+        said["systems"] = {point["system_number"] for point in points}
+    elif packet["message_type"] == "system_advertisement":
+        said["systems"] = set(packet["system_advertisement_layer"]["list_of_system_numbers"])
+    return said
+
+
+def _rttrpm(data: bytes) -> Said:
+    packet = _blind_readers.read_rttrpm(data)
+    return {
+        "output": "rttrpm",
+        "sequence": packet["header"]["packet_id"],
+        "places": {
+            trackable["name"]: _axes(module)
+            for trackable in packet.get("packet_modules", [])
+            for module in trackable["packet_modules"]
+            if module["module"] == "centroid_position"
+        },
+    }
+
+
+def _osc(data: bytes) -> Said:
+    packet = _blind_readers.read_osc(data)
+    address, _, number = packet.get("address_pattern", "").rpartition("/")
+    if address != "/station-check" or not re.fullmatch("[0-9]+", number) or packet.get("type_tag_string") != ",fff":
+        raise _Open("fine as OSC, but not what the checks have set up")
+    return {"output": "osc", "places": {int(number): tuple(part["value"] for part in packet["arguments"])}}
+
+
+_SECOND: dict[str, Callable[[bytes], Said]] = {"psn": _psn, "otp": _otp, "rttrpm": _rttrpm, "osc": _osc}
+
+
+# --------------------------------------------------------------------------- #
+# Packets
+# --------------------------------------------------------------------------- #
+
+_PLACES = [(-4.123, 5.75, 2.5), (0.0, -0.001, 0.0), (1234.5, -2000.0, 99.875), (5.999, 0.25, 0.125)]
+_NAMES = ["Spot 1", "Søren", "", "Followspot stage right, front tøss", "日本語"]
+
+
+def _openfollow(count: int) -> Iterator[tuple[str, bytes]]:
+    """Every kind of packet OpenFollow sends for so many markers, enough of them split over several packets."""
+    names = {number: _NAMES[number % len(_NAMES)] or "x" for number in range(1, count + 1)}
+    sent: list[tuple[str, bytes]] = []
+    psn = PsnServer(system_name="Stätion", name_of=names.__getitem__)
+    psn._send = lambda data, stop_event=None: sent.append(("psn", data))  # type: ignore[method-assign]
+    otp = OtpServer(system_name="Stätion", system_number=200, priority=200)
+    otp._send = lambda data, dest_ip, stop_event=None: sent.append(("otp", data))  # type: ignore[method-assign]
+    markers = [psn.add_marker(number, name) for number, name in names.items()]
+    for marker in markers:
+        marker.set_pos(*_PLACES[marker.marker_id % len(_PLACES)])
+        otp.register_marker(marker)
+    psn._send_data_packet()
+    psn._send_info_packet()
+    otp._send_transform_packet()
+    otp._send_advertisement_packets()
+    yield from sent
+    yield "rttrpm", encode_rttrpm_packet(4_000_000_000, markers, context=7)
+    message = OscMessageBuilder("/station-check/1")
+    for value in _PLACES[0]:
+        message.add_arg(value, "f")
+    yield "osc", message.build().dgram
+
+
+def _first(receivers: ModuleType, output: str, data: bytes) -> Said:
+    return vars(receivers.READERS[output](data))
+
+
+def _rounded(said: Said) -> str:
+    """As text, which takes a value that is no number for equal to itself."""
+    places = {key: tuple(round(value, 9) for value in place) for key, place in said.get("places", {}).items()}
+    empty = {"sequence": None, "speeds": {}, "valid": {}, "names": {}, "systems": set()}
+    whole = {**empty, **said, "places": places}
+    whole.pop("at", None)
+    return repr(sorted(whole.items()))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("count", [0, 1, 6, 60])
+def test_openfollow_follows_the_documents_to_the_letter(receivers: ModuleType, count: int) -> None:
+    packets = list(_openfollow(count))
+    assert {output for output, _data in packets} == set(_SECOND) - (set() if count else {"psn"})
+    for output, data in packets:
+        assert _rounded(_first(receivers, output, data)) == _rounded(_SECOND[output](data))
+        if output == "otp":
+            assert _blind_otp.read_otp(data)["remarks"] == []
+        elif output != "osc":
+            read = _blind_readers.read_psn if output == "psn" else _blind_readers.read_rttrpm
+            assert "'unknown'" not in repr(read(data))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("label", PACKETS)
+def test_both_readers_take_a_packet_from_elsewhere_for_the_same(receivers: ModuleType, label: str) -> None:
+    output, data, _holds = PACKETS[label]
+    assert _rounded(_first(receivers, output, data)) == _rounded(_SECOND[output](data))
+
+
+# Where only one of the two refuses a packet, and the document allows both.
+_ONLY_THE_FIRST = {
+    "psn": r"not UTF-8"  # the document names no encoding
+    r"|PSN: version"  # it does not say what a receiver does with another one
+    r"|says that it holds data, not chunks",  # an empty one, where the flag says nothing
+    # A receiver ignores such a layer; a sender must not use it, and a sender is what the checks look at.
+    "otp": r"vector of the (transform|point) layer"
+    # Left open: how the name of a point is encoded, whether a list may name something twice, and whether a point may
+    # come twice with different modules.
+    r"|not UTF-8|names one twice|of group \d+ comes twice",
+    "rttrpm": r"the packet format",  # others are allowed, but not described
+    "osc": r"$^",
+}
+_ONLY_THE_SECOND = {
+    "psn": r"$^",
+    "otp": r"$^",
+    "rttrpm": r"stands outside a trackable"  # not forbidden in so many words
+    r"|module 0x22|zone",  # the first passes over zones, which OpenFollow does not send
+    "osc": r"$^",
+}
+
+
+def _damaged(data: bytes, chance: random.Random) -> bytes:
+    found = bytearray(data)
+    at = chance.randrange(len(found))
+    how = chance.random()
+    if how < 0.6:
+        for _ in range(chance.choice((1, 1, 2))):
+            at = chance.randrange(min(len(found), 160))
+            found[at] = chance.choice((0, 1, 2, 3, 255, found[at] ^ 128, found[at] ^ 1, chance.randrange(256)))
+    elif how < 0.75:
+        del found[at:]
+    elif how < 0.9:
+        found[at:at] = chance.randbytes(chance.choice((1, 2, 4)))
+    else:
+        del found[at : at + chance.choice((1, 2, 4))]
+    return bytes(found)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("output", _SECOND)
+def test_both_readers_refuse_the_same_damaged_packets(receivers: ModuleType, output: str) -> None:
+    whole = [packet.data for packet in PACKETS.values() if packet.output == output]
+    whole += [data for kind, data in _openfollow(2) if kind == output]
+    chance = random.Random(1)
+    read = 0
+    for _ in range(4000):
+        data = _damaged(chance.choice(whole), chance)
+        refused: list[str] = []
+        said: list[str] = []
+        try:
+            said.append(_rounded(_first(receivers, output, data)))
+        except receivers.Unreadable as exc:
+            refused.append(str(exc))
+        try:
+            said.append(_rounded(_SECOND[output](data)))
+        except (_blind_readers.Malformed, _blind_otp.Malformed) as exc:
+            refused.append(str(exc))
+            only = _ONLY_THE_SECOND
+        except _Open:
+            continue
+        else:
+            only = _ONLY_THE_FIRST
+        if len(refused) == 1:
+            assert re.search(only[output], refused[0]), f"{refused[0]}: {data.hex()}"
+        elif said:
+            assert said[0] == said[1], data.hex()
+            read += 1
+    assert read > 100  # enough of them were still readable to say something about the values

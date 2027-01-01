@@ -3,9 +3,9 @@
 # Copyright (C) 2026 Paul Hermann and Michel Honold
 """How the station checks read PSN, OTP, RTTrPM and OSC, and what they object to.
 
-That a reader is right is shown with ``_outside_packets``, for OSC with ``pythonosc``. The other packets come from
-OpenFollow's encoders; PSN ones are put together here by the protocol description, since ``pypsn`` marks every chunk
-as one that holds chunks.
+That a reader is right is shown with ``_outside_packets``, for OSC with ``pythonosc``, and by a second set of
+readers in ``test_hw_station_second_readers.py``. The other packets come from OpenFollow's encoders or are put
+together here by the protocol description, PSN ones always, since ``pypsn`` marks every chunk as one that holds chunks.
 """
 
 from __future__ import annotations
@@ -161,15 +161,66 @@ def _rttrpm_module(kind: int, body: bytes) -> bytes:
     return struct.pack("!BH", kind, 3 + len(body)) + body
 
 
+def _rttrpm_packet(*modules: bytes) -> bytes:
+    body = b"".join(modules)
+    return struct.pack("!HHHIBHIB", 0x4154, 0x4334, 2, 5, 0, 18 + len(body), 0, len(modules)) + body
+
+
 @pytest.mark.unit
 def test_rttrpm_modules_of_another_type_do_not_hide_the_position(tool: SimpleNamespace) -> None:
     """The protocol has a second kind of trackable, with a timestamp, and wants unknown types ignored everywhere."""
     place = _rttrpm_module(2, struct.pack("!H3d", 0, 1.0, 2.0, 3.0))
     unknown = _rttrpm_module(0x99, b"?")
     timed = _rttrpm_module(0x51, b"\x04Spot" + struct.pack("!IB", 77, 2) + unknown + place)
-    body = unknown + timed + unknown
-    data = struct.pack("!HHHIBHIB", 0x4154, 0x4334, 2, 5, 0, 18 + len(body), 0, 3) + body
-    assert tool.receivers.read_rttrpm(data).places == {"Spot": (1.0, 2.0, 3.0)}
+    assert tool.receivers.read_rttrpm(_rttrpm_packet(unknown, timed, unknown)).places == {"Spot": (1.0, 2.0, 3.0)}
+
+
+def _otp_pdu(vector: int, body: bytes) -> bytes:
+    return struct.pack("!HH", vector, len(body)) + body
+
+
+def _otp_message(vector: int, body: bytes) -> bytes:
+    layer = bytes(2) + _CID + bytes(4 + 4 + 5 + 32) + body
+    return b"OTP-E1.59\0\0\0" + _otp_pdu(vector, layer)
+
+
+def _otp_layer(system: int, points: bytes) -> bytes:
+    return _otp_message(1, _otp_pdu(1, bytes([system]) + bytes(13) + points))
+
+
+def _otp_point(modules: bytes) -> bytes:
+    return _otp_pdu(1, struct.pack("!BHI", 100, 1, 7) + bytes(13) + modules)
+
+
+def _otp_module(kind: int, size: int) -> bytes:
+    return _otp_pdu(0, struct.pack("!H", kind) + bytes(size))
+
+
+_OTP_ANSWER = b"\x80" + bytes(4)
+
+
+def _otp_list(kind: int, body: bytes) -> bytes:
+    return _otp_message(2, _otp_pdu(kind, bytes(4) + _otp_pdu(1, body)))
+
+
+def _otp_named(point: int) -> bytes:
+    return struct.pack("!BHI32s", 1, 1, point, b"A")
+
+
+@pytest.mark.unit
+def test_what_an_otp_receiver_has_to_ignore_is_no_error(tool: SimpleNamespace) -> None:
+    """Options and reserved fields are for later versions; modules may be anybody's; a request carries no list."""
+    data = bytearray(_otp(1, _PLACES))
+    for at in (16, 42, 43, 92, 93, 116, 117):
+        data[at] |= 0x7F
+    frame = tool.receivers.read_otp(bytes(data))
+    assert (frame.systems, frame.places.keys()) == ({200}, {1, 2})
+    strange = _otp_pdu(0x1234, struct.pack("!H", 1) + b"?") + _otp_module(9, 3)
+    place = _otp_pdu(0, struct.pack("!HB3i", 1, 0x80, 1000, 2000, 3000))
+    assert tool.receivers.read_otp(_otp_layer(1, _otp_point(strange + place))).places == {7: (1.0, 2.0, 3.0)}
+    for kind in (2, 3):
+        request = tool.receivers.read_otp(_otp_list(kind, bytes(5) + b"?"))
+        assert (request.names, request.systems) == ({}, set())
 
 
 # What pypsn sends for a position.
@@ -187,8 +238,12 @@ def _psn_value(number: int, size: int) -> bytes:
     return _chunk(0x6755, _psn_header(1) + _chunk(1, _chunk(4, _chunk(number, bytes(size)), True), True), True)
 
 
+def _put(data: bytes, at: int, part: bytes) -> bytes:
+    return data[:at] + part + data[at + len(part) :]
+
+
 def _flip(data: bytes, at: int) -> bytes:
-    return data[:at] + bytes([data[at] ^ 0xFF]) + data[at + 1 :]
+    return _put(data, at, bytes([data[at] ^ 0xFF]))
 
 
 @pytest.mark.unit
@@ -213,7 +268,37 @@ def _flip(data: bytes, at: int) -> bytes:
         ("psn", _chunk(0x6756, _psn_header(1) + _chunk(2, _chunk(1, _chunk(0, b"\xff"), True), True), True), "UTF-8"),
         ("otp", _flip(_otp(1, _PLACES), 0), "identifier"),
         ("otp", _flip(_otp(1, _PLACES), 13), "message type"),
-        ("otp", _flip(_otp(1, _PLACES), 16), "footer"),
+        ("otp", _flip(_otp(1, _PLACES), 17), "footer"),
+        ("otp", _put(_otp(1, _PLACES), 18, bytes(16)), "component id"),
+        ("otp", _put(_otp(1, _PLACES), 38, b"\0\1\0\0"), "page 1, not 0 to 0"),
+        ("otp", _put(_otp(1, _PLACES), 78, b"x"), "not filled up"),
+        ("otp", _put(_otp(1, _PLACES), 83, b"\0"), "system 0"),
+        ("otp", _put(_otp(1, _PLACES), 83, b"\xc9"), "system 201"),
+        ("otp", _put(_otp(1, _PLACES), 101, b"\xc9"), "priority 201"),
+        ("otp", _put(_otp(1, _PLACES), 102, b"\0\0"), "group 0"),
+        ("otp", _put(_otp(1, _PLACES), 102, b"\xea\x61"), "group 60001"),
+        ("otp", _put(_otp(1, _PLACES), 104, bytes(4)), "point 0"),
+        ("otp", _put(_otp(1, _PLACES), 104, struct.pack("!I", 4_000_000_001)), "point 4000000001"),
+        ("otp", _otp_layer(1, _otp_point(_otp_module(1, 13)) * 2), "point 7 of group 1 comes twice"),
+        ("otp", _otp_layer(1, _otp_point(_otp_module(9, 1) * 2)), "module 9 of point 7 comes twice"),
+        *(
+            ("otp", _otp_layer(1, _otp_point(_otp_module(kind, size + 1))), f"module {kind} has {size + 1} bytes")
+            for kind, size in enumerate((13, 24, 12, 24, 12, 7), 1)
+        ),
+        ("otp", _otp_layer(1, _otp_point(_otp_module(9, 1400))), "1527 bytes"),
+        ("otp", _flip(PACKETS["otp modules"].data, 88), "advertised list"),
+        ("otp", _flip(PACKETS["otp systems"].data, 88), "advertised list"),
+        ("otp", _otp_list(1, bytes(4)), "the list of modules is empty"),
+        ("otp", _otp_list(1, bytes(4) + bytes.fromhex("00000003 00000001")), "modules is empty, not sorted"),
+        ("otp", _otp_list(1, bytes(4) + bytes.fromhex("00000001 0000")), "expected"),
+        ("otp", _otp_list(2, _OTP_ANSWER), "the list of points is empty"),
+        ("otp", _otp_list(2, _OTP_ANSWER + _otp_named(2) + _otp_named(1)), "the list of points is empty, not sorted"),
+        ("otp", _otp_list(2, _OTP_ANSWER + _otp_named(1) * 2), "names one twice"),
+        ("otp", _otp_list(2, _OTP_ANSWER + _otp_named(0)), "point 0"),
+        ("otp", _otp_list(2, _OTP_ANSWER + _otp_named(1)[:-1] + b"x"), "not filled up"),
+        ("otp", _otp_list(3, _OTP_ANSWER), "the list of systems is empty"),
+        ("otp", _otp_list(3, _OTP_ANSWER + b"\2\1"), "the list of systems is empty, not sorted"),
+        ("otp", _otp_list(3, _OTP_ANSWER + b"\0"), "system 0"),
         ("otp", _otp(1, _PLACES) + b"\0", "1 bytes too many"),
         ("otp", _otp(1, _PLACES)[:-1], "bytes expected"),
         ("otp", _flip(_otp(1, _PLACES), 80), "transform layer"),
@@ -222,6 +307,10 @@ def _flip(data: bytes, at: int) -> bytes:
         ("rttrpm", _flip(_rttrpm(1, _PLACES), 12), "packet size"),
         ("rttrpm", _rttrpm(1, _PLACES)[:-1], "packet size"),
         ("rttrpm", _rttrpm(1, _PLACES)[:20] + b"\x02" + _rttrpm(1, _PLACES)[21:], "bytes expected"),
+        *(
+            ("rttrpm", _rttrpm_packet(_rttrpm_module(1, b"\1A\1" + _rttrpm_module(kind, bytes(size + 1)))), "module")
+            for kind, size in {0x02: 26, 0x03: 34, 0x04: 28, 0x06: 27, 0x20: 48, 0x21: 49}.items()
+        ),
         ("osc", _osc(1, _PLACES[1], "/other/"), "address"),
         ("osc", _osc(1, _PLACES[1]).replace(b",fff", b",ffi"), "type tags ,ffi"),
         ("osc", _osc(1, _PLACES[1])[:-1], "bytes expected"),

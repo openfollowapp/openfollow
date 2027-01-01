@@ -1346,6 +1346,7 @@ def test_listener_status_defaults_when_stopped() -> None:
         "multicast_group": "",
         "multicast_iface": "",
         "multicast_joined": False,
+        "multicast_index": 0,
         "allowed_sender_ips": [],
     }
 
@@ -1723,6 +1724,59 @@ def test_restart_listener_joins_the_group_on_the_pinned_interface(monkeypatch: p
 
 @pytest.mark.integration
 @pytest.mark.skipif(not _PYTHONOSC_AVAILABLE, reason="python-osc not installed")
+def test_an_unpinned_membership_is_taken_anew_on_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The kernel drops it with its adapter, which the service cannot see, so an unchanged interface must not
+    short-circuit a rejoin. The index recorded is the one the routing table named at the join."""
+    svc = OscService()
+    index = [3]
+    sockets: list[object] = []
+    joins_ok = [True]
+    monkeypatch.setattr(service_module, "unpinned_multicast_iface", lambda group: ("", index[0]))
+    monkeypatch.setattr(
+        service_module, "_join_multicast_group", lambda sock, *a, **kw: sockets.append(sock) or joins_ok[0]
+    )
+    bind_free_udp_port(lambda p: svc.start_listener(p, allowed_ips=(), multicast_group="239.1.2.3"))
+    try:
+        assert svc.listener_status()["multicast_index"] == 3
+        index[0] = 4
+        assert svc.set_multicast_iface("") is True
+        assert len(sockets) == 1, "nothing to move and no rejoin asked for"
+        assert svc.set_multicast_iface("", rejoin=True) is True
+        assert len(sockets) == 2
+        assert sockets[1] is not sockets[0]
+        assert svc.listener_status()["multicast_index"] == 4
+
+        joins_ok[0] = False
+        assert svc.set_multicast_iface("", rejoin=True) is False
+        assert svc.listener_status()["multicast_index"] == 0
+
+        joins_ok[0] = True
+        assert svc.set_multicast_iface("10.0.0.9", "eth1") is True
+        assert svc.listener_status()["multicast_index"] == 0, "a pinned membership follows its pin"
+    finally:
+        svc.shutdown()
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(not _PYTHONOSC_AVAILABLE, reason="python-osc not installed")
+def test_an_unpinned_join_without_a_route_names_the_stations_address(monkeypatch: pytest.MonkeyPatch) -> None:
+    svc = OscService()
+    joined_on: list[str | None] = []
+    monkeypatch.setattr(service_module, "unpinned_multicast_iface", lambda group: ("192.0.2.10", 3))
+    monkeypatch.setattr(
+        service_module, "_join_multicast_group", lambda *a, iface_ip="", iface="": joined_on.append(iface_ip) or True
+    )
+    bind_free_udp_port(lambda p: svc.start_listener(p, allowed_ips=(), multicast_group="239.1.2.3"))
+    try:
+        status = svc.listener_status()
+    finally:
+        svc.shutdown()
+    assert joined_on == ["192.0.2.10"]
+    assert (status["multicast_iface"], status["multicast_index"]) == ("", 3), "still no pin"
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(not _PYTHONOSC_AVAILABLE, reason="python-osc not installed")
 def test_moving_the_membership_rebuilds_the_socket_that_held_it(monkeypatch: pytest.MonkeyPatch) -> None:
     """A membership is released by closing the socket, never by dropping it.
 
@@ -2022,6 +2076,7 @@ def test_stop_listener_clears_the_membership(monkeypatch: pytest.MonkeyPatch) ->
         "multicast_group": "",
         "multicast_iface": "",
         "multicast_joined": False,
+        "multicast_index": 0,
         "allowed_sender_ips": [],
     }
 

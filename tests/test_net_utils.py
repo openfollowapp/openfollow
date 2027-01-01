@@ -35,6 +35,7 @@ from openfollow.net_utils import (
     resolve_web_bind,
     route_source,
     tcp_port_shared,
+    unpinned_multicast_iface,
 )
 from tests import _driver_alias
 from tests._port_sharing import STATION_ADDRESS, SharingKernel, share_ports
@@ -1245,6 +1246,48 @@ def test_route_source_is_none_where_nothing_routes(probes) -> None:
     probes.error = 101
     assert route_source("203.0.113.20") is None
     assert probes.made[0].closed
+
+
+class TestUnpinnedMulticastIface:
+    GROUP = "239.20.20.20"
+
+    def _station(self, monkeypatch, routed: str | None, **addresses: str) -> None:
+        held = {name: [SimpleNamespace(family=socket.AF_INET, address=ip)] for name, ip in addresses.items()}
+        indexes = {name: 7 + n for n, name in enumerate(addresses)}
+        monkeypatch.setattr(net_utils_module.psutil, "net_if_addrs", lambda: held)
+        monkeypatch.setattr(net_utils_module.socket, "if_nametoindex", indexes.__getitem__)
+        monkeypatch.setattr(net_utils_module, "route_source", lambda address: routed)
+        monkeypatch.setattr(
+            net_utils_module, "get_primary_local_ipv4", lambda default: next(iter(addresses.values()), default)
+        )
+
+    def test_the_kernel_picks_where_the_group_has_a_route(self, monkeypatch) -> None:
+        self._station(monkeypatch, "198.51.100.5", eth0="192.0.2.10", eth1="198.51.100.5")
+        assert unpinned_multicast_iface(self.GROUP) == ("", 8)
+
+    def test_without_a_gateway_the_group_goes_on_the_primary_address(self, monkeypatch) -> None:
+        """Only the own subnet has a route there, and the kernel refuses a join that names no address."""
+        self._station(monkeypatch, None, eth0="192.0.2.10", eth1="198.51.100.5")
+        assert unpinned_multicast_iface(self.GROUP) == ("192.0.2.10", 7)
+
+    def test_a_station_without_an_address_has_none(self, monkeypatch) -> None:
+        self._station(monkeypatch, None)
+        assert unpinned_multicast_iface(self.GROUP) == ("", 0)
+
+    def test_an_address_no_interface_holds_gives_none(self, monkeypatch) -> None:
+        self._station(monkeypatch, "203.0.113.9", eth0="192.0.2.10")
+        assert unpinned_multicast_iface(self.GROUP) == ("", 0)
+
+    @pytest.mark.parametrize("fails", ["route_source", "get_iface_for_ip"])
+    def test_a_lookup_that_fails_gives_none(self, monkeypatch, fails: str) -> None:
+        """It runs while the listener restarts, which must not be left without one."""
+        self._station(monkeypatch, "192.0.2.10", eth0="192.0.2.10")
+
+        def _refuse(_value: str) -> str:
+            raise OSError(24, "Too many open files")
+
+        monkeypatch.setattr(net_utils_module, fails, _refuse)
+        assert unpinned_multicast_iface(self.GROUP) == ("", 0)
 
 
 def test_route_source_asks_ipv6_in_its_own_family(probes) -> None:

@@ -25,6 +25,9 @@ TRIES = 5  # wrong ones in a row from one address, then it has to wait
 LOCKED_S = 60.0
 PERMIT_S = 600.0
 MAX_ADDRESSES = 1000
+SESSION_S = 30 * 24 * 3600.0
+MAX_SESSIONS = 100
+PERSON = "a person"
 # A VPN into the local network counts as local.
 LOCAL = [
     ipaddress.ip_network(net)
@@ -56,7 +59,7 @@ def _key_hash(key: str) -> str:
 
 class Access:
     def __init__(self, path: Path, clock: Callable[[], float] = time.monotonic) -> None:
-        self._path, self._clock = path, clock
+        self._path, self._sessions, self._clock = path, path.with_name("sessions.json"), clock
         self._lock = threading.Lock()  # one try after the other, or many at once would count as few
         self._wrong: dict[str, tuple[int, float]] = {}  # per address, how many and when the last one came
 
@@ -120,6 +123,45 @@ class Access:
         """The names of the keys, with the time each was made."""
         return {name: entry["created"] for name, entry in self._read()["keys"].items()}
 
+    def has_pin(self) -> bool:
+        return self._read()["pin"] is not None
+
+    def _open_sessions(self, pin: dict[str, str]) -> dict[str, float]:
+        """Until when each is good, by the hash of its token. A new PIN has another salt, which ends them all."""
+        try:
+            known = read_json(self._sessions)
+        except (OSError, ValueError):
+            return {}
+        now = time.time()
+        if known.get("salt") != pin["salt"]:
+            return {}
+        return {token: until for token, until in known["until"].items() if 0 < until - now <= SESSION_S}
+
+    def sign_in(self, pin: str, address: str) -> str | None:
+        """The token of a new session, for the one who knows the PIN."""
+        with self._lock:
+            known = self._read()["pin"]  # before the try: a PIN that is replaced meanwhile opens nothing
+            found = self._try(f"PIN {pin}", address)
+            if found is None or known is None:
+                return None
+            token = secrets.token_urlsafe(32)
+            newest = sorted(self._open_sessions(known).items(), key=lambda item: item[1])[1 - MAX_SESSIONS :]
+            until = dict(newest) | {_key_hash(token): time.time() + SESSION_S}
+            write_json(self._sessions, {"salt": known["salt"], "until": until})
+            return token
+
+    def session(self, token: str) -> Caller | None:
+        known = self._read()["pin"]
+        if known is None or _key_hash(token) not in self._open_sessions(known):
+            return None
+        return Caller(PERSON, person=True)
+
+    def sign_out(self, token: str) -> None:
+        with self._lock:
+            known = self._read()["pin"]
+            if known is not None and (sessions := self._open_sessions(known)).pop(_key_hash(token), 0.0):
+                write_json(self._sessions, {"salt": known["salt"], "until": sessions})
+
     def caller(self, header: str, address: str) -> Caller | None:
         """Whom an ``Authorization`` header names: ``Bearer <key>`` or ``PIN <pin>``."""
         with self._lock:
@@ -150,5 +192,5 @@ class Access:
         elif kind == "pin" and known["pin"] is not None:
             tried = _pin_hash(secret, known["pin"]["salt"])
             if hmac.compare_digest(known["pin"]["hash"], tried):
-                return Caller("a person", person=True)
+                return Caller(PERSON, person=True)
         return None

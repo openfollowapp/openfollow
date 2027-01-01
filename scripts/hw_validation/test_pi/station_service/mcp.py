@@ -26,7 +26,7 @@ from .versions import MAIN
 MODERN = "2026-07-28"
 OLDER = ("2025-11-25", "2025-06-18", "2025-03-26")
 META = "io.modelcontextprotocol/"
-SERVER = {"name": "openfollow-station-checks", "title": "OpenFollow station checks", "version": "1"}
+SERVER = {"name": "openfollow-testbench", "title": "OpenFollow Testbench", "version": "1"}
 CACHED = {"ttlMs": 300_000, "cacheScope": "private"}
 INVALID_REQUEST, NO_METHOD, INVALID_PARAMS = -32600, -32601, -32602
 HEADER_MISMATCH, UNSUPPORTED_VERSION = -32020, -32022
@@ -40,7 +40,7 @@ full one.
 installed on the station, which a run never changes: naming a branch does not install it.
 - start_run answers at once with an id. Ask get_run now and then, a check takes about its "seconds"; a run of the full \
 profile takes half an hour and cuts the station's power several times.
-- One run goes on at a time, later ones wait. Never start one only to see whether the tools work: get_rig does that.
+- One run goes on at a time, later ones wait. Never start one only to try the tools: get_testbench does that.
 - A run restores the station's own settings at its end, also when stopped. restore_settings is only for one that died.
 - Outcomes: failed is a finding about OpenFollow, unstable failed first and passed when run again, error means the \
 test setup did not work, skipped that something it needs is missing. Report what was found; whether a version is good \
@@ -118,11 +118,11 @@ TOOLS: dict[str, Tool] = {
         lambda service, _caller, order: service.checks(order.get("branch", MAIN)),
         {"branch": BRANCH},
     ),
-    "get_rig": Tool(
-        "Look at the test setup",
+    "get_testbench": Tool(
+        "Look at the Testbench",
         "Whether the station answers and is free, its OpenFollow version, and which simulated devices, plugs and "
-        "capture card are there. Takes a few seconds and disturbs nothing.",
-        lambda service, _caller, _order: service.rig(),
+        "capture card are there; during a run what goes on instead. Takes a few seconds and disturbs nothing.",
+        lambda service, _caller, _order: service.testbench(),
     ),
     "start_run": Tool(
         "Start a run",
@@ -155,7 +155,8 @@ TOOLS: dict[str, Tool] = {
     ),
     "get_run": Tool(
         "Follow a run",
-        "How far an order is: its state, the check that goes on, the outcomes so far and the name of its report.",
+        "How far an order is: its state, what it waits for, the check that goes on, the outcomes so far, the checks it "
+        "missed when it ended early, and the name of its report.",
         lambda service, _caller, order: service.run(order["id"]),
         {"id": ORDER},
         ("id",),

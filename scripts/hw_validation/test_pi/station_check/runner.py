@@ -227,8 +227,11 @@ class Run:
     settings: str = "not changed"
     by: str = ""  # who started it
     source: str = ""  # which version of the checks this is
+    wanted: dict[str, Any] = field(default_factory=dict)  # the profile, areas and checks somebody asked for
     planned: int = 0  # how many checks it was to run
+    plan: list[dict[str, Any]] = field(default_factory=list)  # those, each with its number of runs
     now: str = ""  # the check that is going on
+    waits_for: str = ""  # what keeps it from beginning
 
     def clean(self) -> bool:
         return not self.trouble and all(result.outcome == PASSED for result in self.results)
@@ -315,6 +318,7 @@ class Runner:
                 if time.monotonic() >= deadline:
                     raise
                 self.log(f"Waiting for the station: {exc}")
+                self._say_waiting(str(exc))
             time.sleep(REACH_PAUSE_S)
 
     def hold(self, wait_s: float) -> None:
@@ -326,14 +330,25 @@ class Runner:
                 raise RigError(f"the station is busy: {holder}")
             if what != said:
                 self.log(f"Waiting for the station: {holder}")
+                self._say_waiting(holder)
                 said = what
             time.sleep(min(20.0, max(0.0, deadline - time.monotonic())))
+        self._say_waiting("")
+
+    def _say_waiting(self, what: str) -> None:
+        if what != self.run.waits_for:
+            self.run.waits_for = what
+            self.progress()
 
     # -- the run --------------------------------------------------------------------
 
     def execute(self, picked: Sequence[tuple[Check, int]], *, wait_s: float = 0.0) -> None:
         """Run the checks. Whatever happens, the station's settings are put back at the end."""
         self.run.planned = sum(count for _, count in picked)
+        self.run.plan = [
+            {"name": check.name, "area": check.area, "title": check.title, "seconds": check.seconds, "runs": count}
+            for check, count in picked
+        ]
         self.progress()
         with stop_on_signals() as signals:
             try:
@@ -351,7 +366,9 @@ class Runner:
                 self.run.trouble.append(str(exc))
             finally:
                 signals.shield()
-                self.run.now = ""
+                self.run.now = self.run.waits_for = ""
+                with contextlib.suppress(OSError):  # a full disk must not keep the station from its settings
+                    self.progress()
                 self._end()
 
     def _begin(self) -> None:

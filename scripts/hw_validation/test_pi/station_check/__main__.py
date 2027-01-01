@@ -8,13 +8,13 @@
     python3 -m station_check run --test base.mouse3d --repeat 20
     python3 -m station_check stop
     python3 -m station_check restore
-    python3 -m station_check rig
+    python3 -m station_check testbench
     python3 -m station_check plug camera off --seconds 30
     python3 -m station_check pico 1 "plug xbox" "axis lx 500" "wait 1000"
 
 ``run`` holds the station, loads its test settings and puts its own back at the end. ``restore`` does that by hand
-after a run that could not. ``rig`` says as JSON what of the test setup is there. ``plug`` and ``pico`` do by hand what
-the checks do; a plug that is switched off comes on again after its seconds.
+after a run that could not. ``testbench`` says as JSON what of the Testbench is there. ``plug`` and ``pico`` do by hand
+what the checks do; a plug that is switched off comes on again after its seconds.
 
 The exit status of a run is 1 when a check did not pass or the run did not finish, of any command 4 when a run is going
 on that it cannot go beside, and of ``plug`` 3 when the station does not say what it is doing (``--although-silent``).
@@ -45,7 +45,7 @@ from .station import CheckFailed, RigError, Station
 
 RUNS = Path.home() / "station-checks"
 PID = RUNS / "running.pid"
-LOCK_S = 60.0  # ``rig`` holds it for a moment, longer when the station is silent
+LOCK_S = 60.0  # ``testbench`` holds it for a moment, longer when the station is silent
 SILENT, BUSY = 3, 4  # exit statuses
 
 
@@ -68,7 +68,7 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     listing = commands.add_parser("list", help="show the checks and profiles")
     listing.add_argument("--json", action="store_true", help="for a program to read")
-    commands.add_parser("rig", help="show what of the test setup is there")
+    commands.add_parser("testbench", help="show what of the Testbench is there")
     commands.add_parser("stop", help="end a run; it still restores the station's settings")
     commands.add_parser("restore", help="put the station's settings back")
     plug = commands.add_parser("plug", help="switch a plug by hand")
@@ -153,6 +153,7 @@ def _alone() -> Iterator[None]:
             time.sleep(0.2)
         if _running() not in (None, os.getpid()):  # one that does not take the lock
             raise RunGoesOn("a run is going on already; end it with stop")
+        PID.unlink(missing_ok=True)  # of one that died, its number may be that of another program by now
         yield
 
 
@@ -176,7 +177,7 @@ def _picos_there() -> list[int]:
     return list(picos)
 
 
-def _rig(options: argparse.Namespace) -> int:
+def _testbench(options: argparse.Namespace) -> int:
     found: dict[str, Any] = {"station": {"answers": False}, "picos": _picos_there()}
     found["capture_card"] = capture.find_device() is not None
     found["plugs"] = {}
@@ -239,7 +240,9 @@ def _run_checks(options: argparse.Namespace, picked: list[tuple[registry.Check, 
     directory = options.report or RUNS / time.strftime("%Y%m%d-%H%M%S", time.localtime(started))
     directory.mkdir(parents=True)
     PID.write_text(str(os.getpid()), encoding="utf-8")
-    run = Run(started, directory, by=options.by, source=options.source)
+    profile = options.profile or (None if options.test else "short")
+    wanted = {"profile": profile, "scopes": options.scope, "tests": options.test, "repeat": options.repeat}
+    run = Run(started, directory, by=options.by, source=options.source, wanted=wanted)
     picos = _open_picos()
     device = capture.find_device()
     card = capture.Capture.open(device) if device else None
@@ -285,7 +288,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
     try:
         if options.command == "run":
             return _run(options)
-        if act := {"restore": _restore, "rig": _rig, "plug": _plug, "pico": _pico}.get(options.command):
+        if act := {"restore": _restore, "testbench": _testbench, "plug": _plug, "pico": _pico}.get(options.command):
             with _alone():
                 return act(options)
         if options.command == "list":

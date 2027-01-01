@@ -1,0 +1,29 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Copyright (C) 2026 OpenFollow Project */
+/* Copyright (C) 2026 Paul Hermann and Michel Honold */
+.nav-tabs { margin-bottom: -1px; }
+.narrow { max-width: 380px; }
+.readable { max-width: 860px; }
+
+/* One cell for each check of a run, by area. */
+.checks { display: flex; flex-wrap: wrap; gap: 10px 8px; }
+.area { flex: 1 1 auto; }
+.area small { white-space: nowrap; }
+.cells { display: flex; gap: 2px; }
+.cell {
+  display: grid;
+  place-items: center;
+  flex: 1 1 14px;
+  min-width: 14px;
+  height: 26px;
+  border-radius: 2px;
+  background: var(--bs-gray-300);
+  color: #fff;
+  font: 700 14px/1 Arial, sans-serif;
+}
+.cell.passed { background: var(--bs-success); }
+.cell.unstable { background: var(--bs-warning); color: #000; }
+.cell.failed { background: var(--bs-danger); }
+.cell.error { background: var(--bs-dark); }
+.cell.skipped { background: var(--bs-secondary); }
+.cell.now { background: var(--bs-primary); }

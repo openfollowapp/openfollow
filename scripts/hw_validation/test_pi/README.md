@@ -153,12 +153,13 @@ python3 -m station_service pin                           # for people
 python3 -m station_service key add laptop                # for an assistant, shown once
 ```
 
-Do not forward its port in the router. From outside, use a VPN into the network.
+Its web interface is then at `http://openfollow-test-pi.local:8863`. Do not forward its port
+in the router. From outside, use a VPN into the network.
 
 ## Is everything there?
 
 ```sh
-make station-check ARGS=rig
+make station-check ARGS=testbench
 ```
 
 says as JSON whether the station answers and is free, which Picos and plugs answer, whether
@@ -169,6 +170,7 @@ the capture card is there, and which version of OpenFollow is installed. Then
 
 | | |
 |---|---|
+| In a browser, what goes on and what was found | [the web interface](../README.md#on-request-the-service) |
 | From a workstation, with the checks of the checkout | [`make station-check`](../README.md#station-checks) |
 | From anywhere in the network, with the checks of `main` or a branch | [the API](../README.md#on-request-the-service) |
 | By an AI assistant | the same service [over MCP](../README.md#on-request-the-service) |

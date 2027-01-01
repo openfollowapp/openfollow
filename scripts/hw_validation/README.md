@@ -265,16 +265,21 @@ python3 -m station_service key remove laptop
 journalctl --user -u station-service                     # who started and stopped what
 ```
 
-The API is JSON over plain HTTP on port 8863, for IPv4 addresses of the local network and a
-VPN into it only. Every request needs `Authorization: Bearer <key>` or `Authorization: PIN
+The service listens on port 8863 over plain HTTP, for IPv4 addresses of the local network and
+a VPN into it only. In a browser it shows people what is there and missing, the run that goes
+on, the orders that wait and the latest reports (`web.py`). Signing in with the PIN lasts 30
+days on a device, and a new PIN signs all of them out. Keys do not open it. Everything it
+needs is in `static/`, so it works without internet.
+
+The API is JSON. Every request needs `Authorization: Bearer <key>` or `Authorization: PIN
 <pin>`; five wrong ones lock the sender out for a minute.
 
 | Request under `/api/v1` | |
 |---|---|
 | `GET /checks?branch=<name>` | the checks, their areas and the profiles, of `main` without a branch |
-| `GET /rig` | station, Picos, capture card and plugs; during a run only that one goes on |
+| `GET /testbench` | station, Picos, capture card and plugs; during a run only that one goes on |
 | `POST /runs` | order a run: `profile`, `scopes`, `tests`, `repeat`, `branch`, and `at` for later (`2030-01-31T02:00`, the test Pi's own time without an offset). Answers at once with its `id` |
-| `GET /runs`, `GET /runs/<id>` | what goes on, waits and is over; how far one is |
+| `GET /runs`, `GET /runs/<id>` | what goes on, waits (`waits_for` what) and is over; how far one is, and what one that ended early `missed` |
 | `DELETE /runs/<id>` | take an order from the list or stop its run, which still restores the settings |
 | `POST /plugs/station`, `/plugs/camera` | switch a plug: `on`, and `seconds` (5 to 600) after which one that is off comes on again by itself |
 | `POST /picos/1`, `/picos/2` | use a simulated device: `commands` as in [`pico/main.py`](test_pi/pico/main.py) or `wait <ms>`, and `hold` to leave pressed what is pressed |

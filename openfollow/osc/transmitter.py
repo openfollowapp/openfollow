@@ -553,7 +553,7 @@ class OscTransmitterManager:
                         and isinstance(new, FaderOnChangeTrigger)
                         and (old.fader, old.marker_id) == (new.fader, new.marker_id)
                     ):
-                        fader_due[row_cfg.id] = self._last_event_fire_ts[row_cfg.id] + 1.0 / new.rate_hz
+                        fader_due[row_cfg.id] = self._last_event_fire_ts.get(row_cfg.id, 0.0) + 1.0 / new.rate_hz
                     existing.update_config(row_cfg)
                     new_rows[row_cfg.id] = existing
                 else:

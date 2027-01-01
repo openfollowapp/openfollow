@@ -4226,6 +4226,21 @@ class TestFaderRestingValue:
         manager.process_pending_events()
         assert [args for _a, args, *_ in svc.calls] == [[pytest.approx(0.4)], [pytest.approx(1.0)]]
 
+    def test_a_held_back_value_survives_a_markers_edit_and_another_reload(self, rig: Any, clock: list[float]) -> None:
+        manager, svc, move = rig(rate_hz=1)
+        move(0.4)
+        manager.process_pending_events()
+        clock[0] += 0.01
+        move(1.0)
+        cfg = manager._rows["row-1"].cfg
+        row = replace(cfg, markers=[*cfg.markers, "7"])
+        for name in ("first", "second"):
+            manager.restart(OscTransmittersConfig(transmitters=[replace(row, name=name)]))
+        clock[0] += 1.0
+        manager.process_pending_events()
+        assert manager._rows["row-1"].cfg.name == "second"
+        assert svc.calls[-1][1] == [pytest.approx(1.0)]
+
     def test_stop_drops_the_held_back_send(self, rig: Any, clock: list[float]) -> None:
         manager, svc, move = rig()
         move(0.4)

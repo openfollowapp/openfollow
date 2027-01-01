@@ -13,7 +13,6 @@ import contextlib
 import dataclasses
 import importlib
 import json
-import math
 import os
 import shlex
 import signal
@@ -1215,7 +1214,7 @@ def test_what_hdmi_shows_can_be_looked_at_during_a_run(
 ) -> None:
     main, tool = importlib.import_module("station_check.__main__"), station.tool
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
-    newest = SimpleNamespace(data=b"picture", at=math.inf)
+    newest = SimpleNamespace(data=b"picture", at=1e12)
     card = SimpleNamespace(newest=lambda: newest, save=lambda _path: False, close=lambda: None)
     monkeypatch.setattr(main.capture, "find_device", lambda: "card")
     monkeypatch.setattr(main.capture.Capture, "open", lambda _device: card)

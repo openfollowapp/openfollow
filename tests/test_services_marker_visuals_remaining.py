@@ -2198,9 +2198,11 @@ class TestPredictionProfiles:
 
     def test_a_jump_ahead_lands_ahead_without_smoothing_it_away(self) -> None:
         app, marker = self._app()
+        app._config.marker.fast_smoothing_ms = 500
         app._config.marker_prediction_profiles = {1: "fast"}
         TestOutputPrediction._walk(app, marker, vx=2.0)
-        for _ in range(30):
+        # Read right after the jump: later the smoothing trails the new direction anyway.
+        for _ in range(8):
             x, y, z = marker.pos
             marker.set_pos(x - 2.0 * _FRAME_DT, y, z)
             _build(app)

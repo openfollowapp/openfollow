@@ -2314,7 +2314,16 @@ class OscDestinationsConfig:
         return {d.id: d for d in self.destinations}
 
 
-VALID_CURVES = ("linear", "logarithmic", "quadratic", "s-law")
+# Named as dimmer curves are in lighting: ``log`` is the one that stays low longest.
+VALID_CURVES = ("linear", "square", "log")
+DEFAULT_CURVE = "linear"
+
+
+def _rename_curve(value: Any) -> Any:
+    """``square`` for ``quadratic``, its name in older configs; anything else as it is."""
+    return "square" if value == "quadratic" else value
+
+
 VALID_STICKS = ("left", "right")
 # Gamepad stick selector for the marker-fader integrator. ``""`` = not
 # stick-driven; the non-empty options pick the Y-axis of the named stick
@@ -2588,7 +2597,7 @@ class ControllerConfig:
     mouse_double_click_reset: bool = True
     deadzone: float = 0.05
     invert_y: bool = False
-    curve: str = "logarithmic"
+    curve: str = DEFAULT_CURVE
     # Which pad family's printed names buttons are shown by (button_names.py).
     button_name_style: str = "standard"
     # Normal mode button mappings
@@ -2707,12 +2716,14 @@ class ControllerConfig:
         if not 0.0 <= deadzone <= 1.0:
             logger.warning("Invalid controller deadzone %s, clamping to [0.0, 1.0]", deadzone)
         self.deadzone = max(0.0, min(1.0, deadzone))
+        self.curve = _rename_curve(self.curve)
         if self.curve not in VALID_CURVES:
             logger.warning(
-                "Invalid controller curve %r, falling back to 'logarithmic'",
+                "Invalid controller curve %r, falling back to %r",
                 self.curve,
+                DEFAULT_CURVE,
             )
-            self.curve = "logarithmic"
+            self.curve = DEFAULT_CURVE
         self.button_name_style = _coerce_choice(self.button_name_style, BUTTON_NAME_STYLES, "standard")
         if self.move_xy_stick not in VALID_STICKS:
             logger.warning(
@@ -2884,7 +2895,7 @@ class Mouse3DConfig:
     """
 
     enabled: bool = False
-    curve: str = "logarithmic"
+    curve: str = DEFAULT_CURVE
 
     map_pan_x: str = "x"
     sens_pan_x: float = 1.0
@@ -2923,7 +2934,7 @@ class Mouse3DConfig:
 
     def __post_init__(self) -> None:
         self.enabled = _coerce_bool(self.enabled, False)
-        self.curve = _coerce_choice(self.curve, VALID_CURVES, "logarithmic")
+        self.curve = _coerce_choice(_rename_curve(self.curve), VALID_CURVES, DEFAULT_CURVE)
         # The field declarations are the single source of per-axis defaults; the
         # coercion fallback reads them back so an absent-key default and an
         # invalid-value fallback can't drift apart.

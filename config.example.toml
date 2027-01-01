@@ -121,7 +121,7 @@ mouse_wheel_z_step = 0.1
 mouse_double_click_reset = true
 deadzone = 0.05
 invert_y = false
-curve = "logarithmic"
+curve = "linear"
 btn_reset = "X"
 btn_toggle_help = "Y"
 btn_speed_down = "LB"
@@ -168,7 +168,7 @@ key_toggle_paths = ""
 # buttons bind to a device button index (-1 = unbound). Edit in the web UI.
 [mouse3d]
 enabled = false
-curve = "logarithmic"
+curve = "linear"
 map_pan_x = "x"
 sens_pan_x = 1.0
 deadzone_pan_x = 0.05

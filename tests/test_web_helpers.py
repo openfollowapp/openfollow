@@ -379,7 +379,7 @@ def test_apply_section_data_mouse3d_roundtrips() -> None:
         {
             "enabled": True,
             "deadzone_pan_x": "0.2",
-            "curve": "quadratic",
+            "curve": "square",
             "map_pan_x": "z",
             "sens_pan_x": "2.5",
             "invert_lift": True,
@@ -389,7 +389,7 @@ def test_apply_section_data_mouse3d_roundtrips() -> None:
     assert ok is True
     assert config.mouse3d.enabled is True
     assert config.mouse3d.deadzone_pan_x == pytest.approx(0.2)
-    assert config.mouse3d.curve == "quadratic"
+    assert config.mouse3d.curve == "square"
     assert config.mouse3d.map_pan_x == "z"
     assert config.mouse3d.sens_pan_x == pytest.approx(2.5)
     assert config.mouse3d.invert_lift is True
@@ -493,7 +493,7 @@ def test_apply_section_data_mouse3d_clamps_and_falls_back() -> None:
             "deadzone_pan_x": "5",  # > 1 -> clamp 1
             "map_pitch": "sideways",  # invalid -> default "none"
             "btn_reset": "-7",  # < -1 -> clamp -1 (unbound)
-            "curve": "wobble",  # invalid -> default "logarithmic"
+            "curve": "wobble",  # invalid -> default "linear"
         },
     )
     assert ok is True
@@ -501,7 +501,7 @@ def test_apply_section_data_mouse3d_clamps_and_falls_back() -> None:
     assert config.mouse3d.deadzone_pan_x == 1.0
     assert config.mouse3d.map_pitch == "none"
     assert config.mouse3d.btn_reset == -1
-    assert config.mouse3d.curve == "logarithmic"
+    assert config.mouse3d.curve == "linear"
 
 
 def test_apply_section_data_grid_tolerates_huge_int_width() -> None:
@@ -1769,6 +1769,19 @@ def test_an_imported_known_list_without_a_features_list_leaves_this_stations_alo
     new = _apply_import_data(current, {"ui": {"known_features": ["zones"], "unit_system": "imperial"}})
 
     assert (new.ui.shown_features, new.ui.unit_system) == (["zones"], "imperial")
+
+
+@pytest.mark.parametrize("section", ["controller", "mouse3d"])
+@pytest.mark.parametrize(
+    ("exported", "imported"),
+    [("log", "log"), ("square", "square"), ("quadratic", "square"), ("logarithmic", "linear"), ("s-law", "linear")],
+)
+def test_an_import_reads_the_curve_names_of_older_exports(section: str, exported: str, imported: str) -> None:
+    from openfollow.web.routes import _apply_import_data
+
+    payload = json.loads(json.dumps(_config_dict_redacted(AppConfig())))
+    payload[section]["curve"] = exported
+    assert getattr(_apply_import_data(AppConfig(), payload), section).curve == imported
 
 
 def test_a_feature_switched_off_stays_off_through_export_and_import() -> None:

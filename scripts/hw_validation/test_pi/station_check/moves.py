@@ -6,10 +6,11 @@
 from __future__ import annotations
 
 import itertools
+import math
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
-from .runner import SPEED, Context, Pico
+from .runner import HOME, SPEED, Context, Pico
 from .station import Motion
 
 STILL_M = 0.01  # a marker that moved less stood still
@@ -40,6 +41,32 @@ def expect_move(ctx: Context, motion: Motion, what: str, marker: int, direction:
         else:
             ctx.expect(abs(moved[axis]) < STILL_M, f"{what}: marker {marker} also moved {moved[axis]:.2f} m in {name}")
     expect_still(ctx, motion, what, 3 - marker)
+
+
+# What share of the full speed each response curve gives for a share ``x`` of the travel past the deadzone.
+CURVES: dict[str, Callable[[float], float]] = {
+    "linear": lambda x: x,
+    "square": lambda x: x * x,
+    "log": lambda x: (1000**x - 1) / 999,
+}
+
+
+def expect_curves(ctx: Context, pico: Pico, axis: str, marker: int, section: str, deadzone: float) -> None:
+    """Each response curve, chosen in ``section``, moves ``marker`` in +X at its own speed for part of the travel."""
+    for curve, share in CURVES.items():
+        ctx.station.submit(f"/section/{section}", enabled="on", curve=curve)  # a checkbox left out is off
+        time.sleep(2)  # OpenFollow does not say when it uses them
+        for travel in (0.5, 0.8):
+            ctx.station.place({marker: HOME})
+            motion = push(ctx, pico, f"axis {axis} {round(travel * 1000)}", seconds=1.2)
+            wanted = SPEED * share((travel - deadzone) / (1 - deadzone))
+            speed = motion.speed(marker, 0)
+            ctx.note(f"{curve}_{round(travel * 100)}_m_s", round(speed, 3))
+            ctx.expect(
+                abs(speed - wanted) <= max(SPEED_SHARE * wanted, 0.02),
+                f"{curve}: {travel:.0%} of the travel moved marker {marker} at {speed:.2f} m/s, not {wanted:.2f}",
+            )
+            expect_still(ctx, motion, f"{curve} at {travel:.0%}", 3 - marker)
 
 
 def expect_still(ctx: Context, motion: Motion, what: str, *markers: int) -> None:

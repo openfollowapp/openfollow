@@ -2516,12 +2516,14 @@ class _PsnSide:
         self._source_iface = "eth0"
         self._mcast_ip = self.group = "236.10.10.10"
         self.rebinds: list[str] = []
+        self.rebind_ifaces: list[object] = []
 
     def bound_source_ip(self) -> str | None:
         return self.bound
 
-    def rebind(self, source_ip: str, **_kwargs: object) -> None:
+    def rebind(self, source_ip: str, **kwargs: object) -> None:
         self.rebinds.append(source_ip)
+        self.rebind_ifaces.append(kwargs.get("source_iface"))
         self.bound = None
         if not self.bind_ok:
             raise OSError(f"PSN receiver failed to bind to source_ip={source_ip!r}")
@@ -2565,6 +2567,8 @@ def test_a_psn_receiver_that_never_bound_is_reported_and_retried(monkeypatch) ->
     observer.poll()
     assert observer.alerts() == []
     assert receiver.bound == "192.168.1.5"
+    assert set(receiver.rebind_ifaces) == {"eth0"}
+    assert server.rebinds == [], "the input's retries recycled a healthy output"
 
 
 def _refuse_psn_input_socket(monkeypatch) -> dict[str, bool]:

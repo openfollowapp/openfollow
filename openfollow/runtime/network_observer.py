@@ -129,6 +129,8 @@ class _PlaneState:
     backoff: float = RETRY_BACKOFF_S
     # The failure is a part's alone (see ``Plane.complete``): the plane itself is bound.
     part_failed: bool = False
+    # The address a failed apply was for; empty after any other failure.
+    failed_address: str = ""
     # Interface name from the last resolve, so ``alerts()`` can name it without
     # re-resolving. ``alerts()`` runs on the render path.
     iface: str = ""
@@ -313,6 +315,7 @@ class NetworkPlaneObserver:
     @staticmethod
     def _reset_backoff(state: _PlaneState) -> None:
         state.part_failed = False
+        state.failed_address = ""
         state.retry_at = 0.0
         state.backoff = RETRY_BACKOFF_S
 
@@ -336,8 +339,10 @@ class NetworkPlaneObserver:
         # has no address at all. Binding "" would hand the plane INADDR_ANY,
         # which is the wrong network by definition.
         addressless = status in ("down", "none")
-        if state.part_failed and (addressless or plane.current() != address):
-            # That backoff spaces out the part's retries; now the plane itself has to move or stop.
+        other_address = bool(state.failed_address) and state.failed_address != address
+        if (state.part_failed and (addressless or plane.current() != address)) or (other_address and not addressless):
+            # The backoff spaces out a part's retries, or the tries on another
+            # address; neither may delay moving or stopping the plane now.
             self._reset_backoff(state)
             backing_off = False
         if addressless:
@@ -361,6 +366,7 @@ class NetworkPlaneObserver:
         try:
             plane.apply(address)
         except Exception:
+            state.failed_address = address
             state.part_failed = plane.current() == address and not plane.complete()
             if state.part_failed:
                 self._end_outage(plane, state)

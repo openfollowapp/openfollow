@@ -894,8 +894,11 @@ class TestAPartlyBoundPlane:
     def test_its_backoff_does_not_hold_the_plane_on_an_old_address(self) -> None:
         rec, obs, clk = self._part_failing_on_the_longest_backoff()
         rec.come_back("192.168.1.77")
-        _poll_n(obs, clk, 2)
-        assert rec.applied == ["192.168.1.77"], "moved once at once, then left to the part's own backoff"
+        obs.poll()
+        assert rec.applied == ["192.168.1.77"]
+        clk.advance()
+        obs.poll()
+        assert rec.applied == ["192.168.1.77"], "not left to the part's own backoff after the move"
         assert obs.alerts() == ["plane0: eth0 – receiver bind failed"]
 
     def test_its_backoff_does_not_hold_back_the_rebuild_after_an_outage(self) -> None:
@@ -903,7 +906,7 @@ class TestAPartlyBoundPlane:
         rec.go_down()
         _poll_n(obs, clk, 2)
         rec.come_back("192.168.1.5")
-        _poll_n(obs, clk, 2)
+        obs.poll()
         assert rec.applied == ["192.168.1.5"]
 
     def test_its_backoff_does_not_hold_back_the_stop(self) -> None:
@@ -926,6 +929,51 @@ class TestAPartlyBoundPlane:
             obs.poll()
         assert caplog.text.count("output resumed") == 1
         assert obs.snapshot()[0].state == "ok"
+
+    def test_a_stop_that_raises_then_waits_out_its_own_backoff(self) -> None:
+        rec, obs, clk = self._part_failing_on_the_longest_backoff()
+        rec.go_down()
+        _poll_n(obs, clk, DOWN_POLLS_BEFORE_SUSPEND - 1)
+        rec.suspend_error = OSError("stop failed")
+        _poll_n(obs, clk, 1)
+        rec.suspend_error = None
+        _poll_n(obs, clk, 1)
+        assert rec.suspends == 0
+        assert obs.alerts() == ["plane0: eth0 – stop failed"]
+
+    def test_a_whole_plane_whose_rebuild_raises_still_owes_it(self) -> None:
+        """Reading bound at the right address is no proof of a rebuild: the outage stands until one succeeds."""
+        rec = _Recorder()
+        rec.bound = "192.168.1.5"
+        obs, clk = _observer(rec)
+        rec.go_down()
+        _poll_n(obs, clk, 1)
+        rec.come_back("192.168.1.5")
+        rec.apply_error = OSError("rebuild failed")
+        _poll_n(obs, clk, 1)
+        rec.apply_error = None
+        clk.advance(120.0)
+        obs.poll()
+        assert rec.applied == ["192.168.1.5"]
+
+    def test_a_failure_on_another_address_says_nothing_about_this_one(self) -> None:
+        """A live save moved the plane to an address its last failure was not about:
+        the missing part is tried there at once, and the row names the new failure."""
+        rec = self._half_up()
+        rec.bound = None
+        rec.apply_error = OSError("nothing opens on .5")
+        obs, clk = _observer(rec)
+        for _ in range(8):
+            obs.poll()
+            clk.advance(120.0)
+        obs.poll()
+        clk.advance()
+
+        rec.come_back("10.0.0.9")
+        rec.bound = "10.0.0.9"
+        rec.apply_error, rec.part_error = None, OSError("receiver bind failed on .9")
+        obs.poll()
+        assert obs.alerts() == ["plane0: eth0 – receiver bind failed on .9"]
 
     def test_a_plane_that_cannot_move_waits_out_its_own_backoff(self) -> None:
         """Only the part's wait is dropped: a rebind that then fails as a whole is not tried every second."""

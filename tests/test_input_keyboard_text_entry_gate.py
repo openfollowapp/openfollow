@@ -11,6 +11,7 @@ underneath once the typing screen closes, not an OSC hotkey.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from types import SimpleNamespace
 
 import pytest
@@ -18,6 +19,7 @@ import pytest
 import openfollow.input.keyboard as keyboard_module
 from openfollow.configuration import AppConfig
 from openfollow.input.events import InputEventBus, KeyEvent
+from openfollow.input.gamepad import GamepadUpdate
 from openfollow.input.keyboard import FallbackKeyboardPoller, KeyboardHandler, KeyboardPoller
 from openfollow.runtime import app_modes, app_modes_network
 from openfollow.runtime.app_modes import process_input
@@ -176,6 +178,69 @@ def test_a_key_held_before_the_screen_opened_is_released_on_the_bus(poller: _Har
     app._url_editor_active = True
     handler.poll_discrete_keys()
     assert [(event.key, event.edge) for event in events] == [("Enter", "press"), ("Enter", "release")]
+
+
+def _menu_frames(app: SimpleNamespace, handler: KeyboardHandler) -> Callable[..., None]:
+    """Run whole input frames, the keyboard poll first as the frame loop does."""
+    app._process_settings_menu_input = lambda: None
+    app._input_manager.gamepad_handler.resync_edges = lambda: None
+    app._input_manager.mouse3d_manager = SimpleNamespace(take_presses=dict)
+    app._input_manager.update = lambda _dt: GamepadUpdate()
+
+    def frame() -> None:
+        handler.poll_discrete_keys()
+        process_input(app, 0.016)
+
+    return frame
+
+
+@pytest.mark.parametrize("key", ["ArrowDown", "g", "Enter", "Escape"])
+def test_a_key_used_in_a_menu_fires_no_trigger(key: str, poller: _HardwarePoller) -> None:
+    app = _app(_settings_menu_active=True)
+    bus, events = _recording_bus()
+    frame = _menu_frames(app, _handler(app, bus))
+    frame()
+    poller.held = {key}
+    frame()
+    frame()
+    poller.held = set()
+    frame()
+    app._settings_menu_active = False
+    frame()
+    frame()
+    assert events == []
+
+    poller.held = {key}
+    frame()
+    assert [(event.key, event.edge) for event in events] == [(key, "press")]
+
+
+def test_the_key_that_closes_a_menu_fires_no_trigger_while_it_is_held(poller: _HardwarePoller) -> None:
+    """GTK delivers Escape, and the menu closes, before the poller sees the key."""
+    app = _app(_settings_menu_active=True)
+    bus, events = _recording_bus()
+    frame = _menu_frames(app, _handler(app, bus))
+    frame()
+    poller.held = {"Escape"}
+    app._settings_menu_active = False
+    for _ in range(5):
+        frame()
+    poller.held = set()
+    frame()
+    assert events == []
+
+
+def test_a_key_held_since_before_the_menu_is_still_released_on_the_bus(poller: _HardwarePoller) -> None:
+    app = _app()
+    bus, events = _recording_bus()
+    frame = _menu_frames(app, _handler(app, bus))
+    poller.held = {"g"}
+    frame()
+    app._settings_menu_active = True
+    frame()
+    poller.held = set()
+    frame()
+    assert [(event.key, event.edge) for event in events] == [("g", "press"), ("g", "release")]
 
 
 def test_the_field_choice_picker_still_takes_polled_arrows(poller: _HardwarePoller) -> None:

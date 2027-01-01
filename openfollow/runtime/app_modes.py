@@ -165,7 +165,8 @@ def process_input(app: OpenFollowApp, dt: float) -> None:
         app._input_manager.keyboard_handler.clear()
         # A direction held from before the modal must not outlive a frame or calibration saved during it.
         app._input_manager.control_frame.release_all()
-        # A 3D Mouse button pressed under the screen is spent there.
+        # A gamepad or 3D Mouse button pressed under the screen is spent there.
+        app._input_manager.gamepad_handler.resync_edges()
         app._input_manager.mouse3d_manager.take_presses()
         app._marker_control_suspended = False
 

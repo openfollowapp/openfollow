@@ -164,7 +164,7 @@ def check_binding(
 def osc_trigger_overlap(controller: ControllerConfig, kind: str, value: str) -> str:
     """The caution for an OSC trigger on an input a gamepad or keyboard action also uses, else ``""``.
 
-    Menu buttons are left out: OSC triggers never fire while a menu is open.
+    Menu buttons are left out: a key or button pressed in a menu fires no OSC trigger.
     """
     if not value:
         return ""

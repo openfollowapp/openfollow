@@ -3447,6 +3447,52 @@ class TestPressesEndWithARelease:
         assert seen == [("A", "press")]
         return handler, joy, seen
 
+    def test_a_button_used_in_a_menu_fires_no_trigger(self, stubbed_pygame) -> None:
+        """B closes the menu and is still held for some frames, as in every normal press."""
+        from openfollow.runtime.app_modes import process_input
+
+        handler, joy, seen = self._holding_a()
+        handler.enabled = True
+        joy._buttons[CONTROLLER_BUTTON_A] = False
+        handler.update(0.016)
+        seen.clear()
+
+        def menu() -> None:
+            if handler.read_settings_menu_input().cancel_pressed:
+                app._settings_menu_active = False
+
+        app = SimpleNamespace(
+            _config=AppConfig(),
+            _input_manager=SimpleNamespace(
+                keyboard_handler=SimpleNamespace(keys=set(), clear=lambda: None),
+                control_frame=SimpleNamespace(release_all=lambda: None),
+                mouse3d_manager=SimpleNamespace(take_presses=dict),
+                gamepad_handler=handler,
+                update=handler.update,
+            ),
+            _button_detection=None,
+            _settings_menu_active=True,
+            _settings_key_pressed=False,
+            _video_receiver=None,
+            _source_type_selection_active=False,
+            _field_choice_active=False,
+            _url_editor_active=False,
+            _browser_active=False,
+            _process_settings_menu_input=menu,
+        )
+        process_input(app, 0.016)
+        joy._buttons[CONTROLLER_BUTTON_B] = True
+        for _ in range(4):
+            process_input(app, 0.016)
+        assert app._settings_menu_active is False
+        joy._buttons[CONTROLLER_BUTTON_B] = False
+        process_input(app, 0.016)
+        assert seen == []
+
+        joy._buttons[CONTROLLER_BUTTON_B] = True
+        process_input(app, 0.016)
+        assert seen == [("B", "press")]
+
     def test_a_pad_that_goes_with_a_button_held(self, stubbed_pygame) -> None:
         handler, _, seen = self._holding_a()
         handler._close_device(0)

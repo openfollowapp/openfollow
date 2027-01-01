@@ -31,7 +31,7 @@ Behaviour:
   On Linux a receiver that answers but reads nothing for as long counts too.
 - Bounded write deadline: ``select`` waits up to 100 ms for writability;
   if the kernel send buffer is full the packet is dropped rather than
-  stalling the 60 Hz scheduler thread.
+  holding up the messages behind it.
 - Reader thread: a daemon thread drains inbound RX per connection so the
   kernel receive buffer can't fill and back-pressure the writer.
 - Backoff schedule: 0.25/0.5/1/2/5 s, steady at 5 s; reset on every
@@ -70,9 +70,8 @@ except ImportError:  # pragma: no cover
 # len-1); a successful send resets it to 0. Tail = steady-state interval
 # for a permanently-down peer.
 _BACKOFF_SCHEDULE_MS: tuple[int, ...] = (250, 500, 1000, 2000, 5000)
-# Tight connect timeout: the 60 Hz scheduler thread is the typical
-# caller, and a stalling connect blocks every other transmitter row on
-# that thread. Unreachable peers fail fast into the backoff schedule.
+# Tight connect timeout: every message for this target waits behind it,
+# and so does a stop. Unreachable peers fail fast into the backoff schedule.
 _CONNECT_TIMEOUT_S = 0.250
 _WRITE_DEADLINE_S = 0.100
 _READER_POLL_S = 0.5
@@ -171,8 +170,8 @@ class TcpOscSender:
 
     Thread model:
 
-    - ``send_message`` runs on the caller's thread (typically the 60 Hz
-      transmitter scheduler); it builds the framed packet and writes it
+    - ``send_message`` runs on the caller's thread (typically the
+      target's own, see ``osc/lanes.py``); it builds the framed packet and writes it
       through ``select``-bounded loops.
     - One daemon reader thread per connection drains and discards inbound
       bytes; it exits when the socket closes or ``close()`` sets the stop
@@ -414,8 +413,8 @@ class TcpOscSender:
     def _drop_socket(self, *, discard: bool = False) -> None:
         """Close the current socket, with *discard* also what it has not delivered; the next send connects anew.
 
-        Does not join the reader thread (that would block the 60 Hz
-        sender for up to a poll cycle). Setting ``_reader_stop`` and
+        Does not join the reader thread (that would block the sender for
+        up to a poll cycle). Setting ``_reader_stop`` and
         closing the socket suffices: the reader's next ``select`` either
         wakes on the closed fd or hits its 0.5 s timeout and sees the
         stop event. ``close()`` is the path that joins.

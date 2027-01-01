@@ -53,7 +53,9 @@ from openfollow.configuration import (
     OscDestinationConfig,
     OscDestinationsConfig,
     StreamTrigger,
+    is_ipv4_literal,
 )
+from openfollow.osc.lanes import SendLanes
 from openfollow.osc.template import (
     CompiledTemplate,
     RenderContext,
@@ -249,6 +251,12 @@ ControllerMarkerProvider = Callable[[int], int | None]
 # controlled set takes effect on the next send without a manager restart.
 ControlledMarkersProvider = Callable[[], Sequence[int]]
 
+
+def _can_block(dest: OscDestinationConfig) -> bool:
+    """Whether a send may wait for the network: a TCP connect, or the lookup of a host name."""
+    return dest.protocol != "udp" or not is_ipv4_literal(dest.host)
+
+
 # Where a destination must leave from: None lets the OS route it.
 EgressProvider = Callable[[OscDestinationConfig], "Egress | None"]
 
@@ -293,6 +301,8 @@ class _TickPlan:
     # manager's ``_last_sent_pos`` cache (survives in-place
     # ``update_config``).
     row_id: str = ""
+    # Only the newest of the row's waiting messages matters: a position or a fader, not a cue.
+    latest_wins: bool = False
     stream_mode: str = "always"
     stream_min_change_m: float = 0.0
     # ``default_fader``: the row's 1-based default fader index; bare
@@ -366,9 +376,13 @@ class OscTransmitterManager:
     - Event handlers do not render + send synchronously – they build a
       :class:`_TickPlan` and enqueue it; the scheduler drains the queue
       on its next tick, or at once when no Stream row keeps it ticking.
-      This keeps the input thread off the network: a TCP target's ~250 ms
-      connect timeout cannot stall keyboard / gamepad polling. Event-send
-      latency is bounded by one tick interval (~16 ms).
+      This keeps the input thread off the network. Event-send latency is
+      bounded by one tick interval (~16 ms).
+    - The scheduler renders every message and sends the ones that cannot
+      wait, UDP to an address. A TCP or host name destination has its own
+      thread (:class:`SendLanes`): a desk that is switched off must not
+      hold up the others. While it is busy, a Stream or fader row's message
+      is replaced by its newest and the other events queue in order.
     - Both paths render through ``_fire_plan``, so ring-buffer logging
       and skip-on-missing-placeholder behaviour are identical.
     """
@@ -415,13 +429,16 @@ class OscTransmitterManager:
         # Wakes an idle scheduler (no Stream row enabled): a queued event plan, new rows or stop().
         self._wake = threading.Event()
         self._thread: threading.Thread | None = None
+        # The destinations' threads, one set per start; None before the first: then the caller sends.
+        self._lanes: SendLanes | None = None
         self._tick: int = 0
         # The beat each Stream row counts its rate from: the first it was due on, so it is due at once.
         self._stream_start: dict[str, int] = {}
         # Whether an enabled Stream row needs the beat; worked out where the rows change.
         self._streams = False
         self._clock: Callable[[], float] = time.monotonic
-        # Last-sent default-marker position for ``mode == "on_change"``.
+        # Default-marker position last handed over for sending, for ``mode == "on_change"``;
+        # one that did not go out is taken back (see ``_claim_position``).
         # Keyed by ``(row_id, marker_id)`` so a row fanned out across several
         # markers tracks each marker's movement independently (one marker
         # moving doesn't suppress another's send). A hot-reload keeps the
@@ -749,6 +766,9 @@ class OscTransmitterManager:
             if self._thread is not None and self._thread.is_alive():
                 return
             self._stop.clear()
+            self._lanes = SendLanes("OscTransmitter")
+            # A stop may have dropped the message an entry stands for.
+            self._last_sent_pos.clear()
             self._thread = threading.Thread(
                 target=self._loop,
                 daemon=True,
@@ -757,13 +777,14 @@ class OscTransmitterManager:
             self._thread.start()
 
     def stop(self) -> bool:
-        """Set the stop event, join the scheduler thread, and drop
-        :class:`InputEventBus` subscriptions.
+        """Set the stop event, join the scheduler and sender threads, and
+        drop :class:`InputEventBus` subscriptions. Messages still waiting
+        are dropped.
 
-        Returns ``True`` if the scheduler is confirmed stopped (or never
-        started), ``False`` if the join timed out and the worker is still
-        running. Shutdown callers use this to decide whether it's safe to
-        drain shared resources the scheduler may still use.
+        Returns ``True`` if all are confirmed stopped (or never started),
+        ``False`` if the join timed out and one is still running. Shutdown
+        callers use this to decide whether it's safe to drain shared
+        resources they may still use.
 
         ``_thread`` is cleared only once the join confirms exit. If the
         join times out, keep the reference so a subsequent ``start()``
@@ -801,7 +822,16 @@ class OscTransmitterManager:
         with self._lock:
             self._event_plans.clear()
             self._fader_due.clear()
-            thread = self._thread
+            thread, lanes = self._thread, self._lanes
+        deadline = time.monotonic() + _SHUTDOWN_JOIN_S
+        scheduler_ended = self._join_scheduler(thread)
+        # After the scheduler, which hands them messages.
+        lanes_ended = lanes is None or lanes.stop(max(0.0, deadline - time.monotonic()))
+        if not lanes_ended:
+            logger.warning("OSC transmitter: a send is still under way after %.3fs", _SHUTDOWN_JOIN_S)
+        return scheduler_ended and lanes_ended
+
+    def _join_scheduler(self, thread: threading.Thread | None) -> bool:
         if thread is None:
             return True
         thread.join(timeout=_SHUTDOWN_JOIN_S)
@@ -1058,6 +1088,7 @@ class OscTransmitterManager:
             compiled_args=row.compiled_args,
             ring_buffer=row.ring_buffer,
             row_id=cfg.id,
+            latest_wins=isinstance(trigger, (StreamTrigger, FaderOnChangeTrigger)),
             stream_mode=stream_mode,
             stream_min_change_m=stream_min_change_m,
             default_fader=cfg.default_fader,
@@ -1609,31 +1640,78 @@ class OscTransmitterManager:
                         ),
                     )
                     return
-        sent = self._service.send(
-            result.address,
-            list(result.args),
-            host=dest.host,
-            port=dest.port,
-            protocol=dest.protocol,
-            framing=dest.framing,
-            egress=egress,
+        if not is_test:
+            self._claim_position(plan, result)
+        lanes = None if is_test else self._lanes
+        if lanes is None or not _can_block(dest):
+            self._deliver(plan, result, dest, egress, is_test=is_test)
+            return
+
+        def deliver() -> None:
+            try:
+                self._deliver(plan, result, dest, egress)
+            except Exception as exc:
+                plan.ring_buffer.record_skipped(error=f"internal error: {exc}", address=result.address)
+                raise
+
+        def drop(reason: str) -> None:
+            self._release_position(plan, result)
+            plan.ring_buffer.record_skipped(error=f"dropped: {reason}", address=result.address)
+
+        lanes.submit(
+            (dest.host, dest.port, dest.protocol, dest.framing, egress),
+            deliver,
+            on_drop=drop,
+            key=(plan.row_id, plan.marker_id) if plan.latest_wins else None,
         )
+
+    def _claim_position(self, plan: _TickPlan, result: _RenderResult) -> None:
+        """Enter *result*'s position in the on-change cache as it is handed over, not once it was sent.
+
+        A send on a destination's thread can outlast the beat, and may finish
+        after a newer position was handed over. The *identity* check refuses a
+        row ``restart()`` has dropped, or re-created under the same id, since
+        the plan was built: priming that one would suppress its first send.
+        """
+        if result.default_marker_pos is None:
+            return
+        with self._lock:
+            if self._rows.get(plan.row_id) is plan.source_row:
+                self._last_sent_pos[(plan.row_id, plan.marker_id)] = result.default_marker_pos
+
+    def _release_position(self, plan: _TickPlan, result: _RenderResult) -> None:
+        """Forget a position that did not go out, so the next beat tries again. A newer one stays."""
+        key = (plan.row_id, plan.marker_id)
+        with self._lock:
+            if self._last_sent_pos.get(key) == result.default_marker_pos:
+                self._last_sent_pos.pop(key, None)
+
+    def _deliver(
+        self,
+        plan: _TickPlan,
+        result: _RenderResult,
+        dest: OscDestinationConfig,
+        egress: Egress | None,
+        *,
+        is_test: bool = False,
+    ) -> None:
+        """Send one rendered plan and record the outcome. Runs on the destination's thread if it has one."""
+        sent = False
+        try:
+            sent = self._service.send(
+                result.address,
+                list(result.args),
+                host=dest.host,
+                port=dest.port,
+                protocol=dest.protocol,
+                framing=dest.framing,
+                egress=egress,
+            )
+        finally:
+            if not sent and not is_test:
+                self._release_position(plan, result)
         if not sent:
-            # Not primed either, so an on-change row retries on the next tick.
             reason = f"could not send on interface {egress.iface}" if egress is not None else "send failed"
             plan.ring_buffer.record_skipped(error=reason, address=result.address)
             return
-        # Update the last-sent cache only after the send went out, so a
-        # skipped send can't prime it. Locked so a concurrent
-        # ``restart()`` can't drop the entry between check and write. The
-        # *identity* check (not just ``row_id in self._rows``) refuses to
-        # resurrect entries for rows ``restart()`` removed during the
-        # network send AND won't prime a different row re-created under the
-        # same id mid-send – which would suppress that new row's genuine
-        # first send as "unchanged". ``restart()`` reuses the row object
-        # for a surviving id, so steady-state cache continuity is kept.
-        if not is_test and result.default_marker_pos is not None:
-            with self._lock:
-                if self._rows.get(plan.row_id) is plan.source_row:
-                    self._last_sent_pos[(plan.row_id, plan.marker_id)] = result.default_marker_pos
         plan.ring_buffer.record_sent(result.address, list(result.args))

@@ -5315,12 +5315,12 @@ class AppRuntimeServices:
             logger.exception("Error stopping %s during shutdown", name)
 
     def _stop_osc_transmitter_manager(self) -> None:
-        """Stop the transmitter scheduler before draining the OSC service
-        so it can finish any in-flight tick rather than racing with socket
-        close. On a join timeout (wedged in a slow TCP send) log and
-        proceed – we're on the app-exit path, the scheduler is a daemon
-        thread, and any sockets it holds are reaped at process exit. Keep
-        the reference on timeout so the still-alive thread stays observable.
+        """Stop the transmitter's threads before draining the OSC service
+        so they can finish a send rather than racing with socket close. On
+        a join timeout (wedged in a slow TCP send) log and proceed – we're
+        on the app-exit path, they are daemon threads, and any sockets they
+        hold are reaped at process exit. Keep the reference on timeout so
+        a still-alive thread stays observable.
         """
         if self._osc_transmitter_manager is None:  # pragma: no cover - caller guards
             return
@@ -5329,8 +5329,8 @@ class AppRuntimeServices:
             self._osc_transmitter_manager = None
         else:
             logger.warning(
-                "OSC transmitter scheduler did not stop in time; "
-                "draining OSC service anyway – any in-flight ticks "
+                "OSC transmitter did not stop in time; "
+                "draining OSC service anyway – any in-flight sends "
                 "may now race with socket close (sockets are reclaimed "
                 "at process exit).",
             )

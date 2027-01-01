@@ -785,6 +785,387 @@ class TestLifecycle:
         assert manager._thread is stuck
 
 
+class TestSlowDestination:
+    """A destination whose send waits for the network holds up no other."""
+
+    class _Service(_FakeOscService):
+        """Sends to port 9999 wait for ``answer``, as a connect to a switched-off desk does."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.connecting = threading.Event()
+            self.answer = threading.Event()
+            self.error: Exception | None = None
+            # How many of the next ones do not get through.
+            self.refuse = 0
+
+        def send(self, address: str, args: list[Any] = (), *, port: int, **target: Any) -> bool:  # type: ignore[override]
+            if port == 9999:
+                self.connecting.set()
+                self.answer.wait(5.0)
+                if self.error is not None:
+                    raise self.error
+                if self.refuse:
+                    self.refuse -= 1
+                    return False
+            return super().send(address, args, port=port, **target)
+
+        def sent_to(self, port: int) -> list[tuple[str, list[Any]]]:
+            return [(call[0], call[1]) for call in list(self.calls) if call[3] == port]
+
+    @staticmethod
+    def _until(done: Any) -> None:
+        deadline = time.monotonic() + 5.0
+        while not done():
+            assert time.monotonic() < deadline, "timed out"
+            time.sleep(0.002)
+
+    def _beats(self, service: Any) -> None:
+        """Three messages on the live row: the scheduler has rendered whatever was there before the first."""
+        seen = len(service.sent_to(9000))
+        self._until(lambda: len(service.sent_to(9000)) >= seen + 3)
+
+    def _started(self, *rows: OscTransmitterConfig, slow: dict[str, Any]) -> tuple[Any, Any, InputEventBus, Any]:
+        service = self._Service()
+        marker = _FakeMarker((1.0, 0.0, 0.0))
+        manager = OscTransmitterManager(
+            osc_service=service,  # type: ignore[arg-type]
+            marker_provider={0: marker}.get,
+            grid_provider=lambda: (10.0, 6.0, 0.0, 0.0),
+        )
+        bus = InputEventBus()
+        manager.attach_event_bus(bus)
+        manager.restart(
+            OscTransmittersConfig(transmitters=list(rows)),
+            _destinations(
+                OscDestinationConfig(id="slow", name="Slow", port=9999, **slow),
+                OscDestinationConfig(id="live", name="Live", host="192.0.2.11", port=9000),
+            ),
+        )
+        manager.start()
+        return manager, service, bus, marker
+
+    @pytest.mark.parametrize(
+        "slow",
+        [{"host": "192.0.2.10", "protocol": "tcp"}, {"host": "desk.example", "protocol": "udp"}],
+        ids=["tcp", "host-name"],
+    )
+    def test_the_others_keep_their_rate(self, slow: dict[str, Any]) -> None:
+        manager, service, _bus, _marker = self._started(
+            _row(id="a", destination_id="slow", address="/slow", args=["[x]"]),
+            _row(id="b", destination_id="live", address="/live", args=["[x]"]),
+            slow=slow,
+        )
+        try:
+            assert service.connecting.wait(5.0)
+            before = len(service.sent_to(9000))
+            self._until(lambda: len(service.sent_to(9000)) >= before + 10)
+            assert service.sent_to(9999) == []
+        finally:
+            service.answer.set()
+            assert manager.stop()
+
+    def test_what_waited_is_the_newest_position_and_every_cue_in_order(self) -> None:
+        manager, service, bus, marker = self._started(
+            _row(id="pos", destination_id="slow", address="/pos", args=["[x]"]),
+            _row(
+                id="cue",
+                destination_id="slow",
+                address="/cue",
+                args=["[x]"],
+                trigger=HotkeyTrigger(key="f1", edge="press", modifiers=[]),
+            ),
+            _row(id="b", destination_id="live", address="/live", args=["[x]"]),
+            slow={"host": "192.0.2.10", "protocol": "tcp"},
+        )
+        try:
+            assert service.connecting.wait(5.0)
+            for x in (2.0, 3.0, 4.0):
+                marker.pos = (x, 0.0, 0.0)
+                self._beats(service)
+                if x < 4.0:
+                    bus.emit_key(KeyEvent(key="f1", edge="press", modifiers=frozenset()))
+                    self._beats(service)
+            service.answer.set()
+            self._until(lambda: len(service.sent_to(9999)) >= 4)
+        finally:
+            service.answer.set()
+            assert manager.stop()
+        assert service.sent_to(9999)[:4] == [("/pos", [1.0]), ("/pos", [4.0]), ("/cue", [2.0]), ("/cue", [3.0])]
+
+    def test_a_stop_drops_what_waits_and_reports_a_send_under_way(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import openfollow.osc.transmitter as transmitter_module
+
+        manager, service, _bus, _marker = self._started(
+            _row(id="a", destination_id="slow", address="/slow", args=["[x]"]),
+            slow={"host": "192.0.2.10", "protocol": "tcp"},
+        )
+        assert service.connecting.wait(5.0)
+        monkeypatch.setattr(transmitter_module, "_SHUTDOWN_JOIN_S", 0.1)
+        assert manager.stop() is False
+        service.answer.set()
+        monkeypatch.setattr(transmitter_module, "_SHUTDOWN_JOIN_S", 5.0)
+        assert manager.stop() is True
+        assert len(service.sent_to(9999)) == 1
+
+    def test_an_error_in_its_send_is_in_the_rows_log(self) -> None:
+        manager, service, _bus, _marker = self._started(
+            _row(id="a", destination_id="slow", address="/slow", args=["[x]"]),
+            slow={"host": "192.0.2.10", "protocol": "tcp"},
+        )
+        service.error = RuntimeError("boom")
+        service.answer.set()
+        try:
+            self._until(lambda: manager.ring_buffer_for("a"))
+            assert manager.ring_buffer_for("a")[0].error == "internal error: boom"
+        finally:
+            manager.stop()
+
+    def test_a_fader_row_goes_straight_to_the_last_value(self) -> None:
+        manager, service, _bus, _marker = self._started(
+            _row(
+                id="fader",
+                destination_id="slow",
+                address="/fader",
+                args=["[fader:1]"],
+                trigger=FaderOnChangeTrigger(fader=1, rate_hz=60),
+            ),
+            _row(id="b", destination_id="live", address="/live", args=["[x]"]),
+            slow={"host": "192.0.2.10", "protocol": "tcp"},
+        )
+        fader = [0.0]
+        manager._fader_provider = lambda _index: fader[0]
+        try:
+            for value in (0.1, 0.2, 0.3, 0.4):
+                fader[0] = value
+                manager._last_event_fire_ts.clear()
+                manager._handle_fader_change(1, value)
+                assert service.connecting.wait(5.0)
+                self._beats(service)
+            service.answer.set()
+            self._until(lambda: len(service.sent_to(9999)) >= 2)
+            self._beats(service)
+        finally:
+            service.answer.set()
+            assert manager.stop()
+        assert service.sent_to(9999) == [
+            ("/fader", [pytest.approx(0.1)]),
+            ("/fader", [pytest.approx(0.4)]),
+        ]
+
+    def _on_change_row(self, **overrides: Any) -> OscTransmitterConfig:
+        fields: dict[str, Any] = {
+            "id": "a",
+            "destination_id": "slow",
+            "address": "/slow",
+            "args": ["[x]"],
+            "trigger": StreamTrigger(rate_hz=60, mode="on_change", min_change_m=0.0),
+        }
+        return _row(**{**fields, **overrides})
+
+    _LIVE_ROW: dict[str, Any] = {"id": "b", "destination_id": "live", "address": "/live", "args": ["[x]"]}
+
+    def test_a_row_of_several_markers_keeps_the_newest_of_each(self) -> None:
+        manager, service, _bus, marker = self._started(
+            self._on_change_row(address="/[markerid]", markers=["0", "1"]),
+            _row(**self._LIVE_ROW),
+            slow={"host": "192.0.2.10", "protocol": "tcp"},
+        )
+        other = _FakeMarker((5.0, 0.0, 0.0))
+        manager._marker_provider = {0: marker, 1: other}.get
+        try:
+            assert service.connecting.wait(5.0)
+            self._beats(service)
+            marker.pos, other.pos = (2.0, 0.0, 0.0), (6.0, 0.0, 0.0)
+            self._beats(service)
+            service.answer.set()
+            self._until(lambda: {("/0", 2.0), ("/1", 6.0)} <= {(a, args[0]) for a, args in service.sent_to(9999)})
+        finally:
+            service.answer.set()
+            assert manager.stop()
+
+    def test_an_on_change_row_ends_where_the_marker_does(self) -> None:
+        """Back at the position last sent while a later one still waits: that one must not be the last."""
+        manager, service, _bus, marker = self._started(
+            self._on_change_row(), _row(**self._LIVE_ROW), slow={"host": "192.0.2.10", "protocol": "tcp"}
+        )
+        service.answer.set()
+        try:
+            self._until(lambda: service.sent_to(9999))
+            service.answer.clear()
+            service.connecting.clear()
+            marker.pos = (9.0, 0.0, 0.0)
+            assert service.connecting.wait(5.0)
+            for x in (2.0, 1.0):
+                marker.pos = (x, 0.0, 0.0)
+                self._beats(service)
+            service.answer.set()
+            self._until(lambda: len(service.sent_to(9999)) >= 3)
+            self._beats(service)
+            assert [args[0] for _, args in service.sent_to(9999)] == [1.0, 9.0, 1.0]
+        finally:
+            service.answer.set()
+            assert manager.stop()
+
+    def test_a_failed_position_leaves_the_newer_one_behind_it_alone(self) -> None:
+        manager, service, _bus, marker = self._started(
+            self._on_change_row(), _row(**self._LIVE_ROW), slow={"host": "192.0.2.10", "protocol": "tcp"}
+        )
+        service.refuse = 1
+        try:
+            assert service.connecting.wait(5.0)
+            marker.pos = (2.0, 0.0, 0.0)
+            self._beats(service)
+            service.answer.set()
+            self._until(lambda: service.sent_to(9999))
+            self._beats(service)
+            assert service.sent_to(9999) == [("/slow", [2.0])]
+        finally:
+            service.answer.set()
+            assert manager.stop()
+
+    def test_an_on_change_position_dropped_for_want_of_room_is_sent_later(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import openfollow.osc.lanes as lanes_module
+
+        monkeypatch.setattr(lanes_module, "LANE_LIMIT", 0)
+        manager, service, _bus, _marker = self._started(
+            self._on_change_row(), slow={"host": "192.0.2.10", "protocol": "tcp"}
+        )
+        service.answer.set()
+        try:
+            self._until(lambda: manager.ring_buffer_for("a"))
+            monkeypatch.setattr(lanes_module, "LANE_LIMIT", 5)
+            self._until(lambda: service.sent_to(9999))
+        finally:
+            assert manager.stop()
+
+    def test_a_row_made_always_and_back_still_sends_where_the_marker_stands(self) -> None:
+        manager, service, _bus, marker = self._started(
+            self._on_change_row(), _row(**self._LIVE_ROW), slow={"host": "192.0.2.10", "protocol": "tcp"}
+        )
+        always = self._on_change_row(trigger=StreamTrigger(rate_hz=60))
+        live = _row(**self._LIVE_ROW)
+        try:
+            assert service.connecting.wait(5.0)
+            marker.pos = (2.0, 0.0, 0.0)
+            self._beats(service)
+            manager.restart(OscTransmittersConfig(transmitters=[always, live]))
+            marker.pos = (3.0, 0.0, 0.0)
+            self._beats(service)
+            manager.restart(OscTransmittersConfig(transmitters=[self._on_change_row(), live]))
+            marker.pos = (2.0, 0.0, 0.0)
+            self._beats(service)
+            service.answer.set()
+            self._until(lambda: len(service.sent_to(9999)) >= 2)
+            self._beats(service)
+            assert [args[0] for _, args in service.sent_to(9999)] == [1.0, 2.0]
+        finally:
+            service.answer.set()
+            assert manager.stop()
+
+    def test_an_on_change_row_sends_again_after_a_stop(self) -> None:
+        """The stop may have dropped the very message the gate goes by."""
+        manager, service, _bus, _marker = self._started(
+            self._on_change_row(), slow={"host": "192.0.2.10", "protocol": "tcp"}
+        )
+        service.answer.set()
+        self._until(lambda: service.sent_to(9999))
+        assert manager.stop()
+        before = len(service.sent_to(9999))
+        manager.start()
+        try:
+            self._until(lambda: len(service.sent_to(9999)) > before)
+        finally:
+            assert manager.stop()
+
+    def test_destinations_on_different_interfaces_do_not_wait_for_each_other(self) -> None:
+        from openfollow.osc.lanes import SendLanes
+
+        seen: list[Any] = []
+
+        class _Recorder(SendLanes):
+            def submit(self, endpoint: Any, run: Any, **_kwargs: Any) -> None:
+                seen.append(endpoint)
+
+        manager, _service, _bus, _marker = self._started(slow={"host": "192.0.2.10", "protocol": "tcp"})
+        assert manager.stop()
+        manager.restart(OscTransmittersConfig(transmitters=[self._on_change_row()]))
+        manager._lanes = _Recorder("Test")
+        for iface in ("eth1", "eth2"):
+            manager._egress_provider = lambda _dest, iface=iface: Egress(iface, "198.51.100.10")
+            manager._last_sent_pos.clear()
+            manager._tick_once()
+        assert len(set(seen)) == 2
+
+    def test_a_test_send_reports_its_own_outcome(self) -> None:
+        manager, service, _bus, _marker = self._started(
+            _row(id="a", enabled=False, destination_id="slow", address="/slow", args=["[x]"]),
+            slow={"host": "192.0.2.10", "protocol": "tcp"},
+        )
+        service.answer.set()
+        try:
+            result = manager.test_send("a")
+            assert result is not None
+            assert result["sent"] is True
+            assert service.sent_to(9999) == [("/slow", [1.0])]
+        finally:
+            assert manager.stop()
+
+    def test_an_on_change_row_sends_a_position_once_however_long_it_takes(self) -> None:
+        manager, service, _bus, marker = self._started(
+            self._on_change_row(),
+            _row(id="b", destination_id="live", address="/live", args=["[x]"]),
+            slow={"host": "192.0.2.10", "protocol": "tcp"},
+        )
+        try:
+            assert service.connecting.wait(5.0)
+            self._beats(service)
+            service.answer.set()
+            self._until(lambda: service.sent_to(9999))
+            self._beats(service)
+            assert service.sent_to(9999) == [("/slow", [1.0])]
+            marker.pos = (2.0, 0.0, 0.0)
+            self._until(lambda: len(service.sent_to(9999)) >= 2)
+            self._beats(service)
+            assert service.sent_to(9999) == [("/slow", [1.0]), ("/slow", [2.0])]
+        finally:
+            service.answer.set()
+            assert manager.stop()
+
+    def test_an_on_change_row_repeats_a_position_that_did_not_go_out(self) -> None:
+        manager, service, _bus, _marker = self._started(
+            self._on_change_row(), slow={"host": "192.0.2.10", "protocol": "tcp"}
+        )
+        service.delivers = False
+        service.answer.set()
+        try:
+            self._until(lambda: len(service.sent_to(9999)) >= 3)
+            assert {args[0] for _, args in service.sent_to(9999)} == {1.0}
+        finally:
+            assert manager.stop()
+
+    def test_a_message_dropped_for_want_of_room_is_in_the_rows_log(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import openfollow.osc.lanes as lanes_module
+
+        monkeypatch.setattr(lanes_module, "LANE_LIMIT", 0)
+        manager, _service, _bus, _marker = self._started(
+            _row(id="a", destination_id="slow", address="/slow", args=["[x]"]),
+            slow={"host": "192.0.2.10", "protocol": "tcp"},
+        )
+        try:
+            self._until(lambda: manager.ring_buffer_for("a"))
+            entry = manager.ring_buffer_for("a")[0]
+            assert (entry.status, entry.address, entry.error) == (
+                "skipped",
+                "/slow",
+                "dropped: 0 newer ones are waiting to be sent",
+            )
+        finally:
+            manager.stop()
+
+
 # ---------------------------------------------------------------------------
 # Concurrency: row mutations under the lock
 # ---------------------------------------------------------------------------

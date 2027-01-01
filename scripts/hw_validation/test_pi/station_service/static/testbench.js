@@ -20,7 +20,7 @@ document.addEventListener("htmx:beforeRequest", (event) => {
 // What is renewed by itself would take a button away between pressing and letting go of it, and the click with it.
 let pressing = false;
 document.addEventListener("pointerdown", () => { pressing = true; });
-for (const name of ["pointerup", "pointercancel"]) {
+for (const name of ["pointerup", "pointercancel", "contextmenu"]) { // a menu may keep the pointerup for itself
   document.addEventListener(name, () => setTimeout(() => { pressing = false; }, 50));
 }
 document.addEventListener("htmx:beforeSwap", (event) => {

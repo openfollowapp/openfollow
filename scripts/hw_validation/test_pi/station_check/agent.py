@@ -433,10 +433,9 @@ class Agent:
     def op_feel(self, device: str) -> dict[str, Any]:
         """How a simulated device moves the first marker with the settings the station has.
 
-        X, Y and Z are right, forwards and up as the operator steers, whichever way the stage lies from there.
-
-        ``steer`` names for X, Y and Z of the marker the axis of the Pico, its sign, and the deflections for 0 to 100
-        percent of ``speed`` in thousandths. ``plane`` is the height of the stage.
+        ``steer`` names for X, Y and Z the axis of the Pico, its sign, and the deflections for 0 to 100 percent of
+        ``speed`` in thousandths; they are right, forwards and up as the operator steers, whichever way the stage lies
+        from there. ``plane`` is the height of the stage.
         """
         settings = tomllib.loads(self.config.read_text(encoding="utf-8"))
         pads, mouse3d = settings.get("controller", {}), settings.get("mouse3d", {})

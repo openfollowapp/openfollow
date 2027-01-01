@@ -118,8 +118,9 @@ _TIMERS = "globalThis.setTimeout = (act) => act();"
 
 
 @pytest.mark.parametrize("element", ["state", "hand"])
-def test_a_button_that_is_being_pressed_is_not_renewed(element: str) -> None:
-    down, up = "heard.pointerdown();", "heard.pointerup();"
+@pytest.mark.parametrize("ends", ["pointerup", "pointercancel", "contextmenu"])
+def test_a_button_that_is_being_pressed_is_not_renewed(element: str, ends: str) -> None:
+    down, up = "heard.pointerdown();", f"heard.{ends}();"
     assert [_swapped(element, before) for before in ("", down, down + up)] == [
         [True, False],
         [False, False],

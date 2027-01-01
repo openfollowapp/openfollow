@@ -88,11 +88,14 @@ class Film:
             while reader.is_alive() and wanted and time.monotonic() - self._asked < IDLE_S:
                 reader.join(LOOK_S)
                 wanted = not self._run_goes_on()
+            ended = not reader.is_alive()
             card.terminate()
             card.wait()
             reader.join()
             time.sleep(capture.CLOSED_S)  # whoever opens the card next gets whole pictures
-        return NO_PICTURE if wanted else A_RUN
+        if not wanted:
+            return A_RUN
+        return NO_PICTURE if ended else ""
 
     def _keep(self, data: bytes) -> None:
         whole = data.startswith(JPEG[0]) and data.endswith(JPEG[1])

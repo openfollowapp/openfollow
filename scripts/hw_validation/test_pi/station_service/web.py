@@ -8,6 +8,7 @@ It has a session of its own in a cookie, which the API and MCP do not take, and 
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import hashlib
 import http.cookies
@@ -193,7 +194,7 @@ class Web:
             ("GET", re.compile(r"/hand"), self._hand_page),
             ("GET", re.compile(r"/hand/state"), self._hand_state),
             ("GET", re.compile(r"/hand/hdmi"), self._hdmi),
-            ("POST", re.compile(r"/hand/picos/([12])/(\w+)/(\w+)"), self._play),
+            ("POST", re.compile(r"/hand/picos/([12])/(\w+)/([\w-]+)"), self._play),
             ("POST", re.compile(r"/hand/stop"), self._stop_movement),
             ("POST", re.compile(r"/hand/plugs/(station|camera)/(on|off)"), self._switch),
             ("POST", re.compile(r"/hand/restart"), self._restart),
@@ -682,8 +683,8 @@ class Web:
         return self._do(request, "A movement run begins", lambda: self._service.play(ME, int(pico), order))
 
     def _stop_movement(self, request: Request) -> Answer:
-        stopped = self._service.stop_movement(ME)
-        self._log(f"{ME.name}: POST {request.path}, {told(stopped)}")
+        with contextlib.suppress(Refused):  # it was over already
+            self._log(f"{ME.name}: POST {request.path}, {told(self._service.stop_movement(ME))}")
         return Answer(200, self._hand_now(request).encode())
 
     def _switch(self, request: Request, plug: str, state: str) -> Answer:

@@ -198,6 +198,8 @@ def _step(words: list[str], device: str, station: Station) -> Steps:
         yield from _faded()
     else:
         feel = station.call("feel", device=device)
+        if feel["speed"] <= 0:
+            raise RigError(f"marker {feel['marker']} has the speed 0 on this station")
         yield from _typed(feel) if device == "keyboard" else _steered(device, feel)
 
 

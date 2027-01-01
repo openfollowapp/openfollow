@@ -240,6 +240,23 @@ def test_play_becomes_stop_and_back(rig: Rig, person: Browser) -> None:
 
 
 @pytest.mark.integration
+def test_stop_when_it_is_over_already(rig: Rig, person: Browser) -> None:
+    status, text = person.ask("POST", "/hand/stop", _CHOSEN)
+    assert status == 200 and "/hand/stop" not in _buttons(Seen(text))
+
+
+@pytest.mark.integration
+def test_a_movement_run_may_have_a_hyphen_in_its_name(
+    tool: SimpleNamespace, rig: Rig, person: Browser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runs = tool.service.movement.load()
+    runs["mouse3d"]["slow-fast"] = runs["mouse3d"]["circle"]
+    monkeypatch.setattr(tool.service.movement, "load", lambda: runs)
+    assert person.ask("POST", "/hand/picos/1/mouse3d/slow-fast", _CHOSEN)[0] == 200
+    assert rig.calls()[-1] == ["move", "1", "mouse3d", "slow-fast"]
+
+
+@pytest.mark.integration
 def test_what_an_assistant_plays_can_be_stopped_too(rig: Rig, person: Browser) -> None:
     rig.held.touch()
     rig.ask("POST", "/picos/2/movement", {"device": "midi", "name": "slow"})
@@ -402,6 +419,7 @@ def test_the_card_is_let_go_of_when_nobody_looks(
     assert _picture(person)[0] == 200
     monkeypatch.setattr(tool.film, "IDLE_S", 0.0)
     _wait(lambda: film._worker is None)
+    assert film.trouble == ""
     monkeypatch.setattr(tool.film, "IDLE_S", 5.0)
     assert _picture(person)[0] == 200 and len(card) == 2
 

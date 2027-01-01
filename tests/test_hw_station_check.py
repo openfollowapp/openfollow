@@ -1618,6 +1618,9 @@ def test_a_silent_station_is_restarted_only_when_somebody_says_so(
     def silent(_link: Any, _path: str) -> Any:
         raise station.tool.station.StationError("OpenFollow does not answer")
 
+    with monkeypatch.context() as only:  # it may record although its web interface hangs
+        only.setattr(station.tool.station.Station, "get", silent)
+        assert command("restart") == 3 and done == []
     monkeypatch.setattr(station.tool.station, "SSH", ("false",))
     assert command("restart") == 3 and done == []
     assert command("restart", "--although-silent") == 0 and done == ["restart"]

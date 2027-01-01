@@ -45,11 +45,14 @@ def _take(station: Station, minutes: int) -> None:
 
 
 def _expect_unused(station: Station, op: str) -> None:
-    """``in_use`` asks for whatever a cut would end, ``occupied`` leaves out an update and who is logged in."""
+    """``in_use`` asks for whatever a cut would end, ``occupied`` leaves out an update and who is logged in.
+
+    ``restartable`` leaves out only who is logged in.
+    """
     try:
         station.connect()
         holder = station.call(op)
-        if not holder and op == "occupied" and station.get("/api/recording")["state"] != "idle":
+        if not holder and op != "in_use" and station.get("/api/recording")["state"] != "idle":
             holder = "a recording"
     except (CheckFailed, RigError) as exc:
         raise Silent(f"the station does not say what it is doing: {exc}") from exc

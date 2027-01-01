@@ -176,6 +176,14 @@ def test_a_marker_that_is_slower_than_the_show_goes_as_fast_as_it_can(tool: Simp
     assert max(values) == 1000
 
 
+@pytest.mark.parametrize("device", ["mouse3d", "gamepad", "keyboard"])
+def test_a_marker_without_speed_cannot_go_that_way(tool: SimpleNamespace, device: str) -> None:
+    station = _Station()
+    station.speed = 0.0
+    with pytest.raises(tool.station.RigError, match="marker 1 has the speed 0"):
+        _typical(tool, device, station)
+
+
 def test_keys_follow_the_way_of_the_show(tool: SimpleNamespace) -> None:
     places = _followed(
         _typical(tool, "keyboard"), lambda s: (s.get("d", 0) - s.get("a", 0), s.get("w", 0) - s.get("s", 0))

@@ -6,12 +6,12 @@ Defines which markers exist in the show and what this station does with each. Th
 
 Synced to all stations within a few seconds of saving.
 
-- **ID** – the number receivers see on PSN, OSC, OTP and RTTrPM (integer ≥ 1). Match your console's numbering.
+- **ID** – the number receivers see on PSN, OSC, OTP and RTTrPM. Match your console's numbering.
 - **Name** – up to 64 characters. The label in the interface and the tracker name receivers see on PSN, OTP and RTTrPM; a saved rename reaches them within seconds.
 - **Color** – the marker's swatch on the Operator Screen and web UI.
 - **Controlled by** – which stations currently claim control. A red row with a **Conflict** chip means more than one station controls the marker: each sends it on every output, so receivers see it jump. The Operator Screen shows a red **Control conflict** status row and turns the marker's card red. **Not controlled** means no station has it.
 - **This Station** – what this station does with the marker. A click saves it.
-  - **View & Control** – inputs routed to this station drive the marker, it is in this station's PSN broadcast, and its card shows on the Operator Screen.
+  - **View & Control** – inputs routed to this station drive the marker, it is in this station's PSN broadcast, and its card shows on the Operator Screen. It starts where it was last sent.
   - **View** – the card shows on the Operator Screen and the marker counts in the trigger zones, whichever station controls it.
     The card is dimmed. With exactly one other station controlling the marker, heard within 15 seconds, it shows that station's move speed, profile (none for Off) and speed bar; otherwise the PSN speed, no bar.
   - **Hide** – this station neither drives nor shows the marker.

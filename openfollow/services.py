@@ -51,6 +51,7 @@ from openfollow.marker_catalog.control_conflicts import (
     single_remote_controllers,
 )
 from openfollow.marker_catalog.sync import ControlValues
+from openfollow.marker_limits import MAX_REACH_M
 from openfollow.net_adapters import display_name
 from openfollow.net_egress import LOOPBACK_ONLY, Egress, is_loopback_host, resolve_egress, strands
 from openfollow.net_utils import ResolveStatus, interface_present, multicast_ipv4, plane_source_iface
@@ -59,6 +60,8 @@ from openfollow.osc.egress import OscEgressTable
 from openfollow.otp import OtpServer
 from openfollow.power_health import PowerState, system_power_monitor
 from openfollow.psn import MARKER_STALE_AFTER_S, PsnReceiver, PsnServer
+from openfollow.psn.marker import Vec3
+from openfollow.psn.receiver import MARKER_TTL_S
 from openfollow.psn.server import _UNCHANGED, _Unchanged
 from openfollow.recording import store as recording_store
 from openfollow.recording.service import RecordingRefused, RecordingService
@@ -909,6 +912,8 @@ class AppRuntimeServices:
         self._control_conflicts: tuple[ControlConflict, ...] = ()
         # Viewed markers one peer controls, by marker id: that peer's address, decided with the conflicts.
         self._remote_controllers: dict[int, str] = {}
+        # Markers this station gave up: their own position, lift and when (monotonic).
+        self._released_markers: dict[int, tuple[Vec3, float, float]] = {}
         # From the same publish: how the one peer controlling a marker drives it, for that marker's card.
         self._remote_control_values: dict[int, ControlValues] = {}
         # What the last detection-deps probe found, and when it started; None before the first.
@@ -4562,6 +4567,49 @@ class AppRuntimeServices:
         marker_positions = self._collect_marker_positions()
         detection_positions = self._collect_detection_positions()
         self._zone_engine.update(marker_positions, detection_positions)
+
+    def note_released_marker(self, marker_id: int) -> None:
+        """Keep where this station sent a marker it gives up, for a prompt return to it."""
+        server = self._app._server
+        marker = server.get_marker(marker_id) if server is not None else None
+        if marker is not None:
+            self._released_markers[marker_id] = (marker.pos, marker.lift, time.monotonic())
+
+    def place_taken_over_marker(self, marker: Marker) -> bool:
+        """Start ``marker``, newly controlled here, where it was last sent; False when nobody sent it lately.
+
+        The position received last counts, else the one this station sent
+        before it released the marker. What goes out does not move.
+        """
+        start = self._received_start(marker.marker_id)
+        if start is None:
+            released = self._released_markers.get(marker.marker_id)
+            if released is None or time.monotonic() - released[2] > MARKER_TTL_S:
+                return False
+            start = released[0], released[1]
+        pos, lift = start
+        self._zone_heights.begin(marker.marker_id, lift)
+        marker.set_lift(lift)
+        marker.set_pos(*pos)
+        return True
+
+    def _received_start(self, marker_id: int) -> tuple[Vec3, float] | None:
+        """A received marker's own position and the zone height its Z holds, or None without a usable one.
+
+        No stream says how much of a Z is a zone's height, so the height of the zone here counts.
+        """
+        from openfollow.zones.heights import height_at, raising_zones, zone_outlines
+
+        receiver = self._app._psn_receiver
+        received = receiver.get_marker(marker_id) if receiver is not None else None
+        if received is None:
+            return None
+        x, y, z = received.pos
+        never_placed = received.status == 0.0 and (x, y, z) == (0.0, 0.0, 0.0)
+        if never_placed or not all(abs(value) <= MAX_REACH_M for value in (x, y, z)):
+            return None
+        lift = height_at(zone_outlines(raising_zones(self._app._config)), x, y)
+        return (x, y, z - lift), lift
 
     def _update_zone_heights(self, dt: float) -> None:
         """Set each controlled marker's lift; it rides on what is sent, never on ``marker.pos``."""

@@ -4817,7 +4817,7 @@ def apply_runtime_config_changes(app: OpenFollowApp, new_config: AppConfig) -> b
             new_ids = set(filtered_controlled)
             to_remove = sorted(old_ids - new_ids)
             to_add = sorted(new_ids - old_ids)
-            # Seed the same default position startup registration uses: an
+            # Where nobody sent it lately, the default position startup registration uses: an
             # unseeded marker broadcasts (0, 0, 0) and, having never taken a
             # data write, reports itself invalid on the PSN wire.
             _mk = app._config.marker
@@ -4825,9 +4825,12 @@ def apply_runtime_config_changes(app: OpenFollowApp, new_config: AppConfig) -> b
 
             def _apply_controlled() -> None:
                 for marker_id in to_remove:
+                    app._runtime_services.note_released_marker(marker_id)
                     server.remove_marker(marker_id)
                 for marker_id in to_add:
-                    server.add_marker(marker_id, marker_name_for_runtime(app, marker_id)).set_pos(*default_pos)
+                    added = server.add_marker(marker_id, marker_name_for_runtime(app, marker_id))
+                    if not app._runtime_services.place_taken_over_marker(added):
+                        added.set_pos(*default_pos)
 
                 # Mirror marker changes to OTP output if active
                 if app._otp_server is not None:
@@ -4880,7 +4883,8 @@ def apply_runtime_config_changes(app: OpenFollowApp, new_config: AppConfig) -> b
                         mirror.unregister_marker(marker_id)
                 for marker_id in to_remove:
                     marker = server.add_marker(marker_id, marker_name_for_runtime(app, marker_id))
-                    marker.set_pos(*default_pos)
+                    if not app._runtime_services.place_taken_over_marker(marker):
+                        marker.set_pos(*default_pos)
                     for mirror in mirrors:
                         mirror.register_marker(marker)
 

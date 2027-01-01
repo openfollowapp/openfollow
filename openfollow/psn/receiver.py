@@ -152,7 +152,7 @@ def _pinned_socket(ip_addr: str, port: int, iface: str, group: str = DEFAULT_GRO
 # enumerated / abandoned tracker_id (1–65535, untrusted wire data) can't keep a
 # Marker (+ its lock) and its per-id bookkeeping entries alive for the whole
 # process lifetime. A returning marker is re-created on its next packet.
-_MARKER_TTL_S = 60.0
+MARKER_TTL_S = 60.0
 _EVICT_SWEEP_INTERVAL_S = 5.0  # throttle the sweep so a packet flood can't make it hot
 _INVALID_STATUS = 0.0  # what a tracker's validity reads as when the sender publishes none
 
@@ -332,9 +332,14 @@ class PsnReceiver:
         return last is not None and (time.monotonic() - last) < timeout
 
     def set_ignore_ids(self, ignore_ids: set[int]) -> None:
-        """Update the set of marker IDs that will not be updated from the network."""
+        """This station's controlled markers: not updated from the network, and what was received is forgotten."""
         with self._lock:
             self._ignore_ids = set(ignore_ids)
+            for marker_id in self._ignore_ids:
+                self._markers.pop(marker_id, None)
+                self._last_seen.pop(marker_id, None)
+                self._last_pos.pop(marker_id, None)
+                self._wire_speed_sender.pop(marker_id, None)
         if self._viewer is not None:
             self._viewer.set_ignore_ids(ignore_ids)
 
@@ -433,8 +438,8 @@ class PsnReceiver:
             self._evict_stale_markers_locked(now)
 
     def _evict_stale_markers_locked(self, now: float) -> None:
-        """Drop markers silent longer than ``_MARKER_TTL_S``. Caller holds ``_lock``."""
-        stale = [tid for tid, seen in self._last_seen.items() if (now - seen) > _MARKER_TTL_S]
+        """Drop markers silent longer than ``MARKER_TTL_S``. Caller holds ``_lock``."""
+        stale = [tid for tid, seen in self._last_seen.items() if (now - seen) > MARKER_TTL_S]
         for tid in stale:
             self._markers.pop(tid, None)
             self._last_seen.pop(tid, None)

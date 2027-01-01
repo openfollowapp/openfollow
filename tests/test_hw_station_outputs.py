@@ -3,9 +3,10 @@
 # Copyright (C) 2026 Paul Hermann and Michel Honold
 """How the station checks read PSN, OTP, RTTrPM and OSC, and what they object to.
 
-That a reader is right is shown with ``_outside_packets``, for OSC with ``pythonosc``, and by a second set of
-readers in ``test_hw_station_second_readers.py``. The other packets come from OpenFollow's encoders or are put
-together here by the protocol description, PSN ones always, since ``pypsn`` marks every chunk as one that holds chunks.
+That a reader is right is shown with ``_outside_packets`` and by a second set of readers in
+``test_hw_station_second_readers.py``. The other packets come from OpenFollow's encoders, for OSC ``pythonosc``, or are
+put together here by the protocol description, PSN ones always, since ``pypsn`` marks every chunk as one that holds
+chunks.
 """
 
 from __future__ import annotations
@@ -111,14 +112,15 @@ def _rttrpm(number: int, places: dict[int, Any], names: dict[int, str] = _NAMES)
     return encode_rttrpm_packet(number, [SimpleNamespace(name=names[n], pos=p) for n, p in places.items()])  # type: ignore[misc]
 
 
-def _osc(marker: int, place: Any, address: str = "/station-check/") -> bytes:
-    message = OscMessageBuilder(f"{address}{marker}")
+def _osc(marker: int, place: Any) -> bytes:
+    message = OscMessageBuilder(f"/station-check/{marker}")
     for value in place:
         message.add_arg(value, "f")
     data: bytes = message.build().dgram
     return data
 
 
+_OSC = PACKETS["osc marker 1"].data
 _PLACES = {1: (-4.123, 5.75, 2.5), 2: (0.0, -0.001, 0.0)}
 _SPEEDS = {1: (2.0, 0.0, -0.5), 2: (0.0, 0.0, 0.0)}
 
@@ -135,13 +137,6 @@ def test_a_packet_from_elsewhere_is_read_as_it_was_meant(tool: SimpleNamespace, 
         for key, value in found.items():
             assert value == pytest.approx(meant[key], abs=1e-6)
     assert frame == wanted
-
-
-@pytest.mark.unit
-def test_an_osc_message_is_read(tool: SimpleNamespace) -> None:
-    frame = tool.receivers.read_osc(_osc(1, _PLACES[1]))
-    assert (frame.output, list(frame.places)) == ("osc", [1])
-    assert frame.places[1] == pytest.approx(_PLACES[1], abs=1e-6)
 
 
 @pytest.mark.unit
@@ -336,12 +331,13 @@ def _flip(data: bytes, at: int) -> bytes:
             ("rttrpm", _rttrpm_packet(_rttrpm_module(1, b"\1A\1" + _rttrpm_module(kind, bytes(9)))), f"not {size}")
             for kind, size in ((0x02, 26), (0x03, 34), (0x04, 28), (0x06, 27), (0x20, 48), (0x21, 49))
         ),
-        ("osc", _osc(1, _PLACES[1], "/other/"), "address"),
-        ("osc", _osc(1, _PLACES[1]).replace(b",fff", b",ffi"), "type tags ,ffi"),
-        ("osc", _osc(1, _PLACES[1])[:-1], "bytes expected"),
-        ("osc", _osc(1, _PLACES[1]) + b"\0\0\0\0", "4 bytes too many"),
-        ("osc", _osc(1, _PLACES[1], "/station-check/" + "1" * 5000), "address"),
-        ("osc", _osc(1, _PLACES[1], "/station-check/\u0663"), "address"),
+        ("osc", _OSC.replace(b"station", b"another"), "address"),
+        ("osc", _OSC.replace(b"/1", b"/A"), "address"),
+        ("osc", _OSC.replace(b"/1", b"/" + b"1" * 5001), "address"),
+        ("osc", _OSC.replace(b"/1\0", "/\u0663".encode()), "address"),
+        ("osc", _OSC.replace(b",fff", b",ffi"), "type tags ,ffi"),
+        ("osc", _OSC[:-1], "bytes expected"),
+        ("osc", _OSC + b"\0\0\0\0", "4 bytes too many"),
         ("osc", b"/station-check/1", "without an end"),
         ("osc", b"/station-check/1\0x\0\0", "filled up"),
     ],

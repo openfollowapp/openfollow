@@ -1530,6 +1530,7 @@ class TestPathsOnTheOperatorScreen:
             get_marker_gamepad_speeds=dict,
             get_controller_info=list,
             identify_flash_marker=lambda: None,
+            take_stick_moves=lambda: {},
             marker_cycle_active=lambda: True,
             is_keyboard_connected=lambda: False,
             mouse3d_manager=SimpleNamespace(connected=True),

@@ -336,7 +336,7 @@ def test_validate_grid_max_height_rejects_non_finite(value: str) -> None:
 
 
 def test_validate_choices_failure() -> None:
-    err = validate("controller", "curve", "exponential")
+    err = validate("controller", "curve", "wobble")
     assert err is not None
     assert "Curve" in err
 

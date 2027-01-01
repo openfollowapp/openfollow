@@ -35,6 +35,7 @@ from openfollow.keyboard_layout import VARIANT_RE as XKB_VARIANT_RE
 from openfollow.lens_model import C_BOUND, pull_back_to_valid
 from openfollow.marker_limits import MAX_MARKER_ID, MAX_REACH_M
 from openfollow.net_adapters import normalize_labels
+from openfollow.net_utils import multicast_ipv4
 from openfollow.network.adapter import LOOPBACK_NAMES
 from openfollow.picture_orientation import DEFAULT_ORIENTATION, ORIENTATION_VALUES
 from openfollow.restore_hold import unless_held
@@ -854,18 +855,29 @@ class PredictionProfile:
 
 PREDICTION_OFF = PredictionProfile()
 SUGGESTED_PREDICTION_PROFILES: dict[str, PredictionProfile] = {
+    "slow": PredictionProfile(200, 250, 50, "glide"),
+    "medium": PredictionProfile(300, 150, 0, "marker"),
+    "fast": PredictionProfile(300, 150, 0, "ahead"),
+}
+# The suggestions of a ``[marker]`` written without ``suggested_profiles_revision``, and the revision they have now.
+_FORMER_PREDICTION_PROFILES: dict[str, PredictionProfile] = {
     "slow": PredictionProfile(200, 250, 150, "glide"),
     "medium": PredictionProfile(300, 150, 100, "marker"),
     "fast": PredictionProfile(300, 150, 50, "ahead"),
 }
+_SUGGESTED_PROFILES_REVISION = 2
 CONTROL_FRAMES = ("stage", "heading", "camera", "screen")
+# The speed defaults of a ``[marker]`` written without ``speed_defaults_revision``, and the revision they have now.
+_FORMER_MAX_SPEED = 3.0
+_FORMER_MOVE_SPEED = 2.0
+_SPEED_DEFAULTS_REVISION = 2
 
 
 @dataclass
 class MarkerConfig:
     min_speed: float = 0.1
-    max_speed: float = 3.0
-    move_speed: float = 2.0
+    max_speed: float = 10.0
+    move_speed: float = 5.0
     default_pos_x: float = 0.0
     default_pos_y: float = 0.0
     default_pos_z: float = 1.6
@@ -902,25 +914,30 @@ class MarkerConfig:
     # Smoothing: how long the sent point takes to come within a tenth of a move.
     slow_prediction_ms: int = 200
     slow_return_ms: int = 250
-    slow_smoothing_ms: int = 150
+    slow_smoothing_ms: int = 50
     slow_reversal: str = "glide"
     medium_prediction_ms: int = 300
     medium_return_ms: int = 150
-    medium_smoothing_ms: int = 100
+    medium_smoothing_ms: int = 0
     medium_reversal: str = "marker"
     fast_prediction_ms: int = 300
     fast_return_ms: int = 150
-    fast_smoothing_ms: int = 50
+    fast_smoothing_ms: int = 0
     fast_reversal: str = "ahead"
+    # Which speed defaults this was saved under (``migrate_speed_defaults``); always the current ones.
+    speed_defaults_revision: int = _SPEED_DEFAULTS_REVISION
+    # Which suggestions this was saved under, so values an operator chose are told from former ones.
+    suggested_profiles_revision: int = _SUGGESTED_PROFILES_REVISION
 
     def __post_init__(self) -> None:
         # Speeds feed the motion integrator (bad types would crash the input
         # thread); sizes and thicknesses feed Cairo draw calls.
         self.min_speed = _coerce_float(self.min_speed, 0.1, lo=0.0)
-        self.max_speed = _coerce_float(self.max_speed, 3.0, lo=0.0)
-        self.move_speed = _coerce_float(self.move_speed, 2.0, lo=0.0)
+        self.max_speed = _coerce_float(self.max_speed, 10.0, lo=0.0)
+        self.move_speed = _coerce_float(self.move_speed, 5.0, lo=0.0)
         if self.max_speed < self.min_speed:
             self.max_speed = self.min_speed
+        self.speed_defaults_revision = _SPEED_DEFAULTS_REVISION
         self.default_pos_x = _coerce_float(self.default_pos_x, 0.0, lo=-MAX_REACH_M, hi=MAX_REACH_M)
         self.default_pos_y = _coerce_float(self.default_pos_y, 0.0, lo=-MAX_REACH_M, hi=MAX_REACH_M)
         self.default_pos_z = _coerce_float(self.default_pos_z, 1.6, lo=-MAX_REACH_M, hi=MAX_REACH_M)
@@ -956,6 +973,8 @@ class MarkerConfig:
             reversal = getattr(self, f"{name}_reversal")
             reversal = reversal.strip().lower() if isinstance(reversal, str) else reversal
             setattr(self, f"{name}_reversal", _coerce_choice(reversal, PREDICTION_REVERSALS, suggested.reversal))
+        # Once loaded, the profiles are on this build's suggestions, which is what a save then records.
+        self.suggested_profiles_revision = _SUGGESTED_PROFILES_REVISION
         self.ball_size = _coerce_float(self.ball_size, 0.15, lo=0.0)
         self.transparency = _coerce_float(self.transparency, 0.3, lo=0.0, hi=1.0)
         self.crosshair_size = _coerce_float(self.crosshair_size, 0.3, lo=0.0)
@@ -2313,7 +2332,16 @@ class OscDestinationsConfig:
         return {d.id: d for d in self.destinations}
 
 
-VALID_CURVES = ("linear", "logarithmic", "quadratic", "s-law")
+# Named as dimmer curves are in lighting: ``log`` is the one that stays low longest.
+VALID_CURVES = ("linear", "square", "log")
+DEFAULT_CURVE = "linear"
+
+
+def _rename_curve(value: Any) -> Any:
+    """``square`` for ``quadratic``, its name in older configs; anything else as it is."""
+    return "square" if value == "quadratic" else value
+
+
 VALID_STICKS = ("left", "right")
 # Gamepad stick selector for the marker-fader integrator. ``""`` = not
 # stick-driven; the non-empty options pick the Y-axis of the named stick
@@ -2587,7 +2615,7 @@ class ControllerConfig:
     mouse_double_click_reset: bool = True
     deadzone: float = 0.05
     invert_y: bool = False
-    curve: str = "logarithmic"
+    curve: str = DEFAULT_CURVE
     # Which pad family's printed names buttons are shown by (button_names.py).
     button_name_style: str = "standard"
     # Normal mode button mappings
@@ -2706,12 +2734,14 @@ class ControllerConfig:
         if not 0.0 <= deadzone <= 1.0:
             logger.warning("Invalid controller deadzone %s, clamping to [0.0, 1.0]", deadzone)
         self.deadzone = max(0.0, min(1.0, deadzone))
+        self.curve = _rename_curve(self.curve)
         if self.curve not in VALID_CURVES:
             logger.warning(
-                "Invalid controller curve %r, falling back to 'logarithmic'",
+                "Invalid controller curve %r, falling back to %r",
                 self.curve,
+                DEFAULT_CURVE,
             )
-            self.curve = "logarithmic"
+            self.curve = DEFAULT_CURVE
         self.button_name_style = _coerce_choice(self.button_name_style, BUTTON_NAME_STYLES, "standard")
         if self.move_xy_stick not in VALID_STICKS:
             logger.warning(
@@ -2883,7 +2913,7 @@ class Mouse3DConfig:
     """
 
     enabled: bool = False
-    curve: str = "logarithmic"
+    curve: str = DEFAULT_CURVE
 
     map_pan_x: str = "x"
     sens_pan_x: float = 1.0
@@ -2922,7 +2952,7 @@ class Mouse3DConfig:
 
     def __post_init__(self) -> None:
         self.enabled = _coerce_bool(self.enabled, False)
-        self.curve = _coerce_choice(self.curve, VALID_CURVES, "logarithmic")
+        self.curve = _coerce_choice(_rename_curve(self.curve), VALID_CURVES, DEFAULT_CURVE)
         # The field declarations are the single source of per-axis defaults; the
         # coercion fallback reads them back so an absent-key default and an
         # invalid-value fallback can't drift apart.
@@ -3081,6 +3111,34 @@ def migrate_ui_keys(ui_data: dict[str, Any]) -> None:
             ui_data["shown_features"] = list(OFFERED_FEATURES)
     if "shown_features" in ui_data and "known_features" not in ui_data:
         ui_data["known_features"] = list(_FEATURES_BEFORE_KNOWN)
+
+
+def migrate_speed_defaults(marker_data: dict[str, Any]) -> None:
+    """Move a stored ``marker`` section still at the former speed defaults onto the current ones, in place.
+
+    Only without ``speed_defaults_revision`` and with both speeds at their former default; anything else
+    is the operator's own and stays. One speed missing beside the other means its former default.
+    """
+    if "speed_defaults_revision" in marker_data or not {"max_speed", "move_speed"} & marker_data.keys():
+        return
+    speeds = (marker_data.get("max_speed", _FORMER_MAX_SPEED), marker_data.get("move_speed", _FORMER_MOVE_SPEED))
+    if speeds == (_FORMER_MAX_SPEED, _FORMER_MOVE_SPEED):
+        speeds = (MarkerConfig.max_speed, MarkerConfig.move_speed)
+    marker_data["max_speed"], marker_data["move_speed"] = speeds
+
+
+def migrate_suggested_profiles(marker_data: dict[str, Any]) -> None:
+    """Move each prediction profile still at its former suggestion onto the current one, in place.
+
+    Only in a marker section written without ``suggested_profiles_revision``. A profile with any value
+    changed, or not written whole, is the operator's own and stays.
+    """
+    if "suggested_profiles_revision" in marker_data:
+        return
+    for name, former in _FORMER_PREDICTION_PROFILES.items():
+        if all(marker_data.get(f"{name}_{key}") == value for key, value in asdict(former).items()):
+            for key, value in asdict(SUGGESTED_PREDICTION_PROFILES[name]).items():
+                marker_data[f"{name}_{key}"] = value
 
 
 def migrate_zone_keys(zone_data: Mapping[str, Any], *, partial: bool = False) -> dict[str, Any]:
@@ -3487,11 +3545,9 @@ class AppConfig:
         if not isinstance(self.psn_source_iface, str):
             self.psn_source_iface = ""
         self.psn_source_iface = self.psn_source_iface.strip()
-        # Strip ``psn_mcast_ip``: trailing whitespace both spuriously rebinds
-        # each load and breaks the multicast bind (whitespace-tainted IP).
-        if not isinstance(self.psn_mcast_ip, str):
-            self.psn_mcast_ip = _DEFAULT_PSN_MCAST_IP
-        self.psn_mcast_ip = self.psn_mcast_ip.strip()
+        # PSN is sent to and read from this group: anything else would send it to
+        # the station itself, or leave it without a socket.
+        self.psn_mcast_ip = multicast_ipv4(self.psn_mcast_ip) or _DEFAULT_PSN_MCAST_IP
         _coerce_axes(self, "psn_axes_")
         # Canonicalise ``psn_system_name`` here too (not just in live-apply) so
         # startup ``init_psn`` / ``init_otp`` broadcast the same value.
@@ -3912,6 +3968,8 @@ def _config_from_data(path: str, data: dict[str, Any]) -> AppConfig:
     _marker = data.get("marker")
     if isinstance(_marker, dict):
         apply_renamed_marker_keys(_marker)
+        migrate_speed_defaults(_marker)
+        migrate_suggested_profiles(_marker)
 
     _ui = data.get("ui")
     if isinstance(_ui, dict):
@@ -4470,8 +4528,8 @@ def apply_runtime_config_changes(app: OpenFollowApp, new_config: AppConfig) -> b
             app._config.psn_system_name = old_psn_system_name
 
     # PSN network-binding. Both ``psn_mcast_ip`` and ``psn_source_iface`` reach
-    # the PSN server's UDP socket via stop+reassign+start; when both change in
-    # one pass, route through a single combined apply so the socket recycles
+    # the PSN sender's and receiver's sockets via stop+reassign+start; when both
+    # change in one pass, route through a single combined apply so each recycles
     # once (else the first rebind would briefly mix one new value with the
     # other's old value). The single-field blocks below handle one-at-a-time.
     #

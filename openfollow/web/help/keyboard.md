@@ -2,7 +2,7 @@
 
 How a keyboard drives markers on the Operator Screen.
 
-**Keyboard** – master toggle for the movement keys. When off, they are ignored; the action keys still work.
+**Keyboard** – master toggle for the movement keys. When off, they are ignored; the action keys still work. While a gamepad or 3D Mouse moves the same marker, the movement keys do nothing; let go of it and they steer again.
 
 **Keyboard Layout** – the layout of the keyboard plugged into this station, so a key reads as the letter printed on it. **System** uses the layout set in the station's operating system. **Variant** picks a variant of the chosen layout; **Standard** is the layout as it is.
 

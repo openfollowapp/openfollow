@@ -139,6 +139,9 @@ class _DummyApp:
         cfg = self._config.marker
         return (cfg.default_pos_x, cfg.default_pos_y, cfg.default_pos_z)
 
+    def get_marker_move_speed(self, _marker_id: int | None) -> float:
+        return self._config.marker.move_speed
+
 
 @pytest.fixture(autouse=True)
 def _reset_fake_handlers() -> None:
@@ -656,6 +659,104 @@ def test_update_isolates_mouse_failure(monkeypatch) -> None:
     result = manager.update(0.016)
 
     assert result.settings_open_pressed is True
+
+
+# --------------------------------------------------------------------------- #
+# Max Speed – what keyboard and controllers can move a marker at together
+# --------------------------------------------------------------------------- #
+
+
+def _speed_app(monkeypatch, *, max_speed: float = 3.0, move_speed: float = 3.0) -> _DummyApp:  # noqa: ANN001
+    """One pad and the keyboard, both steering marker 10."""
+    monkeypatch.setattr(input_manager_module, "KeyboardHandler", _FakeKeyboardHandler)
+    monkeypatch.setattr(input_manager_module, "GamepadHandler", _FakeGamepadHandler)
+    _FakeGamepadHandler.joystick_indices = (0,)
+    app = _DummyApp()
+    app._config.marker.max_speed = max_speed
+    app._config.marker.move_speed = move_speed
+    return app
+
+
+def _step(app: _DummyApp, *, key=(0.0, 0.0, 0.0), pad=None, dt: float = 1.0):  # noqa: ANN001, ANN202
+    _FakeKeyboardHandler.next_velocity = key
+    _FakeGamepadHandler.next_update = GamepadUpdate(movements={} if pad is None else {0: pad})
+    InputManager(app).update(dt)
+    return app._server.get_marker(10).pos
+
+
+def test_the_keyboard_does_not_add_to_a_gamepad_push(monkeypatch) -> None:
+    app = _speed_app(monkeypatch)
+    assert _step(app, key=(3.0, 0.0, 0.0), pad=(1.5, 0.0, 0.0)) == pytest.approx((1.5, 0.0, 0.0))
+
+
+def test_the_keyboard_does_not_cancel_an_opposite_gamepad_push(monkeypatch) -> None:
+    app = _speed_app(monkeypatch)
+    assert _step(app, key=(-3.0, 0.0, 0.0), pad=(3.0, 0.0, 0.0)) == pytest.approx((3.0, 0.0, 0.0))
+
+
+def test_a_gamepad_changing_the_height_keeps_the_keyboard_out_too(monkeypatch) -> None:
+    app = _speed_app(monkeypatch)
+    assert _step(app, key=(3.0, 0.0, 0.0), pad=(0.0, 0.0, 1.0)) == pytest.approx((0.0, 0.0, 1.0))
+
+
+@pytest.mark.parametrize("pad", [None, (0.0, 0.0, 0.0)])
+def test_the_keyboard_moves_the_marker_of_a_resting_gamepad(monkeypatch, pad) -> None:  # noqa: ANN001
+    app = _speed_app(monkeypatch)
+    assert _step(app, key=(2.0, 0.0, 0.0), pad=pad) == pytest.approx((2.0, 0.0, 0.0))
+
+
+def test_a_stick_off_centre_leaves_the_keyboard_in_control_within_max_speed(monkeypatch) -> None:
+    app = _speed_app(monkeypatch)
+    assert _step(app, key=(3.0, 0.0, 0.0), pad=(0.2, 0.0, 0.0)) == pytest.approx((3.0, 0.0, 0.0))
+
+
+def test_the_keyboard_moves_another_marker_than_the_gamepad(monkeypatch) -> None:
+    app = _speed_app(monkeypatch)
+    _FakeGamepadHandler.joystick_indices = (0, 1)
+    _FakeKeyboardHandler.next_velocity = (3.0, 0.0, 0.0)
+    _FakeGamepadHandler.next_update = GamepadUpdate(movements={1: (0.0, 3.0, 0.0)})
+    InputManager(app).update(1.0)
+    assert app._server.get_marker(10).pos == pytest.approx((3.0, 0.0, 0.0))
+    assert app._server.get_marker(11).pos == pytest.approx((0.0, 3.0, 0.0))
+
+
+@pytest.mark.parametrize("source", ["key", "pad"])
+def test_max_speed_bounds_floor_and_height_each_on_its_own(monkeypatch, source) -> None:  # noqa: ANN001
+    app = _speed_app(monkeypatch, max_speed=2.0)
+    x, y, z = _step(app, **{source: (3.0, 4.0, -5.0)})
+    assert (x, y, z) == pytest.approx((1.2, 1.6, -2.0))
+
+
+def test_each_frame_has_max_speed_anew(monkeypatch) -> None:
+    app = _speed_app(monkeypatch, max_speed=2.0)
+    _FakeKeyboardHandler.next_velocity = (2.0, 0.0, 0.0)
+    manager = InputManager(app)
+    for _ in range(3):
+        manager.update(0.5)
+    assert app._server.get_marker(10).pos == pytest.approx((3.0, 0.0, 0.0))
+
+
+def test_a_held_key_keeps_its_direction_across_a_gamepad_push(monkeypatch) -> None:
+    app = _speed_app(monkeypatch)
+    _FakeKeyboardHandler.next_velocity = (0.0, 1.0, 0.0)
+    manager = InputManager(app)
+    manager.update(1.0)
+    _FakeGamepadHandler.next_update = GamepadUpdate(movements={0: (0.0, 0.0, 1.0)})
+    app._config.marker.control_frame = "heading"
+    app._config.marker.control_heading = 90.0
+    for _ in range(3):
+        manager.update(1.0)
+    _FakeGamepadHandler.next_update = GamepadUpdate()
+    manager.update(1.0)
+    assert app._server.get_marker(10).pos == pytest.approx((0.0, 2.0, 3.0))
+
+
+def test_a_reset_is_not_bound_by_max_speed(monkeypatch) -> None:
+    app = _speed_app(monkeypatch, max_speed=0.5, move_speed=0.5)
+    _FakeGamepadHandler.next_update = GamepadUpdate(resets={0})
+    manager = InputManager(app)
+    manager.update(0.01)
+    assert app._server.get_marker(10).pos == pytest.approx((5.0, 6.0, 7.0))
 
 
 # --------------------------------------------------------------------------- #
@@ -1494,9 +1595,20 @@ def test_a_key_s_move_is_not_the_stick_s(steered) -> None:  # noqa: ANN001
 def test_a_stick_beside_a_key_only_claims_its_own_part(steered) -> None:  # noqa: ANN001
     _app, manager = steered
     _FakeKeyboardHandler.next_velocity = (1.0, 0.0, 0.0)
-    _FakeGamepadHandler.next_update = GamepadUpdate(movements={0: (0.0, 1.0, 0.0)})
+    # Off its centre, no push: a push would keep the key out.
+    _FakeGamepadHandler.next_update = GamepadUpdate(movements={0: (0.0, 0.01, 0.0)})
     manager.update(1.0)
-    assert manager.take_stick_moves() == {10: ((1.0, 0.0), (1.0, 1.0))}
+    assert manager.take_stick_moves() == {10: ((1.0, 0.0), (1.0, 0.01))}
+
+
+def test_a_push_past_max_speed_is_handed_over_as_far_as_it_went(steered) -> None:  # noqa: ANN001
+    app, manager = steered
+    app._config.marker.max_speed = 2.0
+    _FakeKeyboardHandler.next_velocity = (1.0, 0.0, 0.0)
+    _FakeGamepadHandler.next_update = GamepadUpdate(movements={0: (0.0, 5.0, 0.0)})
+    manager.update(1.0)
+    assert manager.take_stick_moves() == {10: ((0.0, 0.0), (0.0, 2.0))}
+    assert app._server.get_marker(10).pos[:2] == pytest.approx((0.0, 2.0))
 
 
 def test_moves_of_several_frames_add_up_until_they_are_taken(steered) -> None:  # noqa: ANN001

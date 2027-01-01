@@ -1,6 +1,6 @@
 # Keyboard Input
 
-Configure how a keyboard drives markers on the Operator Screen. Keyboard input uses direct hardware polling, so it stays responsive under heavy pipeline load. All four input methods (keyboard, gamepad, mouse, OSC) can be active at once – within a frame, last-write-wins per axis.
+Configure how a keyboard drives markers on the Operator Screen. Keyboard input uses direct hardware polling, so it stays responsive under heavy pipeline load. Keyboard, gamepad, 3D Mouse, mouse and OSC can all be active at once. While a gamepad or 3D Mouse moves the marker the keyboard steers, the movement keys do nothing for it; once the controller is let go, they steer it again, so the keyboard stays the spare for a controller that fails.
 
 **Keyboard** – master toggle for the movement keys. When off, the movement keys are ignored; the action keys still work. Leave on unless an operator is using a gamepad exclusively on this station.
 

@@ -768,14 +768,15 @@ class OpenFollowApp:
         Falls back to the global ``MarkerConfig.move_speed`` default when the
         marker has no override (or no marker_id is given). Reads always go
         through this accessor so per-marker storage stays a single source of
-        truth across the keyboard, gamepad, and HUD paths.
+        truth across the keyboard, gamepad, and HUD paths. Never above
+        ``MarkerConfig.max_speed``, so lowering that applies at once; the
+        stored value stays and returns when the maximum is raised again.
         """
-        if marker_id is None:
-            return self._config.marker.move_speed
-        return self._config.marker_move_speeds.get(
-            marker_id,
-            self._config.marker.move_speed,
-        )
+        marker_cfg = self._config.marker
+        speed = marker_cfg.move_speed
+        if marker_id is not None:
+            speed = self._config.marker_move_speeds.get(marker_id, speed)
+        return min(speed, marker_cfg.max_speed)
 
     def _clear_operator_messages(self) -> None:
         """Clear all operator-message cards. Idempotent."""

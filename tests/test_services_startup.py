@@ -2511,7 +2511,7 @@ class _PsnSide:
         # Built with the station address whether or not it bound, like the real ones.
         self._source_ip = "192.168.1.5"
         self._source_iface = "eth0"
-        self._mcast_ip = "236.10.10.10"
+        self._mcast_ip = self.group = "236.10.10.10"
         self.rebinds: list[str] = []
 
     def bound_source_ip(self) -> str | None:

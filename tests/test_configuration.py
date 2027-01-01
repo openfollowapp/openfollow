@@ -55,6 +55,7 @@ from openfollow.configuration import (
     viewed_with_controlled,
 )
 from openfollow.lens_model import C_BOUND, lens_warp_is_valid
+from openfollow.osc.parser import tokenize_osc_message
 from openfollow.runtime.config_writer import ConfigWriter
 
 _NEW_BUTTON_FIELDS = (
@@ -5753,6 +5754,32 @@ def test_a_zone_text_field_of_the_wrong_type_loads_blank(name: str, bad: object)
 
     zone = TriggerZonesConfig(zones=[{"vertices": [[0, 0], [1, 0], [1, 1]], name: bad}]).zones[0]
     assert getattr(zone, name) == ""
+
+
+@pytest.mark.parametrize(
+    ("typed", "address", "args"),
+    [
+        ("cue/go 1", "/cue/go", ["1"]),
+        ("  cue", "/cue", []),
+        ('"cue go" 1', "/cue go", ["1"]),
+        ("/cue/go 1", "/cue/go", ["1"]),
+        ('"/cue go" 1', "/cue go", ["1"]),
+        ("", "", []),
+        ("  ", "", []),
+        ('""', "", []),
+        (None, "", []),
+        (7, "", []),
+        (True, "", []),
+    ],
+)
+@pytest.mark.parametrize("field", ["first_entry", "additional_entry", "partial_exit", "final_exit"])
+def test_a_trigger_zone_address_gets_the_slash_it_lacks(
+    field: str, typed: object, address: str, args: list[str]
+) -> None:
+    from openfollow.configuration import TriggerZoneConfig
+
+    zone = TriggerZoneConfig(**{f"osc_address_{field}": typed})
+    assert tokenize_osc_message(getattr(zone, f"osc_address_{field}")) == (address, args)
 
 
 def test_trigger_zone_coerces_numeric_vertices() -> None:

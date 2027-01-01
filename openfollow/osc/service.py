@@ -206,7 +206,7 @@ OscHandler = Callable[..., None]
 
 
 def _without_impulses(handler: OscHandler) -> OscHandler:
-    """*handler*, called without the OSC impulses (type tag ``I``) of a message: they carry no value."""
+    """*handler*, called without OSC impulses (type tag ``I``) as arguments: they carry no value."""
 
     def handle(address: str, *args: Any) -> None:
         handler(address, *(arg for arg in args if arg is not INFINITUM))

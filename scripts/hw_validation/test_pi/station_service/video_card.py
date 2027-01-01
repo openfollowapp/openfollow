@@ -61,6 +61,8 @@ def _station_says(says: Mapping[str, Any] | None) -> Markup:
     if not says["answers"]:
         return small("The station does not answer.")
     if not says["connected"]:
+        if not says["trouble"]:
+            return small("The station waits for the video.")
         return alert("warning", "The station has no video.", says["trouble"])
     received = small(f"The station receives {says['width']} × {says['height']}, {says['fps']:g} fps.")
     return Markup(received + (alert("warning", "The station warns.", says["warning"]) if says["warning"] else ""))

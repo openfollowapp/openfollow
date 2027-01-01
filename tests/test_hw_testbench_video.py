@@ -300,6 +300,7 @@ def test_the_page_shows_a_test_video(rig: Rig, person: Browser) -> None:
     [
         ({"answers": False}, "The station does not answer."),
         (_RECEIVES | {"connected": False, "trouble": "No video arrives."}, "has no video. No video arrives."),
+        (_RECEIVES | {"connected": False}, "The station waits for the video."),
         (_RECEIVES | {"warning": "Over <Full HD>."}, "The station warns. Over <Full HD>."),
     ],
 )

@@ -302,6 +302,89 @@ class TestGrab:
         assert handler.active is False
 
 
+class TestGrabKeepsTheDistance:
+    """A marker grabbed beside its centre starts to move from where it stands."""
+
+    @staticmethod
+    def _drag(app: _DummyApp, handler: MouseHandler, x: float, y: float) -> tuple[float, float]:
+        handler.on_pointer_move(x, y)
+        handler.update()
+        mx, my, _ = app._server.get_marker(1).pos
+        return mx, my
+
+    @pytest.mark.parametrize("style", ["crosshair", "cone"])
+    @pytest.mark.parametrize(("dx", "dy"), [(0.2, 0.0), (-0.15, 0.1), (0.0, -0.2)])
+    def test_the_grabbed_spot_of_the_circle_stays_under_the_cursor(self, style: str, dx: float, dy: float) -> None:
+        app = _DummyApp()
+        app._config.marker.ground_circle = True
+        app._config.marker.ground_circle_size = 0.3
+        app._config.marker.marker_style = style
+        app._config.marker.cone_base_diameter = 0.6
+        app._config.controller.mouse_hysteresis_px = 0.0
+        handler = MouseHandler(app)
+        x, y = _stage_point_on_screen(app, dx, dy)
+        assert handler.on_pointer_down(x, y, 1) is True
+        assert self._drag(app, handler, x, y) == pytest.approx((0.0, 0.0), abs=1e-6)
+        moved = self._drag(app, handler, x + 1, y)
+        assert math.hypot(*moved) < 0.03
+        for goal in ((3.0, 4.0), (-2.0, -3.0)):
+            cursor = _stage_point_on_screen(app, goal[0] + dx, goal[1] + dy)
+            assert self._drag(app, handler, *cursor) == pytest.approx(goal, abs=1e-6)
+        assert self._drag(app, handler, x, y) == pytest.approx((0.0, 0.0), abs=1e-6)
+
+    @pytest.mark.parametrize("circle", [True, False])
+    def test_a_grab_beside_a_distant_circle_keeps_its_few_pixels(self, circle: bool) -> None:
+        app = _DummyApp()
+        app._config.marker.ground_circle = circle
+        app._config.marker.ground_circle_size = 0.3
+        app._config.controller.mouse_hysteresis_px = 0.0
+        app._server.get_marker(1).set_pos(0.0, 25.0, 0.0)
+        handler = MouseHandler(app)
+        cx, cy = _ground_center(app, 1)
+        x, y = cx, cy - 12.0
+        assert math.dist(_world_at(app, x, y), (0.0, 25.0)) > 1.0
+        assert handler.on_pointer_down(x, y, 1) is True
+        assert self._drag(app, handler, x, y) == pytest.approx((0.0, 25.0), abs=1e-6)
+        goal = _stage_point_on_screen(app, 1.0, -2.0)
+        assert self._drag(app, handler, goal[0], goal[1] - 12.0) == pytest.approx((1.0, -2.0), abs=1e-6)
+
+    def test_the_next_grab_starts_from_its_own_distance(self) -> None:
+        app = _DummyApp()
+        app._config.controller.mouse_hysteresis_px = 0.0
+        app._config.marker.ground_circle = True
+        app._config.marker.ground_circle_size = 0.3
+        handler = MouseHandler(app)
+        handler.on_pointer_down(*_stage_point_on_screen(app, 0.2, 0.0), 1)
+        handler.on_pointer_down(0.0, 0.0, 3)
+        handler.on_pointer_down(*_stage_point_on_screen(app, 0.0, 0.0), 1)
+        cursor = _stage_point_on_screen(app, 2.0, 2.0)
+        assert self._drag(app, handler, *cursor) == pytest.approx((2.0, 2.0), abs=1e-6)
+
+    def test_under_a_lens_the_marker_keeps_its_distance_too(self) -> None:
+        app = _DummyApp()
+        app._config.camera.lens_k1 = -0.2
+        app._config.marker.ground_circle = False
+        app._config.controller.mouse_hysteresis_px = 0.0
+        app._server.get_marker(1).set_pos(4.0, 3.0, 0.0)
+        handler = MouseHandler(app)
+        view = handler._view_inputs()
+        assert view is not None
+        cx, cy = handler._to_screen(view, [(4.0, 3.0, 0.0)])[0]
+        assert handler.on_pointer_down(cx + 8.0, cy + 5.0, 1) is True
+        assert self._drag(app, handler, cx + 8.0, cy + 5.0) == pytest.approx((4.0, 3.0), abs=1e-6)
+
+    def test_the_upstage_limit_reads_the_marker_not_the_cursor(self) -> None:
+        app = _DummyApp()
+        app._config.marker.ground_circle = True
+        app._config.marker.ground_circle_size = 0.3
+        app._config.controller.mouse_hysteresis_px = 0.0
+        app._config.controller.mouse_max_y = 5.0
+        handler = MouseHandler(app)
+        handler.on_pointer_down(*_stage_point_on_screen(app, 0.0, 0.2), 1)
+        assert self._drag(app, handler, *_stage_point_on_screen(app, 0.0, 5.1)) == pytest.approx((0.0, 4.9), abs=1e-6)
+        assert self._drag(app, handler, *_stage_point_on_screen(app, 0.0, 5.3)) == pytest.approx((0.0, 4.9), abs=1e-6)
+
+
 class TestPosition:
     """Movement is applied via ``update`` after a cursor move."""
 

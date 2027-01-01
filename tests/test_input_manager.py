@@ -1416,8 +1416,8 @@ def _grabbed(monkeypatch: pytest.MonkeyPatch) -> tuple[_DummyApp, InputManager]:
     app._config.controller.mouse_smoothing = 0.0
     monkeypatch.setattr(app, "get_marker_move_speed", lambda _marker_id: 1.0, raising=False)
     manager = InputManager(app)
-    monkeypatch.setattr(manager.mouse_handler, "_hit_test", lambda _x, _y: 10)
-    monkeypatch.setattr(manager.mouse_handler, "_unproject", lambda _x, _y: (3.0, 3.0))
+    monkeypatch.setattr(manager.mouse_handler, "_hit_test", lambda _x, _y: (10, (0.0, 0.0), (5.0, 5.0)))
+    monkeypatch.setattr(manager.mouse_handler, "_unproject", lambda x, y: (x * 0.015, y * 0.015))
     assert manager.mouse_handler.on_pointer_down(0.0, 0.0, 1)
     manager.mouse_handler.on_pointer_move(200.0, 200.0)
     manager.update(0.1)

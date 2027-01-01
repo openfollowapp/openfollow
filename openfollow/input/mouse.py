@@ -7,7 +7,8 @@
 Left-click on a marker's ground circle takes control of that marker;
 right-click releases. While held, pointer movement unprojects screen
 coordinates onto the stage floor plane and steers the marker toward
-them. The scroll wheel adjusts the marker's Z (height) axis.
+them, keeping the distance it was grabbed at. The scroll wheel adjusts
+the marker's Z (height) axis.
 
 Double right-clicking resets the controlled marker to the default position
 and releases it (``mouse_double_click_reset``) – right-click is the release
@@ -28,6 +29,7 @@ from __future__ import annotations
 import logging
 import math
 import time
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -109,6 +111,10 @@ class MouseHandler:
         self._smooth_world: tuple[float, float] | None = None
         # The floor the grabbed marker stood on: the cursor is read on it for the whole drag.
         self._drag_floor_z: float | None = None
+        # Where the marker stood from the cursor at the grab, kept for the whole drag: in screen px before
+        # unprojecting, and in metres after it.
+        self._grab_px: tuple[float, float] = (0.0, 0.0)
+        self._grab_world: tuple[float, float] = (0.0, 0.0)
         # A parked marker the mouse grabbed: it steers that one and leaves the selection alone.
         self._parked_grab: int | None = None
         # Last right-click for double-click (reset) detection:
@@ -209,9 +215,10 @@ class MouseHandler:
                 # Below the deadband – swallow the move so tremor can't wiggle
                 # the marker, but keep the existing target.
                 return True
-        world = self._unproject(x, y)
-        if world is None:
+        point = self._unproject(x + self._grab_px[0], y + self._grab_px[1])
+        if point is None:
             return True
+        world = (point[0] + self._grab_world[0], point[1] + self._grab_world[1])
         max_y = self._app._config.controller.mouse_max_y
         if max_y > 0.0 and world[1] > max_y:
             # Target past the upstage (Y+) limit, e.g. near the camera horizon
@@ -328,9 +335,10 @@ class MouseHandler:
         Returns True (consumed) only when a marker is grabbed; a click on empty
         space is a no-op so it can't snap a marker to the cursor.
         """
-        marker_id = self._hit_test(x, y)
-        if marker_id is None or holds(self._app, marker_id):
+        found = self._hit_test(x, y)
+        if found is None or holds(self._app, found[0]):
             return False
+        marker_id, marker_xy, centre = found
         # The mouse moves markers freely: a grab takes the marker off its path where it stands.
         paths_runtime.release(self._app, marker_id)
         if is_parked(self._app, marker_id):
@@ -343,6 +351,7 @@ class MouseHandler:
         # On its ring's plane: the stage plane raised by a zone's lift, as drawn.
         self._drag_floor_z = self._app._config.grid.z_offset + grabbed.lift if grabbed is not None else None
         self._anchor_screen = (x, y)
+        self._keep_distance(x, y, marker_xy, centre)
         # No target until the first move, so the grab itself never yanks the
         # marker to the click. ``update`` seeds the glide from the marker's
         # current position the first time a move sets a target.
@@ -353,6 +362,23 @@ class MouseHandler:
         self._last_rclick = None
         logger.info("Mouse grabbed marker %s", marker_id)
         return True
+
+    def _keep_distance(self, x: float, y: float, marker_xy: tuple[float, float], centre: tuple[float, float]) -> None:
+        """Note how far a marker, its floor point drawn at ``centre``, stands from a grab at ``(x, y)``.
+
+        A grab inside the ring keeps that spot of the ring under the cursor. One that only hit the minimum
+        grab area keeps its few pixels instead: far upstage they span metres of floor, which would part the
+        marker from the cursor on the way downstage.
+        """
+        self._grab_px = self._grab_world = (0.0, 0.0)
+        mx, my = marker_xy
+        point = self._unproject(x, y)
+        on, radius, _segments = self._drawn_ring()
+        if point is None or not on or math.hypot(point[0] - mx, point[1] - my) > radius:
+            cx, cy = centre
+            self._grab_px = (cx - x, cy - y)
+            point = self._unproject(cx, cy) or marker_xy
+        self._grab_world = (mx - point[0], my - point[1])
 
     def _handle_right_click(self, x: float, y: float) -> bool:
         """Right-click releases control; a double right-click also resets.
@@ -436,6 +462,21 @@ class MouseHandler:
             return None
         return camera_params(app._camera.to_config()), w, h
 
+    def _drawn_ring(self) -> tuple[bool, float, int]:
+        """Whether a ring is drawn around a marker's floor point, its radius in metres and its segments."""
+        cfg = self._app._config.marker
+        if cfg.marker_style == "cone":
+            return True, cfg.cone_base_diameter / 2.0, CONE_RING_SEGMENTS
+        return cfg.ground_circle, cfg.ground_circle_size, GROUND_RING_SEGMENTS
+
+    def _to_screen(
+        self, view: tuple[npt.NDArray[np.float64], int, int], world: Sequence[Sequence[float]]
+    ) -> npt.NDArray[np.float64]:
+        """Stage points as the overlay draws them: projected, then bowed by the lens (identity without one)."""
+        buf, w, h = view
+        points = project_points(buf, np.array(world, dtype=np.float64), float(w), float(h))
+        return apply_overlay_distortion(points, float(w), float(h), *effective_lens(self._app._config))
+
     def _unproject(self, x: float, y: float) -> tuple[float, float] | None:
         """Unproject a screen point onto the stage plane; None if off-plane."""
         view = self._view_inputs()
@@ -455,8 +496,8 @@ class MouseHandler:
             return None
         return float(world[0, 0]), float(world[0, 1])
 
-    def _hit_test(self, x: float, y: float) -> int | None:
-        """Return the controlled marker whose ground circle is under (x, y).
+    def _hit_test(self, x: float, y: float) -> tuple[int, tuple[float, float], tuple[float, float]] | None:
+        """The controlled marker whose ground circle is under (x, y), where it stands and where that is drawn.
 
         Tests the click against each marker's projected ground-circle polygon
         (falling back to a fixed pixel radius when the circle is too small or
@@ -468,24 +509,11 @@ class MouseHandler:
         view = self._view_inputs()
         if view is None:
             return None
-        buf, w, h = view
         cfg = app._config
         # The grab area is the ring that is drawn, on the floor it is drawn on:
         # the cone's base ring in cone style, else the ground circle.
-        if cfg.marker.marker_style == "cone":
-            gc_on = True
-            gc_size = cfg.marker.cone_base_diameter / 2.0
-            ring_segments = CONE_RING_SEGMENTS
-        else:
-            gc_on = cfg.marker.ground_circle
-            gc_size = cfg.marker.ground_circle_size
-            ring_segments = GROUND_RING_SEGMENTS
-        # Match the rendered circle: the overlay bows the projected ground circle
-        # by the lens, so the hit-test projects through the same warp (identity
-        # when no lens is configured) or the clickable region would drift from
-        # what the operator sees.
-        lens = effective_lens(cfg)
-        best_marker_id: int | None = None
+        gc_on, gc_size, ring_segments = self._drawn_ring()
+        best: tuple[int, tuple[float, float], tuple[float, float]] | None = None
         best_dist = float("inf")
         for marker_id in app._controlled_ids:
             marker = app._server.get_marker(marker_id)
@@ -495,12 +523,7 @@ class MouseHandler:
             anchor = app._assist_manual.get(marker_id) if is_assist_controlled(app, marker_id) else None
             mx, my, _ = (anchor or marker).pos
             z_off = cfg.grid.z_offset + marker.lift
-            center = apply_overlay_distortion(
-                project_points(buf, np.array([[mx, my, z_off]], dtype=np.float64), float(w), float(h)),
-                float(w),
-                float(h),
-                *lens,
-            )[0]
+            center = self._to_screen(view, [(mx, my, z_off)])[0]
             if not np.all(np.isfinite(center)):
                 continue
             cx, cy = float(center[0]), float(center[1])
@@ -508,12 +531,7 @@ class MouseHandler:
             hit = False
             if gc_on and gc_size > 0.0:
                 ring = ground_circle_world_ring(mx, my, z_off, gc_size, segments=ring_segments)
-                ring_scr = apply_overlay_distortion(
-                    project_points(buf, np.array(ring, dtype=np.float64), float(w), float(h)),
-                    float(w),
-                    float(h),
-                    *lens,
-                )
+                ring_scr = self._to_screen(view, ring)
                 finite = ring_scr[np.all(np.isfinite(ring_scr), axis=1)]
                 if len(finite) >= 3:
                     polygon = [(float(px), float(py)) for px, py in finite]
@@ -522,5 +540,5 @@ class MouseHandler:
                 hit = True
             if hit and dist < best_dist:
                 best_dist = dist
-                best_marker_id = marker_id
-        return best_marker_id
+                best = (marker_id, (mx, my), (cx, cy))
+        return best

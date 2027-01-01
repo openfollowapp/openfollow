@@ -39,6 +39,10 @@ settings.register_profile("dev", max_examples=200, deadline=None, print_blob=Tru
 settings.register_profile("ci", parent=settings.get_profile("dev"), derandomize=True)
 settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "dev"))
 
+# No GDK backend, so importing GTK never opens the host's display. Set here, not in a
+# fixture: collection already imports GTK. See test_no_host_display.
+os.environ["GDK_BACKEND"] = "none"
+
 # Cap native thread pools to one thread per worker. Each xdist worker's OpenCV
 # pool otherwise grows to the full core count on first use, so N workers fan out
 # to N x cores threads and freeze an interactive desktop. macOS OpenCV uses GCD

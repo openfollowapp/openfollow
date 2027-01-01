@@ -90,6 +90,7 @@ def _text(data: bytes) -> str:
 
 
 # -- PosiStageNet 2: little endian chunks of id (16 bit), length (15 bit) and "holds chunks" (1 bit) ---------------
+# The protocol lets a structure grow at its end and wants unknown chunks ignored, so neither is an error.
 
 
 class _Chunk(NamedTuple):
@@ -123,17 +124,18 @@ def read_psn(data: bytes) -> Frame:
     (packet,) = whole
     info = packet.id == 0x6756
     frame = Frame(PSN_INFO if info else PSN)
-    trackers = 0x0002 if info else 0x0001
+    trackers, last_value = (0x0002, 0x0000) if info else (0x0001, 0x0006)
     for chunk in _inside(packet, "the packet"):
         if chunk.id == 0x0000:
             header = _data(chunk, "the header")
             _time, version, _minor, frame.sequence, _count = header.take("<QBBBB")  # type: ignore[assignment]
-            header.end()
             if version != 2:
                 raise Unreadable(f"PSN: version {version!r}")
         elif chunk.id == trackers:
             for tracker in _inside(chunk, "the tracker list"):
                 for value in _inside(tracker, f"tracker {tracker.id}"):
+                    if value.id > last_value:
+                        continue
                     body = _data(value, f"value {value.id} of tracker {tracker.id}")
                     if info:
                         frame.names[tracker.id] = _text(body.bytes(body.left()))

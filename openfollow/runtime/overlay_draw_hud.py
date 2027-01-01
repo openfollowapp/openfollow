@@ -1733,7 +1733,7 @@ def draw_marker_card(
                 min_spd, max_spd = t.speed_range
             else:
                 min_spd = state.min_speed if state is not None else 0.1
-                max_spd = state.max_speed if state is not None else 3.0
+                max_spd = state.max_speed if state is not None else 10.0
             spd_range = max_spd - min_spd
             ratio = min((speed - min_spd) / spd_range, 1.0) if spd_range > 0 else 0
             ratio = max(ratio, 0.0)

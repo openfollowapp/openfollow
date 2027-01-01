@@ -800,8 +800,7 @@ class TestSpeedDerivation:
             server_markers={1: _FakeMarker(1)},
         )  # no input manager
         state = _build(app)
-        # default MarkerConfig.move_speed == 2.0
-        assert state.markers[0].speed == pytest.approx(2.0)
+        assert state.markers[0].speed == pytest.approx(app._config.marker.move_speed)
         assert app._server._markers[1].set_speed_calls == [_ZERO]
 
     def test_controlled_without_gamepad_uses_per_marker_speed_when_set(self) -> None:
@@ -903,7 +902,7 @@ class TestSpeedDerivation:
             x, y, z = marker.pos
             marker.set_pos(x + 0.4 * _FRAME_DT, y, z)
             state = _build(app)
-        assert state.markers[0].speed == pytest.approx(2.0)
+        assert state.markers[0].speed == pytest.approx(app._config.marker.move_speed)
         assert marker.set_speed_calls[-1] == pytest.approx((0.4, 0.0, 0.0), abs=1e-6)
 
     def test_first_frame_of_a_newly_controlled_marker_writes_zero(self) -> None:

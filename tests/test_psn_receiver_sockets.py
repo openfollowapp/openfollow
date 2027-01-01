@@ -334,7 +334,14 @@ class _FakeRecvThread:
     instances: list[_FakeRecvThread] = []
 
     def __init__(
-        self, *, callback: Any, ip_addr: str, mcast_port: int, iface: str = "", own_source: Any = None
+        self,
+        *,
+        callback: Any,
+        ip_addr: str,
+        mcast_port: int,
+        iface: str = "",
+        own_source: Any = None,
+        group: str = "",
     ) -> None:
         if _FakeRecvThread.construct_raises is not None:
             raise _FakeRecvThread.construct_raises
@@ -342,6 +349,7 @@ class _FakeRecvThread:
         self.ip_addr = ip_addr
         self.mcast_port = mcast_port
         self.iface = iface
+        self.group = group
         self.daemon = False
         self.started = False
         self.stopped = False
@@ -397,7 +405,11 @@ class TestPsnReceiverStart:
             recv.start()
 
         assert recv._receiver is None
-        assert any("PSN receiver socket failed" in rec.message for rec in caplog.records if rec.levelname == "ERROR")
+        assert any(
+            "PSN receiver socket failed on group 236.10.10.10" in rec.message
+            for rec in caplog.records
+            if rec.levelname == "ERROR"
+        )
 
 
 class TestPsnReceiverEnabled:
@@ -521,6 +533,20 @@ class TestPinnedReceiveSocket:
         assert receiver.socket is theirs
         assert sockets == []
 
+    @pytest.mark.parametrize("iface", ["", "eth1"], ids=["unpinned", "pinned"])
+    def test_another_group_is_bound_and_joined_instead_of_the_standard_one(
+        self, monkeypatch: pytest.MonkeyPatch, sockets: list[_RecordingRecvSocket], iface: str
+    ) -> None:
+        joins: list[tuple[Any, str, str, str]] = []
+        monkeypatch.setattr(receiver_module, "join_multicast_group_on_iface", lambda *args: joins.append(args))
+        _RobustReceiver(
+            callback=lambda *_: None, ip_addr="10.0.0.5", mcast_port=56565, iface=iface, group="236.10.10.20"
+        )
+        (sock,) = sockets
+        # Bound to the group, so nothing sent to another one is read.
+        assert sock.bound == ("236.10.10.20", 56565)
+        assert joins == [(sock, "236.10.10.20", "10.0.0.5", iface)]
+
     def test_the_receiver_hands_its_interface_to_the_receive_thread(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(receiver_module, "_RobustReceiver", _FakeRecvThread)
         recv = PsnReceiver(source_ip="10.0.0.5", source_iface="eth1")
@@ -572,6 +598,36 @@ class TestPsnReceiverRebind:
         # ``_source_ip`` reflects the new value so a subsequent rebind to
         # the same IP would still be a real change against the prior cfg.
         assert recv._source_ip == "192.168.1.5"
+
+
+class TestPsnReceiverGroup:
+    @pytest.fixture(autouse=True)
+    def _fake_thread(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(receiver_module, "_RobustReceiver", _FakeRecvThread)
+
+    def test_it_listens_on_the_standard_group_by_default(self) -> None:
+        PsnReceiver().start()
+        assert [fake.group for fake in _FakeRecvThread.instances] == ["236.10.10.10"]
+
+    def test_a_rebind_moves_it_to_another_group_and_later_ones_keep_it(self) -> None:
+        recv = PsnReceiver(source_ip="192.0.2.5", source_iface="eth1", group=" 236.10.10.20 ")
+        recv.start()
+        recv.rebind("192.0.2.5", group=" 236.10.10.30 ")
+        recv.rebind("192.0.2.6")
+        assert [(fake.ip_addr, fake.iface, fake.group) for fake in _FakeRecvThread.instances] == [
+            ("192.0.2.5", "eth1", "236.10.10.20"),
+            ("192.0.2.5", "eth1", "236.10.10.30"),
+            ("192.0.2.6", "eth1", "236.10.10.30"),
+        ]
+        assert [fake.stopped for fake in _FakeRecvThread.instances] == [True, True, False]
+        assert recv.group == "236.10.10.30"
+
+    def test_a_group_set_while_stopped_is_joined_at_the_next_start(self) -> None:
+        recv = PsnReceiver(source_ip="192.0.2.5")
+        recv.set_group(" 236.10.10.20 ")
+        assert _FakeRecvThread.instances == []
+        recv.start()
+        assert [fake.group for fake in _FakeRecvThread.instances] == ["236.10.10.20"]
 
 
 class TestStoppedGenerationIsDropped:

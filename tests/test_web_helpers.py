@@ -379,7 +379,7 @@ def test_apply_section_data_mouse3d_roundtrips() -> None:
         {
             "enabled": True,
             "deadzone_pan_x": "0.2",
-            "curve": "quadratic",
+            "curve": "square",
             "map_pan_x": "z",
             "sens_pan_x": "2.5",
             "invert_lift": True,
@@ -389,7 +389,7 @@ def test_apply_section_data_mouse3d_roundtrips() -> None:
     assert ok is True
     assert config.mouse3d.enabled is True
     assert config.mouse3d.deadzone_pan_x == pytest.approx(0.2)
-    assert config.mouse3d.curve == "quadratic"
+    assert config.mouse3d.curve == "square"
     assert config.mouse3d.map_pan_x == "z"
     assert config.mouse3d.sens_pan_x == pytest.approx(2.5)
     assert config.mouse3d.invert_lift is True
@@ -493,7 +493,7 @@ def test_apply_section_data_mouse3d_clamps_and_falls_back() -> None:
             "deadzone_pan_x": "5",  # > 1 -> clamp 1
             "map_pitch": "sideways",  # invalid -> default "none"
             "btn_reset": "-7",  # < -1 -> clamp -1 (unbound)
-            "curve": "wobble",  # invalid -> default "logarithmic"
+            "curve": "wobble",  # invalid -> default "linear"
         },
     )
     assert ok is True
@@ -501,7 +501,7 @@ def test_apply_section_data_mouse3d_clamps_and_falls_back() -> None:
     assert config.mouse3d.deadzone_pan_x == 1.0
     assert config.mouse3d.map_pitch == "none"
     assert config.mouse3d.btn_reset == -1
-    assert config.mouse3d.curve == "logarithmic"
+    assert config.mouse3d.curve == "linear"
 
 
 def test_apply_section_data_grid_tolerates_huge_int_width() -> None:
@@ -1273,6 +1273,38 @@ def test_apply_import_data_reads_the_control_direction_flip_as_heading_180() -> 
     assert new.marker.control_heading == pytest.approx(180.0)
 
 
+@pytest.mark.parametrize("pushed", [False, True])
+@pytest.mark.parametrize(
+    ("extra", "marker_extra", "want"),
+    [
+        ({"video_source_type": "rtsp"}, {}, (5.0, 10.0)),
+        ({"video_source_type": "rtsp"}, {"speed_defaults_revision": 2}, (2.0, 3.0)),
+        ({}, {}, (2.0, 3.0)),
+    ],
+    ids=["former export", "export with the revision", "body naming single settings"],
+)
+def test_apply_import_data_moves_only_a_former_exports_speed_defaults(
+    extra: dict[str, str], marker_extra: dict[str, int], want: tuple[float, float], pushed: bool
+) -> None:
+    from openfollow.web.routes import _apply_import_data
+
+    data = {**extra, "marker": {"max_speed": 3.0, "move_speed": 2.0, **marker_extra}}
+    new = _apply_import_data(AppConfig(), data, pushed=pushed)
+
+    assert (new.marker.move_speed, new.marker.max_speed) == want
+    assert data["marker"]["max_speed"] == 3.0
+
+
+def test_apply_import_data_without_speeds_keeps_this_stations() -> None:
+    from openfollow.web.routes import _apply_import_data
+
+    current = AppConfig()
+    current.marker.move_speed, current.marker.max_speed = 1.5, 4.0
+    new = _apply_import_data(current, {"video_source_type": "rtsp", "marker": {"ball_size": 0.2}})
+
+    assert (new.marker.move_speed, new.marker.max_speed) == (1.5, 4.0)
+
+
 @pytest.mark.parametrize(("revision", "want"), [({}, 50), ({"suggested_profiles_revision": 2}, 150)])
 def test_apply_import_data_moves_only_a_0_6_0_exports_former_suggestions_on(
     revision: dict[str, int], want: int
@@ -1784,6 +1816,19 @@ def test_an_imported_known_list_without_a_features_list_leaves_this_stations_alo
     new = _apply_import_data(current, {"ui": {"known_features": ["zones"], "unit_system": "imperial"}})
 
     assert (new.ui.shown_features, new.ui.unit_system) == (["zones"], "imperial")
+
+
+@pytest.mark.parametrize("section", ["controller", "mouse3d"])
+@pytest.mark.parametrize(
+    ("exported", "imported"),
+    [("log", "log"), ("square", "square"), ("quadratic", "square"), ("logarithmic", "linear"), ("s-law", "linear")],
+)
+def test_an_import_reads_the_curve_names_of_older_exports(section: str, exported: str, imported: str) -> None:
+    from openfollow.web.routes import _apply_import_data
+
+    payload = json.loads(json.dumps(_config_dict_redacted(AppConfig())))
+    payload[section]["curve"] = exported
+    assert getattr(_apply_import_data(AppConfig(), payload), section).curve == imported
 
 
 def test_a_feature_switched_off_stays_off_through_export_and_import() -> None:
@@ -3233,6 +3278,26 @@ def test_apply_section_data_psn_updates_fields_and_strips_iface() -> None:
     # PSN section must not bleed into general/web/marker fields.
     assert cfg.web_pin == "untouched-pin"
     assert cfg.controlled_marker_ids == [9]
+
+
+@pytest.mark.parametrize("section", ["psn", "general"])
+@pytest.mark.parametrize(
+    ("posted", "stored"),
+    [
+        (" 236.0.0.42 ", "236.0.0.42"),
+        ("", "236.10.10.10"),  # what the form's note promises for an emptied field
+        ("  ", "236.10.10.10"),
+        ("192.0.2.5", "239.1.2.3"),
+        ("ff02::1", "239.1.2.3"),
+        ("abc", "239.1.2.3"),
+        (True, "239.1.2.3"),
+        (None, "239.1.2.3"),
+    ],
+)
+def test_apply_section_data_stores_only_a_multicast_group_for_psn(section: str, posted: object, stored: str) -> None:
+    cfg = AppConfig(psn_mcast_ip="239.1.2.3")
+    assert apply_section_data(cfg, section, {"psn_mcast_ip": posted}) is True
+    assert cfg.psn_mcast_ip == stored
 
 
 def test_apply_section_data_video_source_unknown_id_keeps_current(monkeypatch) -> None:

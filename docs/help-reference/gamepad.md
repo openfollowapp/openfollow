@@ -9,11 +9,13 @@ Configure how a connected USB gamepad drives markers: stick sensitivity and resp
 
     > This is a personal stick-feel preference, separate from **Control frame** under Markers & Zones → Marker Movement, which sets which way every input device steers relative to the camera. Set the frame there, and the stick's feel here.
 - **Axis Deadzone (0–1)** – the fraction of stick travel treated as zero. Default `0.05`; the innermost 1 % always counts as zero, also with `0`. Raise it if the marker creeps when the stick is released; lower it for tighter response on a well-centred stick.
-- **Response Curve** – how stick deflection translates to marker velocity:
-  - `Linear` – velocity scales proportionally with deflection.
-  - `Logarithmic` – finer movement at small deflections, faster at large ones. The default and usually best for live tracking.
-  - `Quadratic` – like Logarithmic but with a steeper ramp-up.
-  - `S-Law` – slow at both ends, fast through the middle; suits very dynamic shows.
+- **Response Curve** – how stick deflection translates to marker velocity. The names are those of dimmer curves in lighting:
+  - `Linear` – velocity scales proportionally with deflection. The default.
+  - `Square` – finer at small deflections: half the deflection gives a quarter of the speed.
+  - `Log` – finest at small deflections, steep at the end: half the deflection gives 3 % of the speed, 90 % gives half of it.
+
+  ![Response curves: linear rises evenly, square starts slower, log stays low until most of the travel](/assets/help/response-curves.svg)
+
 - **Button Names** – the pad family whose button names the station shows: on the Operator Screen (its help, key hints and the Button Detection Wizard), in this section's selectors, detection table and notes, in the controller-button trigger of OSC Transmitters, and in the on-device footer. `Standard`, the default, shows the generic names (A, B, Back, Start, Left Bumper, shortened to LB on the Operator Screen); `Xbox`, `PlayStation` and `Nintendo` show what those pads print (see Button Names below). Only the names change: every binding stays on its button. Like the Button Detection Map, it describes this station's pads: a settings file import restores it, and a push from another station leaves it as it is.
 
 ## Button Detection Map
@@ -61,7 +63,7 @@ Controls active during show operation.
 - **Reset Marker** – snaps the active marker to its configured default position. Default: `X`.
 - **Toggle Help** – shows or hides the help overlay on the Operator Screen. Default: `Y`.
 - **Settings Menu** – opens the on-screen Settings menu; pressed in any menu, it closes them all. Default: `Back`.
-- **Move X/Y** – which stick drives the marker's horizontal position: `Left Stick` or `Right Stick`. Default: `Right Stick`. The deadzone and response curve above apply to the chosen stick.
+- **Move X/Y** – which stick drives the marker's horizontal position: `Left Stick` or `Right Stick`. Default: `Right Stick`. The deadzone and response curve above apply to the chosen stick. The marker moves in the direction you push, and a diagonal push is as fast as a straight one.
 - **Marker fader stick** – which stick Y axis continuously drives the fader value of the marker this controller currently controls: `Left Stick Y`, `Right Stick Y`, or `– (unused)`. The same deadzone and response curve apply. See Hardware Inputs → Marker Faders to send this value via OSC.
 - **Marker fader speed (s)** – seconds a full stick deflection takes to sweep the fader end to end. Range 0.05–60 s. Default: `1.0`. Lower values give faster response; higher values give finer resolution over slow sweeps.
 - **Speed −** / **Speed +** – step tracking speed down or up through the configured range. Defaults: `LB` / `RB`.

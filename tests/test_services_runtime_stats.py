@@ -1190,8 +1190,6 @@ class TestPsnAxes:
         ("own_group", "peer_group"),
         [
             pytest.param("236.10.10.20", "236.10.10.20", id="both-on-one-group"),
-            pytest.param("236.10.10.20", "236.10.10.10", id="peer-on-the-group-this-station-reads"),
-            pytest.param("236.10.10.10", "236.10.10.20", id="this-station-on-the-group-the-peer-reads"),
             pytest.param("236.10.10.20", "", id="peer-names-no-group"),
             pytest.param("not a group", "236.10.10.30", id="own-group-unreadable"),
         ],
@@ -1204,9 +1202,19 @@ class TestPsnAxes:
         assert [peer["name"] for peer in published["differing_peers"]] == ["Truss"]
         assert services._status_flags[services_module.PSN_AXES_FLAG] is not None
 
-    def test_a_station_on_another_group_neither_reads_raises_nothing(self, services: AppRuntimeServices) -> None:
-        services._app._config.psn_mcast_ip = "236.10.10.20"
-        published = self._publish(services, [_peer("Truss", "192.0.2.9", "X,Z,-Y", "236.10.10.30")])
+    @pytest.mark.parametrize(
+        ("own_group", "peer_group"),
+        [
+            ("236.10.10.20", "236.10.10.30"),
+            ("236.10.10.20", "236.10.10.10"),
+            ("236.10.10.10", "236.10.10.20"),
+        ],
+    )
+    def test_a_station_on_another_group_raises_nothing(
+        self, services: AppRuntimeServices, own_group: str, peer_group: str
+    ) -> None:
+        services._app._config.psn_mcast_ip = own_group
+        published = self._publish(services, [_peer("Truss", "192.0.2.9", "X,Z,-Y", peer_group)])
         assert published["differing_peers"] == []
         assert services._status_flags[services_module.PSN_AXES_FLAG] is None
 

@@ -56,12 +56,13 @@ The defaults are in the table above (push drives x / y / z with the up/down moti
 
 ## Response curve
 
-**Response curve** – shapes how deflection maps to speed, shared across all axes:
+**Response curve** – shapes how deflection maps to speed, shared across all axes. Where a push, or a tilt, steers both X and Y, the marker moves in the direction you push, and a diagonal push is as fast as a straight one; a different deadzone or sensitivity on the two axes still changes that direction. The names are those of dimmer curves in lighting:
 
-- **linear** – direct 1:1.
-- **logarithmic** – fine control near centre, fast at the edges.
-- **quadratic** – even finer near centre.
-- **s-law** – smooth ease-in and ease-out.
+- **linear** (default) – direct 1:1.
+- **square** – finer near centre: half the deflection gives a quarter of the speed.
+- **log** – finest near centre, steep at the end: half the deflection gives 3 % of the speed, 90 % gives half of it.
+
+![Response curves: linear rises evenly, square starts slower, log stays low until most of the travel](/assets/help/response-curves.svg)
 
 ## Buttons
 

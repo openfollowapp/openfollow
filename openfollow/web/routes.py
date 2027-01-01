@@ -59,6 +59,7 @@ from openfollow.ascii_spelling import ascii_spelling
 from openfollow.axes import AxisMap
 from openfollow.button_names import ButtonNameStyle, name_style
 from openfollow.configuration import (
+    _DEFAULT_PSN_MCAST_IP,
     CALIBRATION_CORNERS,
     CALIBRATION_MODES,
     CONTROLLER_BINDING_FIELDS,
@@ -113,6 +114,7 @@ from openfollow.configuration import (
     is_ipv4_literal,
     load_config_for_save,
     marker_id_list,
+    migrate_speed_defaults,
     migrate_ui_keys,
     migrate_zone_keys,
     park_changes_applied,
@@ -144,6 +146,7 @@ from openfollow.net_utils import (
     BoundedResolver,
     get_local_ipv4_addresses,
     is_private_peer_ip,
+    multicast_ipv4,
     serves_every_interface,
 )
 from openfollow.network.adapter import (
@@ -1956,7 +1959,7 @@ def _apply_section(cfg: AppConfig, section: str, data: Mapping[str, Any]) -> boo
         if "psn_system_name" in data:
             cfg.psn_system_name = _named_station(_as_str(data["psn_system_name"], cfg.psn_system_name), cfg)
         if "psn_mcast_ip" in data:
-            cfg.psn_mcast_ip = _as_str(data["psn_mcast_ip"], cfg.psn_mcast_ip)
+            cfg.psn_mcast_ip = _psn_group(data["psn_mcast_ip"], cfg.psn_mcast_ip)
         # Strip mirrors ``AppConfig.__post_init__`` so a saved ``" eth0 "``
         # doesn't desync the stored config from the runtime.
         if "psn_source_iface" in data:
@@ -1977,7 +1980,7 @@ def _apply_section(cfg: AppConfig, section: str, data: Mapping[str, Any]) -> boo
         if "psn_system_name" in data:
             cfg.psn_system_name = _named_station(_as_str(data["psn_system_name"], cfg.psn_system_name), cfg)
         if "psn_mcast_ip" in data:
-            cfg.psn_mcast_ip = _as_str(data["psn_mcast_ip"], cfg.psn_mcast_ip)
+            cfg.psn_mcast_ip = _psn_group(data["psn_mcast_ip"], cfg.psn_mcast_ip)
         if "psn_source_iface" in data:
             cfg.psn_source_iface = _as_str(
                 data["psn_source_iface"],
@@ -2103,6 +2106,12 @@ def _apply_section(cfg: AppConfig, section: str, data: Mapping[str, Any]) -> boo
     elif section == "rttrpm_output":  # pragma: no branch
         cfg.rttrpm_output.__post_init__()
     return True
+
+
+def _psn_group(posted: Any, current: str) -> str:
+    """The PSN group to store: the standard one when emptied, *current* when it is not IPv4 multicast."""
+    text = _as_str(posted, current).strip()
+    return multicast_ipv4(text) or (current if text else _DEFAULT_PSN_MCAST_IP)
 
 
 def _as_str(value: Any, default: str) -> str:
@@ -3907,8 +3916,12 @@ def _apply_import_data(current_cfg: AppConfig, data: dict[str, Any], *, pushed: 
 
     # Marker config feeds both "marker" and "movement" parser maps
     if "marker" in data and isinstance(data["marker"], dict):
-        apply_section_data(cfg, "marker", strip_device_local_fields("marker", data["marker"]))
-        apply_section_data(cfg, "movement", strip_device_local_fields("movement", data["marker"]))
+        marker_data = dict(data["marker"])
+        if "video_source_type" in data:
+            # A whole export; a body naming single settings means the speeds it names.
+            migrate_speed_defaults(marker_data)
+        apply_section_data(cfg, "marker", strip_device_local_fields("marker", marker_data))
+        apply_section_data(cfg, "movement", strip_device_local_fields("movement", marker_data))
 
     # UI preferences (unit system + the Features list). Not device-local, so
     # they round-trip on import. ``ui`` is not a routable /section/<name> form,

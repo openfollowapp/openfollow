@@ -12,6 +12,7 @@ import os
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -4043,7 +4044,7 @@ def test_osc_config_listen_iface_rejects_non_strings(raw: object) -> None:
 def test_mouse3d_config_defaults() -> None:
     cfg = Mouse3DConfig()
     assert cfg.enabled is False
-    assert cfg.curve == "logarithmic"
+    assert cfg.curve == "linear"
     # Translations drive x/y/z, yaw ramps speed, pitch/roll are off.
     assert (cfg.map_pan_x, cfg.map_pan_y, cfg.map_lift) == ("x", "y", "z")
     assert cfg.map_yaw == "speed"
@@ -4116,7 +4117,7 @@ def test_mouse3d_config_clamps_sensitivity(bad: object, expected: float) -> None
 
 @pytest.mark.parametrize("bad", ["wobble", 5, None, True, ""])
 def test_mouse3d_config_falls_back_on_unknown_curve(bad: object) -> None:
-    assert Mouse3DConfig(curve=bad).curve == "logarithmic"  # type: ignore[arg-type]
+    assert Mouse3DConfig(curve=bad).curve == "linear"  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("bad", ["sideways", "X", 1, None, True])
@@ -4157,7 +4158,7 @@ def test_mouse3d_config_survives_save_reload(temp_config_path) -> None:
         mouse3d=Mouse3DConfig(
             enabled=True,
             deadzone_pitch=0.25,
-            curve="s-law",
+            curve="log",
             map_pitch="speed",
             sens_pitch=2.5,
             invert_pan_y=True,
@@ -4168,7 +4169,7 @@ def test_mouse3d_config_survives_save_reload(temp_config_path) -> None:
     reloaded = load_config(str(temp_config_path)).mouse3d
     assert reloaded.enabled is True
     assert reloaded.deadzone_pitch == 0.25
-    assert reloaded.curve == "s-law"
+    assert reloaded.curve == "log"
     assert reloaded.map_pitch == "speed"
     assert reloaded.sens_pitch == 2.5
     assert reloaded.invert_pan_y is True
@@ -4282,13 +4283,22 @@ def test_app_config_normalises_psn_source_iface(
         (123, "236.10.10.10"),  # non-string falls back to default
         (None, "236.10.10.10"),
         (True, "236.10.10.10"),
+        ("", "236.10.10.10"),
+        ("   ", "236.10.10.10"),
+        ("192.0.2.5", "236.10.10.10"),  # unicast
+        ("0.0.0.0", "236.10.10.10"),
+        ("255.255.255.255", "236.10.10.10"),
+        ("240.0.0.1", "236.10.10.10"),  # just past the multicast range
+        ("239.255.255.255", "239.255.255.255"),
+        ("ff02::1", "236.10.10.10"),  # multicast, but not IPv4
+        ("host.example.com", "236.10.10.10"),
     ],
 )
 def test_app_config_normalises_psn_mcast_ip(
     raw: object,
     expected: str,
 ) -> None:
-    """Non-string multicast IP must be normalised."""
+    """Anything but an IPv4 multicast address falls back to the standard group."""
     cfg = AppConfig(psn_mcast_ip=raw)  # type: ignore[arg-type]
     assert cfg.psn_mcast_ip == expected
 
@@ -5025,7 +5035,7 @@ def test_marker_config_bad_control_heading_falls_back_to_zero(raw: object) -> No
 
 @pytest.mark.parametrize(
     "field_name,bad_value,expected_default",
-    [("min_speed", "x", 0.1), ("max_speed", None, 3.0), ("move_speed", "fast", 2.0)],
+    [("min_speed", "x", 0.1), ("max_speed", None, 10.0), ("move_speed", "fast", 5.0)],
 )
 def test_marker_config_coerces_speeds(
     field_name: str,
@@ -5034,6 +5044,74 @@ def test_marker_config_coerces_speeds(
 ) -> None:
     cfg = MarkerConfig(**{field_name: bad_value})  # type: ignore[arg-type]
     assert getattr(cfg, field_name) == expected_default
+
+
+def test_marker_speed_defaults_match_the_example_config() -> None:
+    cfg = MarkerConfig()
+    assert (cfg.min_speed, cfg.move_speed, cfg.max_speed) == (0.1, 5.0, 10.0)
+    example = load_config(str(Path(__file__).resolve().parents[1] / "config.example.toml")).marker
+    assert (example.min_speed, example.move_speed, example.max_speed) == (0.1, 5.0, 10.0)
+
+
+def _load_speeds(path: Path, marker_toml: str) -> tuple[float, float]:
+    path.write_text(f"[marker]\n{marker_toml}\n", encoding="utf-8")
+    marker = load_config(str(path)).marker
+    return marker.move_speed, marker.max_speed
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        "move_speed = 2.0\nmax_speed = 3.0",
+        "move_speed = 2\nmax_speed = 3",
+        "max_speed = 3.0",
+        "move_speed = 2.0",
+        "min_speed = 0.1",
+    ],
+)
+def test_former_speed_defaults_load_as_the_current_ones(temp_config_path: Path, stored: str) -> None:
+    assert _load_speeds(temp_config_path, stored) == (5.0, 10.0)
+
+
+@pytest.mark.parametrize(
+    ("stored", "want"),
+    [
+        ("move_speed = 1.5\nmax_speed = 3.0", (1.5, 3.0)),
+        ("move_speed = 2.0\nmax_speed = 4.0", (2.0, 4.0)),
+        ("max_speed = 1.0\nmove_speed = 0.5", (0.5, 1.0)),
+        ("max_speed = 4.0", (2.0, 4.0)),
+        ("move_speed = 1.5", (1.5, 3.0)),
+        ("move_speed = 2.0\nmax_speed = 3.0\nspeed_defaults_revision = 2", (2.0, 3.0)),
+    ],
+)
+def test_speeds_an_operator_chose_are_kept(temp_config_path: Path, stored: str, want: tuple[float, float]) -> None:
+    assert _load_speeds(temp_config_path, stored) == want
+
+
+def test_former_speed_defaults_chosen_after_the_update_survive_every_load(temp_config_path: Path) -> None:
+    path = str(temp_config_path)
+    _load_speeds(temp_config_path, "move_speed = 2.0\nmax_speed = 3.0")
+    cfg = load_config(path)
+    cfg.marker.move_speed, cfg.marker.max_speed = 2.0, 3.0
+    save_config(cfg, path)
+    for _ in range(2):
+        cfg = load_config(path)
+        assert (cfg.marker.move_speed, cfg.marker.max_speed) == (2.0, 3.0)
+        save_config(cfg, path)
+
+
+def test_the_speed_migration_leaves_each_markers_own_speed_alone(temp_config_path: Path) -> None:
+    temp_config_path.write_text(
+        "controlled_marker_ids = [1]\n[marker]\nmove_speed = 2.0\nmax_speed = 3.0\n[marker_move_speeds]\n1 = 2.5\n",
+        encoding="utf-8",
+    )
+    assert load_config(str(temp_config_path)).marker_move_speeds == {1: 2.5}
+
+
+@pytest.mark.parametrize("raw", ["abc", None, True, 0, -1, 99, [1]])
+def test_marker_config_always_names_the_current_speed_defaults_revision(raw: object) -> None:
+    default = MarkerConfig().speed_defaults_revision
+    assert MarkerConfig(speed_defaults_revision=raw).speed_defaults_revision == default  # type: ignore[arg-type]
 
 
 def test_marker_config_forces_max_speed_above_min_speed() -> None:
@@ -5945,17 +6023,43 @@ def test_detection_config_masks_default_empty() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_controller_invalid_curve_falls_back_to_logarithmic(caplog) -> None:
+@pytest.mark.parametrize("bad", ["wobble", 5, None, True, "", ["linear"]])
+def test_controller_invalid_curve_falls_back_to_linear(bad: object, caplog) -> None:
     with caplog.at_level("WARNING", logger="openfollow.configuration"):
-        cfg = ControllerConfig(curve="exponential")
-    assert cfg.curve == "logarithmic"
+        cfg = ControllerConfig(curve=bad)  # type: ignore[arg-type]
+    assert cfg.curve == "linear"
     assert any("Invalid controller curve" in r.message for r in caplog.records)
 
 
-@pytest.mark.parametrize("curve", ["linear", "logarithmic", "quadratic", "s-law"])
+@pytest.mark.parametrize("curve", ["linear", "square", "log"])
 def test_controller_accepts_valid_curves(curve: str) -> None:
     cfg = ControllerConfig(curve=curve)
     assert cfg.curve == curve
+
+
+_CURVE_SECTIONS = pytest.mark.parametrize("section", ["controller", "mouse3d"])
+
+
+@_CURVE_SECTIONS
+@pytest.mark.parametrize(
+    ("stored", "loaded"),
+    [
+        ("enabled = true\n", "linear"),
+        ('curve = "linear"\n', "linear"),
+        ('curve = "square"\n', "square"),
+        ('curve = "log"\n', "log"),
+        # The names of older configs: only the same curve under another name is kept.
+        ('curve = "quadratic"\n', "square"),
+        ('curve = "logarithmic"\n', "linear"),
+        ('curve = "s-law"\n', "linear"),
+    ],
+)
+def test_a_stored_curve_loads_and_survives_a_save(section: str, stored: str, loaded: str, temp_config_path) -> None:
+    temp_config_path.write_text(f"[{section}]\n{stored}", encoding="utf-8")
+    cfg = load_config(str(temp_config_path))
+    assert getattr(cfg, section).curve == loaded
+    save_config(cfg, str(temp_config_path))
+    assert getattr(load_config(str(temp_config_path)), section).curve == loaded
 
 
 def test_controller_button_names_default_to_standard() -> None:

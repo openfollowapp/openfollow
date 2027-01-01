@@ -52,11 +52,12 @@ class _RobustReceiver(pypsn.Receiver):  # type: ignore[misc]
         group: str = "",
     ) -> None:
         self._own_source = own_source
-        if iface or group:
-            # pypsn joins only its own group, by address; a pinned interface is joined by index.
+        group = group or DEFAULT_GROUP
+        if iface or group != DEFAULT_GROUP:
+            # pypsn joins only the standard group, by address; a pinned interface is joined by index.
             threading.Thread.__init__(self)
             self.callback = callback
-            self.socket = _pinned_socket(ip_addr, mcast_port, iface, group or RECEIVE_GROUP)
+            self.socket = _pinned_socket(ip_addr, mcast_port, iface, group)
         else:
             super().__init__(callback=callback, ip_addr=ip_addr, mcast_port=mcast_port)
         self._gate: ReceiveGate | None = None
@@ -131,11 +132,10 @@ class _RobustReceiver(pypsn.Receiver):  # type: ignore[misc]
 
 
 DEFAULT_PORT = 56565
-# The group pypsn's own receiver joins, whatever group this station sends on.
-RECEIVE_GROUP = "236.10.10.10"
+DEFAULT_GROUP = "236.10.10.10"
 
 
-def _pinned_socket(ip_addr: str, port: int, iface: str, group: str = RECEIVE_GROUP) -> socket.socket:
+def _pinned_socket(ip_addr: str, port: int, iface: str, group: str = DEFAULT_GROUP) -> socket.socket:
     """pypsn's POSIX receive socket, with *group* joined on *iface* by index."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
     try:
@@ -166,7 +166,8 @@ class PsnReceiver:
 
     *source_ip* binds the multicast socket to a specific network interface.
     Leave empty to listen on all interfaces (default behaviour). *source_iface*
-    names that interface, so the membership is taken on it by index.
+    names that interface, so the membership is taken on it by index. *group* is
+    the multicast group it listens on, and the only one it hears.
     While not *enabled* (the PSN input feature is off) it never binds.
     With *viewer_stream* it also reads the viewer stream (:class:`PsnViewerReceiver`)
     on the same interface, started and stopped with it; *viewer_own_source* is
@@ -180,6 +181,7 @@ class PsnReceiver:
         source_ip: str = "",
         source_iface: str = "",
         *,
+        group: str = DEFAULT_GROUP,
         enabled: bool = True,
         own_source: Callable[[], tuple[str, int] | None] = lambda: None,
         axes: AxisMap = IDENTITY,
@@ -195,6 +197,7 @@ class PsnReceiver:
         # Strip whitespace; empty/whitespace-only → listen on all interfaces.
         self._source_ip = source_ip.strip()
         self._source_iface = source_iface.strip()
+        self._group = group.strip()
         self._lock = threading.Lock()
         self._ignore_ids: set[int] = set(ignore_ids or [])
         self._markers: dict[int, Marker] = {}
@@ -245,10 +248,12 @@ class PsnReceiver:
                 mcast_port=self._port,
                 iface=self._source_iface,
                 own_source=self._own_source,
+                group=self._group,
             )
         except OSError as exc:
             logger.error(
-                "PSN receiver socket failed: %s. PSN input disabled – check your network interface IP.",
+                "PSN receiver socket failed on group %s: %s. PSN input disabled – check your network interface IP.",
+                self._group,
                 exc,
             )
             return
@@ -283,16 +288,27 @@ class PsnReceiver:
             return None
         return self._source_ip
 
-    def rebind(self, source_ip: str, *, source_iface: str | None = None) -> None:
-        """Recreate socket bound to new interface; raises on failure. ``source_iface=None`` keeps the name.
+    @property
+    def group(self) -> str:
+        """The multicast group this receiver listens on, or will once started."""
+        return self._group
 
-        While not enabled it only records the interface.
+    def set_group(self, group: str) -> None:
+        """Listen on *group* from the next start, without starting a stopped receiver."""
+        self._group = group.strip()
+
+    def rebind(self, source_ip: str, *, source_iface: str | None = None, group: str | None = None) -> None:
+        """Recreate socket on a new interface or group; raises on failure. ``None`` keeps the name or the group.
+
+        While not enabled it only records them.
         """
         self.stop()
         # Strip whitespace same as __init__.
         self._source_ip = source_ip.strip()
         if source_iface is not None:
             self._source_iface = source_iface.strip()
+        if group is not None:
+            self.set_group(group)
         if not self._enabled:
             return
         self.start()

@@ -346,7 +346,7 @@ class TestReposition:
         state = MarkerVelocityState()
         x = 0.0
         for frame in range(60):
-            x += 15.0 * _FRAME_DT
+            x += 20.0 * _FRAME_DT
             estimate_marker_velocity(state, (x, 0.0, 0.0), _FRAME_DT)
             if frame >= 5:
                 assert state.since_jump_s == 0.0

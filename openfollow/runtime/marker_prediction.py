@@ -240,14 +240,45 @@ def _returned_to_none(state: MarkerVelocityState, seconds: float) -> tuple[float
 def _followed(
     state: MarkerVelocityState, target: tuple[float, float], seconds: float, omega: float
 ) -> tuple[tuple[float, float], tuple[float, float]]:
-    """One exact critically damped step of the prediction towards *target*, and its new rate."""
-    decay = math.exp(-omega * seconds)
+    """One exact critically damped step of the prediction towards *target*, and its new rate.
+
+    A rate from a stick's rise is more than a slower pace can stop: what that pace cannot take fades
+    out at the rise's pace beside it (``prediction_coast``), so the prediction never runs past its target.
+    """
+    brake = STICK_PACE.rise_omega
+    if omega >= brake:
+        state.prediction_fast, state.prediction_coast = True, _NO_PREDICTION
+    elif state.prediction_rate == _NO_PREDICTION:
+        # At rest, or set at once by a jump: nothing is left to coast.
+        state.prediction_fast, state.prediction_coast = False, _NO_PREDICTION
+    elif state.prediction_fast:
+        state.prediction_fast = False
+        state.prediction_coast = (
+            _excess_rate(state.prediction[0] - target[0], state.prediction_rate[0], omega, brake),
+            _excess_rate(state.prediction[1] - target[1], state.prediction_rate[1], omega, brake),
+        )
+    decay, fade = math.exp(-omega * seconds), math.exp(-brake * seconds)
     moved, rate = [], []
-    for at, towards, velocity in zip(state.prediction, target, state.prediction_rate, strict=True):
-        offset = at - towards
-        push = velocity + omega * offset
-        moved.append(towards + (offset + push * seconds) * decay)
-        rate.append((velocity - omega * push * seconds) * decay)
+    for at, towards, velocity, coast in zip(
+        state.prediction, target, state.prediction_rate, state.prediction_coast, strict=True
+    ):
+        # The slower pace follows from where the coasting part will have come to rest.
+        offset = at + coast / brake - towards
+        push = velocity - coast + omega * offset
+        moved.append(towards + (offset + push * seconds) * decay - coast * fade / brake)
+        rate.append((velocity - coast - omega * push * seconds) * decay + coast * fade)
+    state.prediction_coast = state.prediction_coast[0] * fade, state.prediction_coast[1] * fade
     if target == _NO_PREDICTION and math.hypot(*moved) < _RETURNED_M:
         return _NO_PREDICTION, _NO_PREDICTION
     return (moved[0], moved[1]), (rate[0], rate[1])
+
+
+def _excess_rate(offset: float, rate: float, omega: float, brake: float) -> float:
+    """The part of *rate* a follower at *omega* cannot stop at its target, *offset* away, fading out at *brake*."""
+    if offset * rate > 0.0:
+        return rate
+    if abs(rate) <= omega * abs(offset):
+        return 0.0
+    # Shared so that the rest just stops at the target from where the excess ends.
+    kept = -omega * (brake * offset + rate) / (brake - omega)
+    return rate - kept if kept * rate > 0.0 else rate

@@ -807,6 +807,55 @@ class TestStick:
         assert taken[2] == pytest.approx(0.8, abs=0.2)
         assert taken[3] == pytest.approx(2.0, abs=0.6)
 
+    @pytest.mark.parametrize("return_ms", [150, 400, 800, 2000])
+    @pytest.mark.parametrize("hz", [30, 60, 120])
+    @pytest.mark.parametrize(
+        ("before", "moving", "after"),
+        [
+            pytest.param((1.5, 0.0), (0.0, 1.5), (0.0, 0.0), id="turn, then stop"),
+            pytest.param((1.5, 0.0), (0.0, 1.5), (0.0, 0.75), id="turn, then slow down"),
+            pytest.param((1.5, 0.0), (-1.5, 0.0), (0.0, 0.0), id="turn back, then stop"),
+            pytest.param((0.0, 0.0), (1.5, 0.0), (0.0, 0.0), id="nudge from rest"),
+        ],
+    )
+    def test_a_stop_while_the_prediction_still_moves_never_throws_it_past(
+        self,
+        before: tuple[float, float],
+        moving: tuple[float, float],
+        after: tuple[float, float],
+        hz: int,
+        return_ms: int,
+    ) -> None:
+        """Its speed from the quick rise is more than a long return time could stop."""
+        for moving_ms in range(50, 350, 50):
+            leads = self._leads_of([(before, 1.0), (moving, moving_ms / 1000), (after, 2.0)], hz, return_ms)
+            assert max(math.hypot(*lead) for lead in leads) <= 0.45 + 1e-6
+            if moving[0] >= 0.0:
+                assert min(x for x, _ in leads) >= -1e-3
+
+    @pytest.mark.parametrize("return_ms", [150, 400, 2000])
+    def test_another_input_taking_over_in_a_turn_never_throws_the_prediction_past(self, return_ms: int) -> None:
+        for taken_ms in range(50, 350, 50):
+            walk = [((1.5, 0.0), 1.0), ((0.0, 1.5), 2.0)]
+            leads = self._leads_of(walk, 60, return_ms, stick_s=1.0 + taken_ms / 1000)
+            assert min(x for x, _ in leads) >= -1e-3
+
+    @staticmethod
+    def _leads_of(
+        walk: list[tuple[tuple[float, float], float]], hz: int, return_ms: int, stick_s: float = math.inf
+    ) -> list[tuple[float, float]]:
+        """Each frame's prediction on a *walk* of velocities and seconds, by a stick for its first *stick_s*."""
+        state = MarkerVelocityState()
+        estimate_marker_velocity(state, (0.0, 0.0, 0.0), 1 / hz)
+        xy, leads = (0.0, 0.0), []
+        for (vx, vy), seconds in walk:
+            for _ in range(round(seconds * hz)):
+                before, xy = xy, (xy[0] + vx / hz, xy[1] + vy / hz)
+                note_stick(state, xy, (before, xy) if len(leads) < stick_s * hz else None)
+                estimate_marker_velocity(state, (*xy, 0.0), 1 / hz)
+                leads.append(prediction_offset(state, 300, 1 / hz, return_ms))
+        return leads
+
     def test_after_a_stop_the_sent_point_halts_rather_than_snaps_back(self) -> None:
         frames = _steered([1.5] * 90 + [0.0] * 60, stick=lambda _: True, return_ms=400)
         sent = [x + lead for x, lead in frames]

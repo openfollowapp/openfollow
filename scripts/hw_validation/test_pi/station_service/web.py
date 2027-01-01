@@ -608,6 +608,8 @@ class Web:
             return Answer(200, alert("danger", "Not ordered.", f"{clean(str(exc))}.").encode())
         self._log(f"{ME.name}: POST /runs, {told(job)}")
         job = clean(job)
+        if job.get("waits_for") != "its time":  # this stays on the page while the order begins
+            job["waits_for"] = ""
         return self._now_different(alert("success", f"Order {job['id']}: {title_of(job)}.", order_details(job)))
 
     def _stop(self, _request: Request, number: str) -> Answer:

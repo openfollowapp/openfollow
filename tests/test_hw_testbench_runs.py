@@ -144,7 +144,7 @@ def test_the_checks_of_a_branch_that_does_not_exist(person: Browser) -> None:
 )
 def test_a_run_is_ordered(rig: Rig, person: Browser, form: dict[str, Any], title: str, arguments: list[str]) -> None:
     status, text = person.ask("POST", "/runs", {"branch": "main", "at": ""} | form)
-    assert status == 200 and f"Order 1: {title}. Waits for its turn, ordered by a person." in Seen(text).text
+    assert status == 200 and f"Order 1: {title}. Ordered by a person." in Seen(text).text
     (job,) = rig.jobs.all()
     assert job["arguments"][-1].startswith("--source=the checks installed")
     assert job["arguments"][:-1][-len(arguments) :] == arguments

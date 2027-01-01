@@ -8,6 +8,8 @@ from __future__ import annotations
 import contextlib
 import importlib
 import socket
+import struct
+import threading
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 from types import SimpleNamespace
@@ -94,6 +96,26 @@ def test_packets_that_cannot_be_sent_are_no_fault_of_openfollow(
         raise tool.station.CheckFailed("the station does not receive marker 2")
 
 
+@pytest.mark.unit
+def test_a_run_stopped_while_the_sender_starts_leaves_it_not_sending(
+    tool: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    threads = []
+
+    class Interrupted(threading.Thread):
+        def start(self) -> None:
+            threads.append(self)
+            super().start()
+            raise tool.runner.Stopped("stopped by SIGTERM")
+
+    made = SimpleNamespace(Thread=Interrupted, Event=threading.Event)
+    monkeypatch.setattr(tool.senders, "threading", made)
+    monkeypatch.setattr(tool.senders, "PSN_PORT", 9)
+    with pytest.raises(tool.runner.Stopped), tool.senders.sending_psn("127.0.0.1", "127.0.0.1", [], b"names"):
+        pass
+    assert not threads[0].is_alive()
+
+
 # --------------------------------------------------------------------------- #
 # The checks against a simulated station, in simulated time
 # --------------------------------------------------------------------------- #
@@ -109,7 +131,7 @@ def _simulated(tool: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, fault: st
             self.arriving: Sequence[bytes] = ()
             if fault == "somebody else sends marker 2":
                 self.arriving = tool.psn_packets.FRAMES[0].datagrams
-            self.controls = {1: (0.0, 0.0, 1.6), 2: (0.0, 0.0, 1.6)}
+            self.controls: dict[int, tuple[float, ...]] = {1: (0.0, 0.0, 1.6), 2: (0.0, 0.0, 1.6)}
             self.on = True
             self.drawn: tuple[float, ...] | None = None
             self.receiver = receiver_module.PsnReceiver(ignore_ids=[1, 2])
@@ -147,6 +169,10 @@ def _simulated(tool: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, fault: st
                 return {
                     "test_pi": "192.0.2.1", "station": "192.0.2.2", "psn_group": "236.10.10.10", "elsewhere": elsewhere,
                 }  # fmt: skip
+            if op == "osc":
+                for address, *place in values["messages"]:  # OSC carries them in 32 bits
+                    self.controls[int(address.rpartition("/")[2])] = struct.unpack("<3f", struct.pack("<3f", *place))
+                return None
             assert op == "http"
             path, body = values["path"], values.get("body")
             if path.startswith("/api/paths/marker/"):
@@ -179,8 +205,7 @@ def _simulated(tool: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, fault: st
                 if not body["psn_input"] and fault == "stays on":
                     return
                 self.on = body["psn_input"] and fault != "stays off"
-                if fault != "only stops listening":
-                    self.receiver.set_enabled(self.on)
+                self.receiver.set_enabled(self.on)
                 if fault == "comes back":
                     self.on = True
 

@@ -222,7 +222,9 @@ there, and a run waits for a gate or a recording that is going on.
 - **PSN input**: the test Pi sends marker 2 to the PSN group of the network, and the station
   only views it meanwhile. The packets in `psn_packets.py` were made by the reference
   implementation of PSN, not by OpenFollow, and are sent as they are. When another device
-  on the network sends a marker 2, these checks end with `error`.
+  on the network sends a marker 2, these checks end with `error`. Some of the packets also
+  carry a marker 1, which has to leave that of the station alone, and numbers no catalog
+  knows: for these seconds, other PSN receivers there see marker 1 jump and 15 more trackers.
 - **Operator Screen**: a USB capture card on the station's HDMI output (1920 x 1080). The
   picture has to match what `grim` reads from the station's compositor, the markers have to
   be where the station says they are on the picture, and a movement has to be even, seen at

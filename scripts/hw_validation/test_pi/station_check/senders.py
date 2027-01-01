@@ -36,11 +36,12 @@ def sending_psn(here: str, group: str, datagrams: Sequence[bytes], between: byte
             failed.append(exc)
 
     thread = threading.Thread(target=send, daemon=True)
-    thread.start()
     try:
+        thread.start()
         yield
     finally:
         stop.set()
-        thread.join()
+        if thread.ident is not None:
+            thread.join()
         if failed:  # what the check found without its packets says nothing about OpenFollow
             raise RigError(f"the test Pi could not send PSN: {failed[0]}") from failed[0]

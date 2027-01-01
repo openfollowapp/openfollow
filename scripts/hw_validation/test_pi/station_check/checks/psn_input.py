@@ -21,6 +21,7 @@ ARRIVE_S = 1.0
 GONE_S = 2.0  # a marker that is no longer sent keeps its place this long
 LIVE_S = 5.0  # until saved settings work
 LOOKS = 10
+OWN_PLACE = (-2.1, 2.4, 0.7)  # of marker 2 while the station controls it; nobody sends it from there
 
 
 def _seen(ctx: Context) -> tuple[float, float, float] | None:
@@ -43,14 +44,15 @@ def _view(ctx: Context) -> None:
             time.sleep(0.05)
         return True
 
+    ctx.station.place({2: OWN_PLACE})
     ctx.spend_settings()
     ctx.station.post("/api/markers/selection", {"changes": {"2": "view"}})
     try:
         ctx.station.wait_until("marker 2 without a place", nobody_sends, LIVE_S)
     except StationError as exc:
-        place = _seen(ctx)
-        ctx.expect(place != HOME, "the station still controls marker 2, which it is only to view")
-        raise RigError(f"another device on the network sends marker 2 over PSN, at {_text(place or ())}") from exc
+        place = _seen(ctx) or ()
+        ctx.expect(not _near(place, OWN_PLACE), "the station still controls marker 2, which it is only to view")
+        raise RigError(f"another device on the network sends marker 2 over PSN, at {_text(place)}") from exc
 
 
 @contextlib.contextmanager
@@ -69,10 +71,13 @@ def _expect_place(ctx: Context, what: str, wanted: Sequence[float]) -> None:
         place = _seen(ctx)
         ctx.expect(place is not None, f"{what}: the station does not receive marker 2")
         assert place is not None
-        off = max(abs(is_ - should) for is_, should in zip(place, wanted, strict=True))
-        ctx.expect(off <= NEAR_M, f"{what}: marker 2 is at {_text(place)}, not {_text(wanted)}")
+        ctx.expect(_near(place, wanted), f"{what}: marker 2 is at {_text(place)}, not {_text(wanted)}")
         ctx.expect(ctx.station.is_at(1, HOME, NEAR_M), f"{what}: PSN moved marker 1, which the station controls itself")
         time.sleep(0.05)
+
+
+def _near(place: Sequence[float], wanted: Sequence[float]) -> bool:
+    return len(place) == 3 and all(abs(is_ - should) <= NEAR_M for is_, should in zip(place, wanted, strict=True))
 
 
 def _text(place: Sequence[float]) -> str:
@@ -88,7 +93,7 @@ def position(ctx: Context) -> None:
     ctx.station.wait_until("the end of marker 2, which nobody sends any more,", lambda: _seen(ctx) is None, GONE_S + 1)
 
 
-@check("psn.input_axes", "The axis settings of PSN act on what the station receives", seconds=11)
+@check("psn.input_axes", "The axis settings of PSN act on what the station receives", seconds=14)
 def axes(ctx: Context) -> None:
     _view(ctx)
     frame = FRAMES[1]
@@ -119,7 +124,7 @@ def switched_off(ctx: Context) -> None:
         _expect_place(ctx, "switched on again", FRAMES[0].place)
 
 
-@check("psn.input_hdmi", "HDMI shows a marker from another PSN system where it is", seconds=5, needs=("card",))
+@check("psn.input_hdmi", "HDMI shows a marker from another PSN system where it is", seconds=7, needs=("card",))
 def on_hdmi(ctx: Context) -> None:
     _view(ctx)
     frames = FRAMES[:2]

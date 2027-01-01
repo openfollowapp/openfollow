@@ -5,8 +5,8 @@
 
 Packed by ``psn_encoder`` of https://github.com/vyv/psn-cpp at 0e0677cb (MIT license; none of its code is here), built
 for a 64-bit machine, where the packet header ends in 4 bytes of padding. Nothing of OpenFollow had a hand in them, and
-they are sent as they are. Three of the frames also carry a marker 1, which the station controls itself, at -1, 1, 1,
-and a tracker 40000 that no marker catalog knows.
+they are sent as they are. Three of the frames also carry a marker 1, which the station controls itself, at -1, 1, 1.
+Trackers 101 to 114 and 40000 are in no marker catalog.
 """
 
 from __future__ import annotations
@@ -76,7 +76,7 @@ FRAMES = (
         ),
     ),
     PsnFrame(
-        "15 trackers in two datagrams",
+        "the first of 15 trackers, which fill two datagrams",
         (2.0, 5.5, 2.5),
         (
             bytes.fromhex("""

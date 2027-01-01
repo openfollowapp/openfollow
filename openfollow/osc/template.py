@@ -27,8 +27,9 @@ Placeholder grammar:
   sources; ``c0`` is invalid (→ literal).
 - ``transform`` is a ``.``-separated chain applied left-to-right:
   ``inv`` (reflect about the domain centre – negate a position,
-  ``1 − v`` a 0..1 fader), ``frac`` (positions only – normalise to
-  ``[-1, 1]`` by grid extent), ``pct`` (``× 100`` → float), and the
+  ``1 − v`` a 0..1 fader), ``frac`` (positions only – place on the
+  grid, ``[-1, 1]``; with it ``inv`` mirrors about the grid, in either
+  order), ``pct`` (``× 100`` → float), and the
   parametric ``int:min-max`` (integer output; ``min > max`` inverts)
   / ``scale:min-max`` (float output). Bounds are signed and may be
   decimal (``scale:-1-1`` / ``scale:-0.5-0.5``). Validity is per source:
@@ -260,6 +261,8 @@ class RenderContext:
     grid_h: float  # GridConfig.max_height (for z.frac)
     z_offset: float  # GridConfig.z_offset   (for z.frac)
     marker_id: int | None  # default marker id (for [markerid])
+    grid_x_offset: float = 0.0  # GridConfig.x_offset, the grid's centre (for x.frac)
+    grid_y_offset: float = 0.0  # GridConfig.y_offset, the grid's centre (for y.frac)
     marker_resolver: MarkerResolver | None = None
     fader_resolver: FaderResolver | None = None
     marker_fader_resolver: MarkerFaderResolver | None = None
@@ -737,6 +740,9 @@ def _slot_value(slot: _Slot, ctx: RenderContext) -> Any:
     if source in _POSITION_SOURCES:
         value: float = _resolve_position_source(slot, ctx)
         family = "position"
+        if any(t.kind == "frac" for t in slot.transforms):
+            # Before the chain, so ``inv`` mirrors about the grid's zero on either side of ``frac``.
+            value -= _grid_zero(source, ctx)
     elif source == "fader":
         value = _resolve_fader_source(slot, ctx)
         family = "fader"
@@ -887,17 +893,22 @@ def _apply_transform(
     return float(clamped)
 
 
+def _grid_zero(source: str, ctx: RenderContext) -> float:
+    """Where ``frac`` is 0 on ``source``'s axis: the grid's centre, for ``z`` its floor."""
+    return {"x": ctx.grid_x_offset, "y": ctx.grid_y_offset, "z": ctx.z_offset}[source]
+
+
 def _apply_frac(value: float, slot: _Slot, ctx: RenderContext) -> float:
-    """Apply ``frac`` to a position value: normalise to ``[-1, 1]`` by
-    the relevant grid extent. ``z`` uses ``max_height`` and raises when
-    it's unset."""
+    """Apply ``frac`` to a position value, taken from :func:`_grid_zero`:
+    normalise to ``[-1, 1]`` by the relevant grid extent. ``z`` uses
+    ``max_height`` and raises when it's unset."""
     source = slot.source
     if source == "x":
         return _clamped_fraction(value, ctx.grid_w)
     if source == "y":
         return _clamped_fraction(value, ctx.grid_d)
     # z  # pragma: no branch
-    return _clamped_z_fraction(value, ctx.z_offset, ctx.grid_h, _slot_inner(slot))
+    return _clamped_z_fraction(value, ctx.grid_h, _slot_inner(slot))
 
 
 def _resolve_explicit_marker(
@@ -962,8 +973,8 @@ def _resolve_controller_marker(slot: _Slot, ctx: RenderContext) -> int:
 
 
 def _clamped_fraction(value: float, full_extent: float) -> float:
-    """Convert an absolute coord to a fraction of half-extent, clamped
-    to ``[-1, 1]``.
+    """Convert a distance from the grid's centre to a fraction of half-extent,
+    clamped to ``[-1, 1]``.
 
     A non-positive ``full_extent`` (operator typo, hand-edited config)
     collapses to 0 – preferable to ``ZeroDivisionError`` mid-show.
@@ -980,20 +991,18 @@ def _clamped_fraction(value: float, full_extent: float) -> float:
 
 
 def _clamped_z_fraction(
-    z_value: float,
-    z_offset: float,
+    height: float,
     max_height: float,
     slot_label: str,
 ) -> float:
-    """Convert a Z coord to a fraction of ``max_height``, clamped to
-    ``[-1, 1]``.
+    """Convert a height above the grid's floor to a fraction of
+    ``max_height``, clamped to ``[-1, 1]``.
 
     Differs from :func:`_clamped_fraction` in two ways:
 
-    1. **Full denominator (not half-extent).** Z is asymmetric:
-       ``z_offset`` is the origin, ``max_height`` the upward extent.
-       ``Z = z_offset`` → ``0``; ``Z = z_offset + max_height`` → ``1``;
-       ``Z = z_offset - max_height`` → ``-1``. Negatives are valid.
+    1. **Full denominator (not half-extent).** Z is asymmetric: the floor
+       is the origin, ``max_height`` the upward extent. Negatives, below
+       the floor, are valid.
     2. **Strict on ``max_height <= 0``.** ``x.frac`` / ``y.frac`` collapse
        to ``0`` because grid width / depth are always positive;
        ``max_height`` defaults to ``0`` and is unset until configured, so
@@ -1005,7 +1014,7 @@ def _clamped_z_fraction(
             slot_label,
             hint="Grid → Maximum Height is not set",
         )
-    fraction = (z_value - z_offset) / max_height
+    fraction = height / max_height
     if fraction < -1.0:
         return -1.0
     if fraction > 1.0:

@@ -42,6 +42,8 @@ def _ctx(
     grid_d: float = 6.0,
     grid_h: float = 0.0,
     z_offset: float = 0.0,
+    grid_x_offset: float = 0.0,
+    grid_y_offset: float = 0.0,
     marker_id: int | None = 7,
     marker_resolver=None,  # noqa: ANN001 - test helper
     marker_fader_resolver=None,  # noqa: ANN001 - test helper
@@ -55,6 +57,8 @@ def _ctx(
         grid_d=grid_d,
         grid_h=grid_h,
         z_offset=z_offset,
+        grid_x_offset=grid_x_offset,
+        grid_y_offset=grid_y_offset,
         marker_id=marker_id,
         marker_resolver=marker_resolver,
         marker_fader_resolver=marker_fader_resolver,
@@ -300,13 +304,51 @@ def test_frac_with_non_positive_extent_returns_zero() -> None:
     assert render(ct, _ctx(pos=(1.0, 0.0, 0.0), grid_w=-3.0)) == "0"
 
 
-def test_inv_then_frac_order_matters() -> None:
-    """Transforms fold left-to-right: ``[x.inv.frac]`` negates raw metres
-    then normalises – differs from ``[x.frac.inv]`` only when it
-    saturates."""
+def test_inv_then_frac_mirrors_the_fraction() -> None:
     ct = compile_template("[x.inv.frac]")
     # x=2.5 → inv -2.5 → /5 → -0.5
     assert render(ct, _ctx(pos=(2.5, 0.0, 0.0), grid_w=10.0)) == "-0.5"
+
+
+@pytest.mark.parametrize(
+    "x, y, expected",
+    [
+        (-3.0, 1.0, (-1.0, -1.0)),  # downstage right corner
+        (2.0, 4.0, (0.0, 0.0)),  # centre
+        (7.0, 7.0, (1.0, 1.0)),  # upstage left corner
+        (4.5, 2.5, (0.5, -0.5)),
+        (0.0, 0.0, (-0.4, -1.0)),  # the stage origin is no special point
+        (99.0, -99.0, (1.0, -1.0)),
+    ],
+)
+def test_frac_is_measured_from_the_grid_centre(x: float, y: float, expected: tuple[float, float]) -> None:
+    """A 10 m x 6 m grid centred on (2, 4): its centre is 0, its edges are -1 and +1."""
+    rc = _ctx(pos=(x, y, 0.0), grid_w=10.0, grid_d=6.0, grid_x_offset=2.0, grid_y_offset=4.0)
+    for template, want in (("[x.frac]", expected[0]), ("[y.frac]", expected[1])):
+        assert osc_arg_for(compile_template(template), rc) == ("f", pytest.approx(want))
+
+
+@pytest.mark.parametrize("source", ["x", "y", "z"])
+@pytest.mark.parametrize("chain", ["frac.inv", "inv.frac"])
+def test_inverted_frac_mirrors_about_the_grid_in_either_order(source: str, chain: str) -> None:
+    rc = _ctx(
+        pos=(3.0, 5.5, 2.0),
+        grid_w=10.0,
+        grid_d=6.0,
+        grid_h=4.0,
+        z_offset=1.0,
+        grid_x_offset=2.0,
+        grid_y_offset=4.0,
+    )
+    _, plain = osc_arg_for(compile_template(f"[{source}.frac]"), rc)
+    _, mirrored = osc_arg_for(compile_template(f"[{source}.{chain}]"), rc)
+    assert plain != 0.0
+    assert mirrored == pytest.approx(-plain)
+
+
+def test_positions_in_metres_ignore_the_grid_offset() -> None:
+    rc = _ctx(pos=(3.0, 5.5, 2.0), z_offset=1.0, grid_x_offset=2.0, grid_y_offset=4.0)
+    assert [render(compile_template(t), rc) for t in ("[x]", "[y]", "[z]", "[x.inv]")] == ["3", "5.5", "2", "-3"]
 
 
 # ---------------------------------------------------------------------------

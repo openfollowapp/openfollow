@@ -24,6 +24,8 @@ Covers `psn/`, `otp/`, `rttrpm/`, `axes.py`, the OSC transmitter, `packet_chunki
 
 **Do not add offset arithmetic to any marker-position flow.** The shape to watch for is "subtract offset on write, add offset on read": a hidden convention that works only at zero offset. The regression suite in `tests/test_coordinate_system_invariants.py` parametrises nine invariants across three offset configurations (zero, positive, mixed-sign), so an offset at any of these sites fails across every non-zero case.
 
+One output is measured on the grid itself: the OSC placeholders `[x.frac]` / `[y.frac]` send where on the grid a marker is (centre 0, edges ±1), so `osc/template.py` takes the offset off the value it renders. `marker.pos` stays untouched.
+
 The axis settings of PSN, OTP and RTTrPM (below) are not a frame of their own: they apply after `sent_pos`, at the wire edge only, and are the identity by default.
 
 ## Output axes (`axes.py`)

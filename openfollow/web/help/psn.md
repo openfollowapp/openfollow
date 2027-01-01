@@ -5,7 +5,7 @@ Sends live marker positions as a PosiStageNet (PSN) multicast stream to consoles
 ## Network Identity
 
 - **PSN System Name** – the name advertised to receivers. Read-only; change it under **General → Station Settings**.
-- **PSN Multicast IP** – the group the stream is sent to. Standard is `236.10.10.10`; change it only for a non-standard group.
+- **PSN Multicast IP** – the group the stream is sent to, and the only one PSN from other stations is received on. Stations that share markers need the same group. Standard is `236.10.10.10`; change it only for a non-standard group.
 - **Network Interface** – read-only; shows the interface PSN is bound to. Set it under **General → Network Interface Assignment** (Advanced network mode). PSN follows the *Station default* row. Not shown in Simple mode.
 
 On managed switches, PSN multicast needs IGMP snooping with a querier on the VLAN. If a console cannot see the stream, check that the switch is not dropping the group.

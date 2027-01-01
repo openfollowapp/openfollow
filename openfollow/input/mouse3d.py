@@ -34,10 +34,10 @@ from dataclasses import dataclass, replace
 from importlib import metadata
 from typing import TYPE_CHECKING, Any, Protocol
 
-from openfollow.configuration import MOUSE3D_AXES, _coerce_float
+from openfollow.configuration import _coerce_float
 from openfollow.input.controller_identity import resolve_key
 from openfollow.input.mouse3d_status import BackendState, DeviceState, Mouse3DDeviceStatus, Mouse3DStatus
-from openfollow.input.shaping import shape_axis
+from openfollow.input.shaping import shape_axis, shape_pair
 
 if TYPE_CHECKING:
     from openfollow.configuration import Mouse3DConfig
@@ -80,6 +80,9 @@ _AXIS_SOURCE = {
     "yaw": "yaw",
     "roll": "roll",
 }
+
+# The two axes of one gesture, a push or a tilt.
+_AXIS_PAIRS = (("pan_x", "pan_y"), ("pitch", "roll"))
 
 # 3Dconnexion USB vendor/product range (kept in step with the udev rule in
 # packaging/udev/99-openfollow-3dmouse.rules).
@@ -633,12 +636,8 @@ class Mouse3DHandler:
         speed_signal = 0.0
         fader_signal = 0.0
         deflected = False
-        for axis in MOUSE3D_AXES:
-            raw = getattr(snap, _AXIS_SOURCE[axis])
-            if getattr(cfg, f"invert_{axis}"):
-                raw = -raw
-            deadzone = float(getattr(cfg, f"deadzone_{axis}"))
-            shaped = self._shape(raw, deadzone, cfg.curve) * float(getattr(cfg, f"sens_{axis}"))
+        for axis, value in self._shaped_axes(snap, cfg).items():
+            shaped = value * float(getattr(cfg, f"sens_{axis}"))
             target = getattr(cfg, f"map_{axis}")
             deflected = deflected or (shaped != 0.0 and target != "none")
             if target == "x":
@@ -680,9 +679,19 @@ class Mouse3DHandler:
             toggle_paths=self._fired(cfg.btn_toggle_paths, edges),
         )
 
-    def _shape(self, value: float, deadzone: float, curve: str) -> float:
-        """Per-axis deadzone + response curve (shared with the gamepad)."""
-        return shape_axis(value, deadzone, curve)
+    @staticmethod
+    def _shaped_axes(snap: Any, cfg: Mouse3DConfig) -> dict[str, float]:
+        """Each axis past its deadzone and the curve; a push or tilt that steers X and Y keeps its direction."""
+        raw = {
+            axis: -getattr(snap, source) if getattr(cfg, f"invert_{axis}") else getattr(snap, source)
+            for axis, source in _AXIS_SOURCE.items()
+        }
+        deadzone = {axis: float(getattr(cfg, f"deadzone_{axis}")) for axis in raw}
+        shaped = {axis: shape_axis(raw[axis], deadzone[axis], cfg.curve) for axis in raw}
+        for one, other in _AXIS_PAIRS:
+            if {getattr(cfg, f"map_{one}"), getattr(cfg, f"map_{other}")} == {"x", "y"}:
+                shaped[one], shaped[other] = shape_pair(raw[one], raw[other], deadzone[one], deadzone[other], cfg.curve)
+        return shaped
 
     def _accumulate_speed(self, signal: float, dt: float) -> int:
         """Integrate a ``speed``-axis signal into discrete steps (held ramps)."""

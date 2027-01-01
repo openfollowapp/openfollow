@@ -131,6 +131,7 @@ def test_a_shutdown_that_is_interrupted_leaves_no_station_off(
 
 @pytest.fixture
 def agent(tool: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    monkeypatch.setenv("HOME", str(tmp_path))  # on a Pi the real one names the gate that runs this
     monkeypatch.setattr(tool.agent, "MACHINE_ID", tmp_path / "machine-id")
     (tmp_path / "machine-id").write_text("one\n", encoding="utf-8")
     (tmp_path / "config.toml").write_text('web_pin = "2468"\n[grid]\nwidth = 12.0\n', encoding="utf-8")

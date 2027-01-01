@@ -830,20 +830,33 @@ def match_patches(patches: Sequence[MidiPatch], discovered: Sequence[DiscoveredD
     return matched
 
 
-def follow_to_socket(
+def keep_units(
     patches: Sequence[MidiPatch], devices: Sequence[dict[str, Any]], before: dict[int, str], saved: MidiPatch
 ) -> None:
-    """Keep the patches that stood in on the unit ``saved`` was just bound to on that unit.
+    """Keep every other patch on the unit it opened before ``saved`` was bound to another one.
 
-    ``before`` is :func:`bound_identifiers` from before the binding, which claims the unit.
-    A patch that takes the unit ``saved`` gives up instead is left to it: the two were exchanged.
+    ``before`` is :func:`bound_identifiers` from before the binding. A patch the binding would
+    move or disconnect gets the socket of its unit. Only where ``saved`` gives up a unit no other
+    patch opened, one from its new unit may take that in exchange.
     """
-    in_socket = {d.get("identifier") for d in devices if d.get("usb_socket") == saved.usb_socket}
-    after = bound_identifiers(patches, devices)
-    for patch in patches:
-        stood_in = patch.usb_socket and not patch.serial and before[patch.id] in in_socket
-        if stood_in and after[patch.id] != before[saved.id]:
-            patch.usb_socket = saved.usb_socket
+    sockets = {str(d.get("identifier") or ""): str(d.get("usb_socket") or "") for d in devices}
+    others = [p for p in patches if p is not saved and not p.serial and sockets.get(before[p.id])]
+    given_up = before[saved.id]
+    exchange = all(before[p.id] != given_up for p in patches if p is not saved)
+    # A socket saved here claims its unit, which can push out the next patch.
+    while others:
+        after = bound_identifiers(patches, devices)
+        moved = [
+            p
+            for p in others
+            if after[p.id] != before[p.id]
+            and not (exchange and after[p.id] == given_up and sockets[before[p.id]] == saved.usb_socket)
+        ]
+        if not moved:
+            return
+        for patch in moved:
+            patch.usb_socket = sockets[before[patch.id]]
+            others.remove(patch)
 
 
 def _port_of_unit(patch: MidiPatch, unit: Sequence[DiscoveredDevice], patches: Sequence[MidiPatch]) -> DiscoveredDevice:

@@ -129,7 +129,7 @@ from openfollow.configuration import (
     with_former_zone_keys,
 )
 from openfollow.diagnostics_archive import build_zip
-from openfollow.input.midi import bound_identifiers, follow_to_socket
+from openfollow.input.midi import bound_identifiers, keep_units
 from openfollow.input.mouse3d_status import status_key
 from openfollow.lens_model import pull_back_to_valid
 
@@ -8600,8 +8600,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
                     patch.product = dev["product"]
                     patch.serial = dev["serial"]
                     patch.usb_socket = dev["usb_socket"]
-                    if patch.usb_socket:
-                        follow_to_socket(cfg.midi.patches, devices, before, patch)
+                    keep_units(cfg.midi.patches, devices, before, patch)
                 cfg.midi.__post_init__()
                 save_config(cfg, server.config_path)
         return _render_midi_section(cfg, saved=True)

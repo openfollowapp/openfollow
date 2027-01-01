@@ -37,8 +37,10 @@ carries that patch's id.
 
 from __future__ import annotations
 
+import itertools
 import threading
 import time
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
@@ -51,6 +53,7 @@ from openfollow.input.midi import (
     MidiSubsystem,
     _normalize_port_name,
     bound_identifiers,
+    keep_units,
     match_patches,
 )
 from openfollow.web.midi_capture import MidiCaptureBroker
@@ -1315,6 +1318,56 @@ class TestMatchWithoutSerials:
             for d, socket in ((a, "usb:x:1"), (b, "usb:x:2"))
         ]
         assert bound_identifiers([_patch(1, "usb:x:2")], devices) == {1: b.identifier}
+
+
+class TestKeepUnits:
+    """Binding one patch to another unit leaves every other patch where it was."""
+
+    _DEVICES = [
+        {"identifier": f"socket:usb:x:{n}|Pad", "port_name": "Pad", "product": "Pad", "usb_socket": f"usb:x:{n}"}
+        for n in (8, 9)
+    ]
+
+    def _save(self, sockets: Sequence[str], row: int, unit: int) -> tuple[list[int], list[int]]:
+        """The unit each patch opens before and after row ``row`` is saved on ``unit``."""
+        patches = [_patch(n, socket) for n, socket in enumerate(sockets, 1)]
+        before = bound_identifiers(patches, self._DEVICES)
+        saved = patches[row - 1]
+        saved.usb_socket = f"usb:x:{unit}"
+        keep_units(patches, self._DEVICES, before, saved)
+        after = bound_identifiers(patches, self._DEVICES)
+        ids = [str(d["identifier"]) for d in self._DEVICES]
+        found = [
+            [ids.index(bound[p.id]) + 8 if bound[p.id] in ids else 0 for p in patches] for bound in (before, after)
+        ]
+        return found[0], found[1]
+
+    @pytest.mark.parametrize(
+        ("sockets", "row", "unit", "before", "after"),
+        [
+            (["usb:x:1", "usb:x:2"], 1, 9, [8, 9], [9, 8]),
+            (["usb:x:1", "usb:x:2", "usb:x:1"], 1, 9, [8, 9, 8], [9, 9, 8]),
+            (["usb:x:1", "usb:x:2", "usb:x:2"], 3, 8, [8, 9, 9], [8, 9, 8]),
+            (["", "", ""], 3, 8, [8, 9, 8], [8, 9, 8]),
+            (["", ""], 1, 9, [8, 9], [9, 8]),
+        ],
+        ids=["exchange", "its-unit-is-still-used", "joins-another", "same-unit-again", "exchange-without-sockets"],
+    )
+    def test_only_an_exchange_moves_another_patch(
+        self, sockets: list[str], row: int, unit: int, before: list[int], after: list[int]
+    ) -> None:
+        assert self._save(sockets, row, unit) == (before, after)
+
+    def test_no_save_disconnects_a_patch(self) -> None:
+        for sockets in itertools.product(["", "usb:x:1", "usb:x:2", "usb:x:8", "usb:x:9"], repeat=4):
+            for row, unit in itertools.product(range(1, 5), (8, 9)):
+                before, after = self._save(sockets, row, unit)
+                assert after[row - 1] == unit
+                others = [(b, a) for n, (b, a) in enumerate(zip(before, after, strict=True), 1) if n != row and b]
+                moved = [(b, a) for b, a in others if a != b]
+                given_up = before[row - 1]
+                assert all((b, a) == (unit, given_up) for b, a in moved), (sockets, row, unit)
+                assert not moved or given_up not in [b for b, _ in others], (sockets, row, unit)
 
 
 class TestBoundIdentifiers:

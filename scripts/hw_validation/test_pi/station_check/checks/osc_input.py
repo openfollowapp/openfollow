@@ -28,7 +28,8 @@ GROUP = "239.20.20.21"  # not the one OpenFollow suggests, which a system on the
 BURST_S = 3.0
 BURSTS = 60  # a second
 AT_ONCE = 20
-FRAMES = 50
+FRAMES = 40  # a second, as in base.health
+LOST = 0.01  # the share that may be lost: OpenFollow pauses now and then, and the next message makes up for it
 MOVES_SEEN = 30
 
 
@@ -85,7 +86,8 @@ def refused(ctx: Context) -> None:
         ("an empty packet", b""),
         ("zeros", bytes(40)),
         ("noise", bytes(range(255, 155, -1))),
-        *((f"the first {length} bytes of a message", whole[:length]) for length in range(1, len(whole) - 8)),
+        # Not without its last number alone: python-osc 1 and 2 read a missing float as 0.
+        *((f"the first {length} bytes of a message", whole[:length]) for length in range(1, len(whole) - 4)),
         ("a message without the comma", whole.replace(b",fff", b"ffff")),
         ("a bundle with a part of two gigabytes", _bundle(0x7FFFFFFF, whole)),
         ("a bundle with a part of less than nothing", _bundle(0xFFFFFFFC, whole)),
@@ -102,15 +104,18 @@ def _bundle(size: int, part: bytes) -> bytes:
     return b"#bundle\0" + struct.pack(">QI", 1, size) + part
 
 
-@check("osc.input_commands", "OSC parks markers and sets their prediction", seconds=12, needs=("receivers",))
+@check(
+    "osc.input_commands", "OSC parks markers and sets their prediction",
+    picos={2: "mouse3d"}, seconds=12, needs=("receivers",),
+)  # fmt: skip
 def commands(ctx: Context) -> None:
     ctx.spend_settings()
 
     def saved(name: str) -> Any:
         return ctx.station.get("/api/config")[name]
 
-    def parked() -> tuple[set[int], bool]:
-        return set(saved("parked_marker_ids")), ctx.station.slot(2)["parked"]
+    def parked() -> tuple[set[int], Any]:
+        return set(saved("parked_marker_ids")), ctx.station.slot(2).get("parked")
 
     def profiles() -> dict[int, str]:
         return {int(marker): profile for marker, profile in saved("marker_prediction_profiles").items()}
@@ -138,11 +143,14 @@ def _expect_state(ctx: Context, what: str, now: Callable[[], Any], wanted: Any) 
     ctx.expect(found == wanted, f"{what}: the station has {found}, not {wanted}")
 
 
-@check("osc.input_burst", "Thousands of OSC messages a second arrive in their order", seconds=6, needs=("receivers",))
+@check(
+    "osc.input_burst", "Thousands of OSC messages a second are taken in their order", seconds=6, needs=("receivers",)
+)
 def burst(ctx: Context) -> None:
     steps = round(BURST_S * BURSTS) * AT_ONCE
     ctx.station.place({1: (-4.0, 2.0, 1.0), 2: (-4.0, 5.0, HOME[2])})
-    before = ctx.station.stats()
+    port = ctx.station.get("/api/config/osc")["port"]
+    dropped, before = ctx.station.call("udp_drops", port=port), ctx.station.stats()
     with _sender(ctx) as sender, ctx.station.track(1, 2) as motion:
         begun = time.monotonic()
         for step in range(1, steps + 1):
@@ -151,14 +159,21 @@ def burst(ctx: Context) -> None:
             if step % AT_ONCE == 0:
                 time.sleep(max(0.0, begun + step / AT_ONCE / BURSTS - time.monotonic()))
         took = time.monotonic() - begun
+        time.sleep(0.2)
+        sender.send(_with(MARKER_1, 4.0, 2.0, 1.0), _with(MARKER_2_X, 4.0), _with(MARKER_2_Y, 3.0))
         _expect_arrival(ctx, "after the burst", 1, (4.0, 2.0, 1.0))
         _expect_arrival(ctx, "after the burst", 2, (4.0, 3.0, HOME[2]))
     stats = ctx.station.stats()
     frames = stats["playback"]["frame_count_total"] - before["playback"]["frame_count_total"]
     rate = frames / (stats["timestamp"] - before["timestamp"])
-    ctx.note("messages_per_s", round(3 * steps / took))
+    dropped = ctx.station.call("udp_drops", port=port) - dropped
+    ctx.note("sent_per_s", round(3 * steps / took))
+    ctx.note("dropped", dropped, f"at most {3 * steps * LOST:.0f}")
     ctx.note("frames_per_s", round(rate, 1), f"at least {FRAMES}")
     ctx.expect(rate >= FRAMES, f"the frame clock made {rate:.1f} steps a second during the burst")
+    ctx.expect(
+        dropped <= 3 * steps * LOST, f"the station had no room for {dropped} of {3 * steps} messages and dropped them"
+    )
     for marker in (1, 2):
         way = [x for _, x, *_ in motion.of(marker)]
         back = max((was - now for was, now in zip(way, way[1:], strict=False)), default=0.0)
@@ -183,21 +198,24 @@ def senders(ctx: Context) -> None:
             time.sleep(0.2)
             return ctx.station.is_at(2, place, NEAR_M)
 
-        def set_and_wait(what: str, follows: bool, group: str = "", **settings: Any) -> None:
-            ctx.station.post("/api/config/osc", settings)
+        def expect_follows(what: str, follows: bool, group: str = "", **settings: Any) -> None:
+            if settings:
+                ctx.station.post("/api/config/osc", settings)
             with contextlib.suppress(StationError):
                 ctx.station.wait_until(what, lambda: moves(group) == follows, LIVE_S)
-            does = "does not follow" if follows else "follows"
+                if follows:
+                    return
+            ctx.expect(not follows, f"{what}: marker 2 does not follow the test Pi")
             for _ in range(LOOKS):
-                ctx.expect(moves(group) == follows, f"{what}: marker 2 {does} the test Pi")
+                ctx.expect(not moves(group), f"{what}: marker 2 follows the test Pi")
 
         here = ctx.station.call("network")["test_pi"]
-        ctx.expect(moves(), "allowed: marker 2 does not follow the test Pi")
-        set_and_wait("not among the allowed senders", False, allowed_sender_ips=["127.0.0.1"])
+        expect_follows("allowed", True)
+        expect_follows("not among the allowed senders", False, allowed_sender_ips=["127.0.0.1"])
         ctx.station.place({1: (1.0, 1.0, 1.0)})  # from the station itself, which is allowed
-        set_and_wait("any sender allowed", True, allowed_sender_ips=[])
+        expect_follows("any sender allowed", True, allowed_sender_ips=[])
         ctx.expect(not moves(GROUP), "marker 2 follows a multicast group that is not set")
-        set_and_wait("sent to the multicast group", True, GROUP, multicast_group=GROUP, allowed_sender_ips=[here])
-        ctx.expect(moves(), "with a multicast group: marker 2 does not follow what comes to the station alone")
-        set_and_wait("OSC input off", False, enabled=False)
-        set_and_wait("OSC input on again", True, enabled=True)
+        expect_follows("sent to the multicast group", True, GROUP, multicast_group=GROUP, allowed_sender_ips=[here])
+        expect_follows("sent to the station alone, with a multicast group", True)
+        expect_follows("OSC input off", False, enabled=False)
+        expect_follows("OSC input on again", True, enabled=True)

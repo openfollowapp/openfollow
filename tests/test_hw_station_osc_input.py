@@ -151,6 +151,7 @@ def _simulated(tool: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, fault: st
             self.osc["multicast_group"] = ""
             self.motion: _Motion | None = None
             self.late: list[bytes] = []
+            self.dropped = 7  # since the station started
             self.count = 0
             service = OscService()
             monkeypatch.setattr(service, "start_listener", lambda *_args, **_kwargs: None)
@@ -227,6 +228,14 @@ def _simulated(tool: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, fault: st
                     return
             if fault == "takes any profile" and packet in tool.osc_packets.NO_PROFILES:
                 packet = tool.osc_packets.PROFILES[1].packet
+            if (
+                fault in ("no room", "hardly any room")
+                and self.motion is not None
+                and self.count < (108 if fault == "hardly any room" else 109)
+            ):
+                self.count += 1
+                self.dropped += 1
+                return
             self.give(packet, (sender, 50000))
 
         # -- what the checks ask
@@ -239,6 +248,9 @@ def _simulated(tool: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, fault: st
                     data = address.encode() + bytes(4 - len(address) % 4) + b",fff\0\0\0\0" + struct.pack(">3f", *place)
                     self.arrive(data, "127.0.0.1")
                 return None
+            if op == "udp_drops":
+                assert values == {"port": 8765}
+                return self.dropped
             assert op == "http"
             path, body = values["path"], values.get("body")
             if path.startswith("/api/paths/marker/"):
@@ -300,6 +312,13 @@ def test_an_input_check_passes_openfollows_adapter(
 
 
 @pytest.mark.unit
+def test_a_burst_may_lose_one_message_in_a_hundred(tool: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    station = _simulated(tool, monkeypatch, "hardly any room")
+    tool.registry.load_checks()["osc.input_burst"].run(station.context)
+    assert station.context.values["dropped"] == 108
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize(
     ("name", "fault", "reason"),
     [
@@ -317,6 +336,7 @@ def test_an_input_check_passes_openfollows_adapter(
         ("burst", "slow frames in a burst", "the frame clock made .* steps a second during the burst"),
         ("burst", "out of order", "marker 1 jumped back by 0.[0-9]+ m"),
         ("burst", "stands still in a burst", "marker 1 was seen in 0 places"),
+        ("burst", "no room", "had no room for 109 of 10800 messages"),
         ("burst", "goes deaf", "after the burst: marker 1 is at"),
         ("senders", "lets anybody in", "not among the allowed senders: marker 2 follows"),
         ("senders", "any group", "follows a multicast group that is not set"),
@@ -324,7 +344,11 @@ def test_an_input_check_passes_openfollows_adapter(
         ("senders", "stays on", "OSC input off: marker 2 follows"),
         ("senders", "deaf", "allowed: marker 2 does not follow"),
         ("senders", "hears nobody without a list", "any sender allowed: marker 2 does not follow"),
-        ("senders", "hears only the group", "what comes to the station alone"),
+        (
+            "senders",
+            "hears only the group",
+            "sent to the station alone, with a multicast group: marker 2 does not follow",
+        ),
         ("senders", "stays off", "OSC input on again: marker 2 does not follow"),
         ("commands", "takes any profile", "then only what is no profile: the station has"),
         ("commands", "no profiles", "prediction fast: the station has"),

@@ -319,6 +319,7 @@ def station(tool: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert patient != tool.station.AGENT
     (home / "boot_id").write_text("one\n", encoding="utf-8")
     patient = patient.replace("/proc/sys/kernel/random/boot_id", str(home / "boot_id"))
+    patient = patient.replace("/proc/net/udp", str(home / "udp"))
     monkeypatch.setattr(tool.station, "AGENT", patient)
     monkeypatch.setattr(tool.runner.Pico.press, "__defaults__", (0.0,))
 
@@ -697,6 +698,24 @@ def test_a_check_of_the_video_gets_the_stations_own_source(station: _Station) ->
     assert sources[3][0] == "rtsp"  # the station's own settings again
     assert said == [0, 6]  # at the start, and before the station gets its own settings back
     assert station.files() == before
+
+
+@pytest.mark.integration
+def test_the_station_says_how_many_packets_it_dropped(station: _Station) -> None:
+    head = "   sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref"
+    socket = "  {}: 00000000:{:04X} 00000000:0000 07 00000000:00000000 00:00000000 00000000  1000 0 5 2 0000 {}"
+    lines = [
+        f"{head} pointer drops",
+        socket.format(1, 8765, 12),
+        socket.format(2, 8766, 400),
+        socket.format(3, 8765, 3),
+    ]
+    (station.home / "udp").write_text("\n".join(lines) + "\n", encoding="ascii")
+    link = station.link()
+    link.connect()
+    assert link.call("udp_drops", port=8765) == 15
+    assert link.call("udp_drops", port=9) == 0
+    link.close()
 
 
 @pytest.mark.integration

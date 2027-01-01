@@ -200,6 +200,11 @@ class Agent:
                 data = padded(address) + padded("," + "f" * len(values)) + struct.pack(f">{len(values)}f", *values)
                 sender.sendto(data, ("127.0.0.1", settings["osc"].get("port", 8765)))
 
+    def op_udp_drops(self, port: int) -> int:
+        """How many packets to ``port`` the system dropped as the program behind it was too slow."""
+        sockets = [line.split() for line in Path("/proc/net/udp").read_text(encoding="ascii").splitlines()[1:]]
+        return sum(int(fields[-1]) for fields in sockets if int(fields[1].rpartition(":")[2], 16) == port)
+
     def op_play(self, rows: str) -> None:
         """Move markers 1 and 2 as the ``rows`` say, over and over: a time in seconds and two places each."""
         self.op_play_stop()

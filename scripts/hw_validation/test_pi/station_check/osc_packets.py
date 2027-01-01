@@ -118,7 +118,7 @@ REFUSED = (
     ("a time as X", bytes.fromhex("2f6d61726b65722f322f78002c740000e000000000000000")),
     ("infinitum as X", bytes.fromhex("2f6d61726b65722f322f78002c490000")),
     ("a symbol as X", bytes.fromhex("2f6d61726b65722f322f78002c5300006c65667400000000")),
-    ("a character as X", bytes.fromhex("2f6d61726b65722f322f78002c63000000000035")),
+    ("a character as X", bytes.fromhex("2f6d61726b65722f322f78002c63000000000041")),
     ("no number", bytes.fromhex("2f6d61726b65722f320000002c000000")),
     ("two numbers instead of three", bytes.fromhex("2f6d61726b65722f320000002c6666003f80000040000000")),
     ("no number for X", bytes.fromhex("2f6d61726b65722f322f78002c000000")),

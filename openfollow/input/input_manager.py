@@ -80,6 +80,7 @@ if TYPE_CHECKING:
     from openfollow.input.touch_remote import RemoteFrame, TouchRemote
     from openfollow.paths.engine import PathEngine
     from openfollow.psn.marker import Marker
+    from openfollow.runtime.marker_prediction import StickMove
 
 logger = logging.getLogger(__name__)
 
@@ -174,6 +175,7 @@ class InputManager:
         )
         self.mouse_handler = MouseHandler(app)
         self.control_frame = ControlFrame(app)
+        self._stick_moves: dict[int, StickMove] = {}
         # The mouse glide runs every frame; a persistent failure must not flood
         # the log at the frame rate.
         self._mouse_update_err_log = ThrottledExceptionLogger(logger, "Mouse update failed this tick.")
@@ -275,6 +277,20 @@ class InputManager:
 
     def _paths(self) -> PathEngine | None:
         return getattr(self.app, "_paths", None)
+
+    def _move_by_stick(self, marker_id: int, marker: Marker, vx: float, vy: float, vz: float, dt: float) -> None:
+        """``_move`` for a gamepad, 3D Mouse or touch stick, kept for ``take_stick_moves``."""
+        before = marker.pos[:2]
+        self._move(marker_id, marker, vx, vy, vz, dt)
+        earlier = self._stick_moves.get(marker_id)
+        # A second stick on the marker carries the first one's move on.
+        start = earlier[0] if earlier is not None and earlier[1] == before else before
+        self._stick_moves[marker_id] = (start, marker.pos[:2])
+
+    def take_stick_moves(self) -> dict[int, StickMove]:
+        """Each marker's X/Y before and after its stick moves since the last call."""
+        moves, self._stick_moves = self._stick_moves, {}
+        return moves
 
     def _move(self, marker_id: int, marker: Marker, vx: float, vy: float, vz: float, dt: float) -> None:
         """Move by a velocity: along its path for a locked marker, freely otherwise."""
@@ -566,7 +582,7 @@ class InputManager:
                 # One pad's failure never costs the rest of the frame (other pads, OSC, paths).
                 try:
                     ovx, ovy = self.control_frame.orient(("gamepad", controller_idx, marker_id), vx, vy, marker.pos)
-                    self._move(marker_id, marker, ovx, ovy, vz, dt)
+                    self._move_by_stick(marker_id, marker, ovx, ovy, vz, dt)
                 except Exception:
                     self._gamepad_move_err_log.log()
 
@@ -858,7 +874,7 @@ class InputManager:
         if vx or vy:
             self._remote_glides.pop(marker_id, None)
             # Stage directions: a tablet operator need not be watching the camera's picture.
-            self._move(marker_id, marker, vx, vy, 0.0, dt)
+            self._move_by_stick(marker_id, marker, vx, vy, 0.0, dt)
         if frame.z_notches and not (paths is not None and paths.is_locked(marker_id)):
             self._remote_glides.pop(marker_id, None)
             x, y, z = marker.pos
@@ -952,7 +968,7 @@ class InputManager:
         if (vx or vy or vz) and not held:
             vx, vy = self.control_frame.orient(("mouse3d", local_idx, marker_id), vx, vy, marker.pos)
             speed = self.app.get_marker_move_speed(marker_id)
-            self._move(marker_id, marker, vx * speed, vy * speed, vz * speed, dt)
+            self._move_by_stick(marker_id, marker, vx * speed, vy * speed, vz * speed, dt)
         if m3d.fader_signal:
             # ``fader``-mapped axes integrate into the marker's fader, mirroring
             # the gamepad marker-fader stick: delta = signal × dt / max_speed_s.

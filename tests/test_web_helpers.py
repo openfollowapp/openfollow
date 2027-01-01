@@ -1273,6 +1273,28 @@ def test_apply_import_data_reads_the_control_direction_flip_as_heading_180() -> 
     assert new.marker.control_heading == pytest.approx(180.0)
 
 
+@pytest.mark.parametrize("pushed", [False, True])
+@pytest.mark.parametrize(
+    ("extra", "marker_extra", "want"),
+    [
+        ({"video_source_type": "rtsp"}, {}, (5.0, 10.0)),
+        ({"video_source_type": "rtsp"}, {"speed_defaults_revision": 2}, (2.0, 3.0)),
+        ({}, {}, (2.0, 3.0)),
+    ],
+    ids=["former export", "export with the revision", "body naming single settings"],
+)
+def test_apply_import_data_moves_only_a_former_exports_speed_defaults(
+    extra: dict[str, str], marker_extra: dict[str, int], want: tuple[float, float], pushed: bool
+) -> None:
+    from openfollow.web.routes import _apply_import_data
+
+    data = {**extra, "marker": {"max_speed": 3.0, "move_speed": 2.0, **marker_extra}}
+    new = _apply_import_data(AppConfig(), data, pushed=pushed)
+
+    assert (new.marker.move_speed, new.marker.max_speed) == want
+    assert data["marker"]["max_speed"] == 3.0
+
+
 def test_import_cannot_move_this_stations_web_ui() -> None:
     """An imported pin names a NIC on the exporting box. Adopting it would
     either dangle or move this station's config UI off the network the

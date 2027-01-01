@@ -859,13 +859,17 @@ SUGGESTED_PREDICTION_PROFILES: dict[str, PredictionProfile] = {
     "fast": PredictionProfile(300, 150, 50, "ahead"),
 }
 CONTROL_FRAMES = ("stage", "heading", "camera", "screen")
+# The speed defaults of a ``[marker]`` written without ``speed_defaults_revision``, and the revision they have now.
+_FORMER_MAX_SPEED = 3.0
+_FORMER_MOVE_SPEED = 2.0
+_SPEED_DEFAULTS_REVISION = 2
 
 
 @dataclass
 class MarkerConfig:
     min_speed: float = 0.1
-    max_speed: float = 3.0
-    move_speed: float = 2.0
+    max_speed: float = 10.0
+    move_speed: float = 5.0
     default_pos_x: float = 0.0
     default_pos_y: float = 0.0
     default_pos_z: float = 1.6
@@ -912,15 +916,18 @@ class MarkerConfig:
     fast_return_ms: int = 150
     fast_smoothing_ms: int = 50
     fast_reversal: str = "ahead"
+    # Which speed defaults this was saved under (``migrate_speed_defaults``); always the current ones.
+    speed_defaults_revision: int = _SPEED_DEFAULTS_REVISION
 
     def __post_init__(self) -> None:
         # Speeds feed the motion integrator (bad types would crash the input
         # thread); sizes and thicknesses feed Cairo draw calls.
         self.min_speed = _coerce_float(self.min_speed, 0.1, lo=0.0)
-        self.max_speed = _coerce_float(self.max_speed, 3.0, lo=0.0)
-        self.move_speed = _coerce_float(self.move_speed, 2.0, lo=0.0)
+        self.max_speed = _coerce_float(self.max_speed, 10.0, lo=0.0)
+        self.move_speed = _coerce_float(self.move_speed, 5.0, lo=0.0)
         if self.max_speed < self.min_speed:
             self.max_speed = self.min_speed
+        self.speed_defaults_revision = _SPEED_DEFAULTS_REVISION
         self.default_pos_x = _coerce_float(self.default_pos_x, 0.0, lo=-MAX_REACH_M, hi=MAX_REACH_M)
         self.default_pos_y = _coerce_float(self.default_pos_y, 0.0, lo=-MAX_REACH_M, hi=MAX_REACH_M)
         self.default_pos_z = _coerce_float(self.default_pos_z, 1.6, lo=-MAX_REACH_M, hi=MAX_REACH_M)
@@ -3083,6 +3090,19 @@ def migrate_ui_keys(ui_data: dict[str, Any]) -> None:
         ui_data["known_features"] = list(_FEATURES_BEFORE_KNOWN)
 
 
+def migrate_speed_defaults(marker_data: dict[str, Any]) -> None:
+    """Move a stored ``marker`` section still at the former speed defaults onto the current ones, in place.
+
+    Only without ``speed_defaults_revision`` and with both speeds at their former default; anything else
+    is the operator's own and stays.
+    """
+    if "speed_defaults_revision" in marker_data:
+        return
+    if (marker_data.get("max_speed"), marker_data.get("move_speed")) == (_FORMER_MAX_SPEED, _FORMER_MOVE_SPEED):
+        marker_data["max_speed"] = MarkerConfig.max_speed
+        marker_data["move_speed"] = MarkerConfig.move_speed
+
+
 def migrate_zone_keys(zone_data: Mapping[str, Any], *, partial: bool = False) -> dict[str, Any]:
     """*zone_data* with ``enabled`` mapped onto ``send_osc`` when that is absent; ``enabled`` is dropped.
 
@@ -3912,6 +3932,7 @@ def _config_from_data(path: str, data: dict[str, Any]) -> AppConfig:
     _marker = data.get("marker")
     if isinstance(_marker, dict):
         apply_renamed_marker_keys(_marker)
+        migrate_speed_defaults(_marker)
 
     _ui = data.get("ui")
     if isinstance(_ui, dict):

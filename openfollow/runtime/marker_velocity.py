@@ -45,11 +45,11 @@ _SAMPLE_GAP_FACTOR = 2.5
 _RESTART_FACTOR = 3.0
 _MAX_SAMPLE_GAP_S = 0.25
 # A sample whose X/Y rate passes this is a repositioning (reset, OSC snap), not
-# motion: twice the fastest speed a prediction is built from.
-REPOSITION_SPEED_MPS = 10.0
+# motion: above a marker at the default Max Speed on both axes at once.
+REPOSITION_SPEED_MPS = 15.0
 # A step this long, from rest (no interval to judge its speed by) or as a jump, is a repositioning to output
-# smoothing: the reposition speed over the gap ceiling. A shorter jump is a fast drag, which it smooths.
-REPOSITION_STEP_M = REPOSITION_SPEED_MPS * _MAX_SAMPLE_GAP_S
+# smoothing. A shorter jump is a fast drag, which it smooths.
+REPOSITION_STEP_M = 2.5
 # The step after a restart this soon is the rest of one snap (an OSC sender's ``/x`` then ``/y``).
 _SNAP_SPLIT_S = 0.1
 _ZERO: Vec3 = (0.0, 0.0, 0.0)

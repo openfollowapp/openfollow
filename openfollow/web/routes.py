@@ -8594,12 +8594,14 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
                     pass
                 else:
                     dev = _midi_patch_device_fields(chosen)
-                    if dev["usb_socket"]:
-                        follow_to_socket(cfg.midi.patches, server.midi_discovered_devices(), dev["usb_socket"])
+                    devices = server.midi_discovered_devices()
+                    before = bound_identifiers(cfg.midi.patches, devices)
                     patch.port_name = dev["port_name"]
                     patch.product = dev["product"]
                     patch.serial = dev["serial"]
                     patch.usb_socket = dev["usb_socket"]
+                    if patch.usb_socket:
+                        follow_to_socket(cfg.midi.patches, devices, before, patch)
                 cfg.midi.__post_init__()
                 save_config(cfg, server.config_path)
         return _render_midi_section(cfg, saved=True)

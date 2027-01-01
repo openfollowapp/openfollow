@@ -401,6 +401,63 @@ class TestPatchDeviceSelection:
             saved = {p.id: p.usb_socket for p in load_config(cfg_path).midi.patches}
             assert saved == {1: "usb:x:2", 2: "usb:x:2", 3: "usb:x:2" if saved_row == 3 else "", 4: "usb:x:1"}
 
+    @pytest.mark.parametrize(
+        ("old_sockets", "expected"),
+        [((1, 2), {1: "usb:x:4", 2: "usb:x:2"}), ((1, 1), {1: "usb:x:4", 2: "usb:x:1"})],
+        ids=["two-units", "one-unit"],
+    )
+    def test_moved_units_can_be_exchanged(self, tmp_path, monkeypatch, old_sockets, expected) -> None:
+        devices = [
+            {
+                "identifier": f"socket:usb:x:{n}|Pad",
+                "port_name": "Pad",
+                "product": "Pad",
+                "serial": None,
+                "usb_socket": f"usb:x:{n}",
+                "usb_label": f"USB 1, port {n}",
+            }
+            for n in (3, 4)
+        ]
+        with _live_server_with_midi_providers(tmp_path, monkeypatch, discovered=devices) as (_, base, cfg_path):
+            cfg = load_config(cfg_path)
+            cfg.midi = MidiConfig(
+                patches=[
+                    MidiPatch(id=i, port_name="Pad", usb_socket=f"usb:x:{n}") for i, n in enumerate(old_sockets, 1)
+                ]
+            )
+            save_config(cfg, cfg_path)
+            form = {"alias": "", "device": "socket:usb:x:4|Pad"}
+            status, body = _post_form(base, "/section/midi/patches/1", form)
+            assert status == 200
+            assert _selected_device(body, 1) == ["socket:usb:x:4|Pad"]
+            assert _selected_device(body, 2) == ["socket:usb:x:3|Pad"]
+            assert {p.id: p.usb_socket for p in load_config(cfg_path).midi.patches} == expected
+
+    def test_a_row_saved_with_a_spare_unit_free_moves_no_other_patch_to_it(self, tmp_path, monkeypatch) -> None:
+        devices = [
+            {
+                "identifier": f"socket:usb:x:{n}|Pad",
+                "port_name": "Pad",
+                "product": "Pad",
+                "serial": None,
+                "usb_socket": f"usb:x:{n}",
+                "usb_label": "",
+            }
+            for n in (3, 4)
+        ]
+        with _live_server_with_midi_providers(tmp_path, monkeypatch, discovered=devices) as (_, base, cfg_path):
+            cfg = load_config(cfg_path)
+            cfg.midi = MidiConfig(
+                patches=[MidiPatch(id=i, port_name="Pad", usb_socket="usb:x:1") for i in (1, 2)] + [MidiPatch(id=3)]
+            )
+            save_config(cfg, cfg_path)
+            for row in (3, 1):
+                status, body = _post_form(
+                    base, f"/section/midi/patches/{row}", {"alias": "", "device": "socket:usb:x:3|Pad"}
+                )
+                assert status == 200
+                assert [_selected_device(body, i) for i in (1, 2, 3)] == [["socket:usb:x:3|Pad"]] * 3
+
     def test_a_patch_whose_unit_is_absent_shows_not_connected(self, tmp_path, monkeypatch) -> None:
         devices = [{"identifier": "port:Keys|Keys", "port_name": "Keys", "product": "Keys", "serial": None}]
         with _live_server_with_midi_providers(tmp_path, monkeypatch, discovered=devices) as (_, base, cfg_path):

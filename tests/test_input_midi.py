@@ -1285,6 +1285,11 @@ class TestMatchWithoutSerials:
         patches = [_patch(1, "usb:x:1", port="Pad 2"), _patch(2, "usb:x:1", port="Pad 1")]
         assert match_patches(patches, devices) == {1: devices[1], 2: devices[0]}
 
+    def test_a_patch_of_an_absent_serial_shares_a_unit_another_patch_has(self) -> None:
+        a = _pad("usb:x:1")
+        absent = MidiPatch(id=2, serial="S1", port_name="Pad")
+        assert match_patches([_patch(1, "usb:x:1"), absent], [a]) == {1: a, 2: a}
+
     def test_a_moved_unit_stands_in_for_one_socket_only(self) -> None:
         moved = _pad("usb:x:3")
         assert match_patches([_patch(1, "usb:x:1"), _patch(2, "usb:x:2")], [moved]) == {1: moved}

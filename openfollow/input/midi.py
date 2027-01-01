@@ -808,7 +808,8 @@ def match_patches(patches: Sequence[MidiPatch], discovered: Sequence[DiscoveredD
             in_use = stand_ins.setdefault((patch.serial, patch.usb_socket), [])
             sockets = {d.usb_socket for d in in_use if d.usb_socket}
             shared = in_use + [d for d in candidates if d.usb_socket in sockets]
-            candidates = [d for d in candidates if d.usb_socket not in claimed_sockets]
+            if not patch.serial:
+                candidates = [d for d in candidates if d.usb_socket not in claimed_sockets]
         free = [d for d in candidates if d.serial or not any(d is taken for taken in matched.values())]
         device = _by_port_name(patch, shared) or _by_port_name(patch, free) or _by_port_name(patch, candidates)
         if device is None:
@@ -829,17 +830,20 @@ def match_patches(patches: Sequence[MidiPatch], discovered: Sequence[DiscoveredD
     return matched
 
 
-def follow_to_socket(patches: Sequence[MidiPatch], devices: Sequence[dict[str, Any]], usb_socket: str) -> None:
-    """Save ``usb_socket`` on every patch of another socket that stands in on the unit there.
+def follow_to_socket(
+    patches: Sequence[MidiPatch], devices: Sequence[dict[str, Any]], before: dict[int, str], saved: MidiPatch
+) -> None:
+    """Keep the patches that stood in on the unit ``saved`` was just bound to on that unit.
 
-    Called before a patch is bound to that unit: the binding claims it, which would
-    disconnect the others.
+    ``before`` is :func:`bound_identifiers` from before the binding, which claims the unit.
+    A patch that takes the unit ``saved`` gives up instead is left to it: the two were exchanged.
     """
-    in_socket = {d.get("identifier") for d in devices if d.get("usb_socket") == usb_socket}
-    bound = bound_identifiers(patches, devices)
+    in_socket = {d.get("identifier") for d in devices if d.get("usb_socket") == saved.usb_socket}
+    after = bound_identifiers(patches, devices)
     for patch in patches:
-        if patch.usb_socket and not patch.serial and bound[patch.id] in in_socket:
-            patch.usb_socket = usb_socket
+        stood_in = patch.usb_socket and not patch.serial and before[patch.id] in in_socket
+        if stood_in and after[patch.id] != before[saved.id]:
+            patch.usb_socket = saved.usb_socket
 
 
 def _port_of_unit(patch: MidiPatch, unit: Sequence[DiscoveredDevice], patches: Sequence[MidiPatch]) -> DiscoveredDevice:

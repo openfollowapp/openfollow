@@ -27,7 +27,7 @@ import os
 import tempfile
 import threading
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -112,7 +112,7 @@ class MarkerEntry:
         self.origin = _sanitize_text(self.origin, _ORIGIN_MAX_LEN)
 
 
-def _entry_rank(entry: MarkerEntry) -> tuple[int, float, str]:
+def entry_rank(entry: MarkerEntry) -> tuple[int, float, str]:
     """Total-order key for LWW: logical version, then wall time, then origin.
 
     ``version`` (a clock-skew-proof logical counter) dominates; ``updated_at``
@@ -271,9 +271,37 @@ class MarkerCatalog:
                     return False
                 self._entries[remote.id] = remote
                 return True
-            if _entry_rank(remote) <= _entry_rank(existing):
+            if entry_rank(remote) <= entry_rank(existing):
                 return False
             self._entries[remote.id] = remote
+            return True
+
+    def keep_entry(self, remote: MarkerEntry, *, restamp_origin: str | None) -> bool:
+        """Keep the live entry a :meth:`merge_entry` of *remote* would rename, recolour or delete.
+
+        Returns ``False``, for the caller to merge as usual, when there is
+        nothing to keep: an unknown or deleted id, a *remote* that would not win
+        or says the same, or a placeholder that gets its name. With
+        *restamp_origin*, the kept entry gets the next version, so it wins on
+        every other station too.
+        """
+        with self._lock:
+            existing = self._entries.get(remote.id)
+            if existing is None or existing.tombstone or entry_rank(remote) <= entry_rank(existing):
+                return False
+            if remote.version >= _MAX_VERSION:
+                return False  # no stamp could win over it
+            if not remote.tombstone:
+                placeholder = existing.version == 0 and existing.updated_at == 0.0
+                if placeholder or (remote.name, remote.color) == (existing.name, existing.color):
+                    return False
+            # As in a merge, so an edit made here from now on wins over what was heard.
+            self._lamport = max(self._lamport, remote.version)
+            if restamp_origin is not None:
+                self._lamport += 1
+                self._entries[remote.id] = replace(
+                    existing, version=self._lamport, updated_at=time.time(), origin=restamp_origin
+                )
             return True
 
     def next_free_id(self) -> int:

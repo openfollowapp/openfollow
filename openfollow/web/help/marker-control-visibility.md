@@ -14,16 +14,24 @@ Synced to all stations within a few seconds of saving.
   - **View & Control** – inputs routed to this station drive the marker, it is in this station's PSN broadcast, and its card shows on the Operator Screen. It starts where it was last sent.
   - **View** – the card shows on the Operator Screen and the marker counts in the trigger zones, whichever station controls it.
     The card is dimmed. With exactly one other station controlling the marker, heard within 15 seconds, it shows that station's move speed, profile (none for Off) and speed bar; otherwise the PSN speed, no bar.
-  - **Hide** – this station neither drives nor shows the marker.
+  - **Hide** – neither drives nor shows the marker.
   - **P** (park) – only on a View & Control row. A parked marker stays on every output at its position and keeps counting in the trigger zones, but keyboard, gamepads and 3D mice skip it. The 2D mouse, OSC and the touch remote still move it; person detection leaves it where it is. Its card carries a blue **P**. Setting the row to View or Hide unparks it. It stays parked after a restart.
 - **Prediction** – the marker's prediction profile: **Off**, **Slow**, **Medium** or **Fast**. Shown while **Output prediction** is on under Features. Only on a View & Control row; a change saves at once. See *Output prediction* below.
-- **Save** / **Delete** (per row) – commit a row's name and colour, or remove the marker from all stations after a confirmation. A changed name or colour is outlined in blue, with an **Unsaved** chip, until Save; the catalog's synced values never replace it.
+- **Save** / **Delete** – commit a row's name and colour, or remove the marker from all stations after a confirmation. A changed name or colour is outlined in blue, with an **Unsaved** chip, until Save; synced values never replace it.
 
 Add a marker in the bottom row (**ID**, **Name**, **Color**, **This Station**, **Add**). The ID, 1 to 65535, pre-fills with the next free one; This Station starts at Hide.
 
 Controllers follow the order markers were set to View & Control: **C1** drives the first, **C2** the second. A newly controlled marker takes the next slot; setting one back to View or Hide moves the ones after it up a slot.
 
-> Deleting a marker another station has selected removes it from that station on the next sync. Coordinate before deleting during a show.
+> Deleting a marker another station has selected removes it from that station on the next sync. Coordinate first during a show.
+
+### Joining stations
+
+What a new station may change.
+
+A station that joins with a catalog of its own never renames, recolours or deletes a marker that a running station controls. It takes over that station's entry. The running station is the one that has been on for longer, by at least 30 seconds.
+
+A marker no station controls gets the entry that was edited more often, whichever station it comes from.
 
 ### Output prediction
 

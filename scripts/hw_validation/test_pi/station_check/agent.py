@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import dataclasses
 import fcntl
 import hashlib
 import hmac
 import http.cookiejar
+import importlib
 import json
 import os
 import re
@@ -132,14 +134,22 @@ MOUSE3D_AXES = {
 }  # fmt: skip
 
 
-def _deflections(dead: float, curve: str, gain: float = 1.0) -> list[int]:
-    """Those in thousandths that give 0 to 100 percent of the speed."""
+# Axes of a 3D Mouse that OpenFollow shapes together when one moves a marker along X and the other along Y.
+MOUSE3D_PAIRS = ({"pan_x", "pan_y"}, {"pitch", "roll"})
+
+
+def _openfollow(module: str) -> Any:
+    """A module of the OpenFollow this station runs: it knows its own defaults, names and curves best."""
     os.environ["PYGAME_HIDE_SUPPORT_PROMPT"] = "1"
     with contextlib.redirect_stdout(sys.stderr):  # the output carries the answers
-        from openfollow.input.shaping import shape_axis
+        return importlib.import_module(f"openfollow.{module}")
 
-    moved = [shape_axis(step / 1000, dead, curve) * gain for step in range(1001)]
-    return [next((i for i, got in enumerate(moved) if got >= share / 100), 1000) for share in range(101)]
+
+def _section(name: str, table: dict[str, Any]) -> Any:
+    """A section of the settings as OpenFollow reads it."""
+    section = getattr(_openfollow("configuration"), name)
+    known = {field.name for field in dataclasses.fields(section)}
+    return section(**{key: value for key, value in table.items() if key in known})
 
 
 class Agent:
@@ -439,29 +449,36 @@ class Agent:
     def op_feel(self, device: str) -> dict[str, Any]:
         """How a simulated device moves a marker with the settings the station has, and the first marker with its speed.
 
-        ``steer`` names for X, Y and Z the axis of the Pico, its sign, and the deflections for 0 to 100 percent of
-        ``speed`` in thousandths; they are right, forwards and up as the operator steers, whichever way the stage lies
-        from there. ``plane`` is the height of the stage.
+        ``steer`` names for X, Y and Z the axis of the Pico, its sign, its deadzone and its sensitivity; they are right,
+        forwards and up as the operator steers, whichever way the stage lies from there. ``curve`` is the share of
+        ``speed`` that 0 to 100 percent of the travel past the deadzone give. With ``together`` it applies to the length
+        of a push along X and Y, otherwise to each of them. ``plane`` is the height of the stage.
         """
         settings = tomllib.loads(self.config.read_text(encoding="utf-8"))
-        pads, mouse3d = settings.get("controller", {}), settings.get("mouse3d", {})
         marker = (settings.get("controlled_marker_ids") or [1])[0]
         speed = settings.get("marker_move_speeds", {}).get(str(marker), settings.get("marker", {}).get("move_speed", 2))
-        steer: dict[str, tuple[str, int, list[int]]] = {}
-        if device == "mouse3d":
-            curve = mouse3d.get("curve", "logarithmic")
-            for name, (axis, sign) in MOUSE3D_AXES.items():
-                target = mouse3d.get(f"map_{name}", {"pan_x": "x", "pan_y": "y", "lift": "z"}.get(name, "none"))
-                if target in ("x", "y", "z") and target not in steer:
-                    gain, dead = float(mouse3d.get(f"sens_{name}", 1.0)), float(mouse3d.get(f"deadzone_{name}", 0.0))
-                    sign = -sign if mouse3d.get(f"invert_{name}", False) else sign
-                    steer[target] = axis, sign, _deflections(dead, curve, gain)
-        elif device in ("gamepad", "xbox"):
-            stick = "r" if pads.get("move_xy_stick", "right") == "right" else "l"
-            needed = _deflections(float(pads.get("deadzone", 0.0)), pads.get("curve", "linear"))
-            steer = {"x": (f"{stick}x", 1, needed), "y": (f"{stick}y", -1 if pads.get("invert_y") else 1, needed)}
         plane = float(settings.get("grid", {}).get("z_offset", 0.0))
-        return {"marker": marker, "speed": float(speed), "steer": steer, "plane": plane}
+        steer: dict[str, tuple[str, int, float, float]] = {}
+        feel = {"marker": marker, "speed": float(speed), "steer": steer, "plane": plane}
+        if device == "mouse3d":
+            own, used = _section("Mouse3DConfig", settings.get("mouse3d", {})), {}
+            for name, (axis, sign) in MOUSE3D_AXES.items():
+                target = getattr(own, f"map_{name}")
+                if target in ("x", "y", "z") and target not in steer:
+                    sign = -sign if getattr(own, f"invert_{name}") else sign
+                    steer[target] = axis, sign, getattr(own, f"deadzone_{name}"), getattr(own, f"sens_{name}")
+                    used[target] = name
+            paired = {used.get("x"), used.get("y")} in MOUSE3D_PAIRS
+        elif device in ("gamepad", "xbox"):
+            own, paired = _section("ControllerConfig", settings.get("controller", {})), True
+            stick = "r" if own.move_xy_stick == "right" else "l"
+            steer["x"] = f"{stick}x", 1, own.deadzone, 1.0
+            steer["y"] = f"{stick}y", -1 if own.invert_y else 1, own.deadzone, 1.0
+        else:
+            return feel
+        shaping = _openfollow("input.shaping")
+        curve = [shaping.shape_axis(share / 100, 0.0, own.curve) for share in range(101)]
+        return feel | {"curve": curve, "together": paired and hasattr(shaping, "shape_pair")}
 
     def _service(self, action: str) -> None:
         done = subprocess.run(

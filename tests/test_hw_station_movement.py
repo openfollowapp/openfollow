@@ -15,6 +15,8 @@ from typing import Any
 
 import pytest
 
+from openfollow.input import shaping
+
 pytestmark = pytest.mark.unit
 
 _TEST_PI = Path(__file__).resolve().parents[1] / "scripts" / "hw_validation" / "test_pi"
@@ -41,6 +43,7 @@ class _Station:
         self.picture: dict[str, int] | None = {"width": _WIDTH, "height": _HEIGHT}
         self.held: list[str] = []
         self.uses = ""
+        self.shaped: dict[str, Any] = {}  # what OpenFollow says of its settings
         # The controller slot of the Pico and one of another device.
         self.slot = {"port_key": "usb:1", "connected": True, "marker_id": 3, "parked": False, "effective_speed": _SPEED}
         self.slots = [self.slot | {"port_key": "usb:2", "marker_id": 1, "effective_speed": 9.0}, self.slot]
@@ -67,11 +70,11 @@ class _Station:
             "gamepad": {"x": ("lx", 1), "y": ("ly", 1)},
             "xbox": {"x": ("lx", 1), "y": ("ly", 1)},
         }
-        deflections = [10 * share for share in range(101)]
-        steer = {way: (*axis, deflections) for way, axis in (self.axes or usual.get(device, {})).items()}
+        steer = {way: [*axis, 0.0, 1.0] for way, axis in (self.axes or usual.get(device, {})).items()}
+        curve = [share / 100 for share in range(101)]
         return {
-            "marker": 1, "speed": self.speed, "steer": steer, "plane": self.plane
-        }  # fmt: skip
+            "marker": 1, "speed": self.speed, "steer": steer, "curve": curve, "together": False, "plane": self.plane
+        } | self.shaped  # fmt: skip
 
     def sockets(self) -> dict[str, str]:
         return self.devices
@@ -202,6 +205,79 @@ def test_a_marker_goes_the_way_of_the_show(
     places = _followed(told, lambda s: (x_sign * s.get(x_axis, 0) / 1000, y_sign * s.get(y_axis, 0) / 1000))
     for (x, y), (to_x, to_y) in zip(places, _way(tool), strict=True):
         assert (x, y) == pytest.approx((to_x, to_y), abs=0.25)
+
+
+_TILTED = 'map_pan_x = "none"\nmap_pan_y = "none"\nmap_pitch = "y"\nmap_roll = "x"\n'
+
+
+@pytest.mark.parametrize("curve", ["linear", "square", "log"])
+@pytest.mark.parametrize(
+    ("device", "settings", "axes", "deadzones", "gains"),
+    [
+        ("gamepad", "[controller]\ndeadzone = 0.05\n", ("rx", "ry"), (0.05, 0.05), (1.0, 1.0)),
+        ("xbox", "[controller]\ndeadzone = 0.3\n", ("rx", "ry"), (0.3, 0.3), (1.0, 1.0)),
+        ("mouse3d", "[mouse3d]\n", ("x", "y"), (0.05, 0.05), (1.0, 1.0)),  # the defaults
+        (
+            "mouse3d",
+            f"[mouse3d]\n{_TILTED}deadzone_roll = 0.2\ndeadzone_pitch = 0.0\nsens_roll = 2.0\nsens_pitch = 0.5\n",
+            ("roll", "pitch"),
+            (0.2, 0.0),
+            (2.0, 0.5),
+        ),
+    ],
+)
+@pytest.mark.parametrize("together", [True, False], ids=["together", "one_by_one"])
+def test_a_marker_goes_the_way_of_the_show_with_every_curve(
+    tool: SimpleNamespace,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    curve: str,
+    device: str,
+    settings: str,
+    axes: tuple[str, str],
+    deadzones: tuple[float, float],
+    gains: tuple[float, float],
+    together: bool,
+) -> None:
+    """OpenFollow shapes what the device is told, both axes together or, as it did before, one by one."""
+    (tmp_path / "config.toml").write_text(f'{settings}curve = "{curve}"\n', encoding="utf-8")
+    shape_pair, shape_axis = shaping.shape_pair, shaping.shape_axis
+    if not together:
+        monkeypatch.delattr(shaping, "shape_pair")
+    station = _Station()
+    feel = importlib.import_module("station_check.agent").Agent(tmp_path).op_feel(device)
+    station.shaped = {key: feel[key] for key in ("steer", "curve", "together")}
+    signs = [feel["steer"][way][1] for way in "xy"]
+
+    def step(state: dict[str, int]) -> tuple[float, float]:
+        x, y = (sign * state.get(axis, 0) / 1000 for sign, axis in zip(signs, axes, strict=True))
+        if together:
+            x, y = shape_pair(x, y, *deadzones, curve)
+        else:
+            x, y = (shape_axis(value, dead, curve) for value, dead in zip((x, y), deadzones, strict=True))
+        return x * gains[0], y * gains[1]
+
+    places = _followed(_typical(tool, device, station), step)
+    for place, wanted in zip(places, _way(tool), strict=True):
+        assert place == pytest.approx(wanted, abs=0.1)
+
+
+def test_a_marker_that_cannot_be_that_fast_keeps_its_direction(tool: SimpleNamespace) -> None:
+    station = _Station()
+    station.slot["effective_speed"] = 0.2
+    station.shaped = {"together": True}
+    for _, words in _typical(tool, "gamepad", station):
+        assert int(words[2]) ** 2 + int(words[4]) ** 2 <= 1001**2
+    at, words = next((at, words) for at, words in _typical(tool, "gamepad", station) if int(words[2]) and int(words[4]))
+    x, y = tool.movement.minute()[at // 100]
+    assert int(words[2]) / int(words[4]) == pytest.approx(x / y, abs=0.01)
+
+
+def test_a_device_the_station_gives_no_strength_says_so(tool: SimpleNamespace) -> None:
+    station = _Station()
+    station.shaped = {"steer": {"x": ["x", 1, 0.0, 0.0], "y": ["y", 1, 0.0, 1.0]}}
+    with pytest.raises(tool.station.RigError, match="sensitivity of X is 0"):
+        _typical(tool, "mouse3d", station)
 
 
 def test_a_run_takes_the_axes_the_station_steers_with(tool: SimpleNamespace) -> None:

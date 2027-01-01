@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import bisect
 import csv
 import functools
 import itertools
@@ -124,22 +125,55 @@ def _feel(station: Station, device: str, serial: str) -> dict[str, Any]:
     return feel | {"marker": slot["marker_id"], "speed": slot["effective_speed"]}
 
 
-def _steering(feel: dict[str, Any], direction: str) -> tuple[str, int, list[int]]:
-    """The axis of the Pico that moves a marker along X, Y or Z on this station, its sign and its deflections."""
-    found: tuple[str, int, list[int]] | None = feel["steer"].get(direction)
+def _steering(feel: dict[str, Any], direction: str) -> tuple[str, int, float, float]:
+    """The axis of the Pico that moves a marker along X, Y or Z here, its sign, its deadzone and its sensitivity."""
+    found: tuple[str, int, float, float] | None = feel["steer"].get(direction)
     if found is None:
         raise RigError(f"with this device the station moves no marker along {direction.upper()}")
     return found
 
 
+def _travel(curve: Sequence[float], share: float) -> float:
+    """How much of the travel past the deadzone gives this share of the speed."""
+    above = bisect.bisect_left(curve, min(share, curve[-1]))
+    if above == 0:
+        return 0.0
+    below = curve[above - 1]
+    return (above - 1 + (min(share, curve[-1]) - below) / (curve[above] - below)) / (len(curve) - 1)
+
+
+def _pushed(feel: dict[str, Any], x: float, y: float) -> tuple[float, float]:
+    """The deflections that OpenFollow shapes into these speeds along X and Y, the other way round than it does."""
+    _, _, dead_x, gain_x = _steering(feel, "x")
+    _, _, dead_y, gain_y = _steering(feel, "y")
+    x, y = x / feel["speed"] / gain_x, y / feel["speed"] / gain_y
+    curve, length = feel["curve"], math.hypot(x, y)
+    if length == 0:
+        return 0.0, 0.0
+    if not feel["together"]:
+        x, y = (math.copysign(_travel(curve, abs(share)), share) for share in (x, y))
+    else:
+        travel = _travel(curve, length)
+        if dead_x == dead_y:
+            edge = dead_x * length / max(abs(x), abs(y))  # how far out the square deadzone ends in this direction
+            travel = edge + travel * (1 - edge)
+            return x / length * travel, y / length * travel
+        x, y = x / length * travel, y / length * travel
+    return (
+        math.copysign(dead_x + abs(x) * (1 - dead_x), x) if x else 0.0,
+        math.copysign(dead_y + abs(y) * (1 - dead_y), y) if y else 0.0,
+    )
+
+
 def _steered(feel: dict[str, Any]) -> Steps:
     """Deflections that make a marker as fast as in the show, with the speed and the curve this station has."""
     ways = [_steering(feel, direction) for direction in "xy"]
+    for (_, _, _, gain), name in zip(ways, "XY", strict=True):
+        if gain <= 0:
+            raise RigError(f"the sensitivity of {name} is 0 on this station")
     for tick, speeds in enumerate(minute()):
-        told = []
-        for (axis, sign, table), speed in zip(ways, speeds, strict=True):
-            share = min(1.0, abs(speed) / feel["speed"])
-            told += [axis, str(int(math.copysign(table[round(share * (len(table) - 1))], sign * speed)))]
+        pushed = zip(ways, _pushed(feel, *speeds), strict=True)
+        told = [f"{axis} {round(1000 * sign * deflection)}" for (axis, sign, _, _), deflection in pushed]
         yield tick * MINUTE_TICK_MS, f"axis {' '.join(told)}"
 
 
@@ -215,7 +249,7 @@ def _step(words: list[str], device: str, feel: Callable[[], dict[str, Any]]) -> 
     if verb in ("swing", "circle", "axis"):
         for at, name in enumerate(values):
             if name.startswith(MARKER):
-                axis, signs[at], _ = _steering(feel(), name.removeprefix(MARKER))
+                axis, signs[at], *_ = _steering(feel(), name.removeprefix(MARKER))
                 values[at] = axis
     if verb == "axis":
         pairs = [f"{values[at]} {signs.get(at, 1) * int(values[at + 1])}" for at in range(0, len(values), 2)]

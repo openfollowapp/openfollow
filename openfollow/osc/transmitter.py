@@ -525,6 +525,7 @@ class OscTransmitterManager:
             new_rows: dict[str, OscTransmitter] = {}
             invalidate_cache: set[str] = set()
             restart_phase: set[str] = set()
+            fader_due: dict[str, float] = {}
             for row_cfg in cfg.transmitters:
                 existing = self._rows.get(row_cfg.id)
                 if existing is not None:
@@ -543,6 +544,16 @@ class OscTransmitterManager:
                         invalidate_cache.add(row_cfg.id)
                     if old_cfg.enabled != row_cfg.enabled or old_cfg.trigger != row_cfg.trigger:
                         restart_phase.add(row_cfg.id)
+                    # A held-back value outlasts an edit that leaves the row on its fader, at the new rate.
+                    old, new = old_cfg.trigger, row_cfg.trigger
+                    if (
+                        row_cfg.id in self._fader_due
+                        and row_cfg.enabled
+                        and isinstance(old, FaderOnChangeTrigger)
+                        and isinstance(new, FaderOnChangeTrigger)
+                        and (old.fader, old.marker_id) == (new.fader, new.marker_id)
+                    ):
+                        fader_due[row_cfg.id] = self._last_event_fire_ts[row_cfg.id] + 1.0 / new.rate_hz
                     existing.update_config(row_cfg)
                     new_rows[row_cfg.id] = existing
                 else:
@@ -567,9 +578,7 @@ class OscTransmitterManager:
                 for rid, ts in self._last_event_fire_ts.items()
                 if rid in new_rows and rid not in invalidate_cache
             }
-            self._fader_due = {
-                rid: due for rid, due in self._fader_due.items() if rid in new_rows and rid not in restart_phase
-            }
+            self._fader_due = fader_due
             # A row enabled again or given another trigger is due on the next beat.
             self._stream_start = {
                 rid: start for rid, start in self._stream_start.items() if rid in new_rows and rid not in restart_phase
@@ -809,9 +818,8 @@ class OscTransmitterManager:
     # ------------------------------------------------------------------
 
     def _loop(self) -> None:
-        # Ticks every beat while a Stream row is enabled, otherwise sleeps until woken or a held-back fader row
-        # is due. Beats fall on deadlines:
-        # one up to an interval late is caught up at once, after a longer stall the next falls an interval later.
+        # Ticks every beat while a Stream row is enabled, else sleeps until woken or a held-back fader row is due.
+        # A beat up to an interval late is caught up at once, after a longer stall the next falls an interval later.
         deadline = self._clock()
         while True:
             self._wake.clear()

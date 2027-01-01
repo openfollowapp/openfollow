@@ -4188,7 +4188,7 @@ class TestFaderRestingValue:
         manager.process_pending_events()
         assert [args for _a, args, *_ in svc.calls] == [[pytest.approx(0.4)], [pytest.approx(0.8)]]
 
-    @pytest.mark.parametrize("change", ["removed", "disabled", "trigger"])
+    @pytest.mark.parametrize("change", ["removed", "disabled", "trigger", "another fader"])
     def test_a_row_edited_meanwhile_sends_nothing_late(self, rig: Any, clock: list[float], change: str) -> None:
         manager, svc, move = rig()
         move(0.4)
@@ -4200,11 +4200,31 @@ class TestFaderRestingValue:
             "removed": [],
             "disabled": [replace(cfg, enabled=False)],
             "trigger": [replace(cfg, trigger=HotkeyTrigger(key="F1"))],
+            "another fader": [replace(cfg, trigger=FaderOnChangeTrigger(fader=7))],
         }[change]
         manager.restart(OscTransmittersConfig(transmitters=rows))
         clock[0] += 1.0
         manager.process_pending_events()
         assert len(svc.calls) == 1
+
+    @pytest.mark.parametrize(("rate_hz", "due_s"), [(30, 1 / 30), (1, 1.0)])
+    def test_a_new_rate_keeps_the_held_back_value(
+        self, rig: Any, clock: list[float], rate_hz: int, due_s: float
+    ) -> None:
+        manager, svc, move = rig(rate_hz=10)
+        move(0.4)
+        manager.process_pending_events()
+        clock[0] += 0.01
+        move(1.0)
+        cfg = manager._rows["row-1"].cfg
+        row = replace(cfg, trigger=replace(cfg.trigger, rate_hz=rate_hz))
+        manager.restart(OscTransmittersConfig(transmitters=[row]))
+        clock[0] = 1000.0 + due_s - 0.005
+        manager.process_pending_events()
+        assert len(svc.calls) == 1
+        clock[0] = 1000.0 + due_s + 0.001
+        manager.process_pending_events()
+        assert [args for _a, args, *_ in svc.calls] == [[pytest.approx(0.4)], [pytest.approx(1.0)]]
 
     def test_stop_drops_the_held_back_send(self, rig: Any, clock: list[float]) -> None:
         manager, svc, move = rig()

@@ -274,7 +274,8 @@ def test_a_device_that_is_only_being_plugged_in(rig: Rig, person: Browser) -> No
     other = Browser(rig)
     other.cookie = person.cookie
     seen = _wait(lambda: seen if "/hand/stop" in _buttons(seen := other.see("/hand/state")) else None)
-    assert "A movement run begins" in seen.text and "The device is plugged in." in seen.text
+    assert "The device is plugged in." in seen.text
+    assert "A movement run begins" not in seen.text  # nothing that moves the button away comes above it
     said = Seen(other.ask("POST", "/hand/restart", _CHOSEN)[1]).text
     assert said.startswith("Not done. A movement run begins.")
     rig.plugging.unlink()

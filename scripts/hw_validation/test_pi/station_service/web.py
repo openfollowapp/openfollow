@@ -680,7 +680,7 @@ class Web:
 
     def _play(self, request: Request, pico: str, device: str, name: str) -> Answer:
         order = {"device": device, "name": name}
-        return self._do(request, "A movement run begins", lambda: self._service.play(ME, int(pico), order))
+        return self._do(request, hand_page.BEGINS, lambda: self._service.play(ME, int(pico), order))
 
     def _stop_movement(self, request: Request) -> Answer:
         with contextlib.suppress(Refused):  # it was over already

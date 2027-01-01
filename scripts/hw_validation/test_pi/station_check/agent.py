@@ -431,7 +431,7 @@ class Agent:
     # -- the settings ----------------------------------------------------------
 
     def op_feel(self, device: str) -> dict[str, Any]:
-        """How a simulated device moves the first marker with the settings the station has.
+        """How a simulated device moves a marker with the settings the station has, and the first marker with its speed.
 
         ``steer`` names for X, Y and Z the axis of the Pico, its sign, and the deflections for 0 to 100 percent of
         ``speed`` in thousandths; they are right, forwards and up as the operator steers, whichever way the stage lies

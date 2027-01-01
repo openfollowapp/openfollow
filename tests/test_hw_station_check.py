@@ -130,6 +130,7 @@ class _Web(ThreadingHTTPServer):
     recording = "idle"
     stalled = locked = False
     own_keyboards = 0
+    move_speed = 2.0
     recorded: str | None = None
     undeletable: tuple[str, ...] = ()
     stops = 0
@@ -151,7 +152,15 @@ class _Web(ThreadingHTTPServer):
     def slots(self) -> list[dict[str, Any]]:
         names = {"mouse3d": "SpaceNavigator", "gamepad": "Logitech Dual Action", "xbox": "Xbox 360 Controller"}
         return [
-            {"controller_index": number - 1, "connected": True, "name": names[port.device], "effective_speed": 2.0}
+            {
+                "controller_index": number - 1,
+                "connected": True,
+                "name": names[port.device],
+                "port_key": f"usb:host:{number}",
+                "marker_id": number,
+                "parked": False,
+                "effective_speed": self.move_speed,
+            }
             for number, port in self.ports.items()
             if port.device in names
         ]
@@ -1545,9 +1554,9 @@ def test_a_typical_minute_with_the_settings_of_the_station(
     station: _Station, command: Callable[..., int], quick: list[dict[str, Any]]
 ) -> None:
     assert quick == []
-    own, speeds = station.config.read_text(encoding="utf-8"), {}
+    speeds = {}
     for speed in (2.0, 8.0):
-        station.config.write_text(f"{own}[marker_move_speeds]\n7 = {speed}\n", encoding="utf-8")
+        station.web.move_speed = speed
         station.ports[1].sent.clear()
         assert command("move", "1", "mouse3d", "typical") == 0
         values = [int(words.split()[2]) for words in station.ports[1].sent if words.startswith("axis")]

@@ -13,6 +13,7 @@ from .markup import Markup, tags
 from .view import alert, small
 
 RENEWED_S = 2
+BEGINS = "A movement run begins"  # its button says so; a note would push the button away from under the pointer
 PICOS = {1: "mouse3d", 2: "gamepad"}  # with the device each one offers at first
 CUT_S = {"station": 10, "camera": 30}
 AFTERWARDS = {"station": "It takes about a minute to start after that.", "camera": "It takes a while to start too."}
@@ -132,7 +133,7 @@ def notes(now: Now, *more: Markup, **attributes: str) -> Markup:
     if now.run:
         link = tags.a("See how far it is", href="/")
         shown.append(alert("primary", "A run goes on.", "It needs the devices until it is over. ", link))
-    elif now.doing:
+    elif now.doing and now.doing != BEGINS:
         shown.append(alert("primary", now.doing))
     if going is not None and now.chosen[going["pico"]] != going["device"]:  # somebody else began it
         device = now.movements["devices"][going["device"]]["title"]
@@ -180,10 +181,7 @@ def page(now: Now, *more: Markup) -> Markup:
         cls="screen rounded overflow-hidden",
     )
     shown = tags.div(film, small("What the station shows on HDMI now, whatever that is"))
-    begins = small(
-        "A movement run moves the real markers of the station, which sends them to its network. Nothing moves when "
-        "the station has no marker for the device."
-    )
+    begins = small("A movement run moves the real markers of the station, which sends them to its network.")
     return tags.div(
         notes(now, *more),
         tags.div(id="said", aria_live="polite"),

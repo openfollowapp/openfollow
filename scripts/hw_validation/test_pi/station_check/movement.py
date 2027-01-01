@@ -37,6 +37,7 @@ MARKER = "marker-"  # before x, y or z: whichever axis moves a marker that way o
 TICK_MS = 50  # between two commands of a movement; the answer to one takes the Pico about 20
 PAUSE_MS = 250  # after a button
 GRAB_MS, DROP_MS = 700, 360  # longer than the second click of a double one may take
+SLOT_S = 10.0  # until OpenFollow has given it a slot, at most
 SETTLE_S = 2.5  # until OpenFollow, which looks every 1.5 s, has found a device that was plugged in
 RANGE = 32767  # Pointer.RANGE of the Pico
 MINUTES = 3  # the station is held for, at most
@@ -100,6 +101,27 @@ def _ways(speeds: Sequence[tuple[float, float]]) -> list[tuple[float, float]]:
 
 
 # -- what the devices have to do for the typical minute --------------------------------
+
+
+def _feel(station: Station, device: str, serial: str) -> dict[str, Any]:
+    """How ``device``, which is on the station with ``serial``, moves its marker there, and which one that is."""
+    feel: dict[str, Any] = station.call("feel", device=device)
+    if device not in ("mouse3d", "gamepad", "xbox"):
+        return feel  # those move the marker that is selected, at first the first one
+    slot: dict[str, Any] = {}
+
+    def has_slot() -> bool:
+        socket = station.sockets().get(serial)
+        slots = station.stats()["controllers"]["items"]
+        slot.update(next((each for each in slots if each["connected"] and each["port_key"] == socket), {}))
+        return socket is not None and bool(slot)
+
+    station.wait_until(f"a controller slot for the {DEVICES[device]}", has_slot, SLOT_S)
+    if slot["marker_id"] is None:
+        raise RigError(f"the station has no marker for the {DEVICES[device]}, give its controller slot one")
+    if slot["parked"]:
+        raise RigError(f"marker {slot['marker_id']} is parked, so the {DEVICES[device]} does not move it")
+    return feel | {"marker": slot["marker_id"], "speed": slot["effective_speed"]}
 
 
 def _steering(feel: dict[str, Any], direction: str) -> tuple[str, int, list[int]]:
@@ -186,14 +208,14 @@ def _ticks(length_ms: int, tick_ms: int = TICK_MS) -> list[tuple[int, float]]:
     return [(tick * length_ms // count, tick / count) for tick in range(1, count + 1)]
 
 
-def _step(words: list[str], device: str, station: Station) -> Steps:
+def _step(words: list[str], device: str, feel: Callable[[], dict[str, Any]]) -> Steps:
     """One step that needs more than one command, or a look at the station."""
     verb, *values = words
     signs = {}
     if verb in ("swing", "circle", "axis"):
         for at, name in enumerate(values):
             if name.startswith(MARKER):
-                axis, signs[at], _ = _steering(station.call("feel", device=device), name.removeprefix(MARKER))
+                axis, signs[at], _ = _steering(feel(), name.removeprefix(MARKER))
                 values[at] = axis
     if verb == "axis":
         pairs = [f"{values[at]} {signs.get(at, 1) * int(values[at + 1])}" for at in range(0, len(values), 2)]
@@ -218,10 +240,10 @@ def _step(words: list[str], device: str, station: Station) -> Steps:
     elif device == "midi":
         yield from _faded()
     else:
-        feel = station.call("feel", device=device)
-        if feel["speed"] <= 0:
-            raise RigError(f"marker {feel['marker']} has the speed 0 on this station")
-        yield from _typed(feel) if device == "keyboard" else _steered(feel)
+        known = feel()
+        if known["speed"] <= 0:
+            raise RigError(f"marker {known['marker']} has the speed 0 on this station")
+        yield from _typed(known) if device == "keyboard" else _steered(known)
 
 
 def _pointed(words: list[str], mouse: _Mouse) -> Steps:
@@ -244,9 +266,10 @@ def _pointed(words: list[str], mouse: _Mouse) -> Steps:
             yield GRAB_MS + tick * MINUTE_TICK_MS, place
 
 
-def commands(movement: Movement, station: Station) -> list[tuple[int, str]]:
-    """Everything the Pico is told, and when, without what would change nothing."""
+def commands(movement: Movement, station: Station, serial: str) -> list[tuple[int, str]]:
+    """Everything the Pico with this serial number is told, and when, without what would change nothing."""
     told: list[tuple[int, str]] = []
+    feel = functools.cache(lambda: _feel(station, movement.device, serial))
     mouse = _Mouse(station) if movement.device == "pointer" else None
     begin, steered = 0, ""
     for step in movement.steps:
@@ -256,7 +279,7 @@ def commands(movement: Movement, station: Station) -> list[tuple[int, str]]:
         elif mouse is not None and words[0] in ("grab", "drag", "drop", TYPICAL):
             sent = _pointed(words, mouse)
         elif words[0] in ("press", "swing", "circle", "axis", "fade", TYPICAL):
-            sent = _step(words, movement.device, station)
+            sent = _step(words, movement.device, feel)
         else:
             sent = iter([(0, step)])
         for at, command in sent:
@@ -274,9 +297,9 @@ def commands(movement: Movement, station: Station) -> list[tuple[int, str]]:
 # -- playing -------------------------------------------------------------------------
 
 
-def _become(pico: Pico, device: str) -> None:
+def _become(station: Station, pico: Pico, device: str) -> None:
     now = pico.do("status")
-    if now.get("device") == device and now.get("open") == "1":
+    if now.get("device") == device and now.get("open") == "1" and pico.serial in station.sockets():
         pico.do("release")
     else:
         pico.plug(device)
@@ -308,8 +331,8 @@ def play(station: Station, pico: Pico, movement: Movement, begun: Callable[[], N
     try:
         with stop_on_signals() as signals, hand.held(station, MINUTES):
             try:
-                _become(pico, movement.device)
-                told = commands(movement, station)
+                _become(station, pico, movement.device)
+                told = commands(movement, station, pico.serial)
                 begun()
                 started = time.monotonic()
                 for at, command in told:

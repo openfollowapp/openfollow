@@ -19,6 +19,7 @@ pytestmark = pytest.mark.unit
 
 _TEST_PI = Path(__file__).resolve().parents[1] / "scripts" / "hw_validation" / "test_pi"
 _SPEED = 2.0
+_SERIAL = "OFTEST1"
 _WIDTH, _HEIGHT, _METRE = 1920, 1080, 150.0  # of the picture, and how many pixels one metre is there
 
 
@@ -40,6 +41,10 @@ class _Station:
         self.picture: dict[str, int] | None = {"width": _WIDTH, "height": _HEIGHT}
         self.held: list[str] = []
         self.uses = ""
+        # The controller slot of the Pico and one of another device.
+        self.slot = {"port_key": "usb:1", "connected": True, "marker_id": 3, "parked": False, "effective_speed": _SPEED}
+        self.slots = [self.slot | {"port_key": "usb:2", "marker_id": 1, "effective_speed": 9.0}, self.slot]
+        self.devices = {_SERIAL: "usb:1", "another": "usb:2"}
 
     def connect(self) -> None:
         pass
@@ -68,11 +73,18 @@ class _Station:
             "marker": 1, "speed": self.speed, "steer": steer, "plane": self.plane
         }  # fmt: skip
 
+    def sockets(self) -> dict[str, str]:
+        return self.devices
+
     def position(self, _marker: int) -> tuple[float, float, float]:
         return self.at
 
     def stats(self) -> dict[str, Any]:
-        return {"system": {"output_resolution": self.picture}}
+        return {"system": {"output_resolution": self.picture}, "controllers": {"items": self.slots}}
+
+    def wait_until(self, what: str, true: Callable[[], bool], _seconds: float) -> None:
+        if not true():
+            raise RuntimeError(what)
 
     def post(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
         assert path == "/api/scene/project" and (body["w"], body["h"]) == (_WIDTH, _HEIGHT)
@@ -82,7 +94,7 @@ class _Station:
 
 class _Pico:
     def __init__(self, tool: SimpleNamespace, stop_at: int | None = None) -> None:
-        self.number, self.sent = 1, list[str]()
+        self.number, self.serial, self.sent = 1, _SERIAL, list[str]()
         self._tool, self._stop_at = tool, stop_at
 
     def do(self, command: str) -> dict[str, str]:
@@ -122,7 +134,7 @@ def _runs() -> list[tuple[str, str]]:
 @pytest.mark.parametrize(("device", "name"), _runs())
 def test_the_device_knows_every_command_and_ends_at_rest(tool: SimpleNamespace, device: str, name: str) -> None:
     wanted = tool.movement.find(device, name)
-    told = tool.movement.commands(wanted, _Station())
+    told = tool.movement.commands(wanted, _Station(), _SERIAL)
     times = [at for at, _ in told]
     assert times == sorted(times) and times[0] >= 0 and times[-1] <= wanted.seconds * 1000
     assert 0.5 <= wanted.seconds <= 60
@@ -152,7 +164,7 @@ def _way(tool: SimpleNamespace) -> list[tuple[float, float]]:
 
 
 def _typical(tool: SimpleNamespace, device: str, station: _Station | None = None) -> list[tuple[int, list[str]]]:
-    told = tool.movement.commands(tool.movement.find(device, "typical"), station or _Station())
+    told = tool.movement.commands(tool.movement.find(device, "typical"), station or _Station(), _SERIAL)
     return [(at, command.split()) for at, command in told]
 
 
@@ -197,7 +209,8 @@ def test_a_run_takes_the_axes_the_station_steers_with(tool: SimpleNamespace) -> 
     station.axes = {"x": ("roll", -1), "y": ("pitch", 1)}
 
     def told(name: str) -> list[list[str]]:
-        return [command.split() for _, command in tool.movement.commands(tool.movement.find("mouse3d", name), station)]
+        wanted = tool.movement.find("mouse3d", name)
+        return [command.split() for _, command in tool.movement.commands(wanted, station, _SERIAL)]
 
     circle = told("circle")
     assert {(words[1], words[3]) for words in circle} == {("roll", "pitch")}
@@ -209,17 +222,46 @@ def test_a_run_takes_the_axes_the_station_steers_with(tool: SimpleNamespace) -> 
 
 def test_a_marker_that_is_slower_than_the_show_goes_as_fast_as_it_can(tool: SimpleNamespace) -> None:
     station = _Station()
-    station.speed = 0.5
+    station.slot["effective_speed"] = 0.5
     values = [abs(int(words[2])) for _, words in _typical(tool, "gamepad", station)]
     assert max(values) == 1000
 
 
-@pytest.mark.parametrize("device", ["mouse3d", "gamepad", "keyboard"])
-def test_a_marker_without_speed_cannot_go_that_way(tool: SimpleNamespace, device: str) -> None:
+@pytest.mark.parametrize(("device", "marker"), [("mouse3d", 3), ("gamepad", 3), ("keyboard", 1)])
+def test_a_marker_without_speed_cannot_go_that_way(tool: SimpleNamespace, device: str, marker: int) -> None:
     station = _Station()
-    station.speed = 0.0
-    with pytest.raises(tool.station.RigError, match="marker 1 has the speed 0"):
+    station.speed = station.slot["effective_speed"] = 0.0
+    with pytest.raises(tool.station.RigError, match=f"marker {marker} has the speed 0"):
         _typical(tool, device, station)
+
+
+@pytest.mark.parametrize(
+    ("slot", "why"),
+    [
+        ({"marker_id": None}, "the station has no marker for the Gamepad"),
+        ({"parked": True}, "marker 3 is parked"),
+        ({"connected": False}, "a controller slot for the Gamepad"),
+        ({"port_key": None}, "a controller slot for the Gamepad"),
+    ],
+)
+def test_a_device_that_moves_no_marker_says_so(tool: SimpleNamespace, slot: dict[str, Any], why: str) -> None:
+    station = _Station()
+    station.slot |= slot
+    for name in ("typical", "circle"):
+        with pytest.raises((tool.station.RigError, RuntimeError), match=why):
+            tool.movement.commands(tool.movement.find("gamepad", name), station, _SERIAL)
+    assert tool.movement.commands(tool.movement.find("gamepad", "buttons"), station, _SERIAL)  # those do other things
+
+
+def test_a_pico_whose_device_the_station_does_not_know_is_plugged_in_anew(
+    tool: SimpleNamespace, clock: list[float]
+) -> None:
+    for known, first in ((True, ["status", "release"]), (False, ["status", "plug mouse3d"])):
+        station, pico = _Station(), _Pico(tool)
+        if not known:
+            del station.devices[_SERIAL]
+        tool.movement.play(station, pico, tool.movement.find("mouse3d", "buttons"), lambda: None)
+        assert pico.sent[:2] == first
 
 
 def test_keys_follow_the_way_of_the_show(tool: SimpleNamespace) -> None:
@@ -258,7 +300,7 @@ def test_a_mouse_that_cannot_reach_the_marker_says_so(tool: SimpleNamespace, fau
     else:
         station.at = (100.0, 5.0, 0.0)
     with pytest.raises(tool.station.RigError, match="draws no picture" if fault == "no picture" else "leaves the"):
-        tool.movement.commands(tool.movement.find("pointer", "drag"), station)
+        tool.movement.commands(tool.movement.find("pointer", "drag"), station, _SERIAL)
 
 
 @pytest.mark.parametrize(("device", "name"), [("mouse3d", "gone"), ("oven", "typical"), ("", "")])
@@ -293,7 +335,7 @@ def test_nothing_stays_pressed_wherever_it_is_stopped(
     tool: SimpleNamespace, clock: list[float], device: str, name: str
 ) -> None:
     wanted = tool.movement.find(device, name)
-    for stop_at in range(len(tool.movement.commands(wanted, _Station())) + 2):
+    for stop_at in range(len(tool.movement.commands(wanted, _Station(), _SERIAL)) + 2):
         station, pico = _Station(), _Pico(tool, stop_at)
         assert tool.movement.play(station, pico, wanted, lambda: None) is False
         role, is_in, grabbed = tool.roles.role_named(device)(), True, False
@@ -326,7 +368,7 @@ def test_a_stop_counts_once_the_pico_got_the_command(tool: SimpleNamespace, cloc
 @pytest.mark.parametrize("device", ["gamepad", "xbox"])
 def test_neither_the_menu_nor_the_help_stays_open(tool: SimpleNamespace, clock: list[float], device: str) -> None:
     wanted = tool.movement.find(device, "buttons")
-    for stop_at in range(3, len(tool.movement.commands(wanted, _Station())) + 2):
+    for stop_at in range(3, len(tool.movement.commands(wanted, _Station(), _SERIAL)) + 2):
         pico = _Pico(tool, stop_at)
         tool.movement.play(_Station(), pico, wanted, lambda: None)
         pressed = [command.split()[1] for command in pico.sent if command.endswith(" 1")]

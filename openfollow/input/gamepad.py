@@ -1329,9 +1329,7 @@ class GamepadHandler:
 
     def get_effective_speed(self, controller_idx: int) -> float:
         """Get effective gamepad move speed in m/s; resolves routed marker's override or default."""
-        if self._marker_resolver is None:
-            return self.app._config.marker.move_speed
-        marker_id = self._marker_resolver(controller_idx)
+        marker_id = None if self._marker_resolver is None else self._marker_resolver(controller_idx)
         return self.app.get_marker_move_speed(marker_id)
 
     def get_controller_effective_speeds(self) -> dict[int, float]:

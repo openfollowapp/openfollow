@@ -1254,11 +1254,26 @@ class TestDelegators:
     ) -> None:
         """get_marker_move_speed falls back to global when marker has no override."""
         app = OpenFollowApp(config_path=patched_ctor.cfg_path)
+        app._config.marker.max_speed = 10.0
         app._config.marker.move_speed = 2.0
         app._config.marker_move_speeds = {5: 4.5}
         assert app.get_marker_move_speed(5) == pytest.approx(4.5)
         assert app.get_marker_move_speed(99) == pytest.approx(2.0)
         assert app.get_marker_move_speed(None) == pytest.approx(2.0)
+
+    def test_a_lowered_max_speed_applies_to_every_marker_at_once(
+        self,
+        patched_ctor,  # noqa: ANN001
+    ) -> None:
+        app = OpenFollowApp(config_path=patched_ctor.cfg_path)
+        app._config.marker.max_speed = 3.0
+        app._config.marker.move_speed = 2.0
+        app._config.marker_move_speeds = {5: 3.0, 6: 0.5}
+        app._config.marker.max_speed = 1.0
+        assert [app.get_marker_move_speed(marker_id) for marker_id in (5, 6, 99, None)] == [1.0, 0.5, 1.0, 1.0]
+        # The next step counts from the speed in use, not from the one before the change.
+        app.adjust_move_speed(-1, marker_id=5)
+        assert app.get_marker_move_speed(5) == pytest.approx(0.9)
 
     def test_run_deb_update_forwards_request(
         self,

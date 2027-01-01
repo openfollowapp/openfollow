@@ -45,8 +45,9 @@ def heading(run: Mapping[str, Any], going: bool) -> Markup:
     if version := run["about"].get("openfollow"):
         about.append(f"OpenFollow {version}.")
     about += [f"Checks: {run['source']}."] * bool(run["source"]) + [f"Started by {run['by']}."] * bool(run["by"])
-    about += [SETTINGS[run["settings"]]] * (run["settings"] in SETTINGS and bool(run["ended"]))
-    title = f"{title_of(run['wanted'])}, {when(time_of(run['name']), datetime.now())}"
+    if run["ended"] and run["settings"] in SETTINGS:
+        about.append(SETTINGS[run["settings"]])
+    title = f"{title_of(run['wanted'])}, {when(time_of(run['name']), datetime.now(), inside=True)}"
     return tags.div(
         tags.h1(
             title, " ", marks(counts, len(run["missed"]), broken_off=not run["ended"] and not going), cls="h4 mb-1"
@@ -162,7 +163,11 @@ def _passed(run: Mapping[str, Any]) -> list[Markup]:
 
 def found(run: Mapping[str, Any]) -> list[Any]:
     loud = [result for outcome in LOUD for result in run["results"] if result["outcome"] == outcome]
-    return [checks(run), *(_loud(run["name"], result) for result in loud), _not_run(run), *_passed(run)]
+    return [
+        checks(run),
+        *(_loud(run["name"], result) for result in loud),
+        tags.div(_not_run(run), *_passed(run), cls="vstack gap-1"),
+    ]
 
 
 # -- compared with an earlier one ------------------------------------------------------
@@ -202,12 +207,15 @@ def compared(run: Mapping[str, Any]) -> Markup:
     ]
     before, now = (version or "unknown" for version in differs["versions"])
     only = [
-        small(f"{words}: {', '.join(title.get(name, name) for name in differs[key])}")
-        for words, key in (("Only in this run", "only_now"), ("Only in the earlier run", "only_earlier"))
+        tags.details(
+            tags.summary(f"{words}: {len(differs[key])}"),
+            tags.ul([tags.li(title.get(name, name)) for name in differs[key]], cls="mb-0"),
+        )
+        for words, key in (("Checks only in this run", "only_now"), ("Checks only in the earlier one", "only_earlier"))
         if differs[key]
     ]
     return card(
-        f"Compared with {when(time_of(differs['earlier']), datetime.now())}",
+        f"Compared with {when(time_of(differs['earlier']), datetime.now(), inside=True)}",
         tags.div(
             tags.div(f"OpenFollow {before} then, {now} now." if before != now else f"OpenFollow {now} in both."),
             tags.div("Every check that ran in both ended the same.") if not outcomes else None,

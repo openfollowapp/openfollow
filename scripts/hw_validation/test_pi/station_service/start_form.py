@@ -42,7 +42,7 @@ def form() -> Markup:
         cls="col-sm-6",
     )
     at = tags.div(
-        tags.label("At, in the time of the test Pi", cls="form-label", for_="at"),
+        tags.label("At (time of the test Pi)", cls="form-label", for_="at"),
         tags.input(id="at", name_="at", type="datetime-local", cls="form-control"),
         tags.div("Without a time it starts now.", cls="form-text"),
         cls="col-sm-6",
@@ -51,6 +51,7 @@ def form() -> Markup:
         id="choices",
         hx_get="/choices",
         hx_trigger="load",
+        hx_target="this",  # not that of the form around it
         hx_include="closest form",
         hx_request=SLOW,
         hx_indicator="#looking",
@@ -125,14 +126,16 @@ def choices(
             tags.legend("And all checks of", cls="fs-6"),
             [_tick("scope", area, area in scopes, AREAS.get(area, area), inline=True) for area in areas],
         )
-        + tags.fieldset(tags.legend("And single checks", cls="fs-6"), *singles)
+        + tags.details(
+            tags.summary("And single checks"), tags.div(*singles, cls="ps-3 pt-2"), open=any(tests), cls="singles"
+        )
         + tags.div(
-            tags.label("Times each of those runs", cls="form-label", for_="repeat"),
+            tags.label("How often each of those runs", cls="form-label", for_="repeat"),
             tags.input(
                 id="repeat", name_="repeat", type="number", min=1, max=MAX_REPEAT, value=1, cls="form-control narrow"
             ),
         )
-        + small(f"Checks: {known['source']}.")
+        + small(f"From {known['source']}.")
     )
 
 

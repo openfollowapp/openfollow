@@ -404,6 +404,17 @@ def test_a_run_keeps_to_the_files_it_began_with(station: _Station, monkeypatch: 
 
 
 @pytest.mark.integration
+def test_a_report_says_what_a_value_had_to_be(station: _Station) -> None:
+    def check(ctx: Any) -> None:
+        ctx.note("rate_hz", 40, "54 to 61")
+        ctx.note("packets", 7)
+
+    station.run(check)
+    (attempt,) = json.loads((station.runs / "report.json").read_text(encoding="utf-8"))["results"][0]["attempts"]
+    assert (attempt["values"], attempt["limits"]) == ({"rate_hz": 40, "packets": 7}, {"rate_hz": "54 to 61"})
+
+
+@pytest.mark.integration
 def test_a_run_uses_the_test_settings_and_puts_the_stations_own_back(station: _Station) -> None:
     before = station.files()
 
@@ -1172,6 +1183,41 @@ def command(station: _Station, monkeypatch: pytest.MonkeyPatch) -> Callable[...,
 def _only_check(tool: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, check: Callable[[Any], None]) -> None:
     only = {"test.one": tool.registry.Check("test.one", "test", "A check", check)}
     monkeypatch.setattr(tool.registry, "load_checks", lambda: only)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(("data", "seen"), [("free", True), ("anonymised", True), ("internal", False)])
+def test_what_hdmi_shows_can_be_looked_at_during_a_run(
+    station: _Station,
+    command: Callable[..., int],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    data: str,
+    seen: bool,
+) -> None:
+    main, tool = importlib.import_module("station_check.__main__"), station.tool
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    newest = SimpleNamespace(data=b"picture")
+    card = SimpleNamespace(newest=lambda: newest, save=lambda _path: False, close=lambda: None)
+    monkeypatch.setattr(main.capture, "find_device", lambda: "card")
+    monkeypatch.setattr(main.capture.Capture, "open", lambda _device: card)
+    monkeypatch.setattr(main.live, "EVERY_S", 0.005)
+    monkeypatch.setattr(main.shown.testdata, "class_of", lambda _name: data)
+    monkeypatch.setattr(main.shown.testdata, "missing", lambda _name: "")
+    (tmp_path / "station-check.asked").touch()
+    there: list[bool] = []
+
+    def check(_context: Any) -> None:
+        deadline = time.monotonic() + (10 if seen else 0.1)
+        while not (written := (tmp_path / "station-check.yuyv").exists()) and time.monotonic() < deadline:
+            time.sleep(0.005)
+        there.append(written)
+
+    only = {"test.one": tool.registry.Check("test.one", "test", "A check", check, data="show")}
+    monkeypatch.setattr(tool.registry, "load_checks", lambda: only)
+    assert command("run", "--test=test.one", f"--report={station.runs / '20300101-000000'}") == 0
+    assert there == [seen]
+    assert not (tmp_path / "station-check.yuyv").exists()
 
 
 @pytest.mark.integration

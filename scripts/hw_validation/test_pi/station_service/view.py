@@ -50,9 +50,11 @@ def title_of(wanted: Mapping[str, Any]) -> str:
     return ", ".join(parts)
 
 
-def when(at: datetime, now: datetime) -> str:
+def when(at: datetime, now: datetime, *, inside: bool = False) -> str:
+    """``Today 20:18``, and ``inside`` a sentence ``today 20:18``."""
     days = (at.date() - now.date()).days
-    day = {-1: "Yesterday", 0: "Today", 1: "Tomorrow"}.get(days) or f"{at:%a} {at.day} {at:%b}"
+    day = {-1: "Yesterday", 0: "Today", 1: "Tomorrow"}.get(days, "")
+    day = (day.lower() if inside else day) or f"{at:%a} {at.day} {at:%b}"
     return f"{day} {at:%H:%M}"
 
 

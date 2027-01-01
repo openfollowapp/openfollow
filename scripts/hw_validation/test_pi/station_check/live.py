@@ -56,12 +56,12 @@ class Live:
         whole.replace(self._picture)
 
     @contextlib.contextmanager
-    def shown(self, newest: Callable[[], Picture | None], every_s: float = EVERY_S) -> Iterator[None]:
+    def shown(self, newest: Callable[[], Picture | None], every_s: float | None = None) -> Iterator[None]:
         """While this lasts, pictures of ``newest`` are written when somebody asks for them."""
         over = threading.Event()
 
         def work() -> None:
-            while not over.wait(every_s):
+            while not over.wait(EVERY_S if every_s is None else every_s):
                 if _age(self._asked) <= ASKED_S and (picture := newest()) is not None:
                     with contextlib.suppress(OSError):
                         self._write(picture)

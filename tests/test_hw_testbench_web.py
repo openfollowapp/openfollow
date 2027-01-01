@@ -5,12 +5,9 @@
 
 from __future__ import annotations
 
-import html.parser
-import http.client
 import json
 import re
 import time
-import urllib.parse
 from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
@@ -19,14 +16,7 @@ from typing import Any
 
 import pytest
 
-from tests._testbench import PIN, Rig, load, running
-
-_ALL_THERE = {
-    "station": {"answers": True, "openfollow": "9.8.7", "in_use_by": "", "has_test_settings": False},
-    "picos": [1, 2],
-    "capture_card": True,
-    "plugs": {"station": {"on": True, "watts": 8.24}, "camera": {"on": True, "watts": 4.1}},
-}
+from tests._testbench import ALL_THERE, PIN, Browser, Rig, Seen, load, plan, running
 
 
 @pytest.fixture
@@ -37,77 +27,17 @@ def tool(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 @pytest.fixture
 def rig(tmp_path: Path, tool: SimpleNamespace) -> Iterator[Rig]:
     with running(tmp_path, tool) as rig:
-        rig.how(testbench=_ALL_THERE)
+        rig.how(testbench=ALL_THERE)
         yield rig
 
 
-class _Seen(html.parser.HTMLParser):
-    """What a person reads on a page, and what it loads and links to."""
-
-    def __init__(self, page: str) -> None:
-        super().__init__()
-        self.words: list[str] = []
-        self.tags: list[tuple[str, dict[str, str | None]]] = []
-        self._title = False
-        self.feed(page)
-        self.text = re.sub(r"\s+", " ", " ".join(self.words))
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        self.tags.append((tag, dict(attrs)))
-
-    def handle_data(self, data: str) -> None:
-        self.words.append(data)
-
-    def all(self, tag: str) -> list[dict[str, str | None]]:
-        return [attributes for name, attributes in self.tags if name == tag]
-
-
-class _Browser:
-    """Keeps the cookie, and says where a form was sent from."""
-
-    def __init__(self, rig: Rig) -> None:
-        self.rig, self.host = rig, f"127.0.0.1:{rig.server.server_port}"
-        self.cookie = ""
-        self.headers: http.client.HTTPMessage
-
-    def ask(self, method: str, path: str, form: dict[str, str] | None = None, **headers: str) -> tuple[int, str]:
-        sent = {"Cookie": self.cookie} if self.cookie else {}
-        if method == "POST":
-            sent["Origin"] = f"http://{self.host}"
-        sent |= {name.replace("_", "-"): value for name, value in headers.items()}
-        link = http.client.HTTPConnection(self.host, timeout=10)
-        link.request(method, path, urllib.parse.urlencode(form or {}), sent)
-        answer = link.getresponse()
-        text = answer.read().decode()
-        link.close()
-        self.headers = answer.headers
-        if given := answer.headers.get("Set-Cookie"):
-            self.cookie = given.partition(";")[0]
-        return answer.status, text
-
-    def sign_in(self, pin: str = PIN) -> int:
-        return self.ask("POST", "/sign-in", {"pin": pin})[0]
-
-    def see(self, path: str = "/status") -> _Seen:
-        status, text = self.ask("GET", path)
-        assert status == 200, self.rig.said
-        return _Seen(text)
-
-    def until(self, words: str) -> _Seen:
-        deadline = time.monotonic() + 20
-        while words not in (seen := self.see()).text:
-            assert time.monotonic() < deadline, seen.text
-            time.sleep(0.01)
-        return seen
+@pytest.fixture
+def browser(rig: Rig) -> Browser:
+    return Browser(rig)
 
 
 @pytest.fixture
-def browser(rig: Rig) -> _Browser:
-    return _Browser(rig)
-
-
-@pytest.fixture
-def person(browser: _Browser) -> _Browser:
+def person(browser: Browser) -> Browser:
     assert browser.sign_in() == 303
     return browser
 
@@ -117,19 +47,19 @@ def person(browser: _Browser) -> _Browser:
 
 @pytest.mark.integration
 @pytest.mark.parametrize("path", ["/", "/none", "/static/none", "/reports", "/static/../web.py"])
-def test_without_signing_in_there_is_only_the_way_there(browser: _Browser, path: str) -> None:
+def test_without_signing_in_there_is_only_the_way_there(browser: Browser, path: str) -> None:
     assert browser.ask("GET", path) == (303, "")
     assert browser.headers["Location"] == "/sign-in"
 
 
 @pytest.mark.integration
-def test_a_page_that_is_open_goes_when_the_session_is_over(browser: _Browser) -> None:
+def test_a_page_that_is_open_goes_when_the_session_is_over(browser: Browser) -> None:
     assert browser.ask("GET", "/status", HX_Request="true") == (401, "")
     assert browser.headers["HX-Redirect"] == "/sign-in"
 
 
 @pytest.mark.integration
-def test_signing_in_and_out(rig: Rig, browser: _Browser) -> None:
+def test_signing_in_and_out(rig: Rig, browser: Browser) -> None:
     assert "PIN" in browser.see("/sign-in").text
     assert browser.sign_in() == 303 and browser.headers["Location"] == "/"
     given = browser.headers["Set-Cookie"]
@@ -146,7 +76,7 @@ def test_signing_in_and_out(rig: Rig, browser: _Browser) -> None:
 
 
 @pytest.mark.integration
-def test_the_wrong_pin(rig: Rig, browser: _Browser) -> None:
+def test_the_wrong_pin(rig: Rig, browser: Browser) -> None:
     for _ in range(5):
         status, text = browser.ask("POST", "/sign-in", {"pin": "000000"})
         assert status == 403 and "not the PIN" in text and "Set-Cookie" not in browser.headers
@@ -159,19 +89,19 @@ def test_the_wrong_pin(rig: Rig, browser: _Browser) -> None:
 
 @pytest.mark.integration
 @pytest.mark.parametrize("form", [{}, {"pin": ""}, {"PIN": PIN}])
-def test_no_pin_given(browser: _Browser, form: dict[str, str]) -> None:
+def test_no_pin_given(browser: Browser, form: dict[str, str]) -> None:
     assert browser.ask("POST", "/sign-in", form)[0] == 403
 
 
 @pytest.mark.integration
-def test_before_there_is_a_pin(rig: Rig, browser: _Browser) -> None:
+def test_before_there_is_a_pin(rig: Rig, browser: Browser) -> None:
     (rig.state / "access.json").unlink()
     assert "python3 -m station_service pin" in browser.see("/sign-in").text
     assert browser.sign_in() == 403
 
 
 @pytest.mark.integration
-def test_a_new_pin_signs_everybody_out(rig: Rig, person: _Browser) -> None:
+def test_a_new_pin_signs_everybody_out(rig: Rig, person: Browser) -> None:
     rig.access.set_pin("another one")
     assert person.ask("GET", "/")[0] == 303
     assert person.sign_in("another one") == 303 and person.ask("GET", "/")[0] == 200
@@ -179,7 +109,7 @@ def test_a_new_pin_signs_everybody_out(rig: Rig, person: _Browser) -> None:
 
 @pytest.mark.integration
 def test_a_pin_that_is_replaced_while_it_is_tried_opens_nothing(
-    tool: SimpleNamespace, rig: Rig, browser: _Browser, monkeypatch: pytest.MonkeyPatch
+    tool: SimpleNamespace, rig: Rig, browser: Browser, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     tried = rig.access._try
 
@@ -196,7 +126,7 @@ def test_a_pin_that_is_replaced_while_it_is_tried_opens_nothing(
 @pytest.mark.integration
 @pytest.mark.parametrize(("later", "status"), [(29 * 86400, 200), (31 * 86400, 303), (-86400, 303)])
 def test_a_session_lasts_thirty_days(
-    tool: SimpleNamespace, person: _Browser, monkeypatch: pytest.MonkeyPatch, later: int, status: int
+    tool: SimpleNamespace, person: Browser, monkeypatch: pytest.MonkeyPatch, later: int, status: int
 ) -> None:
     now = time.time() + later
     monkeypatch.setattr(tool.access, "time", SimpleNamespace(time=lambda: now))
@@ -216,7 +146,7 @@ def test_only_the_newest_sessions_are_kept(
 
 @pytest.mark.integration
 @pytest.mark.parametrize("damaged", ["", "{", "{}"])
-def test_damaged_sessions_only_sign_people_out(rig: Rig, person: _Browser, damaged: str) -> None:
+def test_damaged_sessions_only_sign_people_out(rig: Rig, person: Browser, damaged: str) -> None:
     (rig.state / "sessions.json").write_text(damaged, encoding="utf-8")
     assert person.ask("GET", "/")[0] == 303
     assert person.sign_in() == 303 and person.ask("GET", "/")[0] == 200
@@ -224,7 +154,7 @@ def test_damaged_sessions_only_sign_people_out(rig: Rig, person: _Browser, damag
 
 @pytest.mark.integration
 @pytest.mark.parametrize("cookie", ["", "testbench=", "testbench=x; a=b", "other=x", '"', "testbench=\u00e9"])
-def test_a_cookie_that_is_none_of_ours(browser: _Browser, cookie: str) -> None:
+def test_a_cookie_that_is_none_of_ours(browser: Browser, cookie: str) -> None:
     browser.cookie = cookie.encode().decode("latin-1")
     assert browser.ask("GET", "/")[0] == 303
 
@@ -232,13 +162,13 @@ def test_a_cookie_that_is_none_of_ours(browser: _Browser, cookie: str) -> None:
 @pytest.mark.integration
 @pytest.mark.parametrize("origin", ["http://elsewhere.example", "null", "", "http://127.0.0.1"])
 @pytest.mark.parametrize("path", ["/sign-in", "/sign-out"])
-def test_a_page_of_another_site_can_send_nothing(person: _Browser, path: str, origin: str) -> None:
+def test_a_page_of_another_site_can_send_nothing(person: Browser, path: str, origin: str) -> None:
     assert person.ask("POST", path, {"pin": PIN}, Origin=origin)[0] == 403
     assert person.ask("GET", "/")[0] == 200
 
 
 @pytest.mark.integration
-def test_the_web_interface_and_the_api_do_not_take_what_is_for_the_other(rig: Rig, person: _Browser) -> None:
+def test_the_web_interface_and_the_api_do_not_take_what_is_for_the_other(rig: Rig, person: Browser) -> None:
     assert person.ask("GET", "/api/v1/runs")[0] == 401
     assert person.ask("POST", "/mcp")[0] == 401
     person.cookie = ""
@@ -247,19 +177,19 @@ def test_the_web_interface_and_the_api_do_not_take_what_is_for_the_other(rig: Ri
 
 
 @pytest.mark.integration
-def test_a_request_from_outside(tool: SimpleNamespace, browser: _Browser, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_request_from_outside(tool: SimpleNamespace, browser: Browser, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tool.api, "is_local", lambda _address: False)
     for path in ("/", "/sign-in", "/about", "/static/testbench.css"):
         assert browser.ask("GET", path)[0] == 403
 
 
 @pytest.mark.integration
-def test_a_form_that_is_none(rig: Rig, browser: _Browser) -> None:
+def test_a_form_that_is_none(rig: Rig, browser: Browser) -> None:
     assert browser.ask("POST", "/sign-in", {"pin": "x" * 70000})[0] == 400
 
 
 @pytest.mark.integration
-def test_a_failure_is_said_and_logged(rig: Rig, person: _Browser, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_failure_is_said_and_logged(rig: Rig, person: Browser, monkeypatch: pytest.MonkeyPatch) -> None:
     def fail() -> None:
         raise RuntimeError("no space")
 
@@ -274,7 +204,7 @@ def test_a_failure_is_said_and_logged(rig: Rig, person: _Browser, monkeypatch: p
 
 @pytest.mark.integration
 @pytest.mark.parametrize("path", ["/", "/sign-in", "/about"])
-def test_a_page_needs_nothing_from_outside(person: _Browser, path: str) -> None:
+def test_a_page_needs_nothing_from_outside(person: Browser, path: str) -> None:
     seen = person.see(path)
     policy = person.headers["Content-Security-Policy"]
     assert "default-src 'none'" in policy and "unsafe" not in policy and "http" not in policy
@@ -293,15 +223,15 @@ def test_a_page_needs_nothing_from_outside(person: _Browser, path: str) -> None:
 
 @pytest.mark.integration
 @pytest.mark.parametrize("path", ["/", "/sign-in", "/about", "/none"])
-def test_every_page_says_what_the_license_is(person: _Browser, path: str) -> None:
-    seen = _Seen(person.ask("GET", path)[1])
+def test_every_page_says_what_the_license_is(person: Browser, path: str) -> None:
+    seen = Seen(person.ask("GET", path)[1])
     assert "AGPL-3.0-or-later, without any warranty" in seen.text
     links = [tag["href"] for tag in seen.all("a")]
     assert "/about" in links and "https://github.com/openfollowapp/openfollow" in links
 
 
 @pytest.mark.integration
-def test_about_is_open_to_all(browser: _Browser) -> None:
+def test_about_is_open_to_all(browser: Browser) -> None:
     seen = browser.see("/about")
     assert "Paul Hermann and Michel Honold" in seen.text and "Sign out" not in seen.text
     texts = [str(tag["href"]) for tag in seen.all("a") if str(tag["href"]).startswith("/static/")]
@@ -334,7 +264,7 @@ def test_the_source_code_is_that_of_what_runs(
     monkeypatch.setattr(tool.web, "COMMIT", file)
     rig.stop()
     rig.start()
-    seen = _Browser(rig).see("/about")
+    seen = Browser(rig).see("/about")
     links = [tag["href"] for tag in seen.all("a")]
     assert f" {version} " in seen.text
     assert links.count(f"https://github.com/openfollowapp/openfollow{tree}") == 2
@@ -353,7 +283,7 @@ def test_text_is_shown_as_it_is(tool: SimpleNamespace) -> None:
 
 
 @pytest.mark.integration
-def test_the_devices(person: _Browser) -> None:
+def test_the_devices(person: Browser) -> None:
     person.see("/")
     seen = person.until("Capture card")
     assert "Station on, 8.2 W Camera on, 4.1 W Pico 1 ready Pico 2 ready Capture card ready" in seen.text
@@ -377,34 +307,34 @@ def test_the_devices(person: _Browser) -> None:
         ({"station": {"answers": True, "has_test_settings": True}}, "The station has the test settings."),
     ],
 )
-def test_what_is_wrong_and_what_to_do(rig: Rig, person: _Browser, missing: dict[str, Any], said: str) -> None:
-    rig.how(testbench=_ALL_THERE | missing)
+def test_what_is_wrong_and_what_to_do(rig: Rig, person: Browser, missing: dict[str, Any], said: str) -> None:
+    rig.how(testbench=ALL_THERE | missing)
     assert said in person.until("Capture card").text
 
 
 @pytest.mark.integration
-def test_a_station_without_power_is_told_only_once(rig: Rig, person: _Browser) -> None:
+def test_a_station_without_power_is_told_only_once(rig: Rig, person: Browser) -> None:
     off = {"station": {"answers": False}, "plugs": {"station": {"on": False, "watts": 0.0}}}
-    rig.how(testbench=_ALL_THERE | off)
+    rig.how(testbench=ALL_THERE | off)
     seen = person.until("Capture card")
     assert "Station: no power." in seen.text and "no answer" not in seen.text
 
 
 @pytest.mark.integration
 def test_the_devices_are_looked_at_now_and_then_only(
-    tool: SimpleNamespace, rig: Rig, person: _Browser, monkeypatch: pytest.MonkeyPatch
+    tool: SimpleNamespace, rig: Rig, person: Browser, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     person.until("Capture card")
     for _ in range(5):
         person.see()
     assert rig.calls() == [["testbench"]]
     monkeypatch.setattr(tool.web, "LOOK_S", 0.0)
-    rig.how(testbench=_ALL_THERE | {"picos": []})
+    rig.how(testbench=ALL_THERE | {"picos": []})
     person.until("Pico 1: no answer")
 
 
 @pytest.mark.integration
-def test_the_devices_are_looked_at_after_a_run(rig: Rig, person: _Browser) -> None:
+def test_the_devices_are_looked_at_after_a_run(rig: Rig, person: Browser) -> None:
     rig.held.touch()
     number = rig.order()
     rig.until(number, "running")
@@ -416,7 +346,7 @@ def test_the_devices_are_looked_at_after_a_run(rig: Rig, person: _Browser) -> No
 
 @pytest.mark.integration
 def test_the_devices_that_cannot_be_looked_at(
-    tool: SimpleNamespace, rig: Rig, person: _Browser, monkeypatch: pytest.MonkeyPatch
+    tool: SimpleNamespace, rig: Rig, person: Browser, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(tool.web, "LOOK_S", 0.0)
     (rig.checks / "station_check" / "__main__.py").write_text("raise SystemExit('no such port 192.0.2.7')", "utf-8")
@@ -430,17 +360,10 @@ def test_the_devices_that_cannot_be_looked_at(
     assert any("ZeroDivisionError" in line for line in rig.said)
 
 
-def _plan(*names: str, runs: int = 1) -> list[dict[str, Any]]:
-    return [
-        {"name": name, "area": name.partition(".")[0], "title": f"Title of {name}", "seconds": 60, "runs": runs}
-        for name in names
-    ]
-
-
 @pytest.mark.integration
-def test_a_run_that_goes_on(rig: Rig, person: _Browser) -> None:
+def test_a_run_that_goes_on(rig: Rig, person: Browser) -> None:
     person.until("Capture card")
-    rig.how(plan=_plan("psn.rate", "base.health", "hud.picture"), planned=3)
+    rig.how(plan=plan("psn.rate", "base.health", "hud.picture"), planned=3)
     rig.held.touch()
     number = rig.order(scopes=["psn"], tests=["base.health"])
     rig.until(number, "running")
@@ -459,8 +382,8 @@ def test_a_run_that_goes_on(rig: Rig, person: _Browser) -> None:
 
 
 @pytest.mark.integration
-def test_what_is_wrong_is_not_told_during_a_run(rig: Rig, person: _Browser) -> None:
-    rig.how(testbench=_ALL_THERE | {"picos": []})
+def test_what_is_wrong_is_not_told_during_a_run(rig: Rig, person: Browser) -> None:
+    rig.how(testbench=ALL_THERE | {"picos": []})
     person.until("Pico 1: no answer")
     rig.held.touch()
     rig.until(rig.order(), "running")
@@ -479,13 +402,13 @@ def test_what_is_wrong_is_not_told_during_a_run(rig: Rig, person: _Browser) -> N
         ({"now": "", "wanted": {"profile": "full", "repeat": 3}, "by": "me"}, "Full run, 3 times, 0 of 3"),
     ],
 )
-def test_what_a_run_is_doing(rig: Rig, person: _Browser, report: dict[str, Any], said: str) -> None:
+def test_what_a_run_is_doing(rig: Rig, person: Browser, report: dict[str, Any], said: str) -> None:
     with rig.from_the_command_line(**report):
         assert said in person.see().text
 
 
 @pytest.mark.integration
-def test_the_orders_that_wait(rig: Rig, person: _Browser) -> None:
+def test_the_orders_that_wait(rig: Rig, person: Browser) -> None:
     rig.held.touch()
     first = rig.order()
     rig.until(first, "running")
@@ -497,14 +420,14 @@ def test_the_orders_that_wait(rig: Rig, person: _Browser) -> None:
 
 
 @pytest.mark.integration
-def test_an_order_that_came_to_nothing(rig: Rig, person: _Browser) -> None:
+def test_an_order_that_came_to_nothing(rig: Rig, person: Browser) -> None:
     rig.how(exit=2)
     rig.until(rig.order(profile="full"), "refused")
     assert "Full run: refused refused for a reason" in person.see().text
 
 
 @pytest.mark.integration
-def test_settings_that_could_not_be_restored(rig: Rig, person: _Browser) -> None:
+def test_settings_that_could_not_be_restored(rig: Rig, person: Browser) -> None:
     rig.how(restore=1)
     rig.jobs.add("restore", "the service", [])
     rig.jobs.tick()
@@ -517,8 +440,8 @@ def test_settings_that_could_not_be_restored(rig: Rig, person: _Browser) -> None
 
 
 @pytest.mark.integration
-def test_a_report_of_a_run_that_was_stopped(rig: Rig, person: _Browser) -> None:
-    rig.how(plan=_plan("psn.rate", "psn.axes", "psn.speed"), planned=3, outcome="passed")
+def test_a_report_of_a_run_that_was_stopped(rig: Rig, person: Browser) -> None:
+    rig.how(plan=plan("psn.rate", "psn.axes", "psn.speed"), planned=3, outcome="passed")
     rig.held.touch()
     number = rig.order()
     rig.until(number, "running")
@@ -528,7 +451,7 @@ def test_a_report_of_a_run_that_was_stopped(rig: Rig, person: _Browser) -> None:
 
 
 @pytest.mark.integration
-def test_the_latest_reports(rig: Rig, person: _Browser) -> None:
+def test_the_latest_reports(rig: Rig, person: Browser) -> None:
     assert "There is no report yet." in person.see().text
     rig.until(rig.order(), "finished")
     seen = person.see()
@@ -542,7 +465,7 @@ def test_the_latest_reports(rig: Rig, person: _Browser) -> None:
 
 
 @pytest.mark.integration
-def test_a_report_from_before_a_run_kept_its_plan(rig: Rig, person: _Browser) -> None:
+def test_a_report_from_before_a_run_kept_itsplan(rig: Rig, person: Browser) -> None:
     old = {"started": 1.0, "ended": 2.0, "directory": "x", "about": {}, "trouble": [], "settings": "restored"}
     result = {"name": "psn.rate", "area": "psn", "title": "Rate", "outcome": "passed", "attempts": []}
     (rig.runs / "20261231-201833").mkdir()
@@ -553,12 +476,12 @@ def test_a_report_from_before_a_run_kept_its_plan(rig: Rig, person: _Browser) ->
 
 
 @pytest.mark.integration
-def test_what_others_write_is_only_text(rig: Rig, person: _Browser) -> None:
+def test_what_others_write_is_only_text(rig: Rig, person: Browser) -> None:
     evil = "<img src=x onerror=alert(1)>"
-    rig.how(testbench=_ALL_THERE | {"station": {"answers": True, "openfollow": evil, "in_use_by": evil}})
+    rig.how(testbench=ALL_THERE | {"station": {"answers": True, "openfollow": evil, "in_use_by": evil}})
     person.until(f"{evil}. A run waits")
     wanted = {"profile": evil, "scopes": [evil], "tests": []}
-    with rig.from_the_command_line(by=evil, now=evil, source=evil, wanted=wanted, plan=_plan(evil)):
+    with rig.from_the_command_line(by=evil, now=evil, source=evil, wanted=wanted, plan=plan(evil)):
         for path in ("/", "/status"):
             seen = person.see(path)
             assert evil in seen.text and not seen.all("img")

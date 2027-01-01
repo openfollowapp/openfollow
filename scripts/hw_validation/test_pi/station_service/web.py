@@ -499,6 +499,7 @@ class Web:
             return small("It was started on the command line: make station-check ARGS=stop ends it.")
         return tags.button(
             "Stop the run",
+            id=f"stop-{going['id']}",  # the page is renewed and the focus stays on the same one
             cls="btn btn-outline-danger",
             disabled=going["state"] == "stopping",
             hx_post=f"/orders/{going['id']}/stop",
@@ -520,6 +521,7 @@ class Web:
                 tags.div(tags.div(order_title(job), cls="fw-semibold"), small(order_details(job)), cls="me-auto"),
                 tags.button(
                     "Remove",
+                    id=f"remove-{job['id']}",
                     cls="btn btn-sm btn-outline-secondary",
                     aria_label=f"Remove order {job['id']}",
                     hx_post=f"/orders/{job['id']}/stop",
@@ -618,11 +620,14 @@ class Web:
         listed = self._service.reports()
         before = [each for each in [*(head["name"] for head in listed["newest"]), *listed["older"]] if each < name]
         body = tags.div(
-            report_page.heading(run, goes_on),
+            tags.div(
+                tags.div(report_page.heading(run, goes_on), cls="me-auto"),
+                report_page.choose_earlier(name, before, earlier),
+                cls="d-flex flex-wrap align-items-start gap-3",
+            ),
             *report_page.notes(run, goes_on),
-            *report_page.found(run),
-            report_page.choose_earlier(name, before, earlier),
             earlier and report_page.compared(run),
+            *report_page.found(run),
             report_page.assistants(run),
             cls="p-4 vstack gap-3",
         )

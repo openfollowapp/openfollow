@@ -36,7 +36,7 @@ from openfollow.runtime.latency_warning import HEADLINE as LATENCY_WARNING_HEADL
 from openfollow.runtime.latency_warning import INFO as LATENCY_WARNING_INFO
 from openfollow.runtime.latency_warning import MESSAGE as LATENCY_WARNING_MESSAGE
 from openfollow.runtime.latency_warning import card_showing as latency_card_showing
-from openfollow.runtime.marker_prediction import prediction_offset, turn_at_reversal
+from openfollow.runtime.marker_prediction import note_stick, prediction_offset, turn_at_reversal
 from openfollow.runtime.marker_smoothing import land_sent_point, smoothed_sent_point
 from openfollow.runtime.marker_velocity import MarkerVelocityState, estimate_marker_velocity
 from openfollow.runtime.overlay_draw_style import STATUS_LEVELS, status_level
@@ -549,6 +549,7 @@ def build_marker_visual_state(
     # With the feature off every marker runs on Off: the real position, unpredicted and unsmoothed.
     chosen = _effective_profiles(app._config)
     profiles = {name: app._config.marker.prediction_profile(name) for name in set(chosen.values())}
+    stick_moves = app._input_manager.take_stick_moves() if app._input_manager is not None else {}
     for marker_id in controlled_set:
         marker = app._server.get_marker(marker_id)
         if marker is None:
@@ -558,6 +559,7 @@ def build_marker_visual_state(
         # A zone's lift easing in moves the sent Z, so it is in the velocity; the prediction
         # is not, or it would feed back into the velocity it is built from.
         lx, ly, lz = marker.lifted_pos
+        note_stick(vstate, (lx, ly), stick_moves.get(marker_id))
         velocity = estimate_marker_velocity(vstate, (lx, ly, lz), dt)
         jumped = turn_at_reversal(vstate, profile.reversal, profile.prediction_ms, dt)
         dx, dy = prediction_offset(vstate, profile.prediction_ms, dt, profile.return_ms)

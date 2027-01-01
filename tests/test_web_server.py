@@ -8526,15 +8526,15 @@ def test_restore_suggested_values_fills_every_profile_field_from_its_suggestion(
     assert suggested == {
         "slow_prediction_ms": "200",
         "slow_return_ms": "250",
-        "slow_smoothing_ms": "150",
+        "slow_smoothing_ms": "50",
         "slow_reversal": "glide",
         "medium_prediction_ms": "300",
         "medium_return_ms": "150",
-        "medium_smoothing_ms": "100",
+        "medium_smoothing_ms": "0",
         "medium_reversal": "marker",
         "fast_prediction_ms": "300",
         "fast_return_ms": "150",
-        "fast_smoothing_ms": "50",
+        "fast_smoothing_ms": "0",
         "fast_reversal": "ahead",
     }
     assert re.search(r'<button type="button" class="secondary small"[^>]*>Restore suggested values</button>', body)

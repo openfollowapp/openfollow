@@ -7,10 +7,10 @@ Speed limits, the default operating speed, the home position markers snap back t
 Values are in metres per second (m/s); on a station set to imperial units, enter feet per second and the stored metric value is shown under each field.
 
 - **Min Speed** – the slowest the marker can travel; the bottom of the range operators step through with the Speed up / down controls. Must be ≥ 0. Default `0.1` m/s.
-- **Max Speed** – the fastest the marker can travel. Must be ≥ 0 and not lower than Min Speed. Default `10.0` m/s.
+- **Max Speed** – the fastest a marker travels by keyboard, gamepad, 3D Mouse or Touch Remote, whatever the sensitivity. Height has the same limit but counts on its own, so raising a marker does not slow it down across the stage. Dragging with the mouse, Reset and OSC positions set a position and are not limited. Must be ≥ 0 and not lower than Min Speed. Default `10.0` m/s.
 - **Default Speed** – the speed applied to any marker when the station starts, and to any marker whose speed the operator hasn't adjusted. Must fall within the Min–Max range. Default `5.0` m/s.
 
-> Each marker keeps its own live speed during a show; two operators on two gamepads adjust independently. Changing Min Speed or Max Speed takes effect the next time an operator adjusts speed – it does not snap the current live speed.
+> Each marker keeps its own live speed during a show; two operators on two gamepads adjust independently. Lowering Max Speed applies at once: a faster marker moves at the new maximum, and at its own live speed again once the maximum allows it. Changing Min Speed takes effect the next time an operator adjusts speed.
 
 ## Default Position (on reset)
 
@@ -47,7 +47,7 @@ Two things this does **not** change, because they already follow the picture:
 Shown while **Output prediction** is on under Features. Each marker this station controls runs one of four profiles, chosen per marker under Markers & Zones (or by OSC, a key or a gamepad button): **Off**, **Slow**, **Medium** and **Fast**. This table sets what each profile does; every marker on a profile follows its values. The values belong to the rig rather than the station, so they travel with export, import and a push to other stations.
 
 - **Prediction (ms)** – how far ahead the marker is sent along its current speed, `0` to `1000`.
-- **Return time (ms)** – how long the sent point takes to come back onto a marker that stops or clearly slows down, `0` to `2000`. After a stop the sent point halts where it is and eases back, starting slowly, so lights do not snap back from their overshoot. Longer is calmer, but the lights stay past the stop for longer; how far they run past it does not change. Below `200` it comes back as at `200`; `0` takes the prediction back at once.
+- **Return time (ms)** – how long the sent point takes to come back onto a marker that stops or clearly slows down, `0` to `2000`. After a stop the sent point halts where it is and eases back, starting slowly, so lights do not snap back from their overshoot. Longer is calmer, but the lights stay past the stop for longer; how far they run past it does not change. Below `200` it comes back as at `200`, with a gamepad, a 3D Mouse or the touch remote's stick below `100` as at `100`; `0` takes the prediction back at once.
 - **Output smoothing (ms)** – how long the position every output sends (PSN, OTP, RTTrPM and the OSC transmitter) takes to come within a tenth of a move, `0` to `1000`; `0` sends the position as it is.
 - **On reversal** – what the sent point does when the marker turns back against its prediction:
   - **Glide back** – returns over the return time, like after a stop. Calm, but the light runs on past the turn first.
@@ -58,15 +58,15 @@ Shown while **Output prediction** is on under Features. Each marker this station
 
 | Profile | Prediction | Return time | Output smoothing | On reversal | Meant for |
 |---|---|---|---|---|---|
-| Slow | 200 ms | 250 ms | 150 ms | Glide back | a performer who walks slowly or stands a lot |
-| Medium | 300 ms | 150 ms | 100 ms | Jump to marker | normal walking with a lot of movement |
-| Fast | 300 ms | 150 ms | 50 ms | Jump ahead | running |
+| Slow | 200 ms | 250 ms | 50 ms | Glide back | a performer who walks slowly or stands a lot |
+| Medium | 300 ms | 150 ms | 0 ms | Jump to marker | normal walking with a lot of movement |
+| Fast | 300 ms | 150 ms | 0 ms | Jump ahead | running |
 
-The suggestions do not know the lights: OpenFollow has no fixture model. A prediction a little under the time the lights need to catch up suits them; at or above it they overshoot every stop. Tune the values to the rig.
+The suggestions do not know the lights: OpenFollow has no fixture model. A prediction a little under the time the lights need to catch up suits them; at or above it they overshoot every stop. The suggested 300 ms fits lights that catch up in 0.3 s or more. Faster lights need a lower value: for lights that take 0.15 s, 150 ms follows the marker much more closely than 300 ms. Tune the values to the rig.
 
 ### How the sent point moves
 
-The prediction builds up and turns over about a quarter of a second, so a short nudge, a wobbling stick or a gentle turn barely moves the sent point.
+The prediction builds up and turns over about half a second, so a short nudge or a gentle turn barely moves the sent point. A marker steered by a gamepad, a 3D Mouse or the touch remote's stick gets it in about 0.2 s, and already at a slow walk: these change speed gradually, so the sent point needs less protection. While another input moves the marker too, the slower build-up applies.
 
 A reversal counts once the marker heads more than 120° against the prediction for 50 ms, at 0.2 m/s or more, with the sent point at least 5 cm ahead of the marker. A corner of less than 120° is a turn, not a reversal. **Jump ahead** also counts a turn back that takes up to 250 ms, at 0.5 m/s or more before and after, even when the sent point is already back on the marker.
 

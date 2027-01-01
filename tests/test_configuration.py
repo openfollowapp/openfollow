@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import os
@@ -16,6 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import tomli_w
 
 from openfollow.configuration import (
     CALIBRATION_SOURCE_MAX_LEN,
@@ -4968,6 +4970,71 @@ def test_marker_config_profile_values_survive_a_save(temp_config_path) -> None:
     )
     loaded = load_config(str(temp_config_path)).marker
     assert (loaded.medium_prediction_ms, loaded.medium_reversal) == (420, "ahead")
+
+
+# What a 0.6.0 station saves while it still has that release's suggestions.
+_FORMER_PROFILES = {
+    "slow": {"prediction_ms": 200, "return_ms": 250, "smoothing_ms": 150, "reversal": "glide"},
+    "medium": {"prediction_ms": 300, "return_ms": 150, "smoothing_ms": 100, "reversal": "marker"},
+    "fast": {"prediction_ms": 300, "return_ms": 150, "smoothing_ms": 50, "reversal": "ahead"},
+}
+
+
+def _former_marker(**changed: object) -> dict[str, object]:
+    """The profile keys of a 0.6.0 ``[marker]``, with *changed* set by the operator."""
+    values = {f"{name}_{key}": value for name, row in _FORMER_PROFILES.items() for key, value in row.items()}
+    return {**values, **changed}
+
+
+def _load_marker(path, marker: dict[str, object]) -> MarkerConfig:
+    path.write_text(tomli_w.dumps({"marker": marker}), encoding="utf-8")
+    return load_config(str(path)).marker
+
+
+def _smoothing(marker: MarkerConfig) -> tuple[int, int, int]:
+    return marker.slow_smoothing_ms, marker.medium_smoothing_ms, marker.fast_smoothing_ms
+
+
+def test_profiles_at_the_former_suggestions_load_as_the_suggestions(temp_config_path) -> None:
+    from openfollow.configuration import SUGGESTED_PREDICTION_PROFILES
+
+    marker = _load_marker(temp_config_path, _former_marker())
+    for name, suggested in SUGGESTED_PREDICTION_PROFILES.items():
+        assert marker.prediction_profile(name) == suggested
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [{"slow_smoothing_ms": 200}, {"slow_prediction_ms": 250}, {"slow_return_ms": 0}, {"slow_reversal": "ahead"}],
+)
+def test_a_profile_the_operator_changed_is_kept_whole(temp_config_path, changed: dict[str, object]) -> None:
+    marker = _load_marker(temp_config_path, _former_marker(**changed))
+    want = {**_FORMER_PROFILES["slow"], **{key.removeprefix("slow_"): value for key, value in changed.items()}}
+    assert dataclasses.asdict(marker.prediction_profile("slow")) == want
+    # The profiles beside it still move on.
+    assert _smoothing(marker)[1:] == (0, 0)
+
+
+def test_a_profile_written_only_in_part_is_kept(temp_config_path) -> None:
+    assert _load_marker(temp_config_path, {"slow_smoothing_ms": 150}).slow_smoothing_ms == 150
+
+
+def test_former_suggestions_chosen_after_the_update_survive_every_load(temp_config_path) -> None:
+    path = str(temp_config_path)
+    _load_marker(temp_config_path, _former_marker())
+    cfg = load_config(path)
+    cfg.marker.slow_smoothing_ms, cfg.marker.medium_smoothing_ms, cfg.marker.fast_smoothing_ms = 150, 100, 50
+    save_config(cfg, path)
+    for _ in range(2):
+        cfg = load_config(path)
+        assert _smoothing(cfg.marker) == (150, 100, 50)
+        save_config(cfg, path)
+
+
+@pytest.mark.parametrize("raw", ["abc", None, True, 0, -1, 3, [1]])
+def test_marker_config_always_holds_this_builds_suggestions_revision(raw: object) -> None:
+    default = MarkerConfig().suggested_profiles_revision
+    assert MarkerConfig(suggested_profiles_revision=raw).suggested_profiles_revision == default  # type: ignore[arg-type]
 
 
 def test_marker_config_coerces_all_boolean_flags() -> None:

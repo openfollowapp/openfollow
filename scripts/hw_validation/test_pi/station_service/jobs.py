@@ -155,6 +155,35 @@ class Jobs:
     def running(self) -> dict[str, Any] | None:
         return next((job for job in self.all() if job["state"] == RUNNING), None)
 
+    def unordered(self) -> float | None:
+        """Since when a run goes on that nobody ordered here, one from the command line."""
+        if not _alive(self.runs / "running.lock"):
+            return None
+        file, ours = self.runs / "running.pid", self.running()
+        try:
+            pid, since = int(file.read_text(encoding="utf-8")), file.stat().st_mtime
+            os.kill(pid, 0)
+        except (OSError, ValueError):  # the lock is held for a moment by a command that is no run
+            return None
+        return None if ours is not None and ours["pid"] == pid else since
+
+    def waits_for(self, job: dict[str, Any]) -> str:
+        """What keeps an order from starting."""
+        going = self.running()
+        if not job["due"]:
+            return "its time"
+        if going is not None and self.unordered() is None:
+            return f"order {going['id']}"
+        if job["not_before"] > self._clock():
+            if job["kind"] == RESTORE:
+                return "the next try"
+            return (
+                "a run from the command line"
+                if self.unordered() is not None
+                else "the Testbench, which is in use for a moment"
+            )
+        return "its turn"
+
     def end(self, number: int, by: str) -> dict[str, Any]:
         """Take a waiting order from the list, or stop the run; that still restores the station's settings."""
         with self._lock:

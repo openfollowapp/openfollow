@@ -139,7 +139,12 @@ class _FakeInputManager:
         self._controller_info = controller_info or []
         self._kbd_connected = keyboard_connected
         self._flash_marker = flash_marker
+        self.stick_moves: dict[int, tuple[tuple[float, float], tuple[float, float]]] = {}
         self.mouse3d_manager = SimpleNamespace(connected=mouse3d_connected)
+
+    def take_stick_moves(self) -> dict[int, tuple[tuple[float, float], tuple[float, float]]]:
+        moves, self.stick_moves = self.stick_moves, {}
+        return moves
 
     def identify_flash_marker(self) -> int | None:
         return self._flash_marker
@@ -2164,6 +2169,23 @@ class TestPredictionProfiles:
         assert max(steps) < 0.06
         assert marker.sent_pos == marker.pos
 
+    @pytest.mark.parametrize(("profile", "most_behind"), [("slow", 0.04), ("medium", 0.0), ("fast", 0.0)])
+    def test_a_start_from_rest_is_sent_without_delay_except_a_little_on_slow(
+        self, profile: str, most_behind: float
+    ) -> None:
+        app, marker = self._app()
+        app._config.marker_prediction_profiles = {1: profile}
+        for _ in range(30):
+            _build(app)
+        behind = []
+        for _ in range(60):
+            x, y, z = marker.pos
+            marker.set_pos(x + 2.0 * _FRAME_DT, y, z)
+            _build(app)
+            behind.append(marker.pos[0] - _sent_x(marker))
+        assert max(behind) <= most_behind + 1e-9
+        assert (max(behind) > 0.01) is (profile == "slow")
+
     @pytest.mark.parametrize(("profile", "jumps"), [("slow", False), ("medium", True), ("fast", True)])
     def test_a_reversal_jumps_only_where_the_profile_says(self, profile: str, jumps: bool) -> None:
         app, marker = self._app()
@@ -2180,9 +2202,11 @@ class TestPredictionProfiles:
 
     def test_a_jump_ahead_lands_ahead_without_smoothing_it_away(self) -> None:
         app, marker = self._app()
+        app._config.marker.fast_smoothing_ms = 500
         app._config.marker_prediction_profiles = {1: "fast"}
         TestOutputPrediction._walk(app, marker, vx=2.0)
-        for _ in range(30):
+        # Read right after the jump: later the smoothing trails the new direction anyway.
+        for _ in range(8):
             x, y, z = marker.pos
             marker.set_pos(x - 2.0 * _FRAME_DT, y, z)
             _build(app)
@@ -2200,6 +2224,34 @@ class TestPredictionProfiles:
             _build(app)
         # Reversed 0.1 s ago, past the 50 ms hold: the jump left only the new direction's first build-up.
         assert abs(_sent_x(marker) - marker.pos[0]) < 0.1
+
+    @staticmethod
+    def _leads(*, stick: bool, other_writer: bool = False) -> list[float]:
+        """The prediction of each frame of a walk from rest; *other_writer* moves the marker beside the stick."""
+        app, marker = TestOutputPrediction._app(horizon_ms=300, return_ms=150)
+        app._input_manager = _FakeInputManager()
+        _build(app)
+        leads = []
+        for _ in range(60):
+            x, y, z = marker.pos
+            if other_writer:
+                x += 0.5 * _FRAME_DT
+            after = x + (1.0 if other_writer else 1.5) * _FRAME_DT
+            marker.set_pos(after, y, z)
+            if stick:
+                app._input_manager.stick_moves = {1: ((x, y), (after, y))}
+            _build(app)
+            leads.append(_shift(marker)[0])
+        return leads
+
+    def test_a_stick_gets_its_prediction_sooner_than_any_other_input(self) -> None:
+        stick, other = self._leads(stick=True), self._leads(stick=False)
+        assert stick[15] > 0.9 * 0.45
+        assert other[15] < 0.5 * 0.45
+        assert stick[-1] == pytest.approx(0.45, abs=0.01)
+
+    def test_a_marker_moved_by_more_than_the_stick_keeps_the_usual_prediction(self) -> None:
+        assert self._leads(stick=True, other_writer=True) == pytest.approx(self._leads(stick=False))
 
     def test_the_card_names_a_profile_that_is_not_off(self) -> None:
         app, marker = self._app()

@@ -115,6 +115,7 @@ from openfollow.configuration import (
     load_config_for_save,
     marker_id_list,
     migrate_speed_defaults,
+    migrate_suggested_profiles,
     migrate_ui_keys,
     migrate_zone_keys,
     park_changes_applied,
@@ -3920,6 +3921,7 @@ def _apply_import_data(current_cfg: AppConfig, data: dict[str, Any], *, pushed: 
         if "video_source_type" in data:
             # A whole export; a body naming single settings means the speeds it names.
             migrate_speed_defaults(marker_data)
+        migrate_suggested_profiles(marker_data)
         apply_section_data(cfg, "marker", strip_device_local_fields("marker", marker_data))
         apply_section_data(cfg, "movement", strip_device_local_fields("movement", marker_data))
 

@@ -1,0 +1,112 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 OpenFollow Project
+# Copyright (C) 2026 Paul Hermann and Michel Honold
+"""Packets to try a reader on, with values that no code of OpenFollow had a hand in.
+
+``PSN`` and ``OTP`` were packed by software from elsewhere, out of the values beside them. For RTTrPM no such encoder
+was at hand: there OpenFollow packed the bytes, and the values are what the protocol's own sample code read in them.
+All three projects are under the MIT license; none of their code is here.
+
+- PSN: ``psn_encoder`` of https://github.com/vyv/psn-cpp at 0e0677cb, built for a 64-bit machine, where the
+  packet header ends in 4 bytes of padding that hold whatever was in memory
+- OTP: the layers of https://github.com/dsmurfin/OTPKit at 159b1f25
+- RTTrPM: the Python classes of https://github.com/RTTrP/RTTrP-v2.4.2.0 at 372a569e
+"""
+
+from __future__ import annotations
+
+from typing import Any, NamedTuple
+
+
+class Packet(NamedTuple):
+    output: str  # as the readers are called
+    data: bytes
+    holds: dict[str, Any]  # by the names of the fields of ``Frame``
+
+
+PACKETS = {
+    "psn data": Packet(
+        "psn",
+        bytes.fromhex("""
+        556794800000100039300000000000000200c901d8df576f01007c800100648000000c009eef83c00000b8400000204001000c00
+        0000004000000000000000bf02000c000000803e0000003f0000403f030004000000003f04000c0000001041000000410000e040
+        05000c00000080bf000000c0000040c0060008000c30000000000000409c108000000c00000000006f1283ba00509a44
+        """),
+        {
+            "output": "psn",
+            "sequence": 201,
+            "places": {1: (-4.123, 5.75, 2.5), 40000: (0.0, -0.001, 1234.5)},
+            "speeds": {1: (2.0, 0.0, -0.5)},
+            "valid": {1: 0.5},
+        },
+    ),
+    "psn info": Packet(
+        "psn",
+        bytes.fromhex("""
+        56674c8000001000393000000000000002000401d8df576f01000900412073746174696f6e0200278001000a800000060053c3b8
+        72656e0700048000000000409c0d8000000900e697a5e69cace8aa9e
+        """),
+        {"output": "psn info", "sequence": 4, "names": {1: "Søren", 7: "", 40000: "日本語"}},
+    ),
+    "otp transform": Packet(
+        "otp",
+        bytes.fromhex("""
+        4f54502d45312e3539000000000101010000000102030405060708090a0b0c0d0e0fee6b28000000000000000000004120737461
+        74696f6e0000000000000000000000000000000000000000000000000100bec80000000000003039800000000000010057640001
+        00000001000000000000300c00000000000000001a0002001e848000000000fff85ee00000000900000008000000070000000f00
+        0100ffc116880057bcf0002625a00000000e0003055d4a8000000000000000010001002764000200011170000000000000300c00
+        000000000000000f00018000000000ffffffff0012d6440001002664000100000003000000000000300c00000000000000000e00
+        03000000010000000200000003
+        """),
+        {
+            "output": "otp",
+            "sequence": 4_000_000_000,
+            "systems": {200},
+            "places": {1: (-4.123, 5.75, 2.5), 70000: (0.0, -0.001, 1234.5)},  # in micrometres, in millimetres
+        },
+    ),
+    "otp names": Packet(
+        "otp",
+        bytes.fromhex("""
+        4f54502d45312e35390000000002009e0000000102030405060708090a0b0c0d0e0f000000050000000000000000004120737461
+        74696f6e00000000000000000000000000000000000000000000000002005b000000000001005380000000000700010000000153
+        c3b872656e0000000000000000000000000000000000000000000000000000c8000200011170466f6c6c6f7773706f7420737461
+        67652072696768742c2066726f6e74206c65
+        """),
+        {
+            "output": "otp names",
+            "sequence": 5,
+            "systems": {7, 200},
+            "names": {1: "Søren", 70000: "Followspot stage right, front le"},
+        },
+    ),
+    "otp modules": Packet(
+        "otp",
+        bytes.fromhex("""
+        4f54502d45312e3539000000000200570000000102030405060708090a0b0c0d0e0f000000060000000000000000004120737461
+        74696f6e000000000000000000000000000000000000000000000000010014000000000001000c000000000000000100000003
+        """),
+        {"output": "otp names", "sequence": 6},
+    ),
+    "otp systems": Packet(
+        "otp",
+        bytes.fromhex("""
+        4f54502d45312e3539000000000200520000000102030405060708090a0b0c0d0e0f000000070000000000000000004120737461
+        74696f6e00000000000000000000000000000000000000000000000003000f0000000000010007800000000007c8
+        """),
+        {"output": "otp names", "sequence": 7, "systems": {7, 200}},
+    ),
+    "rttrpm": Packet(
+        "rttrpm",
+        bytes.fromhex("""
+        415443340002ee6b280000007200000000020100280653706f7420310102001d0000c0107df3b645a1cb40170000000000004004
+        00000000000001003816466f6c6c6f7773706f742073746167652072696768740102001d00000000000000000000bf50624dd2f1
+        a9fc40934a0000000000
+        """),
+        {
+            "output": "rttrpm",
+            "sequence": 4_000_000_000,
+            "places": {"Spot 1": (-4.123, 5.75, 2.5), "Followspot stage right": (0.0, -0.001, 1234.5)},
+        },
+    ),
+}

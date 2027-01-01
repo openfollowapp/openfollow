@@ -6,10 +6,11 @@
 from __future__ import annotations
 
 import itertools
+import math
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
-from .runner import SPEED, Context, Pico
+from .runner import HOME, SPEED, Context, Pico
 from .station import Motion
 
 STILL_M = 0.01  # a marker that moved less stood still
@@ -40,6 +41,59 @@ def expect_move(ctx: Context, motion: Motion, what: str, marker: int, direction:
         else:
             ctx.expect(abs(moved[axis]) < STILL_M, f"{what}: marker {marker} also moved {moved[axis]:.2f} m in {name}")
     expect_still(ctx, motion, what, 3 - marker)
+
+
+# What share of the full speed each response curve gives for a share ``x`` of the travel past the deadzone.
+CURVES: dict[str, Callable[[float], float]] = {
+    "linear": lambda x: x,
+    "square": lambda x: x * x,
+    "log": lambda x: (1000**x - 1) / 999,
+}
+
+
+def expect_curves(ctx: Context, pico: Pico, axis: str, marker: int, section: str, deadzone: float) -> None:
+    """Each response curve, chosen in ``section``, moves ``marker`` in +X at its own speed for part of the travel."""
+    for curve, share in CURVES.items():
+        ctx.station.submit(f"/section/{section}", enabled="on", curve=curve)  # a checkbox left out is off
+        time.sleep(2)  # OpenFollow does not say when it uses them
+        for travel in (0.5, 0.8):
+            ctx.station.place({marker: HOME})
+            motion = push(ctx, pico, f"axis {axis} {round(travel * 1000)}", seconds=1.2)
+            wanted = SPEED * share((travel - deadzone) / (1 - deadzone))
+            speed = motion.speed(marker, 0)
+            ctx.note(f"{curve}_{round(travel * 100)}_m_s", round(speed, 3))
+            ctx.expect(
+                abs(speed - wanted) <= max(SPEED_SHARE * wanted, 0.02),
+                f"{curve}: {travel:.0%} of the travel moved marker {marker} at {speed:.2f} m/s, not {wanted:.2f}",
+            )
+            expect_still(ctx, motion, f"{curve} at {travel:.0%}", 3 - marker)
+
+
+def expect_diagonal(ctx: Context, pico: Pico, axes: tuple[str, str], up: int, marker: int, section: str) -> None:
+    """A push between ``axes`` moves ``marker`` in its direction, whichever curve ``section`` uses.
+
+    ``up`` is the sign of the second axis that moves the marker in +Y.
+    """
+    for curve in ("linear", "square", "log"):
+        ctx.station.submit(f"/section/{section}", enabled="on", curve=curve)  # a checkbox left out is off
+        time.sleep(2)  # OpenFollow does not say when it uses them
+        speeds = {}
+        for angle in (0, 20, 45):
+            ctx.station.place({marker: HOME})
+            first, second = 800 * math.cos(math.radians(angle)), up * 800 * math.sin(math.radians(angle))
+            # Both in one command: an axis that starts earlier bends the way.
+            motion = push(ctx, pico, f"axis {axes[0]} {round(first)} {axes[1]} {round(second)}", seconds=1.2)
+            x, y, _ = motion.moved(marker)
+            way = math.degrees(math.atan2(y, x))
+            speeds[angle] = math.hypot(motion.speed(marker, 0), motion.speed(marker, 1) if angle else 0.0)
+            ctx.note(f"{curve}_{angle}_deg", round(way, 1))
+            ctx.note(f"{curve}_{angle}_m_s", round(speeds[angle], 3))
+            # The gamepad's sticks have 255 steps, which alone is up to 0.7 degrees.
+            ctx.expect(abs(way - angle) <= 1, f"{curve}: a push at {angle} degrees moved marker {marker} at {way:.1f}")
+            ctx.expect(
+                abs(speeds[angle] - speeds[0]) <= SPEED_SHARE * speeds[0],
+                f"{curve}: a push at {angle} degrees gave {speeds[angle]:.2f} m/s, a straight one {speeds[0]:.2f}",
+            )
 
 
 def expect_still(ctx: Context, motion: Motion, what: str, *markers: int) -> None:

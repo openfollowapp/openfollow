@@ -7,8 +7,8 @@ Speed limits, the default operating speed, the home position markers snap back t
 Values are in metres per second (m/s); on a station set to imperial units, enter feet per second and the stored metric value is shown under each field.
 
 - **Min Speed** – the slowest the marker can travel; the bottom of the range operators step through with the Speed up / down controls. Must be ≥ 0. Default `0.1` m/s.
-- **Max Speed** – the fastest the marker can travel. Must be ≥ 0 and not lower than Min Speed. Default `3.0` m/s.
-- **Default Speed** – the speed applied to any marker when the station starts, and to any marker whose speed the operator hasn't adjusted. Must fall within the Min–Max range. Default `2.0` m/s.
+- **Max Speed** – the fastest the marker can travel. Must be ≥ 0 and not lower than Min Speed. Default `10.0` m/s.
+- **Default Speed** – the speed applied to any marker when the station starts, and to any marker whose speed the operator hasn't adjusted. Must fall within the Min–Max range. Default `5.0` m/s.
 
 > Each marker keeps its own live speed during a show; two operators on two gamepads adjust independently. Changing Min Speed or Max Speed takes effect the next time an operator adjusts speed – it does not snap the current live speed.
 
@@ -58,9 +58,9 @@ Shown while **Output prediction** is on under Features. Each marker this station
 
 | Profile | Prediction | Return time | Output smoothing | On reversal | Meant for |
 |---|---|---|---|---|---|
-| Slow | 200 ms | 250 ms | 150 ms | Glide back | a performer who walks slowly or stands a lot |
-| Medium | 300 ms | 150 ms | 100 ms | Jump to marker | normal walking with a lot of movement |
-| Fast | 300 ms | 150 ms | 50 ms | Jump ahead | running |
+| Slow | 200 ms | 250 ms | 50 ms | Glide back | a performer who walks slowly or stands a lot |
+| Medium | 300 ms | 150 ms | 0 ms | Jump to marker | normal walking with a lot of movement |
+| Fast | 300 ms | 150 ms | 0 ms | Jump ahead | running |
 
 The suggestions do not know the lights: OpenFollow has no fixture model. A prediction a little under the time the lights need to catch up suits them; at or above it they overshoot every stop. Tune the values to the rig.
 

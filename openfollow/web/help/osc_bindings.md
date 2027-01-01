@@ -16,7 +16,7 @@ Outbound OSC messages for consoles, media servers and show control. Each transmi
 - **Hotkey** – **Key**, **Modifiers**, **Edge** (Press or Release).
 - **Controller button** – **Button** and **Edge**.
 - **MIDI message** – **Type**, **Patch**, **Channel**, **Number**, **Value**; blank matches anything. **Capture** fills them from the next MIDI message.
-- **Fader on change** – fires when the **Fader** changes, at most **Rate (Hz)** times per second.
+- **Fader on change** – fires when the **Fader** changes, at most **Rate (Hz)** times per second. The value it stops at is always sent.
 
 An orange outline means a keyboard or gamepad action uses the same key or button: one press does both.
 

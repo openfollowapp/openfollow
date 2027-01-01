@@ -19,6 +19,7 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -3051,7 +3052,7 @@ class TestFaderOnChangeDispatch:
 
     def test_throttle_drops_burst(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """At rate_hz=60 (~16.67 ms) the second event falls inside the
-        throttle window and is dropped; a third past the window fires.
+        throttle window and is held back; a third past the window fires.
         Drives the time source so the test is hermetic."""
         manager, svc = _manager(fader_values={1: 0.5})
         manager.restart(
@@ -3069,7 +3070,7 @@ class TestFaderOnChangeDispatch:
         manager._handle_fader_change(1, 0.4)
         manager.process_pending_events()
         assert len(svc.calls) == 1
-        clock_holder[0] += 0.01  # inside the window – dropped
+        clock_holder[0] += 0.01  # inside the window – held back
         manager._handle_fader_change(1, 0.6)
         manager.process_pending_events()
         assert len(svc.calls) == 1
@@ -3266,7 +3267,7 @@ class TestMarkerFaderOnChangeDispatch:
         manager._handle_marker_fader_change(4, 0.4)
         manager.process_pending_events()
         assert len(svc.calls) == 1
-        clock_holder[0] += 0.01  # inside the window – dropped
+        clock_holder[0] += 0.01  # inside the window – held back
         manager._handle_marker_fader_change(4, 0.6)
         manager.process_pending_events()
         assert len(svc.calls) == 1
@@ -4090,6 +4091,188 @@ class TestEgressPin:
         state["address"] = ""
         manager._tick_once()
         assert manager.ring_buffer_for("row-1")[-1].error == "interface eth1 is down"
+
+
+# ---------------------------------------------------------------------------
+# Fader on change: the value a fader stops at
+# ---------------------------------------------------------------------------
+
+
+def _indexed_fader_rig(**trigger: Any) -> tuple[OscTransmitterManager, _FakeOscService, Any]:
+    live = {1: 0.0}
+    manager, svc = _manager(fader_values=live)
+    row = _row(
+        marker_id=None,
+        address="/lvl",
+        args=["[fader]"],
+        default_fader=1,
+        trigger=FaderOnChangeTrigger(**({"fader": 1, "rate_hz": 30} | trigger)),
+    )
+    manager.restart(OscTransmittersConfig(transmitters=[row]))
+
+    def move(value: float) -> None:
+        live[1] = value
+        manager._handle_fader_change(1, value)
+
+    return manager, svc, move
+
+
+def _marker_fader_rig(**trigger: Any) -> tuple[OscTransmitterManager, _FakeOscService, Any]:
+    live = {4: 0.0}
+    manager, svc = _manager(markers={4: _FakeMarker((1.0, 2.0, 3.0))}, marker_fader_values=live)
+    row = _row(
+        marker_id=4,
+        address="/lvl",
+        args=["[markerfader]"],
+        trigger=FaderOnChangeTrigger(**({"marker_id": 4, "rate_hz": 30} | trigger)),
+    )
+    manager.restart(OscTransmittersConfig(transmitters=[row]))
+
+    def move(value: float) -> None:
+        live[4] = value
+        manager._handle_marker_fader_change(4, value)
+
+    return manager, svc, move
+
+
+@pytest.mark.parametrize("rig", [_indexed_fader_rig, _marker_fader_rig], ids=["fader", "marker-fader"])
+class TestFaderRestingValue:
+    """The value a fader stops at reaches the receiver, whatever the rate."""
+
+    @pytest.fixture
+    def clock(self, monkeypatch: pytest.MonkeyPatch) -> list[float]:
+        now = [1000.0]
+        monkeypatch.setattr("openfollow.osc.transmitter.time.monotonic", lambda: now[0])
+        return now
+
+    @pytest.mark.parametrize("rate_hz", [1, 10, 30, 60])
+    @pytest.mark.parametrize("sweep_s", [0.1, 0.5])
+    def test_a_sweep_ends_on_the_value_it_stopped_at(
+        self, rig: Any, clock: list[float], rate_hz: int, sweep_s: float
+    ) -> None:
+        manager, svc, move = rig(rate_hz=rate_hz)
+        sent_at: list[float] = []
+        steps = int(sweep_s * 1000)
+        for ms in range(2500):
+            clock[0] = 1000.0 + ms / 1000
+            if ms <= steps:
+                move(ms / steps)
+            before = len(svc.calls)
+            manager.process_pending_events()
+            sent_at += [clock[0]] * (len(svc.calls) - before)
+        assert svc.calls[-1][1] == [pytest.approx(1.0)]
+        gaps = [b - a for a, b in zip(sent_at, sent_at[1:], strict=False)]
+        assert min(gaps) >= 1.0 / rate_hz - 1e-6
+
+    def test_it_is_sent_once(self, rig: Any, clock: list[float]) -> None:
+        manager, svc, move = rig()
+        move(0.4)
+        manager.process_pending_events()
+        clock[0] += 0.01
+        move(0.6)
+        for _ in range(50):
+            clock[0] += 0.01
+            manager.process_pending_events()
+        assert [args for _a, args, *_ in svc.calls] == [[pytest.approx(0.4)], [pytest.approx(0.6)]]
+
+    def test_a_change_after_the_window_replaces_the_held_back_send(self, rig: Any, clock: list[float]) -> None:
+        manager, svc, move = rig()
+        move(0.4)
+        manager.process_pending_events()
+        clock[0] += 0.01
+        move(0.6)
+        clock[0] += 0.05
+        move(0.8)
+        manager.process_pending_events()
+        clock[0] += 1.0
+        manager.process_pending_events()
+        assert [args for _a, args, *_ in svc.calls] == [[pytest.approx(0.4)], [pytest.approx(0.8)]]
+
+    @pytest.mark.parametrize("change", ["removed", "disabled", "trigger", "another fader"])
+    def test_a_row_edited_meanwhile_sends_nothing_late(self, rig: Any, clock: list[float], change: str) -> None:
+        manager, svc, move = rig()
+        move(0.4)
+        manager.process_pending_events()
+        clock[0] += 0.01
+        move(0.6)
+        cfg = manager._rows["row-1"].cfg
+        rows = {
+            "removed": [],
+            "disabled": [replace(cfg, enabled=False)],
+            "trigger": [replace(cfg, trigger=HotkeyTrigger(key="F1"))],
+            "another fader": [replace(cfg, trigger=FaderOnChangeTrigger(fader=7))],
+        }[change]
+        manager.restart(OscTransmittersConfig(transmitters=rows))
+        clock[0] += 1.0
+        manager.process_pending_events()
+        assert len(svc.calls) == 1
+
+    @pytest.mark.parametrize(("rate_hz", "due_s"), [(30, 1 / 30), (1, 1.0)])
+    def test_a_new_rate_keeps_the_held_back_value(
+        self, rig: Any, clock: list[float], rate_hz: int, due_s: float
+    ) -> None:
+        manager, svc, move = rig(rate_hz=10)
+        move(0.4)
+        manager.process_pending_events()
+        clock[0] += 0.01
+        move(1.0)
+        cfg = manager._rows["row-1"].cfg
+        row = replace(cfg, trigger=replace(cfg.trigger, rate_hz=rate_hz))
+        manager.restart(OscTransmittersConfig(transmitters=[row]))
+        clock[0] = 1000.0 + due_s - 0.005
+        manager.process_pending_events()
+        assert len(svc.calls) == 1
+        clock[0] = 1000.0 + due_s + 0.001
+        manager.process_pending_events()
+        assert [args for _a, args, *_ in svc.calls] == [[pytest.approx(0.4)], [pytest.approx(1.0)]]
+
+    def test_a_held_back_value_survives_a_markers_edit_and_another_reload(self, rig: Any, clock: list[float]) -> None:
+        manager, svc, move = rig(rate_hz=1)
+        move(0.4)
+        manager.process_pending_events()
+        clock[0] += 0.01
+        move(1.0)
+        cfg = manager._rows["row-1"].cfg
+        row = replace(cfg, markers=[*cfg.markers, "7"])
+        for name in ("first", "second"):
+            manager.restart(OscTransmittersConfig(transmitters=[replace(row, name=name)]))
+        clock[0] += 1.0
+        manager.process_pending_events()
+        assert manager._rows["row-1"].cfg.name == "second"
+        assert svc.calls[-1][1] == [pytest.approx(1.0)]
+
+    def test_stop_drops_the_held_back_send(self, rig: Any, clock: list[float]) -> None:
+        manager, svc, move = rig()
+        move(0.4)
+        manager.process_pending_events()
+        clock[0] += 0.01
+        move(0.6)
+        manager.stop()
+        clock[0] += 1.0
+        manager.process_pending_events()
+        assert len(svc.calls) == 1
+
+    def test_an_idle_scheduler_wakes_when_it_is_due(self, rig: Any, clock: list[float]) -> None:
+        manager, _svc, move = rig(rate_hz=10)
+        move(0.4)
+        manager.process_pending_events()
+        clock[0] += 0.02
+        move(0.6)
+        assert _first_wait(manager) == pytest.approx(0.08)
+
+    def test_a_sleeping_scheduler_sends_it(self, rig: Any) -> None:
+        manager, svc, move = rig(rate_hz=10)
+        _start_asleep(manager)
+        try:
+            move(0.4)
+            move(0.6)
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and len(svc.calls) < 2:
+                time.sleep(0.01)
+        finally:
+            manager.stop()
+        assert svc.calls[-1][1] == [pytest.approx(0.6)]
+        assert len(svc.calls) == 2
 
 
 # ---------------------------------------------------------------------------

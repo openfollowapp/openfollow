@@ -765,7 +765,8 @@ def match_patches(patches: Sequence[MidiPatch], discovered: Sequence[DiscoveredD
 
     A device without a serial may serve several patches, but a free one is taken
     first. A patch that knows its socket takes the device of its name there, and
-    stands in on another only while no patch of another socket has it.
+    stands in on another only while no patch of another socket has it. All
+    patches of one absent unit stand in on the same one.
     """
     matched: dict[int, DiscoveredDevice] = {}
     # Every connected own unit first, so no fallback can take it.
@@ -778,7 +779,7 @@ def match_patches(patches: Sequence[MidiPatch], discovered: Sequence[DiscoveredD
             if own is not None:
                 matched[patch.id] = own
     claimed_sockets = {d.usb_socket for d in matched.values() if d.usb_socket}
-    socket_spare_of: dict[str, str] = {}
+    stand_ins: dict[tuple[str, str], list[DiscoveredDevice]] = {}
     claimed = {p.serial for p in patches if p.serial}
     spare_of: dict[str, str] = {}
     taken_ports: set[tuple[str, str]] = set()
@@ -801,18 +802,22 @@ def match_patches(patches: Sequence[MidiPatch], discovered: Sequence[DiscoveredD
                 for d in discovered
                 if not d.serial or (d.serial not in claimed and (d.serial, d.port_name) not in taken_ports)
             ]
-        if patch.usb_socket in socket_spare_of:
-            candidates = [d for d in candidates if d.usb_socket == socket_spare_of[patch.usb_socket]]
-        elif patch.serial or patch.usb_socket:
+        shared: list[DiscoveredDevice] = []
+        if patch.serial or patch.usb_socket:
+            # The unit the other patches of this absent one stand in on, its ports in use first.
+            in_use = stand_ins.setdefault((patch.serial, patch.usb_socket), [])
+            sockets = {d.usb_socket for d in in_use if d.usb_socket}
+            shared = in_use + [d for d in candidates if d.usb_socket in sockets]
             candidates = [d for d in candidates if d.usb_socket not in claimed_sockets]
         free = [d for d in candidates if d.serial or not any(d is taken for taken in matched.values())]
-        device = _by_port_name(patch, free) or _by_port_name(patch, candidates)
+        device = _by_port_name(patch, shared) or _by_port_name(patch, free) or _by_port_name(patch, candidates)
         if device is None:
             continue
         matched[patch.id] = device
         if not device.serial:
+            if patch.serial or patch.usb_socket:
+                in_use.append(device)
             if patch.usb_socket and device.usb_socket:
-                socket_spare_of[patch.usb_socket] = device.usb_socket
                 claimed_sockets.add(device.usb_socket)
             continue
         if patch.serial:
@@ -822,6 +827,19 @@ def match_patches(patches: Sequence[MidiPatch], discovered: Sequence[DiscoveredD
             taken_ports.add((device.serial, device.port_name))
             units_taken_by_port.add(device.serial)
     return matched
+
+
+def follow_to_socket(patches: Sequence[MidiPatch], devices: Sequence[dict[str, Any]], usb_socket: str) -> None:
+    """Save ``usb_socket`` on every patch of another socket that stands in on the unit there.
+
+    Called before a patch is bound to that unit: the binding claims it, which would
+    disconnect the others.
+    """
+    in_socket = {d.get("identifier") for d in devices if d.get("usb_socket") == usb_socket}
+    bound = bound_identifiers(patches, devices)
+    for patch in patches:
+        if patch.usb_socket and not patch.serial and bound[patch.id] in in_socket:
+            patch.usb_socket = usb_socket
 
 
 def _port_of_unit(patch: MidiPatch, unit: Sequence[DiscoveredDevice], patches: Sequence[MidiPatch]) -> DiscoveredDevice:

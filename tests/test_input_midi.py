@@ -1266,6 +1266,25 @@ class TestMatchWithoutSerials:
         moved = _pad("usb:x:3")
         assert match_patches([_patch(1, "usb:x:1"), _patch(2, "usb:x:1")], [moved]) == {1: moved, 2: moved}
 
+    def test_two_models_saved_from_one_socket_are_each_found_elsewhere(self) -> None:
+        keys, pad = _pad("usb:x:3", port="Keys"), _pad("usb:x:2")
+        patches = [_patch(1, "usb:x:1", port="Keys"), _patch(2, "usb:x:1")]
+        assert match_patches(patches, [pad, keys]) == {1: keys, 2: pad}
+
+    @pytest.mark.parametrize("sockets", [("usb:x:2", "usb:x:3"), ("", "")], ids=["known", "unknown"])
+    @pytest.mark.parametrize("identity", [{"serial": "S1"}, {"usb_socket": "usb:x:1"}], ids=["serial", "socket"])
+    def test_all_patches_of_one_absent_unit_stand_in_on_the_same_one(
+        self, identity: dict[str, str], sockets: tuple[str, str]
+    ) -> None:
+        a, b = (_pad(socket, raw=f"Pad {n}") for n, socket in enumerate(sockets))
+        patches = [MidiPatch(id=n, port_name="Pad", **identity) for n in (1, 2)]
+        assert match_patches(patches, [a, b]) == {1: a, 2: a}
+
+    def test_the_patches_of_a_moved_unit_keep_their_own_ports(self) -> None:
+        devices = [_pad(f"usb:x:{n}", port=port) for n in (2, 3) for port in ("Pad 1", "Pad 2")]
+        patches = [_patch(1, "usb:x:1", port="Pad 2"), _patch(2, "usb:x:1", port="Pad 1")]
+        assert match_patches(patches, devices) == {1: devices[1], 2: devices[0]}
+
     def test_a_moved_unit_stands_in_for_one_socket_only(self) -> None:
         moved = _pad("usb:x:3")
         assert match_patches([_patch(1, "usb:x:1"), _patch(2, "usb:x:2")], [moved]) == {1: moved}

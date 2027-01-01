@@ -443,7 +443,7 @@ class Runner:
         self._fresh = True
 
     def _send_here(self, profile: dict[str, Any], receivers: Receivers) -> None:
-        """Have RTTrPM and OSC sent to this machine, and join the groups PSN and OTP go to."""
+        """Have RTTrPM and OSC sent to this machine and accepted from it, and join the groups PSN and OTP go to."""
         network = self.station.call("network")
         here = network["test_pi"]
         if network["elsewhere"]:
@@ -455,6 +455,7 @@ class Runner:
         profile["rttrpm_output"] |= {"host": here, "port": receivers.port(RTTRPM)}
         (destination,) = profile["osc_destinations"]["destinations"]
         destination |= {"host": here, "port": receivers.port(OSC)}
+        profile["osc"]["allowed_sender_ips"].append(here)
 
     def _end(self) -> None:
         self.may_be_seen(False)  # the station's own video may be anything

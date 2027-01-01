@@ -53,7 +53,7 @@ def _view(ctx: Context) -> None:
         try:
             ctx.station.place({2: ELSEWHERE})  # only a marker the station controls follows
         except StationError:
-            raise RigError(f"another device on the network sends marker 2 over PSN, at {_text(place)}") from exc
+            raise RigError(f"another device on the network sends marker 2 over PSN, at {in_words(place)}") from exc
         ctx.expect(False, "the station still controls marker 2, which it is only to view")
 
 
@@ -73,16 +73,16 @@ def _expect_place(ctx: Context, what: str, wanted: Sequence[float]) -> None:
         place = _seen(ctx)
         ctx.expect(place is not None, f"{what}: the station does not receive marker 2")
         assert place is not None
-        ctx.expect(_near(place, wanted), f"{what}: marker 2 is at {_text(place)}, not {_text(wanted)}")
+        ctx.expect(is_near(place, wanted), f"{what}: marker 2 is at {in_words(place)}, not {in_words(wanted)}")
         ctx.expect(ctx.station.is_at(1, HOME, NEAR_M), f"{what}: PSN moved marker 1, which the station controls itself")
         time.sleep(0.05)
 
 
-def _near(place: Sequence[float], wanted: Sequence[float]) -> bool:
+def is_near(place: Sequence[float], wanted: Sequence[float]) -> bool:
     return len(place) == 3 and all(abs(is_ - should) <= NEAR_M for is_, should in zip(place, wanted, strict=True))
 
 
-def _text(place: Sequence[float]) -> str:
+def in_words(place: Sequence[float]) -> str:
     return ", ".join(f"{value:.3f}" for value in place)
 
 

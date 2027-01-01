@@ -468,6 +468,7 @@ def test_the_outputs_are_sent_to_the_test_pi(station: _Station, monkeypatch: pyt
     assert (loaded["rttrpm_output"]["host"], loaded["rttrpm_output"]["port"]) == ("192.0.2.1", 41000)
     (destination,) = loaded["osc_destinations"]["destinations"]
     assert (destination["id"], destination["host"], destination["port"]) == ("station-check", "192.0.2.1", 42000)
+    assert loaded["osc"]["allowed_sender_ips"] == ["127.0.0.1", "192.0.2.1"]
 
 
 @pytest.mark.integration

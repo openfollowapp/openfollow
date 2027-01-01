@@ -45,3 +45,26 @@ def sending_psn(here: str, group: str, datagrams: Sequence[bytes], between: byte
             thread.join()
         if failed:  # what the check found without its packets says nothing about OpenFollow
             raise RigError(f"the test Pi could not send PSN: {failed[0]}") from failed[0]
+
+
+class OscSender:
+    """Sends OSC packets as they are, all from one socket, so they arrive in their order."""
+
+    def __init__(self, here: str, station: str, port: int) -> None:
+        self._station, self._port = station, port
+        self._socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self._socket.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(here))
+
+    def __enter__(self) -> OscSender:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self._socket.close()
+
+    def send(self, *packets: bytes, group: str = "") -> None:
+        """Send to the station, or to a multicast ``group`` it listens to."""
+        try:
+            for packet in packets:
+                self._socket.sendto(packet, (group or self._station, self._port))
+        except OSError as exc:
+            raise RigError(f"the test Pi could not send OSC: {exc}") from exc

@@ -171,9 +171,10 @@ faders = [
     { default_value = 0.5, source_kind = "midi", source_patch = 2, source_midi_channel = 1, source_midi_number = 1 },
 ]
 
-# Nothing but the simulated devices and the run itself moves a marker.
+# Nothing but the simulated devices and the run itself moves a marker. The runner adds the test Pi's address.
 [osc]
 enabled = true
+listen_iface = ""
 allowed_sender_ips = ["127.0.0.1"]
 multicast_group = ""
 

@@ -14,12 +14,13 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from station_check import movement
+from station_check import movement, video
 
 from .access import Access, Caller
 from .film import Film
@@ -81,8 +82,8 @@ def _time(text: float | None) -> str | None:
 class Service:
     def __init__(self, jobs: Jobs, reports: Reports, versions: Versions, access: Access) -> None:
         self._jobs, self._reports, self._versions, self._access = jobs, reports, versions, access
-        self._beginning = threading.Lock()  # held until a movement run has begun
-        self.movement_trouble = ""  # why the last one broke off
+        self._beginning = threading.Lock()  # held until a movement run or the video source has begun
+        self.movement_trouble = self.video_trouble = ""  # why the last one broke off
 
     def _version(self, branch: Any) -> Version:
         if not isinstance(branch, str):
@@ -125,6 +126,8 @@ class Service:
     def _why_busy(self) -> str:
         if (played := self.moving()) is not None:
             return f"a movement run goes on, {played['title']}; wait for it, or stop it"
+        if (shown := self._in_use_by_hand()) is not None:
+            return f"the station shows a test video, {shown['title']}; end it first"
         going = self.going()
         if going is None:
             return "the Testbench is in use for a moment, try again"
@@ -153,7 +156,7 @@ class Service:
 
     def testbench(self) -> dict[str, Any]:
         """What of the Testbench is there. During a run only that it goes on, which already shows most of it."""
-        if (going := self.going() or self.moving()) is not None:
+        if (going := self.going() or self._in_use_by_hand()) is not None:
             return {"in_use": going}
         try:
             return self._ask("testbench", wait_s=TESTBENCH_S)
@@ -184,8 +187,12 @@ class Service:
             raise Wrong("although_silent is true or false")
         return self._interrupt(caller, silent, "restart")
 
+    def _in_use_by_hand(self) -> dict[str, Any] | None:
+        """What keeps the station for longer: a movement run, or a test video it shows."""
+        return self.moving() or (self.video_going() if self._jobs.shows_video() else None)
+
     def _by_hand(self, *words: str) -> dict[str, Any]:
-        if self.moving() is not None:  # else it is waited for
+        if self._in_use_by_hand() is not None:  # else it is waited for
             raise Refused(self._why_busy())
         return self._ask(*words, wait_s=HAND_S)
 
@@ -245,21 +252,27 @@ class Service:
             movement.find(device, name)
         except ValueError as exc:
             raise NotFound(str(exc)) from exc
-        if not self._beginning.acquire(blocking=False):
-            raise Refused("another movement run is beginning")
-        try:
-            if self.moving() is not None or self.going() is not None:
+        with self._one_begins():
+            if self._in_use_by_hand() is not None or self.going() is not None:
                 raise Refused(self._why_busy())
             self.movement_trouble = ""
-            return self._play(str(pico), device, name)
+            return self._begin("movement_trouble", "move", str(pico), device, name)
+
+    @contextlib.contextmanager
+    def _one_begins(self) -> Iterator[None]:
+        if not self._beginning.acquire(blocking=False):
+            raise Refused("something else is beginning by hand, try again")
+        try:
+            yield
         finally:
             self._beginning.release()
 
-    def _play(self, *words: str) -> dict[str, Any]:
+    def _begin(self, trouble: str, *words: str) -> dict[str, Any]:
+        """Start a command that outlives this service; the answer is the line it prints when it has begun."""
         with tempfile.TemporaryFile("w+", encoding="utf-8") as said:  # not a pipe: it outlives the service
             try:
                 child = subprocess.Popen(
-                    [sys.executable, "-m", "station_check", "move", *words],
+                    [sys.executable, "-m", "station_check", *words],
                     cwd=self._jobs.checks,
                     stdin=subprocess.DEVNULL,
                     stdout=said,
@@ -268,7 +281,7 @@ class Service:
                 )
             except OSError as exc:
                 raise Refused(f"the checks did not answer: {exc}") from exc
-            threading.Thread(target=self._until_over, args=(child, os.dup(said.fileno())), daemon=True).start()
+            threading.Thread(target=self._until_over, args=(trouble, child, os.dup(said.fileno())), daemon=True).start()
             deadline = time.monotonic() + HAND_S
             while time.monotonic() < deadline:
                 over = child.poll()
@@ -285,15 +298,15 @@ class Service:
                     )
                 time.sleep(0.05)
         child.terminate()
-        raise Refused("the movement run did not begin")
+        raise Refused("it did not begin")
 
-    def _until_over(self, child: subprocess.Popen[bytes], said: int) -> None:
+    def _until_over(self, trouble: str, child: subprocess.Popen[bytes], said: int) -> None:
         status = child.wait()
         text = _text(said)
         os.close(said)
         if status and "{" in text:  # else whoever began it has been told
             last = text.strip().splitlines()[-1]
-            self.movement_trouble = "Its program ended." if last.startswith("{") else last
+            setattr(self, trouble, "Its program ended." if last.startswith("{") else last)
 
     def stop_movement(self, _caller: Caller) -> dict[str, Any]:
         """End the movement run; nothing stays pressed or deflected."""
@@ -306,6 +319,65 @@ class Service:
         while self._jobs.movement() is not None and time.monotonic() < deadline:
             time.sleep(0.05)
         return {"stopped": going["title"]}
+
+    # -- the test Pi as the video source ---------------------------------------------------
+
+    def video(self) -> dict[str, Any]:
+        """What the test Pi can send, what it still needs for that, and the video that goes on."""
+        choices = {
+            "picture": {name: each.title for name, each in video.pictures().items()},
+            "size": list(video.SIZES),
+            "fps": list(video.RATES),
+            "codec": list(video.CODECS),
+            "protocol": list(video.PROTOCOLS),
+        }
+        missing = self._ask("video", "missing", wait_s=LIST_S)["missing"]
+        return {"choices": choices, "missing": missing, "going": self.video_going(), "trouble": self.video_trouble}
+
+    def video_going(self) -> dict[str, Any] | None:
+        going = self._jobs.video()
+        if going is None:
+            return None
+        del going["pid"], going["loaded"]
+        for name in ("until", "cut_until"):
+            until = going.pop(name)
+            going[name.replace("until", "left_s")] = None if until is None else max(0, round(until - time.time()))
+        return {"kind": "video"} | going
+
+    def show_video(self, _caller: Caller, order: Mapping[str, Any]) -> dict[str, Any]:
+        """Have the station show a test video, which is prepared first if it has to be. The answer does not wait."""
+        if unknown := set(order) - {"picture", "size", "fps", "codec", "protocol"}:
+            raise Wrong(f"no such field: {', '.join(sorted(unknown))}")
+        try:
+            source = video.Source(**order)
+        except ValueError as exc:
+            raise Wrong(str(exc)) from exc
+        with self._one_begins():
+            if self._in_use_by_hand() is not None or self.going() is not None:
+                raise Refused(self._why_busy())
+            if (prepared := self.video_going()) is not None:
+                raise Refused(f"a test video is being prepared, {prepared['title']}; wait for it, or end it")
+            self.video_trouble = ""
+            words = (f"--{name}={value}" for name, value in asdict(source).items())
+            return self._begin("video_trouble", "video", "show", *words)
+
+    def stop_video(self, _caller: Caller) -> dict[str, Any]:
+        """End it. The station gets its own settings back, which takes up to a minute."""
+        going = self._jobs.video()
+        if going is None:
+            raise Refused("no test video goes on")
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(going["pid"], signal.SIGTERM)
+        return {"ends": going["title"]}
+
+    def cut_video(self, _caller: Caller) -> dict[str, Any]:
+        """Interrupt the video for some seconds, as if a cable was pulled."""
+        going = self._jobs.video()
+        if going is None or going["phase"] != video.SHOWN:
+            raise Refused("the station shows no test video")
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(going["pid"], signal.SIGUSR1)
+        return {"cut_s": video.CUT_S}
 
     # -- what HDMI shows ----------------------------------------------------------------
 

@@ -21,8 +21,8 @@ SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 "$TEST_
 [ $# -gt 0 ] || set -- run
 printf -v arguments ' %q' "$@"
 
-# A fresh directory each time, so no check of another branch is left in it.
-COPYFILE_DISABLE=1 tar -c --exclude __pycache__ --exclude '._*' \
+# A fresh directory each time, so no check of another branch is left in it. -h: some files are links into the repository.
+COPYFILE_DISABLE=1 tar -ch --exclude __pycache__ --exclude '._*' \
   -C "$SCRIPTS" station_busy.py -C "$SCRIPTS/hw_validation/test_pi" . |
   "${SSH[@]}" 'rm -rf ~/test_pi.new && mkdir ~/test_pi.new && tar -x --warning=no-unknown-keyword -C ~/test_pi.new && rm -rf ~/test_pi && mv ~/test_pi.new ~/test_pi'
 

@@ -11,11 +11,13 @@
     python3 -m station_check testbench
     python3 -m station_check plug camera off --seconds 30
     python3 -m station_check pico 1 "plug xbox" "axis lx 500" "wait 1000"
+    python3 -m station_check video show --picture clock --size 2160p --protocol srt
 
 ``run`` holds the station, loads its test settings and puts its own back at the end. ``restore`` does that by hand
 after a run that could not. ``testbench`` says as JSON what of the Testbench is there. ``plug`` and ``pico`` do by hand
 what the checks do; a plug that is switched off comes on again after its seconds. ``move`` plays a movement run of
-movements.toml, ``restart`` starts OpenFollow again.
+movements.toml, ``restart`` starts OpenFollow again. ``video show`` makes this machine the station's video source until
+``stop``, for 30 minutes at most; ``video cut`` interrupts it for 5 seconds.
 
 The exit status of a run is 1 when a check did not pass or the run did not finish, of any command 4 when a run is going
 on that it cannot go beside, and of ``plug`` and ``restart`` 3 when the station does not say what it is doing
@@ -39,15 +41,18 @@ from typing import Any
 from pico_command import PORTS
 from pico_command import Pico as SerialPort
 
-from . import capture, hand, live, movement, registry, report
+from . import capture, hand, live, movement, registry, report, video
 from .plug import NAMES, Plug, load_plugs
 from .receivers import Receivers
-from .runner import Pico, Rig, Run, Runner, stop_on_signals
+from .runner import Pico, Rig, Run, Runner, Stopped, stop_on_signals
 from .station import CheckFailed, RigError, Station
 
 RUNS = Path.home() / "station-checks"
+LOCK = "running.lock"  # in RUNS, held against every other command
 PID = RUNS / "running.pid"
 MOVING = "moving.json"  # in RUNS, the movement run that goes on
+VIDEO = "video.json"  # in RUNS, what the video source does, or left behind: see ``video.State``
+VIDEO_LOCK = "video.lock"  # in RUNS, held as long as its program runs
 CARD = "card.lock"  # in RUNS, held by whoever has the capture card open
 CARD_S = 10.0  # the service, which shows its picture in a browser, lets go of it as soon as a run begins
 LOCK_S = 120.0  # ``testbench`` holds it for a moment, longer when the station is silent; the longest movement run 70 s
@@ -93,6 +98,13 @@ def _parser() -> argparse.ArgumentParser:
     restart.add_argument(
         "--although-silent", action="store_true", help="also when the station does not say who uses it"
     )
+    source = commands.add_parser("video", help="have the station show a test video from this machine")
+    source.add_argument("what", choices=("show", "cut", "missing"), help="missing: packages this machine needs for it")
+    source.add_argument("--picture", choices=video.pictures(), default="clock")
+    source.add_argument("--size", choices=video.SIZES, default="1080p")
+    source.add_argument("--fps", type=int, choices=video.RATES, default=30)
+    source.add_argument("--codec", choices=video.CODECS, default="h264")
+    source.add_argument("--protocol", choices=video.PROTOCOLS, default="rtsp")
     run = commands.add_parser("run", help="run checks")
     run.add_argument("--profile", help="a set of checks from profiles.toml, short without --test")
     run.add_argument("--scope", action="append", default=[], help="also every check of this area")
@@ -163,6 +175,18 @@ def _moving() -> dict[str, Any] | None:
     return left
 
 
+def _video_source() -> dict[str, Any] | None:
+    """What the video source does, unless its program died."""
+    state = video.read_state(RUNS / VIDEO)
+    return state if state is not None and _ours(state["pid"]) else None
+
+
+def _shows_video() -> bool:
+    """Whether it has the station, which it needs only once the video is prepared."""
+    state = _video_source()
+    return state is not None and state["phase"] != video.PREPARING and state["pid"] != os.getpid()
+
+
 def _let_go_of(left: dict[str, Any]) -> None:
     """The Pico of a movement run that died still has pressed what was pressed."""
     try:
@@ -179,13 +203,15 @@ def _let_go_of(left: dict[str, Any]) -> None:
 def _alone() -> Iterator[None]:
     """Hold the station and the Picos against every other command on this machine."""
     RUNS.mkdir(parents=True, exist_ok=True)
-    with (RUNS / "running.lock").open("a") as file:
+    with (RUNS / LOCK).open("a") as file:
         deadline = time.monotonic() + LOCK_S
         while True:
             try:
                 fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError:
+                if _shows_video():
+                    raise RunGoesOn("the station shows a test video of the test Pi; end it with stop") from None
                 pid = _running()
                 if (pid is not None and pid != os.getpid()) or time.monotonic() >= deadline:
                     raise RunGoesOn("a run or a movement run is going on already; end it with stop") from None
@@ -222,6 +248,10 @@ def _picos_there() -> list[int]:
 def _testbench(options: argparse.Namespace) -> int:
     found: dict[str, Any] = {"station": {"answers": False}, "picos": _picos_there()}
     found["capture_card"] = capture.find_device() is not None
+    try:
+        found["video_source"] = {"missing": video.missing()}
+    except RigError as exc:
+        found["video_source"] = {"trouble": str(exc)}
     found["plugs"] = {}
     for name, plug in load_plugs().items():
         try:
@@ -304,6 +334,45 @@ def _move(options: argparse.Namespace) -> int:
     return 0
 
 
+def _video(options: argparse.Namespace) -> int:
+    if options.what == "missing":
+        print(json.dumps({"missing": video.missing()}))
+        return 0
+    if options.what == "cut":
+        shows = _video_source()
+        if shows is None or shows["phase"] != video.SHOWN:
+            raise RigError("the station shows no test video")
+        os.kill(shows["pid"], signal.SIGUSR1)
+        print(json.dumps({"cut_s": video.CUT_S}))
+        return 0
+    source = video.Source(options.picture, options.size, options.fps, options.codec, options.protocol)
+    RUNS.mkdir(parents=True, exist_ok=True)
+    with (RUNS / VIDEO_LOCK).open("a") as file, stop_on_signals() as signals:
+        for left in reversed(range(5)):  # whoever asks whether it is held has it for a moment
+            try:
+                fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if not left:
+                    raise RigError("the test Pi is a video source already; end that first") from None
+            time.sleep(0.1)
+        state = video.State(RUNS / VIDEO, source)
+        try:
+            if absent := video.missing():
+                raise RigError(f"the test Pi needs these packages to be a video source: {' '.join(absent)}")
+            print(json.dumps({"title": source.title, "prepared": source.clip().exists()}), flush=True)
+            clip = video.prepare(source, state, RUNS / LOCK)
+            with _alone():
+                state.tell(phase=video.STARTING, done=1.0)
+                video.show(Station(options.station, options.data_dir, options.python), source, clip, state, signals)
+            log("The test video is over, the station has its own settings again.")
+        except Stopped:
+            log("The test video was stopped.")
+        finally:
+            state.over()
+    return 0
+
+
 def _run(options: argparse.Namespace) -> int:
     picked = registry.select(registry.load_checks(), _wanted(options))
     plugs = load_plugs()
@@ -371,6 +440,21 @@ def _run_checks(options: argparse.Namespace, picked: list[tuple[registry.Check, 
     return 0 if run.clean() else 1
 
 
+def _stop() -> None:
+    going = {
+        "The run ends and restores the station's settings.": _running(),
+        "The test video ends and the station gets its own settings back.": (_video_source() or {}).get("pid"),
+        "The movement run ends and lets go of everything.": (_moving() or {}).get("pid"),
+    }
+    ends = {words: pid for words, pid in going.items() if pid is not None and _ours(pid)}
+    for words, pid in ends.items():
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGTERM)
+        log(words)
+    if not ends:
+        log("No run is going on.")
+
+
 def _restore(options: argparse.Namespace) -> int:
     station = Station(options.station, options.data_dir, options.python)
     picos = _open_picos()
@@ -389,8 +473,8 @@ def _restore(options: argparse.Namespace) -> int:
 def main(arguments: Sequence[str] | None = None) -> int:
     options = _parser().parse_args(arguments)
     try:
-        if options.command == "run":
-            return _run(options)
+        if options.command in ("run", "video"):
+            return _run(options) if options.command == "run" else _video(options)
         act = {
             "restore": _restore,
             "testbench": _testbench,
@@ -404,16 +488,8 @@ def main(arguments: Sequence[str] | None = None) -> int:
                 return act(options)
         if options.command == "list":
             _list(options.json)
-        elif (pid := _running()) is not None:
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(pid, signal.SIGTERM)
-            log("The run ends and restores the station's settings.")
-        elif (moving := _moving()) is not None and _ours(moving["pid"]):
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(moving["pid"], signal.SIGTERM)
-            log("The movement run ends and lets go of everything.")
         else:
-            log("No run is going on.")
+            _stop()
     except RunGoesOn as exc:
         print(exc, file=sys.stderr)
         return BUSY

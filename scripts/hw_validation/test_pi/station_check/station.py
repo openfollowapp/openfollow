@@ -306,11 +306,11 @@ class Station:
         sockets: dict[str, str] = self.call("sockets")
         return sockets
 
-    def load(self, profile: dict[str, Any]) -> None:
+    def load(self, profile: dict[str, Any], *, settle_s: float | None = None) -> None:
         """Lay ``profile`` over the station's settings and wait until OpenFollow runs evenly with them."""
         self.call("load", profile=profile, timeout=200)
         self.wait_ready()
-        time.sleep(SETTLE_S)
+        time.sleep(SETTLE_S if settle_s is None else settle_s)
 
     def restore(self, *, earlier: bool = False) -> bool:
         """Put the station's own settings back and wait for OpenFollow; ``False`` when none were saved."""

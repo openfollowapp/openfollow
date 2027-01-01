@@ -199,7 +199,7 @@ make station-check ARGS=list
 ```
 
 The run belongs to the test Pi and goes on when the workstation sleeps; `ARGS=stop` ends
-it, or a movement run. Meanwhile the station is marked as busy (`scripts/station_busy.py`), so no gate starts
+it, a movement run or a test video. Meanwhile the station is marked as busy (`scripts/station_busy.py`), so no gate starts
 there, and a run waits for a gate or a recording that is going on.
 
 - **Settings**: a run lays `station_profile.toml` over the station's own settings and puts
@@ -257,6 +257,16 @@ there, and a run waits for a gate or a recording that is going on.
   turned into what the device has to do at the speed and curve this station has
   (`movement.py`). The station is taken only while one lasts, and nothing stays pressed. A new
   one is a `title` and its `steps` in that file, which explains the words; the tests play it.
+- **Video source**: `make station-check ARGS="video show --protocol srt --codec h265"` has the
+  station show a video the test Pi sends (`video.py`), over RTSP (port 8554), SRT (8555) or RTP
+  (5004), also in sizes and rates above what OpenFollow is made for. Only the settings of its
+  video source are replaced, and they come back when the command is stopped (`ARGS=stop`) or
+  after 30 minutes; what was set in between is then in `config.toml.station-check-replaced`.
+  `ARGS="video cut"` interrupts the video for 5 seconds. The pictures are a
+  clock with a frame counter, the concert OpenFollow brings, and the data sets that are
+  `free`. Each combination is encoded once, into `~/test-clips/` on the test Pi, and then only
+  played: a Pi 5 has no hardware encoder. That works with the station free or not and rests
+  during a run. `sender.py` is the one program here that uses GStreamer.
 - **A new check** is a function with `@check` in `station_check/checks/`. The first part of
   its name is its area: a commit scope, `power` or `long`. `profiles.toml` says which checks run how often.
 
@@ -303,7 +313,10 @@ device, and a new PIN signs all of them out. Keys do not open it. Everything it 
   it is to be; Play becomes Stop. The plugs are switched and OpenFollow is restarted here, and
   the page asks before it interrupts a station that does not say what it is doing. Above it is
   the running HDMI picture (`film.py`), whatever the station shows, for people who signed in
-  only. A run locks the page and gets the capture card.
+  only. A run locks the page and gets the capture card. **Video source** makes the test Pi
+  that of the station, and shows what the station makes of it: size and rate, or its trouble
+  and its warning. While the station shows a test video, runs wait and nothing else is done by
+  hand. What packages are missing stands there too; without them all the rest works.
 
 The API is JSON. Every request needs `Authorization: Bearer <key>` or `Authorization: PIN
 <pin>`; five wrong ones lock the sender out for a minute.
@@ -320,6 +333,10 @@ The API is JSON. Every request needs `Authorization: Bearer <key>` or `Authoriza
 | `GET /movements` | the movement runs of each device, and the one that goes on |
 | `POST /picos/1/movement`, `/picos/2/movement` | play one: `device` and `name`. Answers once it has begun |
 | `DELETE /movement` | stop it; the device lets go of everything |
+| `GET /video` | what can be sent, the packages that are `missing`, and what goes on: how far it is prepared (`done`), then how long it still lasts and what the station `says` |
+| `POST /video` | show a test video on the station: `picture`, `size`, `fps`, `codec`, `protocol`. Answers once it has begun |
+| `POST /video/cut` | interrupt it for 5 seconds |
+| `DELETE /video` | end it; the station gets its own source back |
 | `POST /restart` | restart OpenFollow on the station |
 | `POST /restore` | have the station get its settings back after a run that died |
 | `GET /reports`, `GET /reports/<name>?than=<name>` | what the runs found, also those from the command line, and what differs from an earlier one |
@@ -345,7 +362,9 @@ claude mcp add --transport http station-checks http://openfollow-test-pi.local:8
   PIN in the request, or with `python3 -m station_service allow-cut` on the test Pi, which
   lets an assistant try it once in the next ten minutes (`although_silent`). The same goes for
   the camera. The Picos are not used then at all.
-- After a run that died the service has the station's settings restored first, and tries
+- A test video goes on when only the service restarts. The station's own source, its address and
+  its login are never part of an answer.
+- After a run or a test video that died the service has the station's settings restored first, and tries
   again every minute while the station does not answer.
 - Whatever it hands out is free of addresses, stream URLs and passwords, and of the host
   names it can recognise (`redact.py`). A picture shows what is on HDMI, also the address and

@@ -6,7 +6,7 @@ Its names, here and in issues and pull requests:
 | | |
 |---|---|
 | **Testbench** | everything on this page together: test Pi, station, camera, simulated devices, plugs, capture card and the programs |
-| **Test Pi** | the Raspberry Pi that runs the checks. It is the station's USB devices, switches its power, films its HDMI output and receives what it sends |
+| **Test Pi** | the Raspberry Pi that runs the checks. It is the station's USB devices, switches its power, films its HDMI output, receives what it sends and can be its video source |
 | **Station** | the Raspberry Pi with the OpenFollow version under test |
 | **Pico** | a Raspberry Pi Pico 2 that simulates one USB device at a time |
 | **Check**, **run**, **report** | one test, several of them in a row, and what they found |
@@ -54,6 +54,7 @@ flowchart LR
   card -->|loop-out| monitor
   pi <-->|network| station
   camera -->|network| station
+  pi -.->|test video| station
   pi -.->|Wi-Fi| plug1 -->|mains| station
   pi -.->|Wi-Fi| plug2 -->|mains| camera
 ```
@@ -89,7 +90,16 @@ Switch the test Pi off before touching the jumper wires. The numbers are the pin
    ```
 
 3. `sudo apt install v4l-utils` for the capture card.
-4. An ssh key of its own for the station, and a host `station` in `~/.ssh/config`:
+4. To send test videos, which is optional:
+
+   ```sh
+   sudo apt install --no-install-recommends python3-gi gir1.2-gst-rtsp-server-1.0 \
+     gstreamer1.0-plugins-base gstreamer1.0-x gstreamer1.0-plugins-good \
+     gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav
+   ```
+
+   `make station-check ARGS="video missing"` names those that are not there.
+5. An ssh key of its own for the station, and a host `station` in `~/.ssh/config`:
 
    ```text
    Host station
@@ -136,7 +146,9 @@ belongs to a port.
 
 Data sets that are not in the repository lie in `~/test-data/<name>/` on the test Pi.
 [`testdata.toml`](station_check/testdata.toml) lists them with their checksums and their
-class, which also decides who may see a picture of them.
+class, which also decides who may see a picture of them. A data set that is `free` and holds a
+video can be sent to the station as a test video. What is encoded of it lies in `~/test-clips`,
+which may be deleted at any time.
 
 ### Service
 
@@ -163,14 +175,15 @@ make station-check ARGS=testbench
 ```
 
 says as JSON whether the station answers and is free, which Picos and plugs answer, whether
-the capture card is there, and which version of OpenFollow is installed. Then
+the capture card is there, what the video source lacks, and which version of OpenFollow is
+installed. Then
 `make station-check` runs the short profile in a few minutes.
 
 ## Using it
 
 | | |
 |---|---|
-| In a browser: start and follow runs, read and compare reports, use plugs and devices by hand, watch HDMI | [the web interface](../README.md#on-request-the-service) |
+| In a browser: start and follow runs, read and compare reports, use plugs and devices by hand, show a test video, watch HDMI | [the web interface](../README.md#on-request-the-service) |
 | From a workstation, with the checks of the checkout | [`make station-check`](../README.md#station-checks) |
 | From anywhere in the network, with the checks of `main` or a branch | [the API](../README.md#on-request-the-service) |
 | By an AI assistant | the same service [over MCP](../README.md#on-request-the-service) |
@@ -189,6 +202,8 @@ station does not: install that first.
 | The Pico answers, the station does not see it | The USB cable carries no data, or a data blocker is in it instead of a power blocker |
 | The capture card delivers no picture | It shows its own logo for some seconds after it was opened. Otherwise `v4l2-ctl --list-devices` |
 | The page By hand shows no picture | It says why: a run has the capture card, the card is not there, or it delivers nothing because the station is off |
+| The station has no test video | The page By hand says what the station says. Ports 8554 (RTSP) and 8555 (SRT) of the test Pi and 5004 (RTP) of the station must not be in use |
+| A test video stutters or loses pictures | 2160p and 60 fps are more than OpenFollow is made for. RTP has no way to ask for a lost packet again |
 | `HDMI is dark` | Light what the camera looks at |
 | `the station is in use` | A gate, a recording, an update or somebody logged in. A busy entry of a check that died ends by itself |
 | The station still has the test settings | `make station-check ARGS=restore` |

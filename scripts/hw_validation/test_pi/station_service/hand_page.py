@@ -1,14 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 OpenFollow Project
 # Copyright (C) 2026 Paul Hermann and Michel Honold
-"""The page By hand: what HDMI shows now, movement runs for both Picos, the plugs and a restart of OpenFollow."""
+"""The page By hand: what HDMI shows now, a test video, movement runs for both Picos, the plugs and a restart."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
+from station_check.video import SHOWN
+
+from . import video_card
 from .markup import Markup, tags
 from .view import alert, sentence, small
 
@@ -29,6 +32,10 @@ class Now:
     plugs: Mapping[str, tuple[str, bool]]  # what each one that is there says, and whether it is on
     run: bool  # one goes on, which needs everything itself
     doing: str  # what somebody has ordered by hand and is not done yet
+    video: Mapping[str, Any] | None = None  # the test video that goes on
+    video_has_station: bool = False  # not while it is prepared
+    video_missing: list[str] = field(default_factory=list)  # packages
+    video_trouble: str = ""
 
     @property
     def going(self) -> Mapping[str, Any] | None:
@@ -37,7 +44,7 @@ class Now:
 
     @property
     def locked(self) -> bool:
-        return self.run or bool(self.doing) or self.going is not None
+        return self.run or bool(self.doing) or self.going is not None or self.video_has_station
 
 
 def _icon(name: str) -> Markup:
@@ -127,12 +134,18 @@ def power(now: Now, **attributes: str) -> Markup:
     return tags.ul(*rows, id="power", cls="list-group", **attributes)
 
 
+def video_state(now: Now, **attributes: str) -> Markup:
+    return video_card.state(now.video, now.video_missing, now.video_trouble, now.locked, _button, **attributes)
+
+
 def notes(now: Now, *more: Markup, **attributes: str) -> Markup:
     shown = list(more)
     going = now.going
     if now.run:
         link = tags.a("See how far it is", href="/")
         shown.append(alert("primary", "A run goes on.", "It needs the devices until it is over. ", link))
+    elif now.video_has_station and now.video is not None and now.video["phase"] == SHOWN:
+        shown.append(alert("primary", "The station shows a test video.", "Everything else waits until it is over."))
     elif now.doing and now.doing != BEGINS:
         shown.append(alert("primary", now.doing))
     if going is not None and now.chosen[going["pico"]] != going["device"]:  # somebody else began it
@@ -187,7 +200,12 @@ def page(now: Now, *more: Markup) -> Markup:
         tags.div(id="said", aria_live="polite"),
         tags.div(
             tags.div(tags.div(shown, power(now), cls="vstack gap-3 sticky-lg-top pt-lg-3"), cls="col-lg-6"),
-            tags.div(begins, *(_pico(now, number) for number in PICOS), cls="col-lg-6 vstack gap-3 pt-lg-3"),
+            tags.div(
+                video_card.card(video_state(now)),
+                begins,
+                *(_pico(now, number) for number in PICOS),
+                cls="col-lg-6 vstack gap-3 pt-lg-3",
+            ),
             cls="row g-4",
         ),
         tags.div(
@@ -207,5 +225,8 @@ def page(now: Now, *more: Markup) -> Markup:
 def renewed(now: Now, *more: Markup) -> Markup:
     there = {"hx_swap_oob": "true"}
     return Markup(
-        notes(now, *more, **there) + power(now, **there) + "".join(moves(now, number, **there) for number in PICOS)
+        notes(now, *more, **there)
+        + power(now, **there)
+        + video_state(now, **there)
+        + "".join(moves(now, number, **there) for number in PICOS)
     )

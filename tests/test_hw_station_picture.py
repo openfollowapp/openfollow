@@ -10,6 +10,7 @@ import math
 import os
 import struct
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -363,10 +364,11 @@ def test_a_small_picture_for_the_web_interface(tool: SimpleNamespace, tmp_path: 
 def test_a_run_shows_its_pictures_while_somebody_looks(live: Any, tool: SimpleNamespace, tmp_path: Path) -> None:
     newest = tool.picture.Picture(yuyv(stage()), math.inf)
     asked: list[int] = []
+    taken = threading.Event()
 
     def take() -> Any:
         asked.append(1)
-        return newest
+        return newest if taken.is_set() else None
 
     there = live.Live(tmp_path)
     there.allow(True)
@@ -374,6 +376,7 @@ def test_a_run_shows_its_pictures_while_somebody_looks(live: Any, tool: SimpleNa
         time.sleep(0.05)
         assert not asked and not list(tmp_path.iterdir())
         assert there.ask() is None
+        taken.set()
         _, picture = _soon(there.ask)
         assert picture.data == newest.data
         long_ago = time.time() - live.ASKED_S - 5

@@ -177,7 +177,7 @@ def test_data_that_is_missing_or_changed_is_not_used(
     tool: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     listed = {"one": {"a.csv": hashlib.sha256(b"a").hexdigest()}}
-    monkeypatch.setattr(tool.testdata, "load_list", lambda: listed)
+    monkeypatch.setattr(tool.testdata, "load_list", lambda _path: listed)
     assert tool.testdata.missing("one", tmp_path) == "the test data one"
     (tmp_path / "one").mkdir()
     (tmp_path / "one/a.csv").write_bytes(b"b")

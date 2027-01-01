@@ -18,7 +18,7 @@ SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 "$TEST_
 commit="$(git -C "$SCRIPTS" rev-parse HEAD)"
 [ -z "$(git -C "$SCRIPTS" status --porcelain)" ] || commit="$commit changed"
 
-# -h: htmx and the license are links to those of OpenFollow.
+# -h: htmx, the license and the picture of the concert are links to those of OpenFollow.
 COPYFILE_DISABLE=1 tar -ch --exclude __pycache__ --exclude '._*' \
   -C "$SCRIPTS" station_busy.py -C "$SCRIPTS/hw_validation/test_pi" . |
   "${SSH[@]}" 'rm -rf ~/station-service.new && mkdir ~/station-service.new && tar -x --warning=no-unknown-keyword -C ~/station-service.new && echo "'"$commit"'" >~/station-service.new/commit && rm -rf ~/station-service && mv ~/station-service.new ~/station-service'

@@ -68,6 +68,41 @@ elif command == "move" and not how.get("exit"):
     if how.get("breaks"):
         print("Pico 1: no answer", file=sys.stderr)
         sys.exit(1)
+elif command == "video" and arguments[0] == "missing":
+    print(json.dumps({"missing": how.get("missing", [])}))
+elif command == "video":
+    if how.get("exit"):
+        print(how["says"], file=sys.stderr)
+        sys.exit(how["exit"])
+    runs, asked = pathlib.Path("../runs"), dict(argument[2:].split("=", 1) for argument in arguments[1:])
+    alone = open(runs / "video.lock", "a")
+    fcntl.flock(alone, fcntl.LOCK_EX)
+    state = asked | {"fps": int(asked["fps"]), "title": "Clock over " + asked["protocol"].upper(), "pid": os.getpid(),
+                     "phase": "preparing", "done": 0.5, "until": None, "cut_until": None, "says": None, "loaded": False}
+    def tell(**words):
+        state.update(words)
+        whole = runs / "video.new"
+        whole.write_text(json.dumps(state))
+        whole.replace(runs / "video.json")
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    signal.signal(signal.SIGUSR1, lambda *_: tell(cut_until=time.time() + 5))
+    tell()
+    print(json.dumps({"title": state["title"], "prepared": False}), flush=True)
+    try:
+        while pathlib.Path("encoding").exists():
+            time.sleep(0.01)
+        if how.get("breaks"):
+            print("the station is in use: a gate", file=sys.stderr)
+            sys.exit(1)
+        lock = open(runs / "running.lock", "a")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        tell(loaded=True, phase="shown", until=time.time() + 1800, says=how.get("station"))
+        while pathlib.Path("hold").exists():
+            time.sleep(0.01)
+        tell(loaded=False)
+    finally:
+        if not state["loaded"] or not how.get("dies"):
+            (runs / "video.json").unlink()
 elif command in ("plug", "pico", "restart", "move"):
     if how.get("dead") and "--although-silent" in arguments:
         print("the plug does not answer", file=sys.stderr)
@@ -193,6 +228,11 @@ class Rig:
     def plugging(self) -> Path:
         """While this file exists a movement run has not begun yet."""
         return self.checks / "plugging"
+
+    @property
+    def encoding(self) -> Path:
+        """While this file exists a test video is prepared."""
+        return self.checks / "encoding"
 
     @property
     def held(self) -> Path:
@@ -351,6 +391,7 @@ def load(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         "reports",
         "screen",
         "service",
+        "video_card",
         "versions",
         "web",
         "film",

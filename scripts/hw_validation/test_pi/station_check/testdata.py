@@ -35,9 +35,9 @@ def class_of(name: str, path: Path = LIST) -> str:
     return _sets(path)[name]["class"]
 
 
-def missing(name: str, folder: Path = FOLDER) -> str:
+def missing(name: str, folder: Path = FOLDER, path: Path = LIST) -> str:
     """Why the data set cannot be used; empty when it is there and unchanged."""
-    for file, wanted in load_list()[name].items():
+    for file, wanted in load_list(path)[name].items():
         try:
             data = (folder / name / file).read_bytes()
         except OSError:

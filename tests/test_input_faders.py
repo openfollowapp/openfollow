@@ -166,6 +166,37 @@ class TestSetFromMidiPickup:
         assert bus.is_picked_up(self._FADER) is False
         assert seen == []
 
+    @pytest.mark.parametrize(
+        ("default_value", "first", "last"),
+        [(0.0, 1, 127), (0.0, 3, 127), (1.0, 126, 0), (1.0, 124, 0), (0.5, 64, 127), (0.5, 63, 0)],
+    )
+    def test_a_control_resting_at_the_stored_value_follows_from_its_first_message(
+        self, default_value: float, first: int, last: int
+    ) -> None:
+        # A resting control sends nothing, so its first message is already a step or a few away.
+        bus = self._midi_bus(default_value=default_value)
+        bus.set_from_midi_normalized(self._FADER, first / 127)
+        assert bus.is_picked_up(self._FADER) is True
+        assert bus.value(self._FADER) == first / 127
+        bus.set_from_midi_normalized(self._FADER, last / 127)
+        assert bus.value(self._FADER) == last / 127
+
+    @pytest.mark.parametrize(("default_value", "first"), [(0.0, 4), (0.0, 64), (1.0, 123), (0.5, 60), (0.5, 67)])
+    def test_a_control_standing_elsewhere_still_has_to_meet_the_stored_value(
+        self, default_value: float, first: int
+    ) -> None:
+        bus = self._midi_bus(default_value=default_value)
+        bus.set_from_midi_normalized(self._FADER, first / 127)
+        assert bus.is_picked_up(self._FADER) is False
+        assert bus.value(self._FADER) == default_value
+
+    def test_a_control_that_stops_just_short_of_the_stored_value_engages(self) -> None:
+        # Some faders never send their end value.
+        bus = self._midi_bus(default_value=0.0)
+        bus.set_from_midi_normalized(self._FADER, 90 / 127)
+        bus.set_from_midi_normalized(self._FADER, 2 / 127)
+        assert bus.is_picked_up(self._FADER) is True
+
     def test_crossing_upward_engages_pickup(self) -> None:
         bus = self._midi_bus(default_value=0.5)
         seen: list[tuple[int, float]] = []

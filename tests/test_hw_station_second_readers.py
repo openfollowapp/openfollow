@@ -66,7 +66,8 @@ def _otp(data: bytes) -> Said:
     said: Said = {"output": "otp names", "sequence": packet["otp_layer"]["folio_number"]}
     if packet["message_type"] == "transform":
         layer = packet["transform_layer"]
-        modules = [(p["point_number"], m) for p in layer.get("points", []) for m in p["modules"]]
+        points = sorted(layer.get("points", []), key=lambda point: point["priority"])  # the highest counts
+        modules = [(p["point_number"], m) for p in points for m in p["modules"]]
         said["output"] = "otp"
         said["systems"] = {layer.get("system_number")}
         said["places"] = {
@@ -158,7 +159,7 @@ def _rounded(said: Said) -> str:
     empty = {"sequence": None, "speeds": {}, "valid": {}, "names": {}, "systems": set()}
     whole = {**empty, **said, "places": places}
     whole.pop("at", None)
-    return repr(sorted(whole.items()))
+    return repr(sorted((what, sorted(v.items()) if isinstance(v, dict) else v) for what, v in whole.items()))
 
 
 @pytest.mark.unit
@@ -209,9 +210,10 @@ _ONLY_THE_FIRST = {
 }
 _ONLY_THE_SECOND = {
     "psn": r"$^",
-    "otp": r"$^",
+    # The first passes over what is in modules that OpenFollow does not send: rotation, frames, zones, Euler angles.
+    "otp": r"\(16\.[346]\)$",
     "rttrpm": r"stands outside a trackable"  # not forbidden in so many words
-    r"|module 0x22|zone",  # the first passes over zones, which OpenFollow does not send
+    r"|module 0x22|zone|Euler order",
     "osc": r"$^",
 }
 

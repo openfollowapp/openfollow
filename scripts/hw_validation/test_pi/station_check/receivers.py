@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import itertools
+import re
 import select
 import socket
 import struct
@@ -169,6 +170,7 @@ def read_psn(data: bytes) -> Frame:
 # What only a later version may fill, options and reserved fields, a receiver ignores. Numbers are sections.
 
 _OTP_LONGEST = 1472  # 6.3.1
+_OTP_SHORTEST_TRANSFORM = 128  # one point with one module, table 6-4
 _OTP_MODULE_SIZES = {1: 13, 2: 24, 3: 12, 4: 24, 5: 12, 6: 7}  # 16.1 to 16.6
 
 
@@ -215,6 +217,8 @@ def read_otp(data: bytes) -> Frame:
         raise Unreadable(f"OTP: message type {vector}")
     message = _Reader(reader.bytes(reader.number("!H")))
     reader.end()
+    if vector == 1 and len(data) < _OTP_SHORTEST_TRANSFORM:
+        raise Unreadable(f"OTP: {len(data)} bytes, less than a point with a module needs")
     message.bytes(1)  # footer options
     message.expect("!B", 0, "OTP: the length of the footer")
     if not any(message.bytes(16)):
@@ -236,6 +240,7 @@ def _transforms(layer: _Reader, frame: Frame) -> None:
     frame.systems.add(_otp_system(layer))
     layer.bytes(8 + 1 + 4)  # timestamp, options, reserved
     points = set()
+    highest: dict[int, int] = {}
     while layer.left():
         point = _layer(layer, 1, "point layer")
         priority = _within(point.number("!B"), 0, 200, "priority")  # 9.3
@@ -256,7 +261,8 @@ def _transforms(layer: _Reader, frame: Frame) -> None:
                 continue
             if module.left() != _OTP_MODULE_SIZES[kind]:
                 raise Unreadable(f"OTP: module {kind} has {module.left()} bytes, not {_OTP_MODULE_SIZES[kind]}")
-            if kind == 1:  # position
+            if kind == 1 and priority >= highest.get(number, 0):  # the position; the highest priority counts, 9.3
+                highest[number] = priority
                 unit = 1e3 if module.number("!B") & 0x80 else 1e6
                 frame.places[number] = tuple(value / unit for value in module.floats("!3i"))
 
@@ -352,7 +358,7 @@ def read_osc(data: bytes) -> Frame:
     """``/station-check/<marker>`` with x, y and z, as the test settings have it sent."""
     reader = _Reader(data)
     head, _, number = _osc_text(reader).rpartition("/")
-    if head != "/station-check" or not number.isdecimal():
+    if head != "/station-check" or not re.fullmatch("[0-9]{1,9}", number):
         raise Unreadable("OSC: not the address of the test settings")
     if (tags := _osc_text(reader)) != ",fff":
         raise Unreadable(f"OSC: type tags {tags}")

@@ -223,6 +223,28 @@ def test_what_an_otp_receiver_has_to_ignore_is_no_error(tool: SimpleNamespace) -
         assert (request.names, request.systems) == ({}, set())
 
 
+@pytest.mark.unit
+def test_the_highest_priority_of_an_otp_point_counts(tool: SimpleNamespace) -> None:
+    def point(priority: int, x: int) -> bytes:
+        place = _otp_pdu(0, struct.pack("!HB3i", 1, 0x80, x, 0, 0))
+        return _put(_otp_point(place), 4, bytes([priority]))
+
+    for points in ((point(200, 1000), point(50, 9000)), (point(50, 9000), point(200, 1000))):
+        assert tool.receivers.read_otp(_otp_layer(1, b"".join(points))).places == {7: (1.0, 0.0, 0.0)}
+
+
+@pytest.mark.unit
+def test_what_is_just_within_a_limit_is_read(tool: SimpleNamespace) -> None:
+    info = _chunk(0x6756, _psn_header(1) + _chunk(1, b"A" * 1476), True)
+    last = _put(_otp(1, _PLACES), 102, struct.pack("!HI", 60_000, 4_000_000_000))
+    longest = _otp_layer(200, _otp_point(_otp_module(9, 1345)))
+    shortest = _otp_layer(1, _put(_otp_point(_otp_module(9, 1)), 4, b"\xc8"))
+    assert (len(info), len(longest), len(shortest)) == (1500, 1472, 128)
+    assert tool.receivers.read_psn(info).sequence == 1
+    assert 4_000_000_000 in tool.receivers.read_otp(last).places
+    assert [tool.receivers.read_otp(data).systems for data in (longest, shortest)] == [{200}, {1}]
+
+
 # What pypsn sends for a position.
 _PSN_POSITION_MARKED_AS_CHUNKS = _chunk(
     0x6755, _psn_header(1) + _chunk(1, _chunk(4, _chunk(0, bytes(12), True), True), True), True
@@ -286,6 +308,9 @@ def _flip(data: bytes, at: int) -> bytes:
             for kind, size in enumerate((13, 24, 12, 24, 12, 7), 1)
         ),
         ("otp", _otp_layer(1, _otp_point(_otp_module(9, 1400))), "1527 bytes"),
+        ("otp", _otp_layer(1, b""), "97 bytes, less than"),
+        ("otp", _otp_layer(1, _otp_point(b"")), "121 bytes, less than"),
+        ("otp", _otp_message(1, _otp_pdu(1, b"\1" + bytes(13) + _otp_point(_otp_module(9, 9))) + b"?"), "1 bytes too"),
         ("otp", _flip(PACKETS["otp modules"].data, 88), "advertised list"),
         ("otp", _flip(PACKETS["otp systems"].data, 88), "advertised list"),
         ("otp", _otp_list(1, bytes(4)), "the list of modules is empty"),
@@ -315,6 +340,8 @@ def _flip(data: bytes, at: int) -> bytes:
         ("osc", _osc(1, _PLACES[1]).replace(b",fff", b",ffi"), "type tags ,ffi"),
         ("osc", _osc(1, _PLACES[1])[:-1], "bytes expected"),
         ("osc", _osc(1, _PLACES[1]) + b"\0\0\0\0", "4 bytes too many"),
+        ("osc", _osc(1, _PLACES[1], "/station-check/" + "1" * 5000), "address"),
+        ("osc", _osc(1, _PLACES[1], "/station-check/\u0663"), "address"),
         ("osc", b"/station-check/1", "without an end"),
         ("osc", b"/station-check/1\0x\0\0", "filled up"),
     ],

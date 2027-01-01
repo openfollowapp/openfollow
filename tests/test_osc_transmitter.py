@@ -489,6 +489,23 @@ class TestRendering:
         manager._tick_once()
         assert service.calls[1][1] == [pytest.approx(0.25)]
 
+    def test_grid_offset_reaches_the_sent_fraction(self) -> None:
+        from openfollow.osc.transmitter import GridExtent
+
+        offsets = [0.0, 3.0]
+        service = _FakeOscService()
+        manager = OscTransmitterManager(
+            osc_service=service,  # type: ignore[arg-type]
+            marker_provider={0: _FakeMarker((2.5, 1.5, 0.0))}.get,
+            grid_provider=lambda: GridExtent(10.0, 6.0, 0.0, 0.0, x_offset=offsets[0], y_offset=offsets[1]),
+        )
+        manager.restart(OscTransmittersConfig(transmitters=[_row(args=["[x.frac]", "[y.frac]"])]), _destinations())
+        manager._tick_once()
+        assert service.calls[0][1] == [pytest.approx(0.5), pytest.approx(-0.5)]
+        offsets[:] = [2.5, 1.5]
+        manager._tick_once()
+        assert service.calls[1][1] == [pytest.approx(0.0), pytest.approx(0.0)]
+
     def test_grid_provider_max_height_hot_reload_unblocks_fz(self) -> None:
         """A ``[z.frac]`` row raises RenderError while ``max_height`` is
         unset, then renders on the next tick once a height is set."""

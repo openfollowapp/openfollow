@@ -128,6 +128,7 @@ if TYPE_CHECKING:
         NetworkAdapter,
         NetworkReading,
     )
+    from openfollow.osc.transmitter import GridExtent
     from openfollow.privilege import PrivilegeBroker  # noqa: F401
     from openfollow.privilege.readiness import PrivilegeWarning
     from openfollow.psn.marker import Marker
@@ -2654,24 +2655,20 @@ class AppRuntimeServices:
             )
         return out
 
-    def _grid_provider(self) -> tuple[float, float, float, float]:
-        """Snapshot the current grid dimensions for fractional placeholders.
+    def _grid_provider(self) -> GridExtent:
+        """Snapshot the current grid for the fractional placeholders.
         Read on every tick so a hot-reload of ``GridConfig`` takes effect
-        without a manager restart.
+        without a manager restart."""
+        from openfollow.osc.transmitter import GridExtent
 
-        Returns ``(width, depth, max_height, z_offset)``. ``max_height`` is
-        the upward extent for ``[fz]`` / ``[ifz]``; ``z_offset`` shifts the
-        volume's floor (``0`` by default, raised when the grid plane sits
-        above stage zero). ``max_height = 0`` means \"unset\" – the renderer
-        surfaces ``[fz]`` / ``[ifz]`` as ``RenderError`` so the per-binding
-        ring buffer shows a clear skip reason.
-        """
         grid = self._app._config.grid
-        return (
-            float(grid.width),
-            float(grid.depth),
-            float(grid.max_height),
-            float(grid.z_offset),
+        return GridExtent(
+            width=float(grid.width),
+            depth=float(grid.depth),
+            max_height=float(grid.max_height),
+            z_offset=float(grid.z_offset),
+            x_offset=float(grid.x_offset),
+            y_offset=float(grid.y_offset),
         )
 
     # -- Live config-apply orchestrators -----------------

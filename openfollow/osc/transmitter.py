@@ -42,7 +42,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from openfollow.configuration import (
     MARKER_TOKEN_ALL,
@@ -208,12 +208,23 @@ class OscTransmitter:
 # ``marker_provider(marker_id)`` returns the live ``Marker`` (whose
 # ``pos`` property is GIL-atomic) or ``None`` when the id isn't mapped.
 MarkerProvider = Callable[[int], "Marker | None"]
-# ``grid_provider()`` returns ``(width, depth, max_height, z_offset)``
-# from the live ``GridConfig``. Read every tick so a hot-reload of any
-# grid dimension takes effect on the next send. ``[z.frac]`` /
-# ``[z.frac.inv]`` rows require ``max_height > 0`` at render time, else
-# the renderer raises ``RenderError`` and the ring buffer records the skip.
-GridProvider = Callable[[], tuple[float, float, float, float]]
+
+
+class GridExtent(NamedTuple):
+    """The ``GridConfig`` values the ``.frac`` placeholders are measured by."""
+
+    width: float
+    depth: float
+    # 0 is unset: ``[z.frac]`` rows skip with the reason in the ring buffer.
+    max_height: float
+    z_offset: float
+    # The grid's centre.
+    x_offset: float = 0.0
+    y_offset: float = 0.0
+
+
+# Returns the live grid. Read every tick, so a hot-reload takes effect on the next send.
+GridProvider = Callable[[], GridExtent]
 # Fader resolver for the fader family (``[fader]`` / ``[fader.scale:min-max]``
 # / ``[fader.int:min-max]``).
 # ``fader_provider(idx)`` returns the fader's current 0..1 value or
@@ -1439,13 +1450,15 @@ class OscTransmitterManager:
                 skipped=True,
                 error="no default marker configured",
             )
-        grid_w, grid_d, grid_h, z_offset = self._grid_provider()
+        grid = GridExtent(*self._grid_provider())
         rc = RenderContext(
             pos_m=pos,
-            grid_w=grid_w,
-            grid_d=grid_d,
-            grid_h=grid_h,
-            z_offset=z_offset,
+            grid_w=grid.width,
+            grid_d=grid.depth,
+            grid_h=grid.max_height,
+            z_offset=grid.z_offset,
+            grid_x_offset=grid.x_offset,
+            grid_y_offset=grid.y_offset,
             marker_id=plan.marker_id,
             marker_resolver=self._explicit_marker_resolver,
             # ``fader_resolver`` is always wired (returns ``None`` with no

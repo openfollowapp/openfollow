@@ -81,8 +81,8 @@ Argument types are inferred from the literal: an integer (e.g. `12`) sends as `i
 
 | Transform | Effect | Allowed on |
 |---|---|---|
-| `.inv` | Invert – negate a position, or `1 − v` a 0.0–1.0 fader | positions, faders |
-| `.frac` | Normalise to ±1 by the grid extent | positions |
+| `.inv` | Invert – negate a position (with `.frac`, before or after it: mirror about the grid), or `1 − v` a 0.0–1.0 fader | positions, faders |
+| `.frac` | Position on the grid: `0` at its centre, `-1` and `1` at its edges (Z: `0` at the grid plane, `1` at **Maximum Height**) | positions |
 | `.pct` | Multiply by 100 (0.0–1.0 → 0–100) | faders |
 | `.int:min-max` | Scale to an **integer** range, inclusive (`min > max` inverts) | faders |
 | `.scale:min-max` | Scale to a **float** range; bounds may be decimal and negative | faders |

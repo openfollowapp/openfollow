@@ -1,6 +1,6 @@
 # Grid
 
-A reference plane drawn over the live video showing where stage coordinates land in the image. A **visual aid** only; it doesn't change tracking.
+A reference plane drawn over the live video showing where stage coordinates land in the image. It doesn't change tracking; of the outputs, only the OSC `.frac` placeholders and the ADM-OSC templates are measured on it.
 
 Easiest to set with the **Setup Wizard** (Open Setup Wizard on the General or Camera & Grid tab): its Simple Camera Calibration saves the measured rectangle as the grid. Distances are in **metres**, relative to the Reference Point.
 

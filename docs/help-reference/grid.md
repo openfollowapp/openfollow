@@ -1,8 +1,10 @@
 # Grid
 
 A reference plane drawn over the live video showing where stage coordinates
-land in the image. A **visual aid** – it doesn't change tracking; only
-calibration sets the maths.
+land in the image. It doesn't change tracking; only calibration sets the maths.
+Of the outputs, only the OSC `.frac` placeholders and the ADM-OSC templates are
+measured on it: its centre is sent as 0 and its edges as −1 and 1, so its size
+and offsets decide what they send.
 
 Easiest to set with the **Setup Wizard** (Open Setup Wizard on the General or
 Camera & Grid tab): its Simple Camera Calibration saves the measured rectangle

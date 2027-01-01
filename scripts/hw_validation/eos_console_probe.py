@@ -56,7 +56,7 @@ from openfollow.configuration import (  # noqa: E402
 )
 from openfollow.osc.service import OscService  # noqa: E402
 from openfollow.osc.template import builtin_by_id  # noqa: E402
-from openfollow.osc.transmitter import OscTransmitterManager  # noqa: E402
+from openfollow.osc.transmitter import GridExtent, OscTransmitterManager  # noqa: E402
 
 _DEST_ID = "eos-probe-dest"
 _ROW_ID = "eos-probe-row"
@@ -65,7 +65,7 @@ _ROW_ID = "eos-probe-row"
 # placeholders only, so these values never reach the wire. Non-zero
 # max_height keeps a fractional-Z row from raising if someone edits the
 # template to one.
-_GRID = (10.0, 6.0, 5.0, 0.0)
+_GRID = GridExtent(width=10.0, depth=6.0, max_height=5.0, z_offset=0.0)
 
 # What the operator should see in Augment3d, per axis. The whole reason
 # this script exists.

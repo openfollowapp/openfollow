@@ -35,8 +35,8 @@ A placeholder is `[source:N.transform]`. `:N` picks a marker (or fader number), 
 
 | Transform | Effect |
 |---|---|
-| `.inv` | Invert a position or fader |
-| `.frac` | Position as grid fraction (±1); `[z.frac]` needs **Grid → Maximum Height** |
+| `.inv` | Invert a position or fader; with `.frac`, mirror about the grid |
+| `.frac` | Position on the grid: centre 0, edges ±1; `[z.frac]` is 0 at the grid plane and needs **Grid → Maximum Height** |
 | `.pct` | Fader as 0–100 |
 | `.int:min-max` / `.scale:min-max` | Fader as an integer / decimal range |
 

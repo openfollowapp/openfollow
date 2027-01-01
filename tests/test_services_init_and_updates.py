@@ -3385,13 +3385,37 @@ class TestInitOscTransmitters:
     ) -> None:
         from openfollow.configuration import GridConfig
 
-        # grid_provider tuple includes (width, depth, max_height, z_offset).
-        # Defaults are 0.0 for unset values.
         services._app._config = replace(
             services._app._config,
-            grid=GridConfig(width=12.0, depth=4.0),
+            grid=GridConfig(width=12.0, depth=4.0, x_offset=-1.5, y_offset=2.0),
         )
-        assert services._grid_provider() == (12.0, 4.0, 0.0, 0.0)
+        grid = services._grid_provider()
+        assert (grid.width, grid.depth, grid.max_height, grid.z_offset) == (12.0, 4.0, 0.0, 0.0)
+        assert (grid.x_offset, grid.y_offset) == (-1.5, 2.0)
+
+    def test_adm_osc_covers_the_default_grid_from_edge_to_edge(self, services: AppRuntimeServices) -> None:
+        """The built-in template through the real provider: downstage edge -1, centre 0, upstage edge +1."""
+        from openfollow.configuration import GridConfig
+        from openfollow.osc.template import RenderContext, builtin_by_id, compile_template, osc_arg_for
+
+        services._app._config = replace(services._app._config, grid=GridConfig())
+        grid = services._grid_provider()
+        template = builtin_by_id("adm-osc")
+        assert template is not None
+        sent = []
+        for y in (0.0, 1.5, 3.0, 4.5, 6.0):
+            rc = RenderContext(
+                pos_m=(2.5, y, 0.0),
+                grid_w=grid.width,
+                grid_d=grid.depth,
+                grid_h=grid.max_height,
+                z_offset=grid.z_offset,
+                grid_x_offset=grid.x_offset,
+                grid_y_offset=grid.y_offset,
+                marker_id=1,
+            )
+            sent.append([osc_arg_for(compile_template(arg), rc)[1] for arg in template.args[:2]])
+        assert sent == [[0.5, -1.0], [0.5, -0.5], [0.5, 0.0], [0.5, 0.5], [0.5, 1.0]]
 
     def test_grid_provider_includes_max_height_and_z_offset(
         self,
@@ -3405,7 +3429,8 @@ class TestInitOscTransmitters:
             services._app._config,
             grid=GridConfig(width=10.0, depth=6.0, z_offset=0.5, max_height=4.0),
         )
-        assert services._grid_provider() == (10.0, 6.0, 4.0, 0.5)
+        grid = services._grid_provider()
+        assert (grid.max_height, grid.z_offset) == (4.0, 0.5)
 
     def test_fader_provider_returns_value_for_valid_index(
         self,

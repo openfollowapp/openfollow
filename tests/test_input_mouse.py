@@ -353,10 +353,13 @@ class TestGrabKeepsTheDistance:
         app._config.controller.mouse_hysteresis_px = 0.0
         app._config.marker.ground_circle = True
         app._config.marker.ground_circle_size = 0.3
+        app._server.get_marker(1).set_pos(0.0, 25.0, 0.0)
         handler = MouseHandler(app)
-        handler.on_pointer_down(*_stage_point_on_screen(app, 0.2, 0.0), 1)
+        cx, cy = _ground_center(app, 1)
+        assert handler.on_pointer_down(cx, cy - 12.0, 1) is True
         handler.on_pointer_down(0.0, 0.0, 3)
-        handler.on_pointer_down(*_stage_point_on_screen(app, 0.0, 0.0), 1)
+        app._server.get_marker(1).set_pos(0.0, 0.0, 0.0)
+        assert handler.on_pointer_down(*_stage_point_on_screen(app, 0.0, 0.0), 1) is True
         cursor = _stage_point_on_screen(app, 2.0, 2.0)
         assert self._drag(app, handler, *cursor) == pytest.approx((2.0, 2.0), abs=1e-6)
 
@@ -1039,6 +1042,21 @@ class TestAssistRedirect:
 
         assert app._server.get_marker(1).pos != (0.0, 0.0, 0.0)
         assert app._assist_manual == {}
+
+    def test_a_grab_beside_the_anchor_keeps_the_distance_to_the_anchor(self) -> None:
+        app = self._assist_app()
+        app._config.marker.ground_circle = True
+        app._config.marker.ground_circle_size = 0.3
+        app._config.controller.mouse_hysteresis_px = 0.0
+        anchor = Marker(1, "anchor")
+        anchor.set_pos(2.0, 2.0, 0.0)
+        app._assist_manual[1] = anchor
+        handler = MouseHandler(app)
+        x, y = _stage_point_on_screen(app, 2.2, 2.0)
+        assert handler.on_pointer_down(x, y, 1) is True
+        handler.on_pointer_move(x, y)
+        handler.update()
+        assert anchor.pos[:2] == pytest.approx((2.0, 2.0), abs=1e-6)
 
     def test_the_ring_drawn_at_the_anchor_is_the_one_a_click_grabs(self) -> None:
         app = self._assist_app()

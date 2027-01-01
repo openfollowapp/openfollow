@@ -113,12 +113,20 @@ _SECOND: dict[str, Callable[[bytes], Said]] = {"psn": _psn, "otp": _otp, "rttrpm
 # --------------------------------------------------------------------------- #
 
 _PLACES = [(-4.123, 5.75, 2.5), (0.0, -0.001, 0.0), (1234.5, -2000.0, 99.875), (5.999, 0.25, 0.125)]
-_NAMES = ["Spot 1", "Søren", "", "Followspot stage right, front tøss", "日本語"]
+_NAMES = ["Spot", "Søren", "x", "日本語"]
+
+
+def _place(number: int) -> tuple[float, float, float]:
+    return _PLACES[number % len(_PLACES)]
+
+
+def _name(number: int) -> str:
+    return f"{number} {_NAMES[number % len(_NAMES)]}"
 
 
 def _openfollow(count: int) -> Iterator[tuple[str, bytes]]:
     """Every kind of packet OpenFollow sends for so many markers, enough of them split over several packets."""
-    names = {number: _NAMES[number % len(_NAMES)] or "x" for number in range(1, count + 1)}
+    names = {number: _name(number) for number in range(1, count + 1)}
     sent: list[tuple[str, bytes]] = []
     psn = PsnServer(system_name="Stätion", name_of=names.__getitem__)
     psn._send = lambda data, stop_event=None: sent.append(("psn", data))  # type: ignore[method-assign]
@@ -126,7 +134,7 @@ def _openfollow(count: int) -> Iterator[tuple[str, bytes]]:
     otp._send = lambda data, dest_ip, stop_event=None: sent.append(("otp", data))  # type: ignore[method-assign]
     markers = [psn.add_marker(number, name) for number, name in names.items()]
     for marker in markers:
-        marker.set_pos(*_PLACES[marker.marker_id % len(_PLACES)])
+        marker.set_pos(*_place(marker.marker_id))
         otp.register_marker(marker)
     psn._send_data_packet()
     psn._send_info_packet()
@@ -135,7 +143,7 @@ def _openfollow(count: int) -> Iterator[tuple[str, bytes]]:
     yield from sent
     yield "rttrpm", encode_rttrpm_packet(4_000_000_000, markers, context=7)
     message = OscMessageBuilder("/station-check/1")
-    for value in _PLACES[0]:
+    for value in _place(1):
         message.add_arg(value, "f")
     yield "osc", message.build().dgram
 
@@ -156,15 +164,27 @@ def _rounded(said: Said) -> str:
 @pytest.mark.unit
 @pytest.mark.parametrize("count", [0, 1, 6, 60])
 def test_openfollow_follows_the_documents_to_the_letter(receivers: ModuleType, count: int) -> None:
-    packets = list(_openfollow(count))
-    assert {output for output, _data in packets} == set(_SECOND) - (set() if count else {"psn"})
-    for output, data in packets:
-        assert _rounded(_first(receivers, output, data)) == _rounded(_SECOND[output](data))
+    places: dict[str, dict[int | str, Any]] = {output: {} for output in _SECOND}
+    names: dict[str, dict[int, str]] = {output: {} for output in _SECOND}
+    sent = set()
+    for output, data in _openfollow(count):
+        sent.add(output)
+        said = _SECOND[output](data)
+        assert _rounded(_first(receivers, output, data)) == _rounded(said)
+        places[output] |= said.get("places", {})
+        names[output] |= said.get("names", {})
         if output == "otp":
             assert _blind_otp.read_otp(data)["remarks"] == []
         elif output != "osc":
             read = _blind_readers.read_psn if output == "psn" else _blind_readers.read_rttrpm
             assert "'unknown'" not in repr(read(data))
+    assert sent == set(_SECOND) - (set() if count else {"psn"})
+
+    numbers = range(1, count + 1)
+    for output, keys in {"psn": numbers, "otp": numbers, "rttrpm": map(_name, numbers), "osc": [1]}.items():
+        found = places[output]
+        assert found == {key: pytest.approx(_place(n), abs=1e-4) for n, key in enumerate(keys, 1)}
+    assert names["psn"] == names["otp"] == {number: _name(number) for number in numbers}
 
 
 @pytest.mark.unit

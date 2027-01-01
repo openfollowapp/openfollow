@@ -308,8 +308,8 @@ def _flip(data: bytes, at: int) -> bytes:
         ("rttrpm", _rttrpm(1, _PLACES)[:-1], "packet size"),
         ("rttrpm", _rttrpm(1, _PLACES)[:20] + b"\x02" + _rttrpm(1, _PLACES)[21:], "bytes expected"),
         *(
-            ("rttrpm", _rttrpm_packet(_rttrpm_module(1, b"\1A\1" + _rttrpm_module(kind, bytes(size + 1)))), "module")
-            for kind, size in {0x02: 26, 0x03: 34, 0x04: 28, 0x06: 27, 0x20: 48, 0x21: 49}.items()
+            ("rttrpm", _rttrpm_packet(_rttrpm_module(1, b"\1A\1" + _rttrpm_module(kind, bytes(9)))), f"not {size}")
+            for kind, size in ((0x02, 26), (0x03, 34), (0x04, 28), (0x06, 27), (0x20, 48), (0x21, 49))
         ),
         ("osc", _osc(1, _PLACES[1], "/other/"), "address"),
         ("osc", _osc(1, _PLACES[1]).replace(b",fff", b",ffi"), "type tags ,ffi"),

@@ -123,12 +123,13 @@ def switched_off(ctx: Context) -> None:
 def on_hdmi(ctx: Context) -> None:
     _view(ctx)
     frames = FRAMES[:2]
+    without = ctx.picture()
     pictures = []
     for frame in frames:
         with _sent(ctx, frame):
             pictures.append(ctx.picture())
+    points = ctx.station.project(*(frame.place for frame in frames))
     worst = 0.0
-    for number, (frame, point) in enumerate(zip(frames, ctx.station.project(*(f.place for f in frames)), strict=True)):
-        shown, without = pictures[number], pictures[1 - number]
+    for frame, shown, point in zip(frames, pictures, points, strict=True):
         worst = max(worst, expect_ball(ctx, f"marker 2 {frame.title}", without, shown, point))
     ctx.note("worst_px", round(worst, 1), f"at most {NEAR_PX:g}")

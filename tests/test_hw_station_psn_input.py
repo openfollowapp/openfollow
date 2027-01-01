@@ -111,6 +111,7 @@ def _simulated(tool: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, fault: st
                 self.arriving = tool.psn_packets.FRAMES[0].datagrams
             self.controls = {1: (0.0, 0.0, 1.6), 2: (0.0, 0.0, 1.6)}
             self.on = True
+            self.drawn: tuple[float, ...] | None = None
             self.receiver = receiver_module.PsnReceiver(ignore_ids=[1, 2])
             self.context = tool.runner.Context(self, {}, tool.runner.Rig(card=self))
 
@@ -191,6 +192,8 @@ def _simulated(tool: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, fault: st
         def next(self) -> Any:
             image = stage()
             place = self.place_of(2)
+            if fault == "shows the place before":
+                self.drawn, place = place, self.drawn
             if place is not None and fault != "draws no marker":
                 x, y = self.at(place)
                 ball(image, x + (4 if fault == "four pixels off" else 0), y, (255, 255, 0), 14)
@@ -240,6 +243,7 @@ def test_an_input_check_passes_openfollows_receiver(
         ("psn.input_off", "stays off", "PSN input on again did not happen"),
         ("psn.input_hdmi", "draws no marker", "marker 2 upstage left, on the floor is not on HDMI"),
         ("psn.input_hdmi", "deaf", "marker 2 upstage left, on the floor is not on HDMI"),
+        ("psn.input_hdmi", "shows the place before", "marker 2 upstage left, on the floor is not on HDMI"),
         ("psn.input_hdmi", "four pixels off", "marker 2 upstage left, on the floor is on HDMI at"),
     ],
 )

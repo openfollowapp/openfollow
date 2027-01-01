@@ -21,6 +21,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from station_check.video import PREPARING
+
 from .files import read_json, write_json
 
 WAITING, RUNNING = "waiting", "running"
@@ -35,6 +37,7 @@ MAX_WAITING = 50
 BUSY = 4  # station_check: another run goes on
 TICK_S = 1.0
 MOVING = "moving.json"  # written by station_check while it plays a movement run
+VIDEO, VIDEO_LOCK = "video.json", "video.lock"  # the same while it is the station's video source
 SERVICE = "the service"
 
 
@@ -180,6 +183,33 @@ class Jobs:
             return None
         return dict(going) if _alive(self.runs / "running.lock") else None
 
+    def video(self) -> dict[str, Any] | None:
+        """What the video source does, also one from the command line; not one whose program died."""
+        try:
+            going = dict(read_json(self.runs / VIDEO))
+        except (OSError, ValueError, TypeError):
+            return None
+        return going if _alive(self.runs / VIDEO_LOCK) else None
+
+    def shows_video(self) -> bool:
+        """Whether the video source has the station, which it needs only once the video is prepared."""
+        going = self.video()
+        return going is not None and going["phase"] != PREPARING
+
+    def _give_back_video(self) -> None:
+        """A video source that died, or could not do it, left the station with its settings."""
+        try:
+            left = bool(read_json(self.runs / VIDEO)["loaded"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return
+        if left and not _alive(self.runs / VIDEO_LOCK):
+            self._have_restored()
+
+    def _have_restored(self) -> None:
+        open_ = (job for job in self._jobs if job["state"] in (WAITING, RUNNING) and job["kind"] == RESTORE)
+        if not any(job["by"] == SERVICE for job in open_):  # those of others are tried only once
+            self.add(RESTORE, SERVICE, [])
+
     def waits_for(self, job: dict[str, Any]) -> str:
         """What keeps an order from starting."""
         going = self.running()
@@ -187,6 +217,8 @@ class Jobs:
             return "its time"
         if going is not None and self.unordered() is None:
             return f"order {going['id']}"
+        if self.shows_video():
+            return "the end of the test video"
         if job["not_before"] > self._clock():
             if job["kind"] == RESTORE:
                 return "the next try"
@@ -242,6 +274,9 @@ class Jobs:
                     return
                 self._child = None
                 self._over(going, status)
+            if self.shows_video():
+                return
+            self._give_back_video()
             ready = [j for j in self._jobs if j["state"] == WAITING and j["due"] and j["not_before"] <= now]
             if ready:
                 self._start(min(ready, key=lambda j: (j["kind"] != RESTORE, j["at"] or j["asked"], j["id"])))
@@ -279,6 +314,8 @@ class Jobs:
             return
         if job["kind"] == RESTORE:
             if status == 0:
+                if not _alive(self.runs / VIDEO_LOCK):
+                    (self.runs / VIDEO).unlink(missing_ok=True)
                 self._close(job, FINISHED, "")
             elif job["by"] == SERVICE:  # nobody else would see that the station still has the test settings
                 job["state"], job["why"] = WAITING, self.tail(job)
@@ -291,9 +328,8 @@ class Jobs:
             self._close(job, REFUSED, self.tail(job))
             return
         done, trouble, restored = self._result(job)
-        due = (other for other in self._jobs if other["state"] == WAITING and other["kind"] == RESTORE)
-        if not restored and not any(other["by"] == SERVICE for other in due):  # those of others are tried only once
-            self.add(RESTORE, SERVICE, [])  # first, so a full disk cannot lose it
+        if not restored:
+            self._have_restored()  # first, so a full disk cannot lose it
         if job["stopping"]:
             self._close(job, STOPPED, job["why"])
         elif done and restored:

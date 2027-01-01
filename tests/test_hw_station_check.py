@@ -77,6 +77,7 @@ class _OpenFollow(BaseHTTPRequestHandler):
                     "controllers": {"items": self.server.slots()},
                     "keyboard": {"devices": self.server.keyboards()},
                     "surface_lock": {"locked": self.server.locked},
+                    "video": self.server.video,
                 }
             )
         elif self.path == "/api/recording":
@@ -134,6 +135,7 @@ class _Web(ThreadingHTTPServer):
     recorded: str | None = None
     undeletable: tuple[str, ...] = ()
     stops = 0
+    video: dict[str, Any] = {}
 
     def __init__(self, ports: dict[int, _Port]) -> None:
         super().__init__(("127.0.0.1", 0), _OpenFollow)
@@ -1204,6 +1206,7 @@ def command(station: _Station, monkeypatch: pytest.MonkeyPatch) -> Callable[...,
     monkeypatch.setattr(main, "SerialPort", station.ports.get)
     monkeypatch.setattr(main.capture, "find_device", lambda: None)
     monkeypatch.setattr(main, "load_plugs", dict)
+    monkeypatch.setattr(main.video, "missing", list)
     monkeypatch.setenv("SSH_CONNECTION", "192.0.2.1 1 192.0.2.2 2")
     unheard = SimpleNamespace(listen=lambda *_: None, port=lambda _output: 9, close=lambda: None)
     monkeypatch.setattr(main, "Receivers", lambda: unheard)

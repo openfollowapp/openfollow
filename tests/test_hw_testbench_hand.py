@@ -115,7 +115,7 @@ def test_only_one_movement_run_begins_at_a_time(rig: Rig) -> None:
     first.start()
     going = _wait(lambda: rig.ask("GET", "/movements")[1]["going"])
     assert going["played_s"] is None
-    assert rig.ask("POST", "/picos/2/movement", _CIRCLE)[1]["error"] == "another movement run is beginning"
+    assert rig.ask("POST", "/picos/2/movement", _CIRCLE)[1]["error"] == "something else is beginning by hand, try again"
     rig.plugging.unlink()
     first.join()
     assert answers[0][0] == 200
@@ -194,6 +194,11 @@ def _buttons(seen: Seen) -> dict[str, bool]:
     return {str(tag["hx-post"]): "disabled" not in tag for tag in seen.all("button") if "hx-post" in tag}
 
 
+def _devices(seen: Seen) -> list[str | None]:
+    """The device that is chosen for each Pico."""
+    return [tag["value"] for tag in seen.all("option") if "selected" in tag][-2:]
+
+
 def _there(person: Browser) -> Seen:
     """The page once the devices have been looked at."""
     return _wait(lambda: seen if "on, 8.2 W" in (seen := person.see("/hand")).text else None)  # type: ignore[no-any-return]
@@ -202,8 +207,7 @@ def _there(person: Browser) -> Seen:
 @pytest.mark.integration
 def test_the_page_offers_what_can_be_done(rig: Rig, person: Browser) -> None:
     seen = _there(person)
-    chosen = [tag["value"] for tag in seen.all("option") if "selected" in tag]
-    assert chosen == ["mouse3d", "gamepad"]
+    assert _devices(seen) == ["mouse3d", "gamepad"]
     buttons = _buttons(seen)
     assert {"/hand/picos/1/mouse3d/typical", "/hand/picos/2/gamepad/sticks"} <= set(buttons) and all(buttons.values())
     assert {"/hand/plugs/station/off", "/hand/plugs/camera/off", "/hand/restart"} <= set(buttons)
@@ -234,7 +238,7 @@ def test_play_becomes_stop_and_back(rig: Rig, person: Browser) -> None:
     (played,) = seen.all("progress")
     assert played["max"] == "8" and 0 <= float(str(played["value"])) <= 8
     renewed = {tag["id"] for _, tag in seen.tags if "hx-swap-oob" in tag}
-    assert renewed == {"hand-notes", "power", "moves-1", "moves-2", "openfollow"}
+    assert renewed == {"hand-notes", "power", "video", "moves-1", "moves-2", "openfollow"}
     seen = Seen(person.ask("POST", "/hand/stop", _CHOSEN)[1])
     assert all(_buttons(seen).values()) and "/hand/stop" not in _buttons(seen)
 
@@ -261,7 +265,7 @@ def test_what_an_assistant_plays_can_be_stopped_too(rig: Rig, person: Browser) -
     rig.held.touch()
     rig.ask("POST", "/picos/2/movement", {"device": "midi", "name": "slow"})
     seen = person.see("/hand")
-    assert [tag["value"] for tag in seen.all("option") if "selected" in tag] == ["mouse3d", "midi"]
+    assert _devices(seen) == ["mouse3d", "midi"]
     seen = person.see("/hand/state?device-1=mouse3d&device-2=gamepad")
     assert "Pico 2 plays: MIDI controller, Circle" in seen.text and _buttons(seen)["/hand/stop"]
 
@@ -351,7 +355,7 @@ def test_a_plug_that_is_off_can_only_be_switched_on(rig: Rig, person: Browser) -
     off = {"station": {"on": False, "watts": 0.0}}
     rig.how(testbench=ALL_THERE | {"plugs": off, "station": {"answers": False}})
     seen = _wait(lambda: seen if "no power" in (seen := person.see("/hand")).text else None)
-    plugs = {path for path in _buttons(seen) if "picos" not in path}
+    plugs = {path for path in _buttons(seen) if "picos" not in path and "video" not in path}
     assert plugs == {"/hand/plugs/station/on"} and "It can be switched on under By hand." in seen.text
 
 

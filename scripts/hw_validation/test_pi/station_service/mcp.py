@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from email.message import Message
 from typing import Any
 
-from station_check import movement
+from station_check import movement, video
 
 from .access import Caller
 from .jobs import Refused
@@ -249,6 +249,44 @@ TOOLS: dict[str, Tool] = {
         lambda service, caller, _order: service.stop_movement(caller),
         changes=True,
     ),
+    "get_video_source": Tool(
+        "Look at the video source",
+        "What test videos the test Pi can send to the station, packages it still needs for that, and the one that goes "
+        "on with what the station makes of it: whether it is connected, the size and rate it receives, its trouble or "
+        "its warning.",
+        lambda service, _caller, _order: service.video(),
+    ),
+    "show_video_source": Tool(
+        "Show a test video",
+        "Make the test Pi the video source of the station. OpenFollow starts again with it, and with its own settings "
+        "after stop_video_source, after 30 minutes at the latest; runs wait meanwhile, and nothing else is done by "
+        "hand. A combination is encoded the first time it is used, which can take minutes: follow it with "
+        "get_video_source. 2160p and more than 30 fps are above what OpenFollow supports, it then warns. Refused "
+        "while a run, a gate or a recording goes on.",
+        lambda service, caller, order: service.show_video(caller, order),
+        {
+            "picture": {"type": "string", "description": "One of get_video_source, clock without"},
+            "size": {"type": "string", "enum": list(video.SIZES), "description": "1080p without"},
+            "fps": {"type": "integer", "enum": list(video.RATES), "description": "30 without"},
+            "codec": {"type": "string", "enum": list(video.CODECS), "description": "h264 without"},
+            "protocol": {"type": "string", "enum": list(video.PROTOCOLS), "description": "rtsp without"},
+        },
+        changes=True,
+        destroys=True,
+    ),
+    "cut_video_source": Tool(
+        "Interrupt the test video",
+        "Send nothing for 5 seconds, as if a cable was pulled, while the station shows a test video.",
+        lambda service, caller, _order: service.cut_video(caller),
+        changes=True,
+    ),
+    "stop_video_source": Tool(
+        "End the test video",
+        "Stop sending, also while it is still prepared. The station gets its own settings back, which takes up to a "
+        "minute; until then get_video_source still shows it.",
+        lambda service, caller, _order: service.stop_video(caller),
+        changes=True,
+    ),
     "use_device": Tool(
         "Use a simulated device",
         "For movements that list_movements does not have. Make a Pico a USB device on the station and use it. "
@@ -326,7 +364,7 @@ def _checked(tool: Tool, arguments: Any) -> dict[str, Any]:
         form = tool.properties[name]
         fits = type(value) is TYPES[form["type"]]
         if fits and form["type"] == "integer":
-            fits = form["minimum"] <= value <= form.get("maximum", value)
+            fits = form.get("minimum", value) <= value <= form.get("maximum", value)
         fits = fits and value in form.get("enum", [value])
         if not fits:
             raise Wrong(f"{name} does not fit: {json.dumps({key: form[key] for key in form if key != 'description'})}")

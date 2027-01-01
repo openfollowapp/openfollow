@@ -25,8 +25,9 @@ from pathlib import Path
 from typing import Any
 
 from station_check import live
+from station_check.video import PREPARING
 
-from . import hand_page, report_page, start_form
+from . import hand_page, report_page, start_form, video_card
 from .access import PERSON, SESSION_S, Access, Caller, Locked
 from .jobs import BROKEN_OFF, LAPSED, REFUSED, RUN, Refused
 from .markup import Markup, tags
@@ -169,7 +170,11 @@ def devices(found: Mapping[str, Any]) -> list[Device]:
         shown.append(Device(f"Pico {number}", "ready" if there else "no answer", "" if there else wires))
     card = bool(found.get("capture_card"))
     cable = "Checks that need a picture are skipped. Look at its USB cable."
-    return [*shown, Device("Capture card", "ready" if card else "not there", "" if card else cable)]
+    shown.append(Device("Capture card", "ready" if card else "not there", "" if card else cable))
+    if (source := found.get("video_source")) is not None:  # nothing but test videos needs it
+        ready = "packages missing" if source.get("missing") else "no answer" if "trouble" in source else "ready"
+        shown.append(Device("Video source", ready))
+    return shown
 
 
 class Web:
@@ -198,6 +203,9 @@ class Web:
             ("POST", re.compile(r"/hand/stop"), self._stop_movement),
             ("POST", re.compile(r"/hand/plugs/(station|camera)/(on|off)"), self._switch),
             ("POST", re.compile(r"/hand/restart"), self._restart),
+            ("POST", re.compile(r"/hand/video/show"), self._show_video),
+            ("POST", re.compile(r"/hand/video/cut"), self._cut_video),
+            ("POST", re.compile(r"/hand/video/end"), self._end_video),
             ("GET", re.compile(r"/reports"), self._reports_page),
             ("GET", re.compile(report), self._report_page),
             ("GET", re.compile(report + r"/([\w.-]+\.png)"), self._picture),
@@ -420,6 +428,10 @@ class Web:
         if going is None:
             self._devices.look(look_after_s)
         sections = [self._devices_row(going is not None), *self._notes(going is not None)]
+        shows = clean(self._service.video_going())
+        if shows is not None and shows["phase"] != PREPARING:
+            words = ("Runs wait until it is over. ", tags.a("End it under By hand", href="/hand"))
+            sections.append(alert("primary", f"The station shows a test video: {shows['title']}.", *words))
         if going is not None:
             sections.append(self._going(going))
         return Markup("".join(sections))
@@ -444,7 +456,7 @@ class Web:
             cells.append(tags.div(inside, cls="col"))
         seen = self._devices.seen
         note = running and seen and tags.div(f"As it was at {seen:%H:%M}, before the run.", cls="form-text")
-        return tags.div(tags.div(*cells, cls="row row-cols-2 row-cols-lg-5 g-2"), note)
+        return tags.div(tags.div(*cells, cls="row row-cols-2 row-cols-lg-6 g-2"), note)
 
     def _notes(self, running: bool) -> list[Markup]:
         """What is wrong, and what to do about it."""
@@ -636,7 +648,11 @@ class Web:
         states = {each.name.lower(): each.state for each in devices(found)}
         plugs = {name: (states[name], plug.get("on") is not False) for name, plug in found.get("plugs", {}).items()}
         run = self._service.going() is not None
-        return hand_page.Now(movements, chosen, plugs, run, self._doing)
+        shows = clean(self._service.video_going())
+        holds = shows is not None and shows["phase"] != PREPARING
+        missing = (found.get("video_source") or {}).get("missing", [])
+        trouble = clean(self._service.video_trouble)
+        return hand_page.Now(movements, chosen, plugs, run, self._doing, shows, holds, missing, trouble)
 
     def _hand_notes(self, now: hand_page.Now) -> list[Markup]:
         if now.run:
@@ -688,6 +704,16 @@ class Web:
         with contextlib.suppress(Refused):  # it was over already
             self._log(f"{ME.name}: POST {request.path}, {told(self._service.stop_movement(ME))}")
         return Answer(200, self._hand_now(request).encode())
+
+    def _show_video(self, request: Request) -> Answer:
+        order = video_card.order(request.value)
+        return self._do(request, "The test video begins", lambda: self._service.show_video(ME, order))
+
+    def _cut_video(self, request: Request) -> Answer:
+        return self._do(request, "The video is interrupted", lambda: self._service.cut_video(ME))
+
+    def _end_video(self, request: Request) -> Answer:
+        return self._do(request, "The test video ends", lambda: self._service.stop_video(ME))
 
     def _switch(self, request: Request, plug: str, state: str) -> Answer:
         order: dict[str, Any] = {"on": state == "on"}

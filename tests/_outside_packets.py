@@ -13,9 +13,9 @@ None of the projects' code is here. liblo is under the LGPL 2.1, the others are 
 - RTTrPM: the Python classes of https://github.com/RTTrP/RTTrP-v2.4.2.0 at 372a569e
 - OSC: liblo 0.36 of https://github.com/radarsat1/liblo, one address for each number of zeros that fill a text up
 
-The packets called ``station`` are recorded from a station instead, with marker 1 on the move. What they hold is
-what the same software read in them, for PSN with its header packed to the 12 bytes of the document. Only the name
-of the station and its OTP component id are replaced, by others of the same length.
+The packets called ``station`` are recorded from a station instead, those with places while marker 1 was moving. What
+they hold is what the same software read in them; psn-cpp was built with the 12 byte header of the document for it.
+Only the name of the station and its OTP component id are replaced, by others of the same length.
 """
 
 from __future__ import annotations
@@ -184,9 +184,9 @@ PACKETS = {
     "station osc": Packet(
         "osc",
         bytes.fromhex("""
-        2f73746174696f6e2d636865636b2f31000000002c66666600000000befbee5a4057658740701062
+        2f73746174696f6e2d636865636b2f31000000002c66666600000000befbee5a405553bd40701062
         """),
-        {"output": "osc", "places": {1: (-0.4920528531074524, 3.3655717372894287, 3.750999927520752)}},
+        {"output": "osc", "places": {1: (-0.4920528531074524, 3.3332359790802, 3.750999927520752)}},
     ),
     "station psn info": Packet(
         "psn",

@@ -1492,9 +1492,10 @@ class MidiPatch:
     the port name or alias. IDs are sequential integers from 1; ``0`` is the
     "any patch" wildcard, so a real patch always has ``id >= 1``.
 
-    Device identity falls through ``serial`` first (the only way to
-    distinguish two of the same model connected at once), then the
-    (``port_name``, ``product``) composite.
+    Device identity falls through ``serial`` first, then ``usb_socket`` (the key
+    of the USB socket, kept only for a device that reports no serial), then the
+    (``port_name``, ``product``) composite. Only the first two tell two units of
+    one model apart.
     """
 
     id: int = 0
@@ -1502,6 +1503,7 @@ class MidiPatch:
     serial: str = ""
     port_name: str = ""
     product: str = ""
+    usb_socket: str = ""
 
     def __post_init__(self) -> None:
         self.id = _coerce_int(self.id, 0, lo=0)
@@ -1509,6 +1511,7 @@ class MidiPatch:
         self.serial = _coerce_str(self.serial, "").strip()
         self.port_name = _coerce_str(self.port_name, "").strip()
         self.product = _coerce_str(self.product, "").strip()
+        self.usb_socket = _coerce_str(self.usb_socket, "").strip()
         # Discovery populates ``product`` from the same string as ``port_name``
         # (mido exposes only a port-name). Mirror that for a patch carrying
         # ``port_name`` alone so ``identifier`` matches a discovered device's
@@ -1526,13 +1529,16 @@ class MidiPatch:
     def identifier(self) -> str:
         """Stable device key matching ``DiscoveredDevice.identifier`` in
         the MIDI subsystem – ``serial:<serial>|<port_name>`` when a serial is
-        known, else ``port:<port_name>|<product>``. Empty when no device is bound
+        known, else ``socket:<usb_socket>|<port_name>`` when the socket is, else
+        ``port:<port_name>|<product>``. Empty when no device is bound
         (a fresh patch). The value a disconnected binding's option re-submits,
         so a save keeps it."""
         if not (self.serial or self.port_name or self.product):
             return ""
         if self.serial:
             return f"serial:{self.serial}|{self.port_name}"
+        if self.usb_socket:
+            return f"socket:{self.usb_socket}|{self.port_name}"
         return f"port:{self.port_name}|{self.product}"
 
 

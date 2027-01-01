@@ -5,7 +5,8 @@
 % #
 % # Provider data threaded from the route handler:
 % # - ``discovered_devices``: list[dict] of currently-connected MIDI
-% # ports (identifier / port_name / product / serial).
+% # ports (identifier / port_name / product / serial /
+% # usb_socket / usb_label).
 % # - ``bound_devices``: per patch id, the identifier of the device
 % # its Device dropdown selects (the one ``apply_config`` opens).
 % # - ``valid_fader_midi_types``: the configuration's tuple constant
@@ -26,7 +27,8 @@
  % # the listener port for each patch on the next hot-reload tick.
  % #
  % # ``discovered_devices`` is the list of currently-connected ports
- % # (identifier / port_name / product / serial). A patch whose
+ % # (identifier / port_name / product / serial /
+ % # usb_socket / usb_label). A patch whose
  % # bound device is unplugged keeps its binding (shown as "(not
  % # connected)") and re-submitting the row preserves it.
  % # ----------------------------------------------------------------
@@ -60,7 +62,8 @@
  <select form="patch-{{patch.id}}-form" name="device">
  <option value="" {{'selected' if not bound else ''}}>– none –</option>
  % for device in discovered_devices:
- <option value="{{device['identifier']}}" {{'selected' if device['identifier'] == bound else ''}}>{{device['port_name']}}{{' – ' + device['serial'] if device['serial'] else ''}}</option>
+ % unit = device['serial'] or device.get('usb_label')
+ <option value="{{device['identifier']}}" {{'selected' if device['identifier'] == bound else ''}}>{{device['port_name']}}{{' – ' + unit if unit else ''}}</option>
  % end
  % # Disconnected binding: the device this patch
  % # points at isn't currently connected. Offer a

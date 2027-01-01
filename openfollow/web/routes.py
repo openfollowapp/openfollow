@@ -132,7 +132,7 @@ from openfollow.configuration import (
     with_former_zone_keys,
 )
 from openfollow.diagnostics_archive import build_zip
-from openfollow.input.midi import bound_identifiers
+from openfollow.input.midi import bound_identifiers, keep_units
 from openfollow.input.mouse3d_status import status_key
 from openfollow.lens_model import pull_back_to_valid
 
@@ -8565,7 +8565,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
 
     def _midi_patch_device_fields(identifier: str) -> dict[str, str]:
         """Resolve a chosen device ``identifier`` (from the patch row's
-        Device dropdown) to its port_name / product / serial. Empty /
+        Device dropdown) to its port_name / product / serial / usb_socket. Empty /
         unknown identifier → an unassigned patch (no device)."""
         if identifier:
             for dev in server.midi_discovered_devices():
@@ -8574,8 +8574,9 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
                         "port_name": _as_str(dev.get("port_name"), ""),
                         "product": _as_str(dev.get("product"), ""),
                         "serial": _as_str(dev.get("serial"), ""),
+                        "usb_socket": _as_str(dev.get("usb_socket"), ""),
                     }
-        return {"port_name": "", "product": "", "serial": ""}
+        return {"port_name": "", "product": "", "serial": "", "usb_socket": ""}
 
     @app.post("/section/midi/patches/add")
     def add_midi_patch() -> Any:
@@ -8608,9 +8609,13 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
                     pass
                 else:
                     dev = _midi_patch_device_fields(chosen)
+                    devices = server.midi_discovered_devices()
+                    before = bound_identifiers(cfg.midi.patches, devices)
                     patch.port_name = dev["port_name"]
                     patch.product = dev["product"]
                     patch.serial = dev["serial"]
+                    patch.usb_socket = dev["usb_socket"]
+                    keep_units(cfg.midi.patches, devices, before, patch)
                 cfg.midi.__post_init__()
                 save_config(cfg, server.config_path)
         return _render_midi_section(cfg, saved=True)

@@ -12,6 +12,7 @@ import time
 
 from ..moves import (
     expect_curves,
+    expect_diagonal,
     expect_left,
     expect_move,
     expect_still,
@@ -148,6 +149,17 @@ def no_deadzone(ctx: Context) -> None:
 def curves(ctx: Context) -> None:
     ctx.spend_settings()
     expect_curves(ctx, ctx.picos[2], "rx", 2, "gamepad", deadzone=0.05)
+
+
+@check(
+    "gamepad.diagonal",
+    "A diagonal push of a gamepad stick moves the marker in its direction",
+    picos={1: "mouse3d", 2: "gamepad"},
+    seconds=30,
+)
+def diagonal(ctx: Context) -> None:
+    ctx.spend_settings()
+    expect_diagonal(ctx, ctx.picos[2], ("rx", "ry"), 1, 2, "gamepad")
 
 
 def _unplug(ctx: Context, pico: Pico, device: str) -> None:

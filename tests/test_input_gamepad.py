@@ -441,9 +441,25 @@ class TestReadAxes:
         ctrl.set_axis(CONTROLLER_AXIS_LEFTX, 32768)
         ctrl.set_axis(CONTROLLER_AXIS_LEFTY, -32768)
         dx, dy, _ = handler._read_axes_from_controller(ctrl)
-        assert dx == pytest.approx(1.0)
-        # invert_y=False → LEFTY negated
-        assert dy == pytest.approx(1.0)
+        # Both axes at their end are a full push at 45 degrees; invert_y=False → LEFTY negated
+        assert (dx, dy) == pytest.approx((math.sqrt(0.5), math.sqrt(0.5)))
+
+    @pytest.mark.parametrize("curve", ["linear", "square", "log"])
+    @pytest.mark.parametrize("backend", ["joystick", "controller"])
+    def test_diagonal_keeps_the_direction_of_the_stick(self, stubbed_pygame, curve, backend) -> None:
+        handler, _ = make_handler(stubbed_pygame, config=_cfg(curve=curve))
+        x, y = 0.8 * math.cos(math.radians(20)), -0.8 * math.sin(math.radians(20))
+        if backend == "controller":
+            ctrl = FakeController()
+            ctrl.set_axis(CONTROLLER_AXIS_LEFTX, round(x * 32768))
+            ctrl.set_axis(CONTROLLER_AXIS_LEFTY, round(y * 32768))
+            dx, dy, _ = handler._read_axes_from_controller(ctrl)
+        else:
+            joy = FakeJoystick(num_axes=4)
+            joy.set_axis(0, x)
+            joy.set_axis(1, y)
+            dx, dy, _ = handler._read_axes_from_joystick(joy)
+        assert math.degrees(math.atan2(dy, dx)) == pytest.approx(20, abs=0.01)
 
     def test_controller_backend_invert_y(self, stubbed_pygame) -> None:
         cfg = _cfg(invert_y=True)
@@ -4296,8 +4312,9 @@ class TestStickPrimingAfterDetection:
         joy.set_axis(0, rest)
         handler.update(0.016)
         joy.set_axis(0, -0.9)
-        dx, _dy, _dz = handler.update(0.016).movements[0]
-        assert dx == pytest.approx(app._config.marker.move_speed * handler._apply_deadzone(-0.9))
+        dx, dy, _dz = handler.update(0.016).movements[0]
+        assert dx == pytest.approx(app._config.marker.move_speed * handler._apply_deadzone(-0.9), rel=0.001)
+        assert (dy == 0.0) == (abs(rest) < 0.01)  # only a missed centre is left out of the direction
 
     def test_a_controller_that_never_rests_at_zero_works_without_a_deadzone(self, stubbed_pygame) -> None:
         joy = FakeJoystick(num_buttons=12, num_axes=6)

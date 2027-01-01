@@ -69,6 +69,33 @@ def expect_curves(ctx: Context, pico: Pico, axis: str, marker: int, section: str
             expect_still(ctx, motion, f"{curve} at {travel:.0%}", 3 - marker)
 
 
+def expect_diagonal(ctx: Context, pico: Pico, axes: tuple[str, str], up: int, marker: int, section: str) -> None:
+    """A push between ``axes`` moves ``marker`` in its direction, whichever curve ``section`` uses.
+
+    ``up`` is the sign of the second axis that moves the marker in +Y.
+    """
+    for curve in ("linear", "square", "log"):
+        ctx.station.submit(f"/section/{section}", enabled="on", curve=curve)  # a checkbox left out is off
+        time.sleep(2)  # OpenFollow does not say when it uses them
+        speeds = {}
+        for angle in (0, 20, 45):
+            ctx.station.place({marker: HOME})
+            first, second = 800 * math.cos(math.radians(angle)), up * 800 * math.sin(math.radians(angle))
+            # Both in one command: an axis that starts earlier bends the way.
+            motion = push(ctx, pico, f"axis {axes[0]} {round(first)} {axes[1]} {round(second)}", seconds=1.2)
+            x, y, _ = motion.moved(marker)
+            way = math.degrees(math.atan2(y, x))
+            speeds[angle] = math.hypot(motion.speed(marker, 0), motion.speed(marker, 1) if angle else 0.0)
+            ctx.note(f"{curve}_{angle}_deg", round(way, 1))
+            ctx.note(f"{curve}_{angle}_m_s", round(speeds[angle], 3))
+            # The gamepad's sticks have 255 steps, which alone is up to 0.7 degrees.
+            ctx.expect(abs(way - angle) <= 1, f"{curve}: a push at {angle} degrees moved marker {marker} at {way:.1f}")
+            ctx.expect(
+                abs(speeds[angle] - speeds[0]) <= SPEED_SHARE * speeds[0],
+                f"{curve}: a push at {angle} degrees gave {speeds[angle]:.2f} m/s, a straight one {speeds[0]:.2f}",
+            )
+
+
 def expect_still(ctx: Context, motion: Motion, what: str, *markers: int) -> None:
     """None of ``markers`` left its place at any time, also not to come back."""
     for marker in markers:

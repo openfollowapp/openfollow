@@ -117,6 +117,12 @@ the box has no role and an announcer outside the swap speaks it (Status &
 Diagnostics, `web/live_alerts.py`). The Storage box's own poll carries its
 announcer out of band, only when the text changed since the key the page sent.
 
+The box for a station that answers nothing (`#station-silent`, every page) sticks
+to the top of the window, so it covers what scrolls under it: the error fill over
+an opaque base. It is hidden while the station answers, and while it shows, every
+status chip on the page takes the neutral colours: a last known "Running" is no
+longer a success.
+
 ### Status chips
 
 `.stat-chip` with `.off` (error), `.warn` (caution), `.info`, `.ok` (success),

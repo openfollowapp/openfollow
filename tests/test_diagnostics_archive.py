@@ -662,12 +662,21 @@ class TestZip:
 
         assert da.ZIP_LIMIT_BYTES < MAX_BYTES
 
-    def test_a_login_an_older_version_left_in_a_kept_bundle_stays_on_the_station(self, station: _Station) -> None:
+    @pytest.mark.parametrize(
+        ("left", "out"),
+        [
+            ("rtsp://op:Stage55@192.0.2.9/cam", "rtsp://192.0.2.9/cam"),
+            ("srt://192.0.2.9:9000?passphrase=Stage55", "srt://192.0.2.9:9000?passphrase=***"),
+        ],
+    )
+    def test_a_login_an_older_version_left_in_a_kept_bundle_stays_on_the_station(
+        self, station: _Station, left: str, out: str
+    ) -> None:
         archive = station.archive()
-        kept = 'name = "Bühne"\nrtp_url = "rtsp://op:Stage55@192.0.2.9/cam"\nmode = 1920x1080@60.00\n'
-        archive.save_bundle(kept, "stop")
+        kept = 'name = "Bühne"\nrtp_url = "{}"\nmode = 1920x1080@60.00\n'
+        archive.save_bundle(kept.format(left), "stop")
         files = _unzip(build_zip("b.txt", "now", archive, _START))
-        assert [t for n, t in files.items() if n.startswith("bundles/")] == [kept.replace("op:Stage55@", "")]
+        assert [t for n, t in files.items() if n.startswith("bundles/")] == [kept.format(out)]
 
     def test_a_damaged_file_is_named_and_the_rest_is_there(self, station: _Station) -> None:
         archive = station.archive()

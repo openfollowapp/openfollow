@@ -559,11 +559,9 @@ def _entry(name: str, saved_at: datetime) -> zipfile.ZipInfo:
 
 
 def _without_logins(data: bytes) -> bytes:
-    """A kept bundle or settings file without a login an older version left in it. Only lines with an ``@`` are read."""
-    if b"@" not in data:
-        return data
+    """A kept bundle or settings file without a login an older version left in it."""
     lines = data.decode("utf-8", "replace").split("\n")
-    return "\n".join(redact_log_line(line) if "@" in line else line for line in lines).encode("utf-8")
+    return "\n".join(redact_log_line(line) if "@" in line or "://" in line else line for line in lines).encode("utf-8")
 
 
 def build_zip(

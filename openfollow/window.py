@@ -18,6 +18,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from openfollow.logging_setup import ThrottledExceptionLogger
+from openfollow.picture_area import picture_area
 
 if TYPE_CHECKING:
     from openfollow.app import OpenFollowApp
@@ -42,6 +43,11 @@ def operator_screen_size(app: OpenFollowApp) -> tuple[int, int]:
     except Exception:
         logger.debug("Operator Screen size unavailable", exc_info=True)
         return 0, 0
+
+
+def picture_on_screen(app: OpenFollowApp) -> tuple[int, int, int, int]:
+    """Where the video's picture is on the Operator Screen: x, y, width, height, as ``operator_screen_size`` counts."""
+    return picture_area(app._video_aspect, *operator_screen_size(app))
 
 
 # GDK key name → rendercanvas-style key name

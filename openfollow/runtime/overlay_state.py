@@ -141,6 +141,9 @@ class OverlayState:
     selected_id: int | None = None
     # Camera: [pos_x, pos_y, pos_z, pitch, yaw, roll, fov]
     camera_params: npt.NDArray[Any] | None = None
+    # The video's width and height once its picture was measured: what is drawn on the stage follows the picture
+    # on screen, not the whole canvas. None: the canvas.
+    video_shape: tuple[int, int] | None = None
     # The lens the overlay is bowed to match (openfollow.lens_model): the pair and
     # the lens centre. A 0 pair draws straight lines; a centre alone shifts them.
     lens_k1: float = 0.0

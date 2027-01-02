@@ -2626,10 +2626,15 @@ class TestPadEvent:
         fps_num: int = 30,
         fps_den: int = 1,
         fraction_returns: tuple[bool, int, int] = None,
+        pixel_aspect: tuple[bool, int, int] = (False, 0, 1),
     ):
+        fractions = {
+            "framerate": fraction_returns if fraction_returns is not None else (True, fps_num, fps_den),
+            "pixel-aspect-ratio": pixel_aspect,
+        }
         structure = SimpleNamespace(
             get_value=lambda key: {"width": width, "height": height}.get(key),
-            get_fraction=lambda key: fraction_returns if fraction_returns is not None else (True, fps_num, fps_den),
+            get_fraction=fractions.__getitem__,
         )
         caps = SimpleNamespace(get_structure=lambda _idx: structure)
         event = SimpleNamespace(
@@ -2654,6 +2659,28 @@ class TestPadEvent:
         assert r.resolution == (1280, 720)
         assert r.connected is False
         assert r.source_framerate == 30.0
+
+    @pytest.mark.parametrize(
+        ("pixel_aspect", "shape"),
+        [
+            ((True, 4, 3), (1440 * 4, 1080 * 3)),
+            ((True, 1, 1), (1440, 1080)),
+            ((False, 0, 1), (1440, 1080)),
+            ((True, 0, 1), (1440, 1080)),
+            ((True, 4, 0), (1440, 1080)),
+        ],
+    )
+    def test_the_picture_s_shape_follows_what_the_display_does_with_the_pixel_aspect(
+        self, fake_gst, fake_glib, fake_input_cls, pixel_aspect: tuple[bool, int, int], shape: tuple[int, int]
+    ) -> None:
+        r = _make_receiver(input_config={"fake_source": "cam-1"})
+        assert r.picture_shape == (0, 0)
+        r._on_pad_event(object(), self._make_caps_event(1440, 1080, pixel_aspect=pixel_aspect)[0])
+        assert r.resolution == (1440, 1080)
+        assert r.picture_shape == shape
+        # The GL display shows every pixel as square.
+        r._display = object()
+        assert r.picture_shape == (1440, 1080)
 
     def test_caps_event_with_invalid_dims_no_state_change(self, fake_gst, fake_glib, fake_input_cls) -> None:
         r = _make_receiver()

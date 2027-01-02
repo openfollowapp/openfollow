@@ -10,8 +10,10 @@ list on screen in order, uploading a kept picture only when it is a new one.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import math
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -56,6 +58,8 @@ class LayerContext:
         self._options = options
         self._sprites: list[Sprite] = []
         self._depth = self._top = 0
+        # The part of the canvas the drawing goes to, as (x, y, width, height); None is the whole canvas.
+        self._area: tuple[int, int, int, int] | None = None
         self._begin()
 
     def _begin(self) -> None:
@@ -63,6 +67,8 @@ class LayerContext:
         self._recording.set_device_scale(*self._scale)
         self._ctx = cairo.Context(self._recording)
         self._ctx.set_font_options(self._options)
+        if self._area is not None:
+            clip_to(self._ctx, self._area)
         # The saves still open at the top level, so the drawing's restores match on the new segment.
         for _ in range(self._top):
             self._ctx.save()
@@ -105,20 +111,26 @@ class LayerContext:
         self._top = self._depth
 
     def _at_top(self) -> bool:
-        return self._depth == self._top and self._ctx.get_matrix() == cairo.Matrix()
+        x, y = self._area[:2] if self._area is not None else (0, 0)
+        return self._depth == self._top and self._ctx.get_matrix() == cairo.Matrix(x0=x, y0=y)
+
+    def set_area(self, area: tuple[int, int, int, int] | None) -> None:
+        """Draw in ``area`` of the canvas, its corner the origin; None is the whole canvas. At the top level only."""
+        self._flush(area)
 
     def cut(self) -> None:
         """End the current segment here, when at the top level."""
         if self._at_top():
-            self._flush()
+            self._flush(self._area)
 
     def keep(self, picture: cairo.ImageSurface, x: int, y: int) -> bool:
         """Put a kept picture in the list; False below the top level, where the caller pastes it."""
         if not self._at_top():
             return False
-        self._flush()
+        self._flush(self._area)
         picture.flush()
-        self._sprites.append(Sprite(picture, x, y, kept=True))
+        ax, ay = self._area[:2] if self._area is not None else (0, 0)
+        self._sprites.append(Sprite(picture, x + ax, y + ay, kept=True))
         return True
 
     def keep_fill(self, rgba: tuple[float, float, float, float]) -> bool:
@@ -126,11 +138,13 @@ class LayerContext:
         return self.keep(_filled(*self._size, self._scale, rgba), 0, 0)
 
     def finish(self) -> Layers:
-        self._flush()
+        self._flush(None)
         return Layers(*self._size, self._scale, tuple(self._sprites))
 
-    def _flush(self) -> None:
+    def _flush(self, area: tuple[int, int, int, int] | None) -> None:
+        """List what was drawn so far and go on in ``area``."""
         recording = self._recording
+        self._area = area
         self._begin()
         ix, iy, iw, ih = recording.ink_extents()
         if iw == 0 or ih == 0:
@@ -188,6 +202,32 @@ def cut(cr: Any) -> None:
     """On a layered canvas, end the current segment."""
     if isinstance(cr, LayerContext):
         cr.cut()
+
+
+def clip_to(cr: Any, area: tuple[int, int, int, int]) -> None:
+    """Move the origin to ``area``'s corner and keep the drawing inside it."""
+    x, y, w, h = area
+    cr.translate(x, y)
+    cr.rectangle(0, 0, w, h)
+    cr.clip()
+
+
+@contextlib.contextmanager
+def drawn_in(cr: Any, area: tuple[int, int, int, int]) -> Iterator[None]:
+    """Draw inside ``area`` of the canvas, its corner the origin."""
+    if isinstance(cr, LayerContext):
+        cr.set_area(area)
+        try:
+            yield
+        finally:
+            cr.set_area(None)
+        return
+    cr.save()
+    try:
+        clip_to(cr, area)
+        yield
+    finally:
+        cr.restore()
 
 
 def cairo_context(cr: Any) -> Any:

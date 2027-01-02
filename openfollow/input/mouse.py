@@ -30,7 +30,7 @@ import logging
 import math
 import time
 from collections.abc import Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 
@@ -52,7 +52,7 @@ from openfollow.scene.solver import (
     project_points,
     unproject_to_plane,
 )
-from openfollow.window import operator_screen_size
+from openfollow.window import picture_on_screen
 from openfollow.zones.geometry import point_in_polygon
 
 if TYPE_CHECKING:
@@ -91,6 +91,16 @@ _WHEEL_CLICKS_PER_S = 10.0
 # of the first counts as a double right-click (reset to default).
 _DOUBLE_CLICK_S = 0.4
 _DOUBLE_CLICK_PX = 8.0
+
+
+class _View(NamedTuple):
+    """The camera, as the solver's 7-float buffer, and where its picture is on screen."""
+
+    camera: npt.NDArray[np.float64]
+    x: int
+    y: int
+    w: int
+    h: int
 
 
 class MouseHandler:
@@ -447,20 +457,20 @@ class MouseHandler:
             return None
         return app._server.get_marker(target)
 
-    def _view_inputs(self) -> tuple[npt.NDArray[np.float64], int, int] | None:
-        """Build the 7-float camera buffer + canvas size, or None if unusable."""
+    def _view_inputs(self) -> _View | None:
+        """The camera and where its picture is on screen, or None if unusable."""
         app = self._app
         if app._camera is None:  # pragma: no cover
             # Mouse events only flow once the canvas (and camera) are wired up;
             # the None arm is unreachable at runtime but keeps the type checker
             # honest – treat it as a defensive no-op rather than ``assert``.
             return None
-        # Canvas size must match the coordinate space of pointer events
-        # (window client pixels), not the video's native resolution.
-        w, h = operator_screen_size(app)
+        # In the coordinate space of pointer events (window client pixels),
+        # not the video's native resolution.
+        x, y, w, h = picture_on_screen(app)
         if w <= 0 or h <= 0:
             return None
-        return camera_params(app._camera.to_config()), w, h
+        return _View(camera_params(app._camera.to_config()), x, y, w, h)
 
     def _drawn_ring(self) -> tuple[bool, float, int]:
         """Whether a ring is drawn around a marker's floor point, its radius in metres and its segments."""
@@ -469,29 +479,27 @@ class MouseHandler:
             return True, cfg.cone_base_diameter / 2.0, CONE_RING_SEGMENTS
         return cfg.ground_circle, cfg.ground_circle_size, GROUND_RING_SEGMENTS
 
-    def _to_screen(
-        self, view: tuple[npt.NDArray[np.float64], int, int], world: Sequence[Sequence[float]]
-    ) -> npt.NDArray[np.float64]:
+    def _to_screen(self, view: _View, world: Sequence[Sequence[float]]) -> npt.NDArray[np.float64]:
         """Stage points as the overlay draws them: projected, then bowed by the lens (identity without one)."""
-        buf, w, h = view
-        points = project_points(buf, np.array(world, dtype=np.float64), float(w), float(h))
-        return apply_overlay_distortion(points, float(w), float(h), *effective_lens(self._app._config))
+        w, h = float(view.w), float(view.h)
+        points = project_points(view.camera, np.array(world, dtype=np.float64), w, h)
+        return apply_overlay_distortion(points, w, h, *effective_lens(self._app._config)) + (view.x, view.y)
 
     def _unproject(self, x: float, y: float) -> tuple[float, float] | None:
         """Unproject a screen point onto the stage plane; None if off-plane."""
         view = self._view_inputs()
         if view is None:
             return None
-        buf, w, h = view
-        self._screen_buffer[0, 0] = x
-        self._screen_buffer[0, 1] = y
+        w, h = float(view.w), float(view.h)
+        self._screen_buffer[0, 0] = x - view.x
+        self._screen_buffer[0, 1] = y - view.y
         # The cursor lands on the (lens-distorted) video, so undistort it back to
         # the pinhole frame before unprojecting. Identity when no lens distortion
         # is configured. The lens lives on the config (the Camera object is pinhole).
         lens = effective_lens(self._app._config)
-        screen = invert_overlay_distortion(self._screen_buffer, float(w), float(h), *lens)
+        screen = invert_overlay_distortion(self._screen_buffer, w, h, *lens)
         plane_z = self._app._config.grid.z_offset if self._drag_floor_z is None else self._drag_floor_z
-        world = unproject_to_plane(buf, screen, float(w), float(h), plane_z)
+        world = unproject_to_plane(view.camera, screen, w, h, plane_z)
         if not np.all(np.isfinite(world[0])):
             return None
         return float(world[0, 0]), float(world[0, 1])
@@ -507,7 +515,8 @@ class MouseHandler:
         if app._server is None:
             return None
         view = self._view_inputs()
-        if view is None:
+        # Nothing of the stage is drawn on the black bars beside the picture.
+        if view is None or not (0 <= x - view.x <= view.w and 0 <= y - view.y <= view.h):
             return None
         cfg = app._config
         # The grab area is the ring that is drawn, on the floor it is drawn on:

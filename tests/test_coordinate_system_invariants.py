@@ -152,6 +152,7 @@ def _make_app(
         _server=_StubServer(),
         _psn_receiver=_StubPsnReceiver(),
         _camera=_StubCamera(camera),
+        _video_aspect=None,
         _video_receiver=_StubVideoReceiver(resolution),
         _canvas=None,
         _controlled_ids=[],

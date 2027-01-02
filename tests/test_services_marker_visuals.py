@@ -1048,6 +1048,7 @@ def _make_visual_app(marker: object, *, controlled: bool) -> SimpleNamespace:
         _psn_receiver=receiver,
         _marker_catalog=None,
         _camera=camera,
+        _video_aspect=None,
         _button_detection=None,
         _show_hud_help=False,
         _runtime_services=None,
@@ -1087,6 +1088,7 @@ class TestBuildMarkerVisualStateTornRead:
         app._config.camera.lens_k2 = 0.04
         app._config.camera.lens_cx = 0.03
         app._config.camera.lens_cy = -0.02
+        app._video_aspect = (1024, 768)
 
         state = build_marker_visual_state(
             app,
@@ -1097,6 +1099,7 @@ class TestBuildMarkerVisualStateTornRead:
         )
 
         assert state.lens == (-0.15, 0.04, 0.03, -0.02)
+        assert state.video_shape == (1024, 768)
 
     @pytest.mark.parametrize(
         ("offered", "items", "action"),

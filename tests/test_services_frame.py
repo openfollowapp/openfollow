@@ -44,12 +44,17 @@ def _fake_app(
     class _Receiver:
         def __init__(inner_self) -> None:  # noqa: N805
             inner_self.current = resolution
+            inner_self.shape = None
 
         @property
         def resolution(inner_self):  # noqa: N805
             if raise_on_resolution:
                 raise RuntimeError("pipeline stalled")
             return inner_self.current
+
+        @property
+        def picture_shape(inner_self):  # noqa: N805
+            return inner_self.shape or inner_self.current
 
     return SimpleNamespace(
         _video_receiver=_Receiver(),
@@ -91,9 +96,7 @@ class TestUpdateVideo:
         """Connect 16:9, drop to the placeholder, reconnect 4:3.
 
         The window must end up shaped like the source that is actually
-        playing: the HUD is projected across the canvas while calibration is
-        solved against the input, so a hint left at the first figure of the
-        session slides the overlay off the video for the rest of it.
+        playing, and so must the picture the stage is drawn on.
         """
         canvas = _FakeCanvas(has_set_aspect_ratio=True)
         app = _fake_app(resolution=(1920, 1080), canvas=canvas)
@@ -175,3 +178,13 @@ class TestUpdateVideo:
         with caplog.at_level(logging.DEBUG, logger="test-update-video"):
             update_video(app, logger)  # must not raise
         assert any(r.levelname == "DEBUG" and "Video update error" in r.message for r in caplog.records)
+
+    @pytest.mark.parametrize(("shape", "hint"), [((7680, 4320), [(7680, 4320)]), ((0, 0), [])])
+    def test_the_hint_takes_the_shape_the_display_shows(self, shape: tuple[int, int], hint: list[object]) -> None:
+        """Not the pixel count of an anamorphic source; and nothing once the source's caps were cleared meanwhile."""
+        canvas = _FakeCanvas()
+        app = _fake_app(resolution=(1440, 1080), canvas=canvas)
+        app._video_receiver.shape = shape
+        update_video(app, logging.getLogger("test-update-video"))
+        assert canvas.aspect_calls == hint
+        assert app._video_aspect == (hint[0] if hint else None)

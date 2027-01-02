@@ -344,6 +344,16 @@ class GstNativeSinkReceiver:
         return self._state.resolution
 
     @property
+    def picture_shape(self) -> tuple[int, int]:
+        """Width to height of the picture as the display shows it; (0, 0) before the source's caps.
+
+        gtksink stretches frames with non-square pixels to their real shape, the GL display shows them as square.
+        """
+        w, h = self._state.resolution
+        num, den = (1, 1) if self._display is not None else self._state.pixel_aspect
+        return w * num, h * den
+
+    @property
     def source_framerate(self) -> float:
         """Return framerate declared in the negotiated video caps (0.0 if unknown)."""
         return self._state.source_framerate
@@ -1312,10 +1322,19 @@ class GstNativeSinkReceiver:
                     w = structure.get_value("width")
                     h = structure.get_value("height")
                     if isinstance(w, int) and isinstance(h, int) and w > 0 and h > 0:
-                        if self._state.set_resolution(w, h):
+                        if self._state.set_resolution(w, h, self._pixel_aspect(structure)):
                             logger.info("Video resolution: %dx%d", w, h)
                     self._apply_framerate_from_structure(structure)
         return cast(int, Gst.PadProbeReturn.OK)  # mypy narrowing
+
+    @staticmethod
+    def _pixel_aspect(structure: Any) -> tuple[int, int]:
+        """The caps' pixel aspect; square where they carry none that can be used."""
+        try:
+            ok, num, den = structure.get_fraction("pixel-aspect-ratio")
+        except Exception:
+            return 1, 1
+        return (num, den) if ok and num > 0 and den > 0 else (1, 1)
 
     def _on_sink_buffer(self, pad: Any, info: Any) -> int:
         """Record frame arrival time; detect connection on real buffer flow.

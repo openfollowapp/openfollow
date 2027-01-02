@@ -18,6 +18,7 @@ openfollow/              # Single unified package
 │   ├── geometry.py      # A path's curve: straight runs, rounded corners
 │   ├── network.py       # Junctions between active paths, walking a locked marker
 │   └── engine.py        # Locked markers: pull, slide, switch, record
+├── picture_area.py      # Where the video's picture sits on the Operator Screen (overlay, mouse and control frame read it)
 ├── lens_model.py        # The division lens model's validity rule and pull-back (stdlib-only; config, web and solver read it)
 ├── kiosk_display.py     # What the kiosk session fell back to without a usable display
 ├── marker_limits.py     # Highest marker id and furthest position a marker may have (config, web, OSC and catalog read it)

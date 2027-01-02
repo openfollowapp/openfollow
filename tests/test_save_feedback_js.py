@@ -29,7 +29,7 @@ _ACTION = "Measure when the camera's picture is on the Operator Screen."
 _REFUSED = json.dumps({"error": "No video is arriving.", "action": _ACTION})
 
 
-def _failed(event: str, button: str, then: str = "") -> Any:
+def _failed(event: str, button: str, then: str = "", before: str = "") -> Any:
     """After ``button``'s request fails with ``event`` (and ``then``): the line, its box, the ring."""
     xhr = f"{{status: 409, responseText: {json.dumps(_REFUSED)}}}"
     detail = f"{{elt: document.getElementById('{button}'), requestConfig: {{verb: 'post'}}, xhr: {xhr}}}"
@@ -37,6 +37,7 @@ def _failed(event: str, button: str, then: str = "") -> Any:
         [
             (_TESTS / "_fake_dom.js").read_text(encoding="utf-8"),
             f"parseHTML({json.dumps(_MARKUP)}, document.body);",
+            before,
             (_WEB / "static" / "js" / "save-feedback.js").read_text(encoding="utf-8"),
             f"document.dispatchEvent({{type: '{event}', bubbles: true, detail: {detail}}});",
             then,
@@ -66,6 +67,22 @@ def test_an_unanswered_start_asks_to_try_again_not_to_save() -> None:
     assert _failed("htmx:sendError", "start")["line"] == (
         "Not started. The station did not answer. Check that it is switched on and on this network, then try again."
     )
+
+
+@pytest.mark.parametrize(
+    ("by_silence", "line"),
+    [
+        (
+            "true",
+            "Not saved. The station did not answer. Check that it is switched on and on this network, then save again.",
+        ),
+        ("false", None),
+    ],
+)
+def test_a_save_ended_because_the_station_went_silent_reports_it(by_silence: str, line: str | None) -> None:
+    """A request the page itself gave up, for a newer one, is no failure."""
+    before = f"window.OpenFollow = {{stationSilent: {{ended: function () {{ return {by_silence}; }}}}}};"
+    assert _failed("htmx:sendAbort", "save", before=before)["line"] == line
 
 
 def test_a_save_outside_the_dialog_keeps_not_saved_and_the_form_ring() -> None:

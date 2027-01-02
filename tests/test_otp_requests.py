@@ -268,6 +268,13 @@ def test_a_stop_while_the_sockets_open_answers_nothing(wire: _Wire) -> None:
     wire.expect_silence()
 
 
+def test_an_answer_never_waits_for_the_network(wire: _Wire) -> None:
+    with _listening(wire, _echo):
+        wire.ask(ASKS[Request.NAMES])
+        wire.answer()
+        assert wire.opened[0][1].gettimeout() == 0.0
+
+
 def test_reopening_takes_new_sockets_and_closes_the_old(wire: _Wire) -> None:
     with _listening(wire, _echo) as listener:
         assert wire.ready.wait(_BOUND_S)

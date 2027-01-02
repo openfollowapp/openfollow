@@ -132,6 +132,7 @@ class RequestListener:
                 sockets.enter_context(hears)
                 sockets.enter_context(answers)
                 hears.setblocking(False)
+                answers.setblocking(False)  # askers out of reach fill its buffer, and a stop waits for this thread
                 gate = ReceiveGate(hears)
             except Exception as exc:
                 level = logging.WARNING if attempt == 1 else logging.DEBUG

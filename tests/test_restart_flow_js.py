@@ -957,7 +957,10 @@ def test_a_shutdown_says_it_is_safe_only_after_the_station_stopped_answering() -
         "settling": [_SHUTTING_DOWN, 1],
         "safe": {
             "title": "Station shut down",
-            "body": "<p>It is safe to remove power. On a Raspberry Pi, wait until the green light is off.</p>",
+            "body": (
+                '<p class="station-off">It is safe to remove power. '
+                "On a Raspberry Pi, wait until the green light is off.</p>"
+            ),
             "locked": False,
             "buttons": ["Close"],
         },

@@ -40,7 +40,7 @@ var document = {hidden: false,
     body: {classList: {toggle: function (c, on) { classes[c] = on; }}},
     getElementById: function (id) { return id === 'station-silent' ? box : null; },
     addEventListener: function (name, fn) { (listeners[name] = listeners[name] || []).push(fn); }};
-var window = {document: document, location: {href: 'http://192.0.2.1/', origin: 'http://192.0.2.1'},
+var window = {document: document, location: {href: 'http://192.0.2.1/', origin: 'http://192.0.2.1', protocol: 'http:'},
     announcePollsShown: function () { shown.push(now); },
     fetch: function (url, init) {
         return new Promise(function (resolve, reject) {
@@ -184,3 +184,12 @@ def test_another_station_s_answer_says_nothing_about_this_one() -> None:
     pass(3100); out.push(state()[0]);
     """
     assert _run(steps) == [False, True, True]
+
+
+def test_a_picture_the_page_holds_itself_is_no_answer() -> None:
+    steps = """
+    request(); pass(6100); out.push(state()[0]);
+    var p = window.fetch('blob:http://192.0.2.1/0b1c'); sent[0].resolve({status: 200}); await p;
+    out.push(state()[0]);
+    """
+    assert _run(steps) == [True, True]

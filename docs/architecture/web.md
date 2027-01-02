@@ -213,7 +213,7 @@ The page watches the requests it makes anyway (htmx, and `fetch`, which the scri
 - **No time limit on a request by itself.** A save may wait for a device password or a slow helper; it is ended only when nothing else is answered either, and every shown page polls each 3 s. A hidden tab polls nothing, so nothing is decided there, nor by a check that ran late because the computer slept.
 - An upload (a `fetch` with a file as its body, or `.ofupdate`'s own `XMLHttpRequest`) is not watched and reports by itself: the server waits up to 60 s for the next part of a body, and a resumed connection carries on.
 - A script's `fetch` ended here rejects with an `AbortError`, never a `TypeError`, which the updater reads as the service restarting.
-- While a restart, shutdown or update shows its progress view, the box stays hidden.
+- While a restart, shutdown or update shows its progress view, or the page says the station is shut down, the box stays hidden.
 
 ## Login throttle (`web/login_throttle.py`)
 Per-IP exponential-backoff lockout on PIN authentication. Without this, a 4-digit PIN is exhausted in seconds over a LAN – no rate limit, no attempt counter, no back-off.

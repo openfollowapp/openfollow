@@ -90,7 +90,9 @@
 
     function ours(input) {
         try {
-            return new URL(input && input.url ? input.url : String(input), root.location.href).origin === root.location.origin;
+            var url = new URL(input && input.url ? input.url : String(input), root.location.href);
+            // A ``blob:`` of this page has the station's origin too.
+            return url.protocol === root.location.protocol && url.origin === root.location.origin;
         } catch (e) {
             return false;
         }

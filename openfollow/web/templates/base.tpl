@@ -2480,7 +2480,7 @@
  background: linear-gradient(var(--error-fill), var(--error-fill)), var(--bg-deep);
  }
  /* A restart, a shutdown or an update silences the station on purpose, and its dialog says so. */
- body:has(#modal-root:not([hidden]) .modal-progress) .station-silent-banner { display: none; }
+ body:has(#modal-root:not([hidden]) :is(.modal-progress, .station-off)) .station-silent-banner { display: none; }
  .notice.surface-lock-banner::before { background-image: var(--lock-sign); }
  .peer-lock { color: var(--info-text); flex: none; margin-left: 6px; vertical-align: -2px; }
  #general-surface-lock-section { margin-top: 14px; }
@@ -4553,7 +4553,7 @@
  setTimeout(function() {
  openModal({
  title: 'Station shut down',
- bodyHTML: '<p>It is safe to remove power. On a Raspberry Pi, wait until the green light is off.</p>',
+ bodyHTML: '<p class="station-off">It is safe to remove power. On a Raspberry Pi, wait until the green light is off.</p>',
  footerButtons: [{label: 'Close', kind: 'primary', onClick: () => closeModal()}],
  });
  }, SHUTDOWN_SETTLE_MS);

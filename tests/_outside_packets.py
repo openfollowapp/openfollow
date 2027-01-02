@@ -12,6 +12,10 @@ None of the projects' code is here. liblo is under the LGPL 2.1, the others are 
 - OTP: the layers of https://github.com/dsmurfin/OTPKit at 159b1f25
 - RTTrPM: the Python classes of https://github.com/RTTrP/RTTrP-v2.4.2.0 at 372a569e
 - OSC: liblo 0.36 of https://github.com/radarsat1/liblo, one address for each number of zeros that fill a text up
+
+The packets called ``station`` are recorded from a station instead, those with places while marker 1 was moving. What
+they hold is what the same software read in them; psn-cpp was built with the 12 byte header of the document for it.
+Only the name of the station and its OTP component id are replaced, by others of the same length.
 """
 
 from __future__ import annotations
@@ -129,5 +133,93 @@ PACKETS = {
         "osc",
         bytes.fromhex("2f73746174696f6e2d636865636b2f34303935002c6666660000000040bff7cf3e800000bf000000"),
         {"output": "osc", "places": {4095: (5.999, 0.25, -0.5)}},
+    ),
+    "station psn": Packet(
+        "psn",
+        bytes.fromhex("""
+        5567e48000000c00482cc50200000000020030010100d0800100648000000c005aeefbbebd5355406210704001000c0000000000
+        000000400000000002000c00000000000000000000000000030004000000803f04000c0000000000000000000000000005000c00
+        00000000000000000000000006000800d525c502000000000200648000000c00cff7bf400000803e0000003e01000c0000000000
+        000000000000000002000c00000000000000000000000000030004000000803f04000c0000000000000000000000000005000c00
+        00000000000000000000000006000800ed25c50200000000
+        """),
+        {
+            "output": "psn",
+            "sequence": 48,
+            "places": {1: (-0.492052853, 3.33323598, 3.75099993), 2: (5.99900007, 0.25, 0.125)},
+            "speeds": {1: (0.0, 2.0, 0.0), 2: (0.0, 0.0, 0.0)},
+            "valid": {1: 1.0, 2: 1.0},
+        },
+    ),
+    "station otp": Packet(
+        "otp",
+        bytes.fromhex("""
+        4f54502d45312e3539000000000100a70000000102030405060708090a0b0c0d0e0f00000a3d0000000000000000004f70656e46
+        6f6c6c6f77206f662074686520636865636b73000000000000000000010064c80000000002b27aba800000000000010027640001
+        000000010000000002b2425000000000000000000f000100fff87dec00325f5100393c5700010027640001000000020000000002
+        b2426f00000000000000000f000100005b89980003d0900001e848
+        """),
+        {
+            "output": "otp",
+            "sequence": 2621,
+            "systems": {200},
+            "places": {1: (-0.492052, 3.301201, 3.750999), 2: (5.999, 0.25, 0.125)},
+        },
+    ),
+    "station rttrpm": Packet(
+        "rttrpm",
+        bytes.fromhex("""
+        41544334000200000a3d000066000000000201002a084d61726b657220310102001d0000bfdf7dcb4dd80000400aaa77a61f1000
+        400e020c4000000001002a084d61726b657220320102001d00004017fef9e00000003fd00000000000003fc0000000000000
+        """),
+        {
+            "output": "rttrpm",
+            "sequence": 2621,
+            "places": {
+                "Marker 1": (-0.4920528660004493, 3.3332360246877215, 3.750999927520752),
+                "Marker 2": (5.999000072479248, 0.25, 0.125),
+            },
+        },
+    ),
+    "station osc": Packet(
+        "osc",
+        bytes.fromhex("""
+        2f73746174696f6e2d636865636b2f31000000002c66666600000000befbee5a405553bd40701062
+        """),
+        {"output": "osc", "places": {1: (-0.4920528531074524, 3.3332359790802, 3.750999927520752)}},
+    ),
+    "station psn info": Packet(
+        "psn",
+        bytes.fromhex("""
+        5667508000000c00365253010000000002001401010018004f70656e466f6c6c6f77206f662074686520636865636b7302002080
+        01000c80000008004d61726b6572203102000c80000008004d61726b65722032
+        """),
+        {"output": "psn info", "sequence": 20, "names": {1: "Marker 1", 2: "Marker 2"}},
+    ),
+    "station otp modules": Packet(
+        "otp",
+        bytes.fromhex("""
+        4f54502d45312e3539000000000200530000000102030405060708090a0b0c0d0e0f000000030000000000000000004f70656e46
+        6f6c6c6f77206f662074686520636865636b7300000000000000000001001000000000000100080000000000000001
+        """),
+        {"output": "otp names", "sequence": 3},
+    ),
+    "station otp names": Packet(
+        "otp",
+        bytes.fromhex("""
+        4f54502d45312e35390000000002009e0000000102030405060708090a0b0c0d0e0f000000030000000000000000004f70656e46
+        6f6c6c6f77206f662074686520636865636b7300000000000000000002005b00000000000100538000000000c80001000000014d
+        61726b65722031000000000000000000000000000000000000000000000000c80001000000024d61726b65722032000000000000
+        000000000000000000000000000000000000
+        """),
+        {"output": "otp names", "sequence": 3, "systems": {200}, "names": {1: "Marker 1", 2: "Marker 2"}},
+    ),
+    "station otp systems": Packet(
+        "otp",
+        bytes.fromhex("""
+        4f54502d45312e3539000000000200510000000102030405060708090a0b0c0d0e0f000000030000000000000000004f70656e46
+        6f6c6c6f77206f662074686520636865636b7300000000000000000003000e00000000000100068000000000c8
+        """),
+        {"output": "otp names", "sequence": 3, "systems": {200}},
     ),
 }

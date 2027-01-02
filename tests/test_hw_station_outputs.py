@@ -235,7 +235,8 @@ def test_the_highest_priority_of_an_otp_point_counts(tool: SimpleNamespace) -> N
         return _put(_otp_point(place), 4, bytes([priority]))
 
     for points in ((point(200, 1000), point(50, 9000)), (point(50, 9000), point(200, 1000))):
-        assert tool.receivers.read_otp(_otp_layer(1, b"".join(points))).places == {7: (1.0, 0.0, 0.0)}
+        frame = tool.receivers.read_otp(_otp_layer(1, b"".join(points)))
+        assert (frame.places, frame.priorities) == ({7: (1.0, 0.0, 0.0)}, {7: 200})
 
 
 @pytest.mark.unit
@@ -679,6 +680,7 @@ _FAULTS: tuple[tuple[str, tuple[str, ...], str, str], ...] = (
     ("priority", ("otp",), "mark ignored", "carries the priority .100., not 200"),
     ("context", ("rttrpm",), "mark ignored", "carries the context .0., not 4275878552"),
     ("advertisements", ("otp",), "another group", "markers in the groups .2."),
+    ("advertisements", ("otp",), "another module", "carries the modules ..0, 9.."),
     ("advertisements", ("otp",), "no modules", "advertised its modules 0 times"),
     ("advertisements", ("otp",), "other modules", "advertises other modules than it sends"),
     ("advertisements", ("otp",), "other points", "names other points than it sends"),

@@ -485,6 +485,21 @@ def test_answers_and_the_regular_lists_share_one_count(wire: _Wire, output: Call
     assert counts["system_advertisement"] == folios[2] + 1
 
 
+def test_names_that_cannot_be_encoded_are_counted_and_the_next_request_is_answered(
+    wire: _Wire, output: Callable[..., OtpServer], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    output({1: "Hamlet"})
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            otp_server, "encode_otp_name_advertisement_packet", MagicMock(side_effect=ValueError("too long"))
+        )
+        wire.ask(ASKS[Request.NAMES])
+        wire.expect_silence()
+    assert "OTP name advertisement folio dropped" in caplog.text
+    wire.ask(ASKS[Request.NAMES])
+    assert _names(_blind_otp.read_otp(wire.answer())) == [(7, 1, 1, "Hamlet")]
+
+
 def test_a_station_that_sends_no_marker_stays_silent(wire: _Wire, output: Callable[..., OtpServer]) -> None:
     output({})
     for wanted in Request:

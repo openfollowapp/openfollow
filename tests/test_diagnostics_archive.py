@@ -662,6 +662,13 @@ class TestZip:
 
         assert da.ZIP_LIMIT_BYTES < MAX_BYTES
 
+    def test_a_login_an_older_version_left_in_a_kept_bundle_stays_on_the_station(self, station: _Station) -> None:
+        archive = station.archive()
+        kept = 'name = "Bühne"\nrtp_url = "rtsp://op:Stage55@192.0.2.9/cam"\nmode = 1920x1080@60.00\n'
+        archive.save_bundle(kept, "stop")
+        files = _unzip(build_zip("b.txt", "now", archive, _START))
+        assert [t for n, t in files.items() if n.startswith("bundles/")] == [kept.replace("op:Stage55@", "")]
+
     def test_a_damaged_file_is_named_and_the_rest_is_there(self, station: _Station) -> None:
         archive = station.archive()
         archive.save_bundle("fine", "stop")

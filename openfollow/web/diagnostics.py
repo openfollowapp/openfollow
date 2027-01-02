@@ -3683,4 +3683,5 @@ def bundle_filename(system_name: str, ts: datetime, extension: str = "txt") -> s
     ``system_name`` is spelled in ASCII and sanitised to ``[A-Za-z0-9._-]`` so it can break neither
     the ``Content-Disposition`` quoting nor the on-disk name.
     """
-    return f"ofdiag-{_sanitise_name(system_name)}-{ts.strftime(_TIMESTAMP_FORMAT)}.{extension}"
+    # A name can hold a pasted address; once sanitised its login could not be told from the rest.
+    return f"ofdiag-{_sanitise_name(redact_uris_in_text(system_name))}-{ts.strftime(_TIMESTAMP_FORMAT)}.{extension}"

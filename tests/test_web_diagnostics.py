@@ -2536,6 +2536,7 @@ def test_bundle_filename_shape() -> None:
         ("Café Süd", "Cafe_Sud"),
         ("Москва", "Moskva"),
         ("\ue000\U000f0000", "openfollow"),
+        ("rtsp://op:Stage55@192.0.2.9/cam", "rtsp___192.0.2.9_cam"),
     ],
 )
 def test_bundle_filename_spells_the_station_in_ascii(system_name: str, file_name: str) -> None:

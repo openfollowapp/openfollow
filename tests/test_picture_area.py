@@ -78,7 +78,7 @@ def _drawn(w: int, h: int, state: OverlayState, *, layered: bool) -> npt.NDArray
 def _scene(name: str) -> OverlayState:
     state = frames(name, count=1)[0][2]
     return dataclasses.replace(
-        state, detections=[DetectionBox(0.2, 0.3, 0.3, 0.8, 0.9)], detection_show_boxes=True, show_origin=True
+        state, detections=[DetectionBox(-0.1, 0.3, 0.3, 1.1, 0.9)], detection_show_boxes=True, show_origin=True
     )
 
 

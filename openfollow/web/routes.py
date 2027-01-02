@@ -8088,11 +8088,13 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
     def update_general() -> Any:
         """Update general settings."""
         form_data = dict(request.forms)
-        # A name the form would refuse fails the whole save rather than quietly keeping
+        # A value the form would refuse fails the whole save rather than quietly keeping
         # the stored one: the operator sees why, and the field keeps what they typed.
         fqdn_refusal = fqdn_problem(_as_str(form_data["station_fqdn"], "")) if "station_fqdn" in form_data else None
         if fqdn_refusal is not None:
             return _save_failed(422, f"Custom domain name: {fqdn_refusal}")
+        if "web_pin" in form_data and not _is_valid_web_pin(_as_str(form_data["web_pin"], "").strip()):
+            return _save_failed(422, "Web access PIN: use 1 to 32 digits, or leave it empty for no PIN.")
         with _config_write_lock:
             cfg = _load_config_for_edit()
             launcher_was = feature_gated(cfg.touch_remote, cfg, "touch_remote").enabled

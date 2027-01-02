@@ -558,7 +558,7 @@ class _Wire:
             shown_names = {number: names[number] for number in (1, 2)}
             sender = "Another" if self.fault == "another sender" else _STATION
             if output == "psn":
-                sent = 1 if self.fault == "names without a time" else self._times(count)[0] + 1
+                sent = count if self.fault == "names without a time" else self._times(count)[0] - 1
                 parts = 7 if self.fault == "names in parts" else 1
                 self._arrive(output, _psn_info(count % 256, shown_names, sender, sent=sent, parts=parts))
             else:
@@ -686,7 +686,7 @@ _FAULTS: tuple[tuple[str, tuple[str, ...], str, str], ...] = (
     ("rate", ("rttrpm",), "late places", "a place is 51 ms old"),
     ("times", _MEASURED, "time stands still", "the time in .* does not rise"),
     ("times", ("psn",), "not measured", "does not say where a marker is and when"),
-    ("times", ("psn",), "names without a time", "the time in PSN does not rise"),
+    ("times", ("psn",), "names without a time", "the clock of PSN and that of the test Pi differ by"),
     ("times", _MEASURED, "lacks marker 2", "does not say where a marker is and when"),
     ("times", _MEASURED, "measured later", "was sent before a marker was where it is"),
     ("times", _MEASURED, "old places", "a place is 51 ms old"),

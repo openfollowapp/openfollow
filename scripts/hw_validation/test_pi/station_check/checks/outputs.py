@@ -197,16 +197,17 @@ def times(ctx: Context, output: str) -> None:
         time.sleep(0.5)
     frames = received(ctx, recording, output)
     label = LABELS[output]
-    dated = sorted([*frames, *(recording.frames(PSN_INFO) if output == PSN else [])], key=lambda frame: frame.at)
-    sent = [frame.sent or 0 for frame in dated]
-    ctx.expect(all(now < then for now, then in itertools.pairwise(sent)), f"the time in {label} does not rise")
+    names = recording.frames(PSN_INFO) if output == PSN else []
+    for kind in (frames, names):  # a packet of one kind may overtake one of the other
+        sent = [frame.sent or 0 for frame in kind]
+        ctx.expect(all(now < then for now, then in itertools.pairwise(sent)), f"the time in {label} does not rise")
     whole = all(frame.measured.keys() & frame.places.keys() >= {1, 2} for frame in frames)
     ctx.expect(whole, f"{label} does not say where a marker is and when it was there")
     ages = [(frame.sent or 0) - measured for frame in frames for measured in frame.measured.values()]
     ctx.note("oldest_ms", round(max(ages) / 1000, 1), f"at most {OLDEST_S * 1000:g}")
     ctx.expect(min(ages) >= 0, f"{label} was sent before a marker was where it is")
     ctx.expect(max(ages) <= OLDEST_S * 1e6, f"{label} says that a place is {max(ages) / 1000:.0f} ms old")
-    behind = [frame.at - (frame.sent or 0) / 1e6 for frame in dated]
+    behind = [frame.at - (frame.sent or 0) / 1e6 for frame in (*frames, *names)]
     strays = max(behind) - min(behind)
     ctx.note("clock_strays_ms", round(strays * 1000, 1), f"below {LONGEST_GAP_S * 1000:g}")
     ctx.expect(strays < LONGEST_GAP_S, f"the clock of {label} and that of the test Pi differ by {strays:.3f} s")

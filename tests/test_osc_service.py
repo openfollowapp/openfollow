@@ -1064,9 +1064,9 @@ def test_subscribe_during_dispatch_does_not_break_iteration() -> None:
 
     Reproduces the steady-state race: an inbound packet is being dispatched
     (``call_handlers_for_packet`` iterates the dispatcher map) at the exact
-    instant a config toggle calls ``subscribe`` and seats a new map key. On a
-    bare ``pythonosc.Dispatcher`` the live generator trips over the resized
-    dict; the guarded dispatcher snapshots its match set first."""
+    instant a config toggle calls ``subscribe`` and seats a new map key. The
+    guarded dispatcher snapshots its match set first, where a live iteration
+    would trip over the resized dict."""
     from pythonosc.osc_message_builder import OscMessageBuilder
 
     svc = OscService()
@@ -1120,6 +1120,21 @@ def test_guarded_dispatcher_still_matches_patterns() -> None:
     datagram = OscMessageBuilder(address="/marker/2").build().dgram
     svc._dispatcher.call_handlers_for_packet(datagram, ("127.0.0.1", 1))
     assert seen == [("/marker/2", ())]
+
+
+@pytest.mark.skipif(not _PYTHONOSC_AVAILABLE, reason="python-osc not installed")
+@pytest.mark.parametrize(
+    ("tags", "args"),
+    [(b",I\0\0", ()), (b",Ii\0", (5,)), (b",iI\0", (5,)), (b",N\0\0", (None,))],
+)
+def test_an_impulse_is_no_argument_to_a_handler(tags: bytes, args: tuple[Any, ...]) -> None:
+    """A button that sends an impulse with ``/message/clear`` means the command alone."""
+    svc = OscService()
+    seen: list[tuple[Any, ...]] = []
+    svc.subscribe("/clear", lambda _address, *got: seen.append(got))
+    datagram = b"/clear\0\0" + tags + (b"\0\0\0\5" if b"i" in tags else b"")
+    svc._dispatcher.call_handlers_for_packet(datagram, ("127.0.0.1", 1))
+    assert seen == [args]
 
 
 # ---------------------------------------------------------------------------

@@ -44,6 +44,7 @@ _LISTENER_JOIN_TIMEOUT_S = 1.0
 
 try:
     from pythonosc.dispatcher import Dispatcher
+    from pythonosc.osc_message import INFINITUM
     from pythonosc.osc_server import BlockingOSCUDPServer
     from pythonosc.udp_client import SimpleUDPClient
 
@@ -204,6 +205,15 @@ def _close_client(client: Any) -> None:
 OscHandler = Callable[..., None]
 
 
+def _without_impulses(handler: OscHandler) -> OscHandler:
+    """*handler*, called without OSC impulses (type tag ``I``) as arguments: they carry no value."""
+
+    def handle(address: str, *args: Any) -> None:
+        handler(address, *(arg for arg in args if arg is not INFINITUM))
+
+    return handle
+
+
 @dataclass
 class ClientStats:
     """Per-target outbound stats."""
@@ -234,10 +244,9 @@ if _PYTHONOSC_AVAILABLE:  # pragma: no branch
     class _GuardedDispatcher(Dispatcher):
         """Dispatcher whose map mutation and dispatch iteration share one lock.
 
-        ``pythonosc.Dispatcher`` iterates ``self._map.items()`` in
-        ``handlers_for_address`` without any lock, while ``map``/``unmap``
-        mutate that ``defaultdict``. A ``subscribe`` adding a new pattern
-        (new dict key) concurrent with an in-flight dispatch raises
+        ``handlers_for_address`` matches with :func:`reaches`, so it iterates
+        ``self._map`` itself, outside the library's own lock. A ``subscribe``
+        adding a new pattern (new dict key) during that iteration would raise
         ``RuntimeError: dictionary changed size during iteration``.
 
         Mutations hold ``_map_lock``; ``handlers_for_address`` snapshots the
@@ -667,7 +676,8 @@ class OscService:
 
         Patterns follow :func:`~openfollow.osc.address_match.reaches` (``/marker/*`` matches
         ``/marker/0`` … ``/marker/3``). Re-subscribing a pattern replaces
-        the prior handler rather than appending.
+        the prior handler rather than appending. An OSC impulse is no argument
+        to the handler.
         """
         if not _PYTHONOSC_AVAILABLE:  # pragma: no cover
             return
@@ -675,8 +685,8 @@ class OscService:
             previous = self._subscriptions.get(pattern)
             if previous is not None:
                 self._dispatcher.unmap(pattern, previous)
-            self._subscriptions[pattern] = handler
-            self._dispatcher.map(pattern, handler)
+            self._subscriptions[pattern] = mapped = _without_impulses(handler)
+            self._dispatcher.map(pattern, mapped)
 
     def unsubscribe(self, pattern: str) -> None:
         """Remove a previously-registered mapping. No-op if absent."""

@@ -98,7 +98,7 @@ AGPLv3-compatible.
 | [multicast-expert](https://github.com/multiplemonomials/multicast_expert) | ≥1.4 | MIT |
 | [PyGObject](https://gitlab.gnome.org/GNOME/pygobject) | ≥3.42 | LGPL-2.1-or-later |
 | [psutil](https://github.com/giampaolo/psutil) | ≥5.9 | BSD-3-Clause |
-| [python-osc](https://github.com/attwad/python-osc) | ≥1.8 | Unlicense (public-domain dedication) |
+| [python-osc](https://github.com/attwad/python-osc) | ≥3.0.1 | Unlicense (public-domain dedication) |
 | [PyOpenGL](https://github.com/mcfletch/pyopengl) | ≥3.1.7 | BSD |
 | [anyascii](https://github.com/anyascii/anyascii) | ≥0.3.3 | ISC |
 | [evdev](https://github.com/gvalkov/python-evdev) | ≥1.6 (Linux only) | BSD-3-Clause |

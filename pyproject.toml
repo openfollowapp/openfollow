@@ -28,7 +28,7 @@ dependencies = [
     # OS bindings, not the pip build (packaging/build-deb.sh drops the pip copy).
     "PyGObject>=3.50",
     "psutil>=5.9",
-    "python-osc>=1.10.3",
+    "python-osc>=3.0.1",
     # USB MIDI support. mido is pure Python; python-rtmidi is C++ extension
     # with prebuilt wheels for Pi (aarch64 / manylinux). On platforms without
     # wheels pip builds from sdist (needs C++ toolchain + ALSA/CoreMIDI/WinMM

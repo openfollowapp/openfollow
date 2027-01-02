@@ -1248,6 +1248,13 @@ ZONE_Z_OFFSET_MAX = 20.0
 ZONE_HEIGHT_TRANSITION_MAX_S = 10.0
 
 
+def _with_leading_slash(message: str) -> str:
+    """*message*, an OSC address and its arguments, with the ``/`` no address can be sent without."""
+    # The address may be quoted.
+    bare = message.strip().lstrip("\"'")
+    return message if not bare or bare.startswith("/") else "/" + message.lstrip()
+
+
 @dataclass
 class TriggerZoneConfig:
     """A single polygonal trigger zone in world coordinates."""
@@ -1291,7 +1298,7 @@ class TriggerZoneConfig:
             "osc_address_partial_exit",
             "osc_address_final_exit",
         ):
-            setattr(self, address, _coerce_str(getattr(self, address), ""))
+            setattr(self, address, _with_leading_slash(_coerce_str(getattr(self, address), "")))
         self.height_transition_s = (
             0.3
             if isinstance(self.height_transition_s, bool)

@@ -14,6 +14,7 @@ import dataclasses
 import fcntl
 import importlib
 import json
+import math
 import os
 import shlex
 import signal
@@ -34,6 +35,7 @@ from urllib.parse import parse_qs
 import pytest
 
 from openfollow.configuration import DEFAULT_SHOWN_FEATURES, AppConfig, load_config
+from openfollow.input.shaping import shape_pair
 
 _SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 _TEST_PI = _SCRIPTS / "hw_validation" / "test_pi"
@@ -2213,6 +2215,79 @@ def test_a_marker_has_to_stop_when_its_device_is_pulled(
     else:
         with pytest.raises(tool.station.CheckFailed, match=reason):
             tool.moves.lose_while(context, pico, 1, "axis x 1000")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("curve", ["linear", "square", "log"])
+@pytest.mark.parametrize("deadzone", [0.0, 0.05])
+@pytest.mark.parametrize("push", [(0.8, 0.0), (0.75, -0.27), (0.56, 0.56)])
+def test_a_diagonal_push_is_expected_at_the_speed_openfollow_gives_it(
+    tool: SimpleNamespace, curve: str, deadzone: float, push: tuple[float, float]
+) -> None:
+    given = math.hypot(*shape_pair(*push, deadzone, deadzone, curve))
+    assert tool.moves.pair_share(*push, deadzone, curve) == pytest.approx(given)
+
+
+# Meters per second a station gave for 80 % of the travel at 0, 20 and 45 degrees, and its directions.
+_STICK = {"linear": (1.552, 1.557, 1.499), "square": (1.205, 1.213, 1.186), "log": (0.454, 0.454, 0.403)}
+_PUCK = {"linear": (1.641, 1.596, 1.609), "square": (1.282, 1.277, 1.267), "log": (0.489, 0.497, 0.5)}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("check", "slot", "speeds", "ways"),
+    [("gamepad.diagonal", 2, _STICK, (0, 19.3, 44.6)), ("mouse3d.diagonal", 1, _PUCK, (0, 19.9, 45.0))],
+)
+@pytest.mark.parametrize(
+    ("slower", "turned", "refused"),
+    [
+        (1.0, 0.0, ""),
+        (0.8, 0.0, "log: a push at 45 degrees moved marker . at 0.[34]. m/s, not 0.[45]."),
+        (1.0, 3.0, "log: a push at 45 degrees moved marker . at 4[78]"),
+    ],
+)
+def test_a_diagonal_push_passes_as_a_station_answers_it(
+    tool: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    check: str,
+    slot: int,
+    speeds: dict[str, tuple[float, ...]],
+    ways: tuple[float, ...],
+    slower: float,
+    turned: float,
+    refused: str,
+) -> None:
+    answers = iter([(curve, *answer) for curve, row in speeds.items() for answer in zip(row, ways, strict=True)])
+    sent: list[str] = []
+
+    def push(_ctx: Any, _pico: Any, command: str, seconds: float) -> SimpleNamespace:
+        sent.append(command)
+        curve, speed, way = next(answers)
+        if (curve, round(way)) == ("log", 45):
+            speed, way = speed * slower, way + turned
+        x, y = speed * math.cos(math.radians(way)), speed * math.sin(math.radians(way))
+        return SimpleNamespace(moved=lambda _m: (x, y, 0.0), speed=lambda _m, axis: (x, y)[axis])
+
+    def expect(holds: bool, otherwise: str) -> None:
+        if not holds:
+            raise tool.station.CheckFailed(otherwise)
+
+    monkeypatch.setattr(tool.moves, "push", push)
+    monkeypatch.setattr(tool.moves.time, "sleep", lambda _s: None)
+    ctx = SimpleNamespace(
+        station=SimpleNamespace(submit=lambda *_a, **_k: None, place=lambda _p: None),
+        picos={slot: None},
+        spend_settings=lambda: None,
+        note=lambda *_a: None,
+        expect=expect,
+    )
+    run = tool.registry.load_checks()[check].run
+    if refused:
+        with pytest.raises(tool.station.CheckFailed, match=refused):
+            run(ctx)
+    else:
+        run(ctx)
+    assert len(sent) == 9 and len({*sent}) == 3
 
 
 @pytest.mark.unit

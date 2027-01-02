@@ -46,7 +46,7 @@ def curves(ctx: Context) -> None:
 @check("mouse3d.diagonal", "A diagonal push moves the marker in its direction", picos={1: "mouse3d"}, seconds=30)
 def diagonal(ctx: Context) -> None:
     ctx.spend_settings()
-    expect_diagonal(ctx, ctx.picos[1], ("x", "y"), -1, 1, "mouse3d")
+    expect_diagonal(ctx, ctx.picos[1], ("x", "y"), -1, 1, "mouse3d", deadzone=0.0, steps=350)
 
 
 @check("mouse3d.buttons", "Each press of a 3D Mouse button acts once", picos={1: "mouse3d"}, seconds=5)

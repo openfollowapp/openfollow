@@ -297,9 +297,8 @@ def test_beacon_receiver_detects_local_packets_with_iface_ip(monkeypatch) -> Non
 # ---------------------------------------------------------------------------
 
 
-def test_beacon_sender_survives_transient_send_error_and_rebuilds_socket(monkeypatch) -> None:
-    import errno as _errno
-
+@pytest.mark.parametrize("code", [errno.ENETUNREACH, errno.ENODEV], ids=["no-route", "adapter-back-under-a-new-index"])
+def test_beacon_sender_survives_transient_send_error_and_rebuilds_socket(monkeypatch, code: int) -> None:
     from openfollow.web.discovery import BeaconSender
 
     # Shrink the inter-beacon delay so the test rebuilds within one
@@ -310,7 +309,7 @@ def test_beacon_sender_survives_transient_send_error_and_rebuilds_socket(monkeyp
 
     # Two pretend sockets: the first fails once then is closed; the second
     # succeeds. _open_socket hands them out in order.
-    first = _FakeSocket(fail_errno=_errno.ENETUNREACH, fail_times=1)
+    first = _FakeSocket(fail_errno=code, fail_times=1)
     second = _FakeSocket()
     sockets = iter([first, second])
 
@@ -1266,7 +1265,7 @@ def test_beacon_sender_errors_clear_once_sends_keep_succeeding(monkeypatch, send
     sender._stop_event.wait = _stop_after_n  # type: ignore[assignment]
     monkeypatch.setattr(
         discovery_module,
-        "_TRANSIENT_SEND_ERRNOS",
+        "TRANSIENT_SEND_ERRNOS",
         frozenset(),
     )
 

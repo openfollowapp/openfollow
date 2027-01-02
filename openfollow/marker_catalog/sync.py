@@ -48,7 +48,7 @@ from openfollow.net_utils import (
     bind_multicast_send_iface,
     join_multicast_group_on_iface,
 )
-from openfollow.send_health import FailureCause, SendHealth
+from openfollow.send_health import TRANSIENT_SEND_ERRNOS, FailureCause, SendHealth
 
 logger = logging.getLogger(__name__)
 
@@ -105,17 +105,6 @@ _MAX_HEARTBEAT_CHUNKS = 8
 # squeeze the catalog out of its own beacon.
 _MIN_ENTRY_BUDGET = 400
 _CHUNK_LOG_INTERVAL = 30.0
-
-_TRANSIENT_SEND_ERRNOS: frozenset[int] = frozenset(
-    {
-        errno.EADDRNOTAVAIL,
-        errno.ENETUNREACH,
-        errno.ENETDOWN,
-        errno.EHOSTDOWN,
-        errno.EHOSTUNREACH,
-    }
-)
-
 
 # Profile names on the wire; anything else drops that marker's control values.
 CONTROL_PROFILES: frozenset[str] = frozenset({"off", "slow", "medium", "fast"})
@@ -899,7 +888,7 @@ class MarkerCatalogSync:
     ) -> socket.socket | None:
         # SendHealth logs the outage; the rebuild itself is routine.
         self._send_health.record_failure(exc, CATALOG_MCAST_GROUP)
-        if exc.errno in _TRANSIENT_SEND_ERRNOS:
+        if exc.errno in TRANSIENT_SEND_ERRNOS:
             logger.debug("MarkerCatalogSync: transient send error %s; rebuilding socket.", exc)
             try:
                 sock.close()

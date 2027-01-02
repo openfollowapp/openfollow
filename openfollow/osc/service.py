@@ -485,7 +485,19 @@ class OscService:
         # Broad catch upholds the documented "never raises" contract: pythonosc
         # raises BuildError (not OSError/ValueError) on un-encodable args.
         try:
-            entry.client.send_message(address, list(args))
+            try:
+                entry.client.send_message(address, list(args))
+            except OSError as exc:
+                if protocol != "udp" or exc.errno != errno.ENODEV:
+                    raise
+                # The adapter came back under a new interface index; the socket names the old one.
+                logger.debug("OSC to udp://%s:%d: %s; sending on a new socket.", host, port, exc)
+                self._discard_client((host, int(port), protocol, _cache_framing(protocol, framing), egress), entry)
+                fresh = self._get_or_create_client(host, port, protocol, framing, egress)
+                if fresh is None:
+                    return False
+                entry = fresh
+                entry.client.send_message(address, list(args))
         except Exception as exc:
             with self._cache_lock:
                 entry.stats.total_errors += 1
@@ -539,6 +551,13 @@ class OscService:
             self._health.pop(key, None)
         if entry is None:
             return
+        _close_client(entry.client)
+
+    def _discard_client(self, key: _CacheKey, entry: _ClientEntry) -> None:
+        """Close *entry*'s client, keeping its target's send record. Another thread's replacement stays."""
+        with self._cache_lock:
+            if self._cache.get(key) is entry:
+                del self._cache[key]
         _close_client(entry.client)
 
     def evict_egress(self, iface: str) -> None:

@@ -2435,6 +2435,108 @@ def test_a_refused_pin_closes_its_socket_and_waits_before_retrying(
     assert len(attempts) == 2
 
 
+_NO_DEVICE = OSError(errno.ENODEV, "No such device")
+
+
+@pytest.mark.parametrize("host", ["198.51.100.20", "239.1.2.3"], ids=["unicast", "multicast"])
+def test_a_message_for_an_adapter_back_under_a_new_index_goes_out_on_a_new_socket(
+    patched_service: OscService, pins: list, host: str
+) -> None:
+    """The old socket names an interface index that no longer exists, so every send on it fails."""
+    patched_service.send("/x", host=host, port=9000, egress=_EGRESS)
+    stale = _FakeClient.instances[0]
+    stale.send_exc = _NO_DEVICE
+
+    assert patched_service.send("/cue", host=host, port=9000, egress=_EGRESS) is True
+    assert patched_service.send("/next", host=host, port=9000, egress=_EGRESS) is True
+
+    _stale, fresh = _FakeClient.instances
+    assert stale._sock.closed is True
+    assert fresh.calls == [("/cue", []), ("/next", [])]
+    assert [pin[0] for pin in pins] == [stale._sock, fresh._sock]
+
+
+def test_a_new_socket_that_will_not_open_is_waited_for(
+    patched_service: OscService, pins: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = [100.0]
+    monkeypatch.setattr(service_module, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    patched_service.send("/x", host="198.51.100.20", port=9000, egress=_EGRESS)
+    _FakeClient.instances[0].send_exc = _NO_DEVICE
+    _refuse_pins(monkeypatch)
+    for _ in range(5):
+        assert patched_service.send("/x", host="198.51.100.20", port=9000, egress=_EGRESS) is False
+    assert len(_FakeClient.instances) == 2
+    assert all(client._sock.closed for client in _FakeClient.instances)
+
+    monkeypatch.setattr(service_module, "pin_socket_egress", lambda *_args, **_kwargs: None)
+    now[0] += 1.5
+    assert patched_service.send("/x", host="198.51.100.20", port=9000, egress=_EGRESS) is True
+
+
+def test_a_new_socket_that_finds_no_device_either_ends_the_message(
+    patched_service: OscService, pins: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _refuse(_client: _FakeClient, _address: str, _args: list[Any]) -> None:
+        raise _NO_DEVICE
+
+    monkeypatch.setattr(_FakeClient, "send_message", _refuse)
+    assert patched_service.send("/x", host="198.51.100.20", port=9000, egress=_EGRESS) is False
+    assert len(_FakeClient.instances) == 2
+
+
+def test_two_threads_refused_on_one_socket_share_the_new_one(
+    patched_service: OscService, pins: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _send(message: str) -> bool:
+        return patched_service.send(message, host="198.51.100.20", port=9000, egress=_EGRESS)
+
+    _send("/x")
+    stale = _FakeClient.instances[0]
+    others: list[bool] = []
+
+    def _refused_while_another_thread_is_too(address: str, _args: list[Any]) -> None:
+        if address == "/first":
+            others.append(_send("/second"))
+        raise _NO_DEVICE
+
+    monkeypatch.setattr(stale, "send_message", _refused_while_another_thread_is_too)
+    assert _send("/first") is True
+    assert others == [True]
+    _stale, fresh = _FakeClient.instances
+    assert fresh.calls == [("/second", []), ("/first", [])]
+    assert fresh._sock.closed is False
+
+
+def test_a_tcp_sender_without_a_device_keeps_its_own_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
+    """It opens a socket per connection by itself; a new sender would dial on every message."""
+    created: list[Any] = []
+
+    class _Refused:
+        def __init__(self, *_args: Any, **_kwargs: Any) -> None:
+            self.attempts = 0
+            created.append(self)
+
+        def send_message(self, _address: str, _args: list[Any]) -> None:
+            self.attempts += 1
+            raise _NO_DEVICE
+
+    monkeypatch.setattr(service_module, "TcpOscSender", _Refused)
+    svc = OscService()
+    for _ in range(3):
+        assert svc.send("/x", host="198.51.100.20", port=9000, protocol="tcp", egress=_EGRESS) is False
+    assert [sender.attempts for sender in created] == [3]
+
+
+def test_another_send_error_keeps_the_socket(patched_service: OscService, pins: list) -> None:
+    """macOS without the Local Network permission answers like this on every send, on a new socket too."""
+    patched_service.send("/x", host="198.51.100.20", port=9000, egress=_EGRESS)
+    _FakeClient.instances[0].send_exc = OSError(errno.EHOSTUNREACH, "No route to host")
+    for _ in range(3):
+        assert patched_service.send("/x", host="198.51.100.20", port=9000, egress=_EGRESS) is False
+    assert len(_FakeClient.instances) == 1
+
+
 def test_send_reports_a_message_that_reached_the_socket(patched_service: OscService, pins: list) -> None:
     assert patched_service.send("/x", host="198.51.100.20", port=9000) is True
     assert patched_service.send("/x", host="198.51.100.20", port=9000, egress=_EGRESS) is True

@@ -83,8 +83,9 @@ def _otp(data: bytes) -> Said:
         said["output"] = "otp"
         said["systems"] = {layer.get("system_number")}
         said["sent"], said["full"] = layer.get("timestamp"), layer.get("full_point_set")
-        for key, name in {"measured": "timestamp", "groups": "group_number", "priorities": "priority"}.items():
+        for key, name in {"measured": "timestamp", "priorities": "priority"}.items():
             said[key] = {point["point_number"]: point[name] for point in points}
+        said["points"] = {(point["group_number"], point["point_number"]) for point in points}
         said["modules"] = {_module(module) for point in points for module in point["modules"] + point["unknown"]}
         said["places"] = {
             number: tuple(value / (1e3 if module["scaling"] else 1e6) for value in _axes(module))
@@ -94,7 +95,7 @@ def _otp(data: bytes) -> Said:
     elif packet["message_type"] == "name_advertisement":
         points = packet["name_advertisement_layer"]["list_of_address_point_descriptions"]
         said["names"] = {point["point_number"]: point["point_name"] for point in points}
-        said["groups"] = {point["point_number"]: point["group_number"] for point in points}
+        said["points"] = {(point["group_number"], point["point_number"]) for point in points}
         said["systems"] = {point["system_number"] for point in points}
     elif packet["message_type"] == "system_advertisement":
         said["systems"] = set(packet["system_advertisement_layer"]["list_of_system_numbers"])

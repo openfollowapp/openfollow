@@ -10,6 +10,7 @@ import time
 import tomllib
 from collections.abc import Mapping, Sequence
 from functools import partial
+from statistics import median
 
 from ..moves import push
 from ..receivers import OSC, OTP, OTP_NAMES, PSN, PSN_INFO, RTTRPM, Frame, Place, Recording, Unreadable
@@ -23,11 +24,11 @@ COUNTS_TO = {PSN: 1 << 8, OTP: 1 << 32, RTTRPM: 1 << 32}
 SLOWEST, FASTEST = 0.9, 1.02  # share of the rate: a sender that pauses between packets stays a little below it
 LONGEST_GAP_S = 0.1
 NAMES_S = 12.0  # OTP sends its names every 10 s
-ADVERTISED_S = 10.0  # E1.59, table A-29: OTP_ADVERTISEMENT_TIMING
+ADVERTISED_S = 10.0  # OpenFollow's own choice: E1.59 has a sender answer requests, and has receivers list modules
 FULL_S = 3.0  # E1.59, table A-29: OTP_TRANSFORM_FULL_POINT_SET_TIMING_MAX
 NEAR_M = 0.001
 OLDEST_S = 0.05  # a place when it is sent: three frames of the station
-OFF_LINE_M = 0.008  # at the time a place was measured; with the time it was sent instead it would be 12 mm and more
+OFF_LINE_M = 0.009  # where a marker was when it was measured; taken for when it was sent, it is off by 14 mm and more
 POSITION = (0, 1)  # the module of E1.59, section 16.1
 GROUP = 1  # OpenFollow puts all its markers in this one
 # Both signs, the floor, and parts a rounding to centimetres would lose.
@@ -40,7 +41,7 @@ PLACES: tuple[Place, ...] = (
 )
 TEST_SETTINGS = tomllib.loads(PROFILE)
 OTP_SYSTEM = TEST_SETTINGS["otp_output"]["system_number"]
-# What a receiver is to tell senders apart by, over the whole range of the field.
+# A field with a setting, and values over its whole range.
 MARKS = {
     OTP: ("priority", (200, 0, TEST_SETTINGS["otp_output"]["priority"])),
     RTTRPM: ("context", (0xFEDCBA98, TEST_SETTINGS["rttrpm_output"]["context"])),
@@ -131,11 +132,12 @@ def rate(ctx: Context, output: str) -> None:
     missing = sum((then - now) % COUNTS_TO[output] - 1 for now, then in itertools.pairwise(counts))
     ctx.note("missing", missing, "0")
     ctx.expect(missing == 0, f"{missing} of {len(frames) + missing} packets are missing")
-    split = {frame.parts for frame in frames} - {1}
+    others = recording.frames({PSN: PSN_INFO, OTP: OTP_NAMES}.get(output, output))
+    split = {frame.parts for frame in (*frames, *others)} - {1}
     ctx.expect(not split, f"{LABELS[output]} speaks of {split} packets for two markers, which come in one")
     if output == RTTRPM:
         oldest = max(max(frame.latencies.values(), default=0) for frame in frames)
-        ctx.note("oldest_ms", oldest, f"at most {OLDEST_S * 1000:g}")
+        ctx.note("stated_latency_ms", oldest, f"at most {OLDEST_S * 1000:g}, 0 also when unknown")
         ctx.expect(oldest <= OLDEST_S * 1000, f"RTTrPM says that a place is {oldest} ms old")
     if output == OTP:
         full = [frame.at for frame in frames if frame.full]
@@ -148,7 +150,7 @@ def rate(ctx: Context, output: str) -> None:
         if output == OTP:  # its names end after 32 bytes, at a whole character
             names = {number: name.encode()[:32].decode(errors="ignore") for number, name in names.items()}
         ctx.expect(all(found == names for found in named), "the names are not those of the marker catalog")
-        _expect_sender(ctx, output, frames if output == OTP else recording.frames(PSN_INFO))
+        _expect_sender(ctx, output, (*frames, *others) if output == OTP else others)
 
 
 def _expect_sender(ctx: Context, output: str, frames: Sequence[Frame]) -> None:
@@ -195,16 +197,16 @@ def times(ctx: Context, output: str) -> None:
         time.sleep(0.5)
     frames = received(ctx, recording, output)
     label = LABELS[output]
-    sent = [frame.sent or 0 for frame in frames]
-    ctx.expect(all(now < then for now, then in itertools.pairwise(sent)), f"the time {label} was sent at does not rise")
-    ctx.expect(
-        all(frame.measured.keys() >= {1, 2} for frame in frames), f"{label} does not say when a marker was where it is"
-    )
+    dated = sorted([*frames, *(recording.frames(PSN_INFO) if output == PSN else [])], key=lambda frame: frame.at)
+    sent = [frame.sent or 0 for frame in dated]
+    ctx.expect(all(now < then for now, then in itertools.pairwise(sent)), f"the time in {label} does not rise")
+    whole = all(frame.measured.keys() & frame.places.keys() >= {1, 2} for frame in frames)
+    ctx.expect(whole, f"{label} does not say where a marker is and when it was there")
     ages = [(frame.sent or 0) - measured for frame in frames for measured in frame.measured.values()]
     ctx.note("oldest_ms", round(max(ages) / 1000, 1), f"at most {OLDEST_S * 1000:g}")
     ctx.expect(min(ages) >= 0, f"{label} was sent before a marker was where it is")
     ctx.expect(max(ages) <= OLDEST_S * 1e6, f"{label} says that a place is {max(ages) / 1000:.0f} ms old")
-    behind = [frame.at - (frame.sent or 0) / 1e6 for frame in frames]
+    behind = [frame.at - (frame.sent or 0) / 1e6 for frame in dated]
     strays = max(behind) - min(behind)
     ctx.note("clock_strays_ms", round(strays * 1000, 1), f"below {LONGEST_GAP_S * 1000:g}")
     ctx.expect(strays < LONGEST_GAP_S, f"the clock of {label} and that of the test Pi differ by {strays:.3f} s")
@@ -215,16 +217,15 @@ def _expect_line(ctx: Context, label: str, way: Sequence[tuple[float, float]]) -
     """The marker moves evenly, so each place tells when it was there."""
     gone = way[-1][1] - way[0][1]
     ctx.expect(gone > 1.0, f"marker 1 moved {gone:.2f} m")
-    middle = [(at, place) for at, place in way if 0.25 < (place - way[0][1]) / gone < 0.85]
+    middle = [place - SPEED * at for at, place in way if 0.25 < (place - way[0][1]) / gone < 0.85]
     ctx.expect(len(middle) > 10, f"{label} has marker 1 in {len(middle)} places while it moves")
-    first, begun = middle[0]
-    off = max(abs(place - begun - SPEED * (at - first)) for at, place in middle)
+    off = max(abs(start - median(middle)) for start in middle)
     ctx.note("off_the_line_mm", round(off * 1000, 1), f"at most {OFF_LINE_M * 1000:g}")
     ctx.expect(off <= OFF_LINE_M, f"{label} has marker 1 {off * 1000:.0f} mm from where it was at that time")
 
 
 def marks(ctx: Context, output: str) -> None:
-    """RTTrP, field Context; E1.59, sections 9.3 to 9.5."""
+    """RTTrP, field Context; E1.59, section 9.3."""
     name, values = MARKS[output]
     for value in values:  # the last puts the test settings back
         ctx.station.post(f"/api/config/{SECTIONS[output][0]}", {name: value})
@@ -238,12 +239,12 @@ def marks(ctx: Context, output: str) -> None:
 
 @check("otp.advertisements", "OTP says every 10 s what it sends", seconds=23)
 def advertisements(ctx: Context) -> None:
-    """E1.59, sections 6.7 and 7.2 to 7.4."""
+    """E1.59, sections 6.7 for the counts and 9.4, 10, 12.4, 13.5 and 14.5 for what they hold."""
     with ctx.receivers.record() as recording:
         time.sleep(2 * ADVERTISED_S + 1)
     points = received(ctx, recording, OTP)
     for frame in points:
-        ctx.expect(set(frame.groups.values()) == {GROUP}, f"OTP has markers in the groups {set(frame.groups.values())}")
+        ctx.expect(frame.points == {(GROUP, 1), (GROUP, 2)}, f"OTP has the groups and points {sorted(frame.points)}")
         ctx.expect(frame.modules == {POSITION}, f"OTP carries the modules {frame.modules}")
     every = received(ctx, recording, OTP_NAMES)
     wanted = {"modules": [f for f in every if f.modules], "names": [f for f in every if f.names]}
@@ -256,7 +257,7 @@ def advertisements(ctx: Context) -> None:
             follows = (then.sequence or 0) == ((now.sequence or 0) + 1) % COUNTS_TO[OTP]
             ctx.expect(follows, f"the count of the {what} OTP advertises goes from {now.sequence} to {then.sequence}")
     ctx.expect(all(f.modules == {POSITION} for f in wanted["modules"]), "OTP advertises other modules than it sends")
-    ctx.expect(all(f.groups == points[0].groups for f in wanted["names"]), "OTP names other points than it sends")
+    ctx.expect(all(f.points == points[0].points for f in wanted["names"]), "OTP names other points than it sends")
 
 
 def switched_off(ctx: Context, output: str) -> None:

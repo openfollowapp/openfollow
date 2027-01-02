@@ -88,9 +88,15 @@ def _psn(
     return _chunk(0x6755, _psn_header(frame, sent=sent, parts=parts) + _chunk(1, trackers, True), True)
 
 
-def _psn_info(frame: int, names: dict[int, str], sender: str = "A station") -> bytes:
+def _psn_info(
+    frame: int, names: dict[int, str], sender: str = "A station", *, sent: int = 12345, parts: int = 1
+) -> bytes:
     trackers = b"".join(_chunk(number, _chunk(0, name.encode()), True) for number, name in names.items())
-    return _chunk(0x6756, _psn_header(frame) + _chunk(1, sender.encode()) + _chunk(2, trackers, True), True)
+    return _chunk(
+        0x6756,
+        _psn_header(frame, sent=sent, parts=parts) + _chunk(1, sender.encode()) + _chunk(2, trackers, True),
+        True,
+    )
 
 
 def _markers(places: dict[int, Any], names: dict[int, str]) -> list[Marker]:
@@ -548,28 +554,33 @@ class _Wire:
             data = _psn(count % 256, places, speeds, status, times=self._times(count), parts=parts)
             self._arrive(output, data[:-1] if self.fault == "unreadable" else data)
         if output in self.names_due and self.now >= self.names_due[output] and self.fault != "no names":
-            self.names_due[output] = self.now + (1 if output == "psn" else 7 if self.fault == "too often" else 10)
+            self.names_due[output] = self.now + (1 if output == "psn" else 8.5 if self.fault == "too often" else 10)
             shown_names = {number: names[number] for number in (1, 2)}
             sender = "Another" if self.fault == "another sender" else _STATION
             if output == "psn":
-                self._arrive(output, _psn_info(count % 256, shown_names, sender))
+                sent = 1 if self.fault == "names without a time" else self._times(count)[0] + 1
+                parts = 7 if self.fault == "names in parts" else 1
+                self._arrive(output, _psn_info(count % 256, shown_names, sender, sent=sent, parts=parts))
             else:
                 self._advertise(shown_names, sender)
 
     def _times(self, count: int) -> tuple[int, int | None]:
         """When a packet is sent and when its places were measured, on a clock that began before the recording."""
         sent = round(self.now * 1e6) + 7_003_000
-        if self.fault == "clock runs double":
-            sent *= 2
+        if self.fault == "clock runs fast":
+            sent += round(self.now * 80_000)
         if self.fault == "time stands still":
             sent = 7_003_000
-        ages = {"measured later": -1, "old places": 51_000, "measured anyhow": 3000 + count % 3 * 8000}
-        return sent, None if self.fault == "not measured" else sent - ages.get(self.fault, 3000)
+        # A real station needs more time in one frame than in the next.
+        ages = {"measured later": -1, "old places": 51_000, "measured anyhow": 3000 + count % 3 * 5000}
+        return sent, None if self.fault == "not measured" else sent - ages.get(self.fault, 3000 + count % 3 * 3000)
 
     def _send_otp(self, count: int, places: dict[int, Any], names: dict[int, str]) -> None:
         sent, measured = self._times(count)
         system = 7 if self.fault == "another system" else 200
         sender = "Another" if self.fault == "another sender" else _STATION
+        if self.fault == "marker 1 twice":
+            places = {1: places[1], 3: places[1], 2: places[2]}
         data = bytearray(
             _otp(
                 count, places, names, system, component_name=sender, timestamp_us=sent, priority=self.marks["priority"]
@@ -578,11 +589,13 @@ class _Wire:
         for point in range(len(places)):
             at = 97 + 43 * point
             data[at + 11 : at + 19] = struct.pack("!Q", measured or 0)
+            if self.fault == "marker 1 twice" and data[at + 7 : at + 11] == b"\0\0\0\3":
+                data[at + 5 : at + 11] = struct.pack("!HI", 2, 1)
             if self.fault == "another group":
                 data[at + 5 : at + 7] = b"\0\2"
             if self.fault == "another module":
                 data[at + 28 : at + 30] = b"\0\x09"
-        if self.fault == "never full":
+        if self.fault == "seldom full" and count % 200:
             data[92] = 0
         if self.fault == "in two parts":
             data[40:42] = b"\0\1"
@@ -591,7 +604,8 @@ class _Wire:
     def _advertise(self, names: dict[int, str], sender: str) -> None:
         self.advertised += 2 if self.fault == "count jumps" else 1
         system = 7 if self.fault == "another system in the names" else 200
-        about = {"cid": _CID, "component_name": sender, "folio": self.advertised}
+        called = "" if self.fault == "unsigned list" else sender
+        about = {"cid": _CID, "component_name": called, "folio": self.advertised}
         if self.fault != "no modules":
             data = encode_otp_module_advertisement_packet(**about)  # type: ignore[arg-type]
             self._arrive("otp", _put(data, 97, b"\0\2") if self.fault == "other modules" else data)
@@ -666,25 +680,29 @@ _FAULTS: tuple[tuple[str, tuple[str, ...], str, str], ...] = (
     ("speed", ("psn",), "does not move", "marker 1 moved 0.00 m"),
     ("rate", ("psn", "otp"), "in two parts", "packets for two markers, which come in one"),
     ("rate", ("psn", "otp"), "another sender", "does not carry the name of the station"),
-    ("rate", ("otp",), "never full", "no full point set for 1.\\.. s"),
+    ("rate", ("psn",), "names in parts", "speaks of .7. packets for two markers"),
+    ("rate", ("otp",), "unsigned list", "does not carry the name of the station"),
+    ("rate", ("otp",), "seldom full", "no full point set for 3.4 s"),
     ("rate", ("rttrpm",), "late places", "a place is 51 ms old"),
-    ("times", _MEASURED, "time stands still", "was sent at does not rise"),
-    ("times", ("psn",), "not measured", "does not say when a marker was where it is"),
-    ("times", _MEASURED, "lacks marker 2", "does not say when a marker was where it is"),
+    ("times", _MEASURED, "time stands still", "the time in .* does not rise"),
+    ("times", ("psn",), "not measured", "does not say where a marker is and when"),
+    ("times", ("psn",), "names without a time", "the time in PSN does not rise"),
+    ("times", _MEASURED, "lacks marker 2", "does not say where a marker is and when"),
     ("times", _MEASURED, "measured later", "was sent before a marker was where it is"),
     ("times", _MEASURED, "old places", "a place is 51 ms old"),
-    ("times", _MEASURED, "clock runs double", "and that of the test Pi differ by 1"),
-    ("times", _MEASURED, "measured anyhow", "has marker 1 .. mm from where it was"),
+    ("times", _MEASURED, "clock runs fast", "and that of the test Pi differ by 0.1"),
+    ("times", _MEASURED, "measured anyhow", "has marker 1 10 mm from where it was"),
     ("times", _MEASURED, "does not move", "marker 1 moved 0.00 m"),
     ("times", _MEASURED, "jumps", "has marker 1 in 0 places while it moves"),
     ("priority", ("otp",), "mark ignored", "carries the priority .100., not 200"),
     ("context", ("rttrpm",), "mark ignored", "carries the context .0., not 4275878552"),
-    ("advertisements", ("otp",), "another group", "markers in the groups .2."),
+    ("advertisements", ("otp",), "another group", "has the groups and points ..2, 1., .2, 2.."),
+    ("advertisements", ("otp",), "marker 1 twice", "has the groups and points ..1, 1., .1, 2., .2, 1.."),
     ("advertisements", ("otp",), "another module", "carries the modules ..0, 9.."),
     ("advertisements", ("otp",), "no modules", "advertised its modules 0 times"),
     ("advertisements", ("otp",), "other modules", "advertises other modules than it sends"),
     ("advertisements", ("otp",), "other points", "names other points than it sends"),
-    ("advertisements", ("otp",), "too often", "advertised its modules again after 7.0 s"),
+    ("advertisements", ("otp",), "too often", "advertised its modules again after 8.5 s"),
     ("advertisements", ("otp",), "count jumps", "the count of the modules OTP advertises goes from 2 to 4"),
 )
 

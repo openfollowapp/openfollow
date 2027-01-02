@@ -42,7 +42,7 @@ class Frame:
     sequence: int | None = None  # the counter of the packets, where the protocol has one
     parts: int = 1  # how many datagrams share this counter
     sender: str = ""  # its name, in PSN only beside the names of the markers
-    sent: int | None = None  # in microseconds on the sender's clock
+    sent: int | None = None  # in microseconds on the sender's clock; in OTP when it was generated
     places: dict[int | str, Place] = field(default_factory=dict)  # by marker number, in RTTrPM by name
     speeds: dict[int, Place] = field(default_factory=dict)
     valid: dict[int, float] = field(default_factory=dict)
@@ -51,7 +51,7 @@ class Frame:
     latencies: dict[str, int] = field(default_factory=dict)  # RTTrPM: in milliseconds, how old a place is
     context: int | None = None  # RTTrPM: free for the user
     systems: set[int] = field(default_factory=set)  # the OTP systems it speaks of
-    groups: dict[int, int] = field(default_factory=dict)  # OTP: the group each marker is in
+    points: set[tuple[int, int]] = field(default_factory=set)  # OTP: group and number, one for each marker
     priorities: dict[int, int] = field(default_factory=dict)  # OTP
     modules: set[tuple[int, int]] = field(default_factory=set)  # OTP: manufacturer and number, carried or advertised
     full: bool = False  # OTP: says that it holds every point of the system
@@ -265,10 +265,11 @@ def _transforms(layer: _Reader, frame: Frame) -> None:
         if (priority, group, number) in points:  # 7.1.2.2
             raise Unreadable(f"OTP: point {number} of group {group} comes twice")
         points.add((priority, group, number))
+        frame.points.add((group, number))
         sampled = point.number("!Q")  # 9.6
         point.bytes(1 + 4)  # options, reserved
         if priority >= frame.priorities.get(number, 0):  # the highest counts, 9.3
-            frame.priorities[number], frame.groups[number], frame.measured[number] = priority, group, sampled
+            frame.priorities[number], frame.measured[number] = priority, sampled
         modules = set()
         while point.left():
             maker, length = point.number("!H"), point.number("!H")
@@ -282,7 +283,7 @@ def _transforms(layer: _Reader, frame: Frame) -> None:
                 continue
             if module.left() != _OTP_MODULE_SIZES[kind]:
                 raise Unreadable(f"OTP: module {kind} has {module.left()} bytes, not {_OTP_MODULE_SIZES[kind]}")
-            if kind == 1 and priority >= highest.get(number, 0):  # the position
+            if kind == 1 and priority >= highest.get(number, 0):  # the position, 16.1
                 highest[number] = priority
                 unit = 1e3 if module.number("!B") & 0x80 else 1e6
                 frame.places[number] = tuple(value / unit for value in module.floats("!3i"))
@@ -321,7 +322,7 @@ def _advertisement(message: _Reader, frame: Frame) -> None:
         group, number = _otp_point(entries)
         points.append((system, group, number))
         frame.systems.add(system)
-        frame.groups[number] = group
+        frame.points.add((group, number))
         frame.names[number] = _padded_text(entries.bytes(32))
     _sorted_list(points, "points")
 

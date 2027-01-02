@@ -2272,6 +2272,7 @@ def test_a_diagonal_push_passes_as_a_station_answers_it(
         if not holds:
             raise tool.station.CheckFailed(otherwise)
 
+    run = tool.registry.load_checks()[check].run  # before the patch: a check module keeps the push it imports
     monkeypatch.setattr(tool.moves, "push", push)
     monkeypatch.setattr(tool.moves.time, "sleep", lambda _s: None)
     ctx = SimpleNamespace(
@@ -2281,7 +2282,6 @@ def test_a_diagonal_push_passes_as_a_station_answers_it(
         note=lambda *_a: None,
         expect=expect,
     )
-    run = tool.registry.load_checks()[check].run
     if refused:
         with pytest.raises(tool.station.CheckFailed, match=refused):
             run(ctx)

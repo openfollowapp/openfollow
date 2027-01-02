@@ -1298,7 +1298,7 @@
             }
             return Promise.resolve(null);
         }
-        var near = detailsEl.querySelector('.actions'), sent = {};
+        var near = detailsEl.querySelector('.actions'), sent = {}, shownThen = shown;
         eachField(function(n, name) { if (name in body) sent[name] = fieldValue(n); });
         return zoneJob(z, function(at) {
             // Corners are saved as they are edited; these are ones that save did not get through with.
@@ -1311,7 +1311,8 @@
         }).then(function(r) {
             if (!r) return r;
             if (unsavedCorners === z && body.vertices) unsavedCorners = null;
-            if (state.zones[state.detailsRenderedIndex] === z) Object.assign(shown, sent);
+            // Details drawn anew meanwhile show the page's older copy, which the refetch below corrects.
+            if (shown === shownThen) Object.assign(shown, sent);
             // Persisted: clear the section's dirty flag so the
             // "Save as template" button re-enables. The per-vertex
             // input listener that fired during the edit set

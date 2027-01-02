@@ -22,7 +22,8 @@ def test_typed_values_are_posted_as_typed_and_checkboxes_as_booleans() -> None:
     start = template.index("function broadcastSection(")
     source = (
         """
-        const window = {OpenFollow: {saveError: {clear() {}}, unchangedFields: () => 'width'}};
+        const window = {OpenFollow: {saveError: {clear() {}}, unchangedFields: () => 'width',
+                                     fieldsSent: () => []}};
         class FormData { entries() { return [['width', '40'], ['depth', "5'6"], ['visible', 'on']]; } }
         const form = {querySelectorAll: () => [{name: 'visible'}, {name: 'origin_visible'}]};
         function fetch(url, options) {
@@ -41,3 +42,33 @@ def test_typed_values_are_posted_as_typed_and_checkboxes_as_booleans() -> None:
         "url": "/api/config/grid/broadcast",
         "body": {"width": "40", "depth": "5'6", "visible": True, "origin_visible": False, "_unchanged": "width"},
     }
+
+
+def test_an_edit_made_while_the_stations_answer_is_not_taken_as_saved() -> None:
+    """The form stays open to edits for as long as an unreachable station takes to be given up."""
+    template = _BASE.read_text(encoding="utf-8")
+    start = template.index("function broadcastSection(")
+    source = (
+        """
+        let width = '12', answer;
+        const saved = [];
+        const window = {OpenFollow: {saveError: {clear() {}}, unchangedFields: () => '',
+                                     fieldsSent: () => ({width}), fieldsSaved: (sent) => saved.push(sent)}};
+        class FormData { entries() { return [['width', width]]; } }
+        const form = {querySelectorAll: () => []};
+        const showToast = () => {};
+        const fetch = () => new Promise((done) => { answer = done; });
+        """
+        + template[start : template.index("// Disable Save/Broadcast buttons", start)]
+        + """
+        broadcastSection('grid', form);
+        width = '15';
+        answer({ok: true, json: async () => ({peer_results: []})});
+        setImmediate(() => process.stdout.write(JSON.stringify(saved)));
+        """
+    )
+    node = shutil.which("node")
+    assert node is not None
+    done = subprocess.run([node, "-e", source], capture_output=True, text=True, timeout=20)  # nosec B603
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == [{"width": "12"}]

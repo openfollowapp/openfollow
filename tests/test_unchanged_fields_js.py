@@ -142,3 +142,38 @@ def test_after_a_save_the_fields_are_compared_with_what_was_saved(error: bool) -
     touched = {"origin_visible", "kind", "width", "color"}
     assert touched.isdisjoint(out["saved"]) is error
     assert touched.isdisjoint(out["back"]) is not error
+
+
+def test_an_edit_made_while_the_save_is_under_way_stays_an_edit() -> None:
+    """The answer stores what was sent, not what the form shows by then."""
+    out = _run(
+        """
+        field('width').value = '12';
+        field('kind').value = 'a';
+        field('color').value = '#000000';
+        field('visible').checked = false;
+        var sent = window.OpenFollow.fieldsSent(form);
+        field('width').value = '15';
+        field('kind').value = 'b';
+        field('color').value = '#ffffff';
+        field('visible').checked = true;
+        window.OpenFollow.fieldsSaved(sent);
+        out.named = named();
+        out.shown = [field('width').value, field('kind').value, field('color').value, field('visible').checked];
+        """
+    )
+    assert {"width", "kind", "color", "visible"}.isdisjoint(out["named"])
+    assert out["shown"] == ["15", "b", "#ffffff", True]
+
+
+@pytest.mark.parametrize("picked", [True, False])
+def test_a_pick_from_options_loaded_again_is_a_change_whatever_the_page_was_loaded_with(picked: bool) -> None:
+    """Scan showed what another browser stored since; the operator picks the earlier one back."""
+    out = _run(
+        "field('late').value = 'eth1'; field('late').value = 'eth0';"
+        + ("field('late').dispatchEvent(makeEvent('change', { bubbles: true }));" if picked else "")
+        + "out.before = named(); var sent = window.OpenFollow.fieldsSent(form);"
+        + "window.OpenFollow.fieldsSaved(sent); out.saved = named();"
+    )
+    assert ("late" in out["before"]) is not picked
+    assert "late" in out["saved"]

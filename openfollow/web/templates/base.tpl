@@ -4198,6 +4198,7 @@
  if (!(key in data)) data[key] = false;
  });
  data._unchanged = window.OpenFollow.unchangedFields(form);
+ const sent = window.OpenFollow.fieldsSent(form);
  const saveError = window.OpenFollow.saveError;
  saveError.clear(form);
  fetch(`/api/config/${section}/broadcast`, {
@@ -4210,7 +4211,7 @@
  return;
  }
  const peers = (await res.json()).peer_results;
- window.OpenFollow.fieldsSaved(form);
+ window.OpenFollow.fieldsSaved(sent);
  const failed = peers.filter((peer) => !peer.success);
  if (failed.length === 0) {
  showToast(`Saved and applied to ${peers.length} station(s)`);

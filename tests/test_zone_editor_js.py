@@ -2989,3 +2989,30 @@ def test_corners_moved_elsewhere_reach_the_picture_while_a_field_has_the_focus()
         """
     )
     assert out == {"x": "3.000", "typed": "Door being", "focused": True}
+
+
+def test_details_drawn_anew_while_their_save_is_under_way_take_what_it_stored() -> None:
+    out = _camera(
+        _ZONE_STEPS
+        + """
+        function field(name) { return document.querySelector('#zone-details [data-zone-field="' + name + '"]'); }
+        tickIntervals(); await settle();
+        choose('camera'); await showPicture();
+        await chooseZone(1, 740, 360);
+        field('name').value = 'Mine';
+        holdWhen = function (r) { return r.method === 'PUT'; };
+        document.getElementById('zone-save-btn').click();
+        await settle();
+        await chooseZone(0, 400, 400);
+        await chooseZone(1, 740, 360);
+        out.redrawn = field('name').value;
+        holdWhen = null;
+        release(); await settle(); tickIntervals(); await settle();
+        out.shown = field('name').value;
+        document.getElementById('zone-save-btn').click();
+        await settle();
+        out.stored = model.zones[1].name;
+        """,
+        _THREE,
+    )
+    assert out == {"redrawn": "Square", "shown": "Mine", "stored": "Mine"}

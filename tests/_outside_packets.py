@@ -39,6 +39,8 @@ PACKETS = {
         """),
         {
             "output": "psn",
+            "sent": 12345,
+            "measured": {1: 12300},
             "sequence": 201,
             "places": {1: (-4.123, 5.75, 2.5), 40000: (0.0, -0.001, 1234.5)},
             "speeds": {1: (2.0, 0.0, -0.5)},
@@ -51,7 +53,13 @@ PACKETS = {
         56674c8000001000393000000000000002000401d8df576f01000900412073746174696f6e0200278001000a800000060053c3b8
         72656e0700048000000000409c0d8000000900e697a5e69cace8aa9e
         """),
-        {"output": "psn info", "sequence": 4, "names": {1: "Søren", 7: "", 40000: "日本語"}},
+        {
+            "output": "psn info",
+            "sent": 12345,
+            "sender": "A station",
+            "sequence": 4,
+            "names": {1: "Søren", 7: "", 40000: "日本語"},
+        },
     ),
     "otp transform": Packet(
         "otp",
@@ -65,6 +73,13 @@ PACKETS = {
         """),
         {
             "output": "otp",
+            "sender": "A station",
+            "sent": 12345,
+            "full": True,
+            "measured": {1: 12300, 70000: 12300, 3: 12300},
+            "groups": {1: 1, 70000: 2, 3: 1},
+            "priorities": {1: 100, 70000: 100, 3: 100},
+            "modules": {(0, 1), (0, 2), (0, 3)},
             "sequence": 4_000_000_000,
             "systems": {200},
             "places": {1: (-4.123, 5.75, 2.5), 70000: (0.0, -0.001, 1234.5)},  # in micrometres, in millimetres
@@ -80,6 +95,8 @@ PACKETS = {
         """),
         {
             "output": "otp names",
+            "sender": "A station",
+            "groups": {1: 1, 70000: 2},
             "sequence": 5,
             "systems": {7, 200},
             "names": {1: "Søren", 70000: "Followspot stage right, front le"},
@@ -91,7 +108,7 @@ PACKETS = {
         4f54502d45312e3539000000000200570000000102030405060708090a0b0c0d0e0f000000060000000000000000004120737461
         74696f6e000000000000000000000000000000000000000000000000010014000000000001000c000000000000000100000003
         """),
-        {"output": "otp names", "sequence": 6},
+        {"output": "otp names", "sender": "A station", "modules": {(0, 1), (0, 3)}, "sequence": 6},
     ),
     "otp systems": Packet(
         "otp",
@@ -99,7 +116,7 @@ PACKETS = {
         4f54502d45312e3539000000000200520000000102030405060708090a0b0c0d0e0f000000070000000000000000004120737461
         74696f6e00000000000000000000000000000000000000000000000003000f0000000000010007800000000007c8
         """),
-        {"output": "otp names", "sequence": 7, "systems": {7, 200}},
+        {"output": "otp names", "sender": "A station", "sequence": 7, "systems": {7, 200}},
     ),
     "rttrpm": Packet(
         "rttrpm",
@@ -110,7 +127,24 @@ PACKETS = {
         """),
         {
             "output": "rttrpm",
+            "context": 0,
+            "latencies": {"Spot 1": 0, "Followspot stage right": 0},
             "sequence": 4_000_000_000,
+            "places": {"Spot 1": (-4.123, 5.75, 2.5), "Followspot stage right": (0.0, -0.001, 1234.5)},
+        },
+    ),
+    "rttrpm with context and latency": Packet(
+        "rttrpm",
+        bytes.fromhex("""
+        415443340002ee6b2800000072fedcba98020100280653706f7420310102001d000cc0107df3b645a1cb40170000000000004004
+        00000000000001003816466f6c6c6f7773706f742073746167652072696768740102001dffff0000000000000000bf50624dd2f1
+        a9fc40934a0000000000
+        """),
+        {
+            "output": "rttrpm",
+            "context": 4275878552,
+            "latencies": {"Spot 1": 12, "Followspot stage right": 65535},
+            "sequence": 4000000000,
             "places": {"Spot 1": (-4.123, 5.75, 2.5), "Followspot stage right": (0.0, -0.001, 1234.5)},
         },
     ),
@@ -145,6 +179,8 @@ PACKETS = {
         """),
         {
             "output": "psn",
+            "sent": 46476360,
+            "measured": {1: 46474709, 2: 46474733},
             "sequence": 48,
             "places": {1: (-0.492052853, 3.33323598, 3.75099993), 2: (5.99900007, 0.25, 0.125)},
             "speeds": {1: (0.0, 2.0, 0.0), 2: (0.0, 0.0, 0.0)},
@@ -161,6 +197,13 @@ PACKETS = {
         """),
         {
             "output": "otp",
+            "sender": "OpenFollow of the checks",
+            "sent": 45251258,
+            "full": True,
+            "measured": {1: 45236816, 2: 45236847},
+            "groups": {1: 1, 2: 1},
+            "priorities": {1: 100, 2: 100},
+            "modules": {(0, 1)},
             "sequence": 2621,
             "systems": {200},
             "places": {1: (-0.492052, 3.301201, 3.750999), 2: (5.999, 0.25, 0.125)},
@@ -174,6 +217,8 @@ PACKETS = {
         """),
         {
             "output": "rttrpm",
+            "context": 0,
+            "latencies": {"Marker 1": 0, "Marker 2": 0},
             "sequence": 2621,
             "places": {
                 "Marker 1": (-0.4920528660004493, 3.3332360246877215, 3.750999927520752),
@@ -194,7 +239,13 @@ PACKETS = {
         5667508000000c00365253010000000002001401010018004f70656e466f6c6c6f77206f662074686520636865636b7302002080
         01000c80000008004d61726b6572203102000c80000008004d61726b65722032
         """),
-        {"output": "psn info", "sequence": 20, "names": {1: "Marker 1", 2: "Marker 2"}},
+        {
+            "output": "psn info",
+            "sent": 22237750,
+            "sender": "OpenFollow of the checks",
+            "sequence": 20,
+            "names": {1: "Marker 1", 2: "Marker 2"},
+        },
     ),
     "station otp modules": Packet(
         "otp",
@@ -202,7 +253,7 @@ PACKETS = {
         4f54502d45312e3539000000000200530000000102030405060708090a0b0c0d0e0f000000030000000000000000004f70656e46
         6f6c6c6f77206f662074686520636865636b7300000000000000000001001000000000000100080000000000000001
         """),
-        {"output": "otp names", "sequence": 3},
+        {"output": "otp names", "sender": "OpenFollow of the checks", "modules": {(0, 1)}, "sequence": 3},
     ),
     "station otp names": Packet(
         "otp",
@@ -212,7 +263,14 @@ PACKETS = {
         61726b65722031000000000000000000000000000000000000000000000000c80001000000024d61726b65722032000000000000
         000000000000000000000000000000000000
         """),
-        {"output": "otp names", "sequence": 3, "systems": {200}, "names": {1: "Marker 1", 2: "Marker 2"}},
+        {
+            "output": "otp names",
+            "sender": "OpenFollow of the checks",
+            "groups": {1: 1, 2: 1},
+            "sequence": 3,
+            "systems": {200},
+            "names": {1: "Marker 1", 2: "Marker 2"},
+        },
     ),
     "station otp systems": Packet(
         "otp",
@@ -220,6 +278,6 @@ PACKETS = {
         4f54502d45312e3539000000000200510000000102030405060708090a0b0c0d0e0f000000030000000000000000004f70656e46
         6f6c6c6f77206f662074686520636865636b7300000000000000000003000e00000000000100068000000000c8
         """),
-        {"output": "otp names", "sequence": 3, "systems": {200}},
+        {"output": "otp names", "sender": "OpenFollow of the checks", "sequence": 3, "systems": {200}},
     ),
 }

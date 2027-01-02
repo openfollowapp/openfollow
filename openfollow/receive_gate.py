@@ -47,11 +47,11 @@ class ReceiveGate:
     def closed(self) -> bool:
         return self._closed
 
-    def wait(self) -> bool:
-        """Block until the socket is readable (True) or the gate is stopped (False)."""
+    def wait(self, timeout: float | None = None) -> bool:
+        """Block until the socket is readable or *timeout* seconds are over (True), or the gate is stopped (False)."""
         if self._stopped.is_set():
             return False
-        self._selector.select()
+        self._selector.select(timeout)
         return not self._stopped.is_set()
 
     def stop(self) -> None:

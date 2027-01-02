@@ -118,6 +118,22 @@ PACKETS = {
         """),
         {"output": "otp names", "sender": "A station", "sequence": 7, "systems": {7, 200}},
     ),
+    "otp asks for systems": Packet(
+        "otp",
+        bytes.fromhex(
+            "4f54502d45312e3539000000000200500000000102030405060708090a0b0c0d0e0f0000000800000000000000000041"
+            "207265636569766572000000000000000000000000000000000000000000000003000d00000000000100050000000000"
+        ),
+        {"output": "otp names", "sender": "A receiver", "sequence": 8},
+    ),
+    "otp asks for names": Packet(
+        "otp",
+        bytes.fromhex(
+            "4f54502d45312e3539000000000200500000000102030405060708090a0b0c0d0e0f0000000900000000000000000041"
+            "207265636569766572000000000000000000000000000000000000000000000002000d00000000000100050000000000"
+        ),
+        {"output": "otp names", "sender": "A receiver", "sequence": 9},
+    ),
     "rttrpm": Packet(
         "rttrpm",
         bytes.fromhex("""

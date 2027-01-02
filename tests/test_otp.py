@@ -64,8 +64,9 @@ _CID = b"\x11" * 16
 
 @pytest.fixture(autouse=True)
 def _pinned(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The pinned interface as the sender names it, never the host's own."""
+    """The pinned interface as the sender names it, never the host's own, and no ear for requests."""
     _pinned_iface.install(monkeypatch)
+    monkeypatch.setattr("openfollow.otp.server.RequestListener", MagicMock())
 
 
 def _marker(

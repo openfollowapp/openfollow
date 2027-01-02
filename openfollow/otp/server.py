@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import functools
 import logging
 import math
 import socket
@@ -21,6 +22,7 @@ from uuid import uuid4
 import multicast_expert
 
 from openfollow.axes import IDENTITY, AxisMap
+from openfollow.otp.requests import Request, RequestListener, open_sockets
 from openfollow.packet_chunking import MAX_DATAGRAM_BYTES, chunk_to_datagrams
 from openfollow.psn.marker import Marker, marker_age_s
 from openfollow.retry_backoff import retry_with_backoff
@@ -292,7 +294,7 @@ def _build_name_advertisement_layer(
 
     Section 13.3 – Options bit 7: 0 = request from a Consumer, 1 =
     response from a Producer. We always send as ``response = True``
-    because we don't implement the request side.
+    because we don't implement the Consumer side.
     """
     sorted_apds = sorted(address_point_descriptions, key=lambda t: (t[0], t[1], t[2]))
     list_bytes = b"".join(
@@ -548,10 +550,12 @@ class OtpServer:
     ``openfollow.psn.marker``) so PSN and OTP share position state
     without duplication.
 
-    Two background threads:
+    Three background threads:
     - Transform thread (``fps`` Hz, default 60): position data.
     - Advertisement thread (every ``ADVERTISEMENT_INTERVAL_S`` = 10s):
       Module + Name + System advertisement PDUs.
+    - Request thread (``RequestListener``): the same Name and System PDUs,
+      unicast to a Consumer that asks for them.
 
     The ``mcast_ip`` constructor argument is **test-only**. Production
     callers should never pass it – when it's left as the default
@@ -615,6 +619,7 @@ class OtpServer:
         self._transform_thread: threading.Thread | None = None
         self._adv_thread: threading.Thread | None = None
         self._socket_thread: threading.Thread | None = None
+        self._requests: RequestListener | None = None
         self._send_health = SendHealth("OTP output")
         # What kept the multicast socket from opening last; names a streak a skipped send starts.
         self._open_error: FailureCause | None = None
@@ -696,6 +701,14 @@ class OtpServer:
         # Start advertisement first so receivers see module info before data.
         self._adv_thread.start()
         self._transform_thread.start()
+        if self._is_multicast_mode():
+            self._requests = RequestListener(
+                self._answer,
+                functools.partial(
+                    open_sockets, self._advertisement_dest, self._port, self._source_iface, self._source_ip
+                ),
+            )
+            self._requests.start()
 
     def _resolve_stop(self, stop_event: threading.Event | None) -> threading.Event:
         """The caller's generation event; the live one for direct calls."""
@@ -714,6 +727,9 @@ class OtpServer:
     def stop(self) -> None:
         """Signal threads to stop, wait for them, then close the socket."""
         self._stop_event.set()
+        if self._requests is not None:
+            self._requests.stop()
+            self._requests = None
         if self._socket_thread is not None:
             self._socket_thread.join(timeout=_SOCKET_THREAD_JOIN_TIMEOUT_S)
             if self._socket_thread.is_alive():
@@ -943,8 +959,10 @@ class OtpServer:
         # ``getattr`` returns Any for dynamic lookup; cast through ``int()``
         # so mypy can keep the declared return type. All four counters
         # are typed ``int`` at __init__ time.
-        value = int(getattr(self, attr))
-        setattr(self, attr, (value + 1) & 0xFFFFFFFF)
+        # Two threads count here: a list goes out on its own and as an answer.
+        with self._lock:
+            value = int(getattr(self, attr))
+            setattr(self, attr, (value + 1) & 0xFFFFFFFF)
         return value
 
     def _current_timestamp(self) -> int:
@@ -971,8 +989,18 @@ class OtpServer:
         leaves a Consumer waiting on pages that will never come, which is worse
         than the frame simply not being there.
         """
+        for payload in self._folio_payloads(markers, encode, what):
+            self._send(payload, dest_ip, stop_event)
+
+    def _folio_payloads(
+        self,
+        markers: list[Marker],
+        encode: Callable[[Sequence[Marker], int, int], bytes],
+        what: str,
+    ) -> list[bytes]:
+        """The pages of a folio; none, counted and logged, when one cannot be encoded."""
         try:
-            payloads = self._encode_folio(markers, encode, what)
+            return self._encode_folio(markers, encode, what)
         except ValueError:
             # Section 6.3.1 rejects a page that cannot be made legal. Unhandled,
             # that propagates out of the send thread and ends this output for
@@ -980,9 +1008,7 @@ class OtpServer:
             drops = self._note_folio_drop()
             if drops <= 5 or drops % 100 == 0:
                 logger.exception("OTP %s folio dropped (%d drops): page could not be encoded", what, drops)
-            return
-        for payload in payloads:
-            self._send(payload, dest_ip, stop_event)
+            return []
 
     def _encode_folio(
         self,
@@ -1061,35 +1087,49 @@ class OtpServer:
                 self._advertisement_dest,
                 stop_event,
             )
-            name_folio = self._next_folio("name_adv")
-            # Section 13.5 wants one ascending list across the folio. Each page
-            # sorts what it is given, so the split has to cut an already-sorted
-            # list - registration order is the operator's, not ascending.
-            by_point = sorted(markers, key=lambda marker: marker.marker_id)
+            for payload in self._name_payloads(identity, markers):
+                self._send(payload, self._advertisement_dest, stop_event)
 
-            def encode_names(page_markers: Sequence[Marker], page: int, last_page: int) -> bytes:
-                return encode_otp_name_advertisement_packet(
-                    cid=self._cid,
-                    component_name=identity.name,
-                    folio=name_folio,
-                    system_number=identity.system_number,
-                    markers=list(page_markers),
-                    page=page,
-                    last_page=last_page,
-                )
+        self._send(self._system_payload(identity), self._advertisement_dest, stop_event)
 
-            self._send_folio(by_point, encode_names, self._advertisement_dest, "name advertisement", stop_event)
+    def _name_payloads(self, identity: _ComponentIdentity, markers: list[Marker]) -> list[bytes]:
+        """The next Name Advertisement folio, in pages."""
+        folio = self._next_folio("name_adv")
+        # Section 13.5 wants one ascending list across the folio. Each page
+        # sorts what it is given, so the split has to cut an already-sorted
+        # list - registration order is the operator's, not ascending.
+        by_point = sorted(markers, key=lambda marker: marker.marker_id)
 
-        self._send(
-            encode_otp_system_advertisement_packet(
+        def encode(page_markers: Sequence[Marker], page: int, last_page: int) -> bytes:
+            return encode_otp_name_advertisement_packet(
                 cid=self._cid,
                 component_name=identity.name,
-                folio=self._next_folio("system_adv"),
+                folio=folio,
                 system_number=identity.system_number,
-            ),
-            self._advertisement_dest,
-            stop_event,
+                markers=list(page_markers),
+                page=page,
+                last_page=last_page,
+            )
+
+        return self._folio_payloads(by_point, encode, "name advertisement")
+
+    def _system_payload(self, identity: _ComponentIdentity) -> bytes:
+        """The next System Advertisement."""
+        return encode_otp_system_advertisement_packet(
+            cid=self._cid,
+            component_name=identity.name,
+            folio=self._next_folio("system_adv"),
+            system_number=identity.system_number,
         )
+
+    def _answer(self, wanted: Request) -> list[bytes]:
+        """What a Consumer that asked gets; nothing while no marker is sent, as an empty list must not be."""
+        identity, markers = self._snapshot_identity()
+        if not markers:
+            return []
+        if wanted is Request.NAMES:
+            return self._name_payloads(identity, markers)
+        return [self._system_payload(identity)]
 
     def _send(self, data: bytes, dest_ip: str, stop_event: threading.Event | None = None) -> None:
         # Deliberately unlocked: locking would serialise every datagram behind

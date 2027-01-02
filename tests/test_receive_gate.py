@@ -43,6 +43,18 @@ def test_a_datagram_ends_the_wait(sock: socket.socket) -> None:
         gate.close()
 
 
+def test_a_wait_ends_when_its_time_is_over(sock: socket.socket) -> None:
+    gate = ReceiveGate(sock)
+    try:
+        begun = time.monotonic()
+        assert gate.wait(0.05) is True
+        assert 0.04 < time.monotonic() - begun < _BOUND_S
+        gate.stop()
+        assert gate.wait(0.05) is False
+    finally:
+        gate.close()
+
+
 def test_stop_wakes_a_thread_already_waiting(sock: socket.socket) -> None:
     gate = ReceiveGate(sock)
     results: list[bool] = []

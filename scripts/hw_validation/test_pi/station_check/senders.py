@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import socket
 import threading
+import time
 from collections.abc import Iterator, Sequence
 
 from .receivers import PSN_PORT
@@ -45,6 +46,26 @@ def sending_psn(here: str, group: str, datagrams: Sequence[bytes], between: byte
             thread.join()
         if failed:  # what the check found without its packets says nothing about OpenFollow
             raise RigError(f"the test Pi could not send PSN: {failed[0]}") from failed[0]
+
+
+def ask(here: str, group: str, port: int, questions: Sequence[bytes], seconds: float) -> list[tuple[float, bytes, str]]:
+    """Send ``questions`` to ``group`` from one socket, and give what comes back: after how long, what, from whom."""
+    heard = []
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as asker:
+            asker.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(here))
+            asker.bind((here, 0))
+            begun = time.monotonic()
+            for question in questions:
+                asker.sendto(question, (group, port))
+            while (left := begun + seconds - time.monotonic()) > 0:
+                asker.settimeout(left)
+                with contextlib.suppress(TimeoutError):
+                    data, (sender, _port) = asker.recvfrom(65535)
+                    heard.append((time.monotonic() - begun, data, sender))
+    except OSError as exc:
+        raise RigError(f"the test Pi could not ask over the network: {exc}") from exc
+    return heard
 
 
 class OscSender:

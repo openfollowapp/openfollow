@@ -8093,10 +8093,14 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         fqdn_refusal = fqdn_problem(_as_str(form_data["station_fqdn"], "")) if "station_fqdn" in form_data else None
         if fqdn_refusal is not None:
             return _save_failed(422, f"Custom domain name: {fqdn_refusal}")
-        if "web_pin" in form_data and not _is_valid_web_pin(_as_str(form_data["web_pin"], "").strip()):
-            return _save_failed(422, "Web access PIN: use 1 to 32 digits, or leave it empty for no PIN.")
+        typed_pin = _as_str(form_data.get("web_pin"), "")
         with _config_write_lock:
             cfg = _load_config_for_edit()
+            # The stored one passes whatever it is: a PIN written into config.toml by hand works too.
+            # Blanks are refused, as the masked field shows them like a PIN.
+            pin = typed_pin.strip()
+            if typed_pin not in ("", cfg.web_pin) and not (pin and _is_valid_web_pin(pin)):
+                return _save_failed(422, "Web access PIN: use 1 to 32 digits, or leave it empty for no PIN.")
             launcher_was = feature_gated(cfg.touch_remote, cfg, "touch_remote").enabled
             pin_was = cfg.web_pin
             apply_section_data(cfg, "general", form_data)

@@ -9718,7 +9718,7 @@ def test_a_refused_fqdn_fails_the_whole_save_and_says_why(live_server, posted: s
     assert (stored.station_fqdn, stored.psn_system_name) == ("of-1.stage.example.com", AppConfig().psn_system_name)
 
 
-@pytest.mark.parametrize("posted", ["Stage2027", "12 34", "1" * 33, "\u0661\u0662"])
+@pytest.mark.parametrize("posted", ["Stage2027", "12 34", "1" * 33, "\u0661\u0662", "   "])
 def test_a_refused_pin_fails_the_whole_save_and_says_why(live_server, posted: str) -> None:
     """Answered as saved, the page would stay open to everyone while the operator believes it has a PIN."""
     server, base = live_server
@@ -9730,6 +9730,22 @@ def test_a_refused_pin_fails_the_whole_save_and_says_why(live_server, posted: st
     assert json.loads(text) == {"error": error, "action": ""}
     stored = load_config(server.config_path)
     assert (stored.web_pin, stored.psn_system_name) == ("", AppConfig().psn_system_name)
+
+
+def test_a_pin_written_into_the_config_by_hand_does_not_block_a_save(live_server) -> None:
+    """The page sends the stored PIN back with every save."""
+    server, base = live_server
+    save_config(AppConfig(web_pin="stage2027"), server.config_path)
+    form = {
+        "HX-Request": "true",
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Origin": base,
+        "Cookie": _login_cookie(base, "stage2027"),
+    }
+    body = urllib.parse.urlencode({"psn_system_name": "Stage Left", "web_pin": "stage2027"}).encode()
+    assert _raw_request(base, "/section/general", headers=form, data=body)[0] == 200
+    stored = load_config(server.config_path)
+    assert (stored.web_pin, stored.psn_system_name) == ("stage2027", "Stage Left")
 
 
 @pytest.mark.parametrize("posted", ["2468", " 2468 "])

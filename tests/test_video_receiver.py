@@ -2134,6 +2134,13 @@ class TestGlDisplay:
         )
         r = receiver_mod.GstNativeSinkReceiver(source_type="fake", input_config={}, display=display)
         r._pipeline = _Pipeline()
+        self._close(r, teardown, monkeypatch)
+
+        assert order[0] == "release"
+        assert f"set_state {FakeState.NULL}" in order
+
+    @staticmethod
+    def _close(r: Any, teardown: str, monkeypatch: pytest.MonkeyPatch) -> None:
         if teardown == "stop":
             r.stop()
         elif teardown == "swap":
@@ -2144,8 +2151,14 @@ class TestGlDisplay:
         else:
             r._schedule_reconnect("boom")
 
-        assert order[0] == "release"
-        assert f"set_state {FakeState.NULL}" in order
+    @pytest.mark.parametrize("teardown", ["stop", "swap", "reconnect", "error"])
+    def test_the_memory_of_a_closed_pipeline_goes_back_to_the_system(
+        self, fake_gst, fake_glib, fake_input_cls, monkeypatch, memory_given_back: list[str], teardown: str
+    ) -> None:
+        r = _make_receiver(input_config={"fake_source": "cam-1"})
+        r._pipeline = FakePipeline()
+        self._close(r, teardown, monkeypatch)
+        assert memory_given_back == ["soon"]
 
     @staticmethod
     def _receiver_on_a_display(fake_gst, monkeypatch, *, stuck: bool = False) -> tuple[Any, Any, list, list, list]:

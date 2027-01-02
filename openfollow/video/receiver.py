@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from openfollow.net_utils import get_iface_ipv4
 from openfollow.picture_orientation import DEFAULT_ORIENTATION
+from openfollow.runtime import free_memory
 from openfollow.runtime.receiver_bus import BusError, ReceiverBusHandler
 from openfollow.runtime.receiver_pipeline import ReceiverPipelineAssembler
 from openfollow.runtime.receiver_state import ReceiverStateMachine
@@ -466,8 +467,10 @@ class GstNativeSinkReceiver:
     def _release_display_frames(self) -> None:
         """Before a NULL transition: a decoder may not stop while the display holds its frames.
 
-        A recording's file is closed here too, while the stream can still finish it.
+        A recording's file is closed here too, while the stream can still finish it,
+        and the pipeline's memory is asked back for once its threads have ended.
         """
+        free_memory.give_back_soon()
         if self._recorder is not None:
             try:
                 self._recorder.pipeline_closing()

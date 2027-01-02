@@ -159,7 +159,7 @@ def curves(ctx: Context) -> None:
 )
 def diagonal(ctx: Context) -> None:
     ctx.spend_settings()
-    expect_diagonal(ctx, ctx.picos[2], ("rx", "ry"), 1, 2, "gamepad")
+    expect_diagonal(ctx, ctx.picos[2], ("rx", "ry"), 1, 2, "gamepad", deadzone=0.05, steps=127)
 
 
 def _unplug(ctx: Context, pico: Pico, device: str) -> None:

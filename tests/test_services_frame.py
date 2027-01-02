@@ -91,9 +91,7 @@ class TestUpdateVideo:
         """Connect 16:9, drop to the placeholder, reconnect 4:3.
 
         The window must end up shaped like the source that is actually
-        playing: the HUD is projected across the canvas while calibration is
-        solved against the input, so a hint left at the first figure of the
-        session slides the overlay off the video for the rest of it.
+        playing, and so must the picture the stage is drawn on.
         """
         canvas = _FakeCanvas(has_set_aspect_ratio=True)
         app = _fake_app(resolution=(1920, 1080), canvas=canvas)

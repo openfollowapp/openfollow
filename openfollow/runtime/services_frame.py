@@ -20,10 +20,8 @@ def update_video(app: Any, logger: logging.Logger) -> None:
             logger.info("Native sink: %dx%d", w, h)
             app._video_logged = True
         # The hint tracks the live source for the whole session rather than
-        # latching its first figure: the HUD projects across the canvas while
-        # calibration is solved against the input, so a window left at the
-        # previous source's aspect ratio slides the overlay off the video.
-        # Compared as a ratio, so a resolution change that preserves the shape
+        # latching its first figure; the stage is drawn on a picture of the
+        # same shape (``picture_area``). Compared as a ratio, so a resolution change that preserves the shape
         # (1920x1080 -> 1280x720) doesn't re-hint the window for nothing.
         prev = app._video_aspect
         if prev is None or prev[0] * h != prev[1] * w:

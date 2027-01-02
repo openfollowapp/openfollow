@@ -88,6 +88,7 @@ class _DummyApp:
         self._config.controller.mouse_enabled = True
         self._camera = _DummyCamera(self._config.camera)
         self._canvas = None
+        self._video_aspect = None
 
         self._server = _DummyServer()
         self._server.add_marker(1).set_pos(0.0, 0.0, 0.0)
@@ -1626,3 +1627,36 @@ class TestParkedGrab:
         assert app._selected_id == 1
         assert app._server.get_marker(1).pos != (0.0, 0.0, 0.0)
         assert app._server.get_marker(2).pos == (4.0, 0.0, 0.0)
+
+
+# ---------------------------------------------------------------------------
+# A camera of another shape than the screen: black bars beside its picture
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("shape", "picture"),
+    [((1024, 768), (240, 0, 1440, 1080)), ((1080, 1920), (656, 0, 608, 1080)), ((1920, 800), (0, 140, 1920, 800))],
+)
+def test_the_mouse_grabs_and_moves_a_marker_where_the_picture_shows_it(
+    shape: tuple[int, int], picture: tuple[int, int, int, int]
+) -> None:
+    app = _DummyApp()
+    app._canvas = _DummyCanvas(1920, 1080)
+    app._video_aspect = shape
+    app._config.controller.mouse_smoothing = 0.0
+    app._config.controller.mouse_hysteresis_px = 0
+    marker = app._server.get_marker(1)
+    marker.set_pos(1.5, 1.0, 0.0)
+    x, y, w, h = picture
+
+    def on_screen(wx: float, wy: float) -> tuple[float, float]:
+        at = project_points(_cam_buffer(app), np.array([[wx, wy, 0.0]]), float(w), float(h))[0]
+        return x + float(at[0]), y + float(at[1])
+
+    handler = MouseHandler(app)
+    assert handler.on_pointer_down(*on_screen(1.5, 1.0), 1)
+    handler.on_pointer_move(*on_screen(-0.5, 2.0))
+    handler.update()
+
+    assert marker.pos[:2] == pytest.approx((-0.5, 2.0), abs=1e-6)

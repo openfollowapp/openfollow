@@ -239,6 +239,7 @@ def _build_app(
         _input_manager=input_manager,
         _video_receiver=_FakeVideoReceiver(),
         _camera=_FakeCamera(),
+        _video_aspect=None,
         _button_detection=button_detection,
         _settings_menu_active=settings_menu_active,
         _settings_menu_index=0,

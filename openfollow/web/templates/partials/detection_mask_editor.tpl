@@ -227,7 +227,9 @@
     }
     function select(i) {
         if (draft) return;
-        selected = i; updateToolbar(); render(); renderList();
+        selected = i; updateToolbar(); render();
+        // The rows stay: a rebuilt list would take the focus from the name being edited.
+        Array.from(listEl.children).forEach(function(li, n) { li.classList.toggle('dme-selected', n === i); });
     }
 
     // -- persistence (JSON CRUD) --

@@ -28,7 +28,7 @@ import numpy as np
 
 from openfollow.configuration import effective_lens
 from openfollow.scene.solver import PlanarAxes, bearing_axes, camera_params, ground_axes, screen_axes_at
-from openfollow.window import operator_screen_size
+from openfollow.window import picture_on_screen
 
 if TYPE_CHECKING:
     import numpy.typing as npt
@@ -86,7 +86,7 @@ class ControlFrame:
         if params is None:
             return STAGE_AXES
         if frame == "screen":
-            w, h = operator_screen_size(self._app)
+            _x, _y, w, h = picture_on_screen(self._app)
             if w > 0 and h > 0:
                 axes = screen_axes_at(params, marker_pos, float(w), float(h), *effective_lens(self._app._config))
                 if axes is not None:

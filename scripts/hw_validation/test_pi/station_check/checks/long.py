@@ -11,6 +11,7 @@ import gzip
 import struct
 import time
 import zlib
+from collections.abc import Callable
 from pathlib import Path
 from statistics import median
 
@@ -61,6 +62,7 @@ def show(ctx: Context) -> None:
     station.call("play", rows=movement(FOLDER / "show-2h"), timeout=120)
     station.motions.clear()
     memory: list[tuple[float, float]] = []
+    events: list[str] = []
     paces: list[float] = []
     errors: list[str] = []
     slowest: dict[str, float] = {}
@@ -70,6 +72,13 @@ def show(ctx: Context) -> None:
         for hour in range(HOURS)
         for at, what in ((CAMERA_AT, _pull_camera), (MOUSE_AT, _pull_mouse))
     ]
+
+    def minute() -> str:
+        return f"{(time.monotonic() - begun) / 60:.1f}"
+
+    def lost(what: str) -> None:
+        events.append(f"{what} lost at {minute()} min with {held:.0f} MB")
+
     try:
         while (now := time.monotonic() - begun) < HOURS * HOUR_S:
             ctx.renew()
@@ -77,7 +86,10 @@ def show(ctx: Context) -> None:
                 errors += station.call("log_errors", since=clock)
                 clock = station.call("time")
                 _at, pull = due.pop(0)
-                pull(ctx)
+                held = station.call("memory")
+                pull(ctx, lost)
+                events[-1] += f" and back at {minute()} min"
+                events[-1] += f" with {station.call('memory'):.0f} MB"
                 if pull is _pull_camera:  # each attempt to reach it is reported as an error, which is no fault
                     errors += [line for line in station.call("log_errors", since=clock) if "[ERROR]" not in line]
                     clock = station.call("time")
@@ -96,18 +108,19 @@ def show(ctx: Context) -> None:
                 hottest < MAX_C and not power["throttled"] and not power["under_voltage"],
                 f"after {now / 60:.0f} min the Pi has {hottest:.0f} degrees, throttles or lacks voltage",
             )
-            memory.append((now, station.call("memory")))
+            memory.append((time.monotonic() - begun, station.call("memory")))
     finally:
-        played = station.connected and station.call("play_stop")
         for name, value in slowest.items():
             ctx.note(f"slowest_{name}_per_s", round(value, 2), f"at least {LEAST_HZ[name]:g}")
-        every = max(1, len(memory) // 12)
+        every = max(1, len(paces) // 12)
         ctx.note("frames_per_s", [round(pace, 1) for pace in paces[::every]])
         if paces:
             ctx.note("slowest_frames_per_s", round(min(paces), 2), f"at least {LEAST_FPS:g}")
         if hottest:
             ctx.note("hottest_c", hottest, f"below {MAX_C:g}")
-        ctx.note("memory_mb", [round(mb) for _at, mb in memory[::every]])
+        ctx.note("events", events)
+        ctx.note("memory_mb_by_minute", [f"{at / 60:.1f}={mb:.0f}" for at, mb in memory])
+        played = station.connected and station.call("play_stop")  # last, as a station that is gone raises here
     ctx.expect(played, "the movement ended early")
     growth = _growth(memory)
     ctx.note("memory_growth_mb_per_h", round(growth, 1), f"at most {MAX_GROWTH_MB:g}")
@@ -134,19 +147,21 @@ def _expect_outputs(ctx: Context, slowest: dict[str, float], now: float) -> None
         ctx.expect(hz >= least, f"after {now / 60:.0f} min {LABELS[output]} brings {hz:.0f} packets a second")
 
 
-def _pull_camera(ctx: Context) -> None:
+def _pull_camera(ctx: Context, lost: Callable[[str], None]) -> None:
     def connected() -> bool:
         return bool(ctx.station.stats()["video"]["connected"])
 
     ctx.cut_camera(CAMERA_S)
+    lost("camera")
     ctx.station.wait_until("the report of the lost video", lambda: not connected(), CAMERA_S)
     time.sleep(CAMERA_S)
     ctx.station.wait_until("the video of the camera", connected, BACK_S)
 
 
-def _pull_mouse(ctx: Context) -> None:
+def _pull_mouse(ctx: Context, lost: Callable[[str], None]) -> None:
     pico = ctx.picos[1]
     pico.unplug()
+    lost("3D Mouse")
     ctx.station.wait_until("the loss of the 3D Mouse", lambda: not ctx.station.slot(1).get("connected"), MOUSE_S)
     time.sleep(MOUSE_S)
     pico.plug("mouse3d")

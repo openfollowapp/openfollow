@@ -27,7 +27,9 @@ from pythonosc.osc_message_builder import OscMessageBuilder
 
 from openfollow.axes import AxisMap
 from openfollow.otp.server import (
+    encode_otp_module_advertisement_packet,
     encode_otp_name_advertisement_packet,
+    encode_otp_system_advertisement_packet,
     encode_otp_transform_packet,
 )
 from openfollow.psn.marker import Marker
@@ -58,28 +60,43 @@ def _chunk(number: int, body: bytes, holds_chunks: bool = False) -> bytes:
     return struct.pack("<HH", number, len(body) | holds_chunks << 15) + body
 
 
-def _psn_header(frame: int, version: int = 2) -> bytes:
-    return _chunk(0, struct.pack("<QBBBB", 12345, version, 2, frame, 1))
+def _psn_header(frame: int, version: int = 2, sent: int = 12345, parts: int = 1) -> bytes:
+    return _chunk(0, struct.pack("<QBBBB", sent, version, 2, frame, parts))
 
 
-def _psn(frame: int, places: dict[int, Any], speeds: dict[int, Any], status: float = 1.0) -> bytes:
+def _psn(
+    frame: int,
+    places: dict[int, Any],
+    speeds: dict[int, Any],
+    status: float = 1.0,
+    *,
+    times: tuple[int, int | None] = (12345, 99),
+    parts: int = 1,
+) -> bytes:
+    sent, measured = times
     trackers = b"".join(
         _chunk(
             number,
             _chunk(0, struct.pack("<3f", *place))
             + _chunk(1, struct.pack("<3f", *speeds[number]))
             + _chunk(3, struct.pack("<f", status))
-            + _chunk(6, struct.pack("<Q", 99)),
+            + (b"" if measured is None else _chunk(6, struct.pack("<Q", measured))),
             True,
         )
         for number, place in places.items()
     )
-    return _chunk(0x6755, _psn_header(frame) + _chunk(1, trackers, True), True)
+    return _chunk(0x6755, _psn_header(frame, sent=sent, parts=parts) + _chunk(1, trackers, True), True)
 
 
-def _psn_info(frame: int, names: dict[int, str]) -> bytes:
+def _psn_info(
+    frame: int, names: dict[int, str], sender: str = "A station", *, sent: int = 12345, parts: int = 1
+) -> bytes:
     trackers = b"".join(_chunk(number, _chunk(0, name.encode()), True) for number, name in names.items())
-    return _chunk(0x6756, _psn_header(frame) + _chunk(1, b"A station") + _chunk(2, trackers, True), True)
+    return _chunk(
+        0x6756,
+        _psn_header(frame, sent=sent, parts=parts) + _chunk(1, sender.encode()) + _chunk(2, trackers, True),
+        True,
+    )
 
 
 def _markers(places: dict[int, Any], names: dict[int, str]) -> list[Marker]:
@@ -89,27 +106,26 @@ def _markers(places: dict[int, Any], names: dict[int, str]) -> list[Marker]:
     return markers
 
 
-def _otp(folio: int, places: dict[int, Any], names: dict[int, str] = _NAMES, system: int = 200) -> bytes:
+def _otp(
+    folio: int, places: dict[int, Any], names: dict[int, str] = _NAMES, system: int = 200, **changed: Any
+) -> bytes:
+    usual = {"component_name": "A", "timestamp_us": 5, "priority": 9}
+    markers = _markers(places, names)
     return encode_otp_transform_packet(
-        cid=_CID,
-        component_name="A",
-        folio=folio,
-        system_number=system,
-        timestamp_us=5,
-        markers=_markers(places, names),
-        priority=9,
+        cid=_CID, folio=folio, system_number=system, markers=markers, **(usual | changed)
     )
 
 
-def _otp_names(folio: int, names: dict[int, str], system: int = 200) -> bytes:
+def _otp_names(folio: int, names: dict[int, str], system: int = 200, group: int = 1) -> bytes:
     markers = [Marker(number, name) for number, name in names.items()]
     return encode_otp_name_advertisement_packet(
-        cid=_CID, component_name="A", folio=folio, system_number=system, markers=markers
+        cid=_CID, component_name="A", folio=folio, system_number=system, markers=markers, group=group
     )
 
 
-def _rttrpm(number: int, places: dict[int, Any], names: dict[int, str] = _NAMES) -> bytes:
-    return encode_rttrpm_packet(number, [SimpleNamespace(name=names[n], pos=p) for n, p in places.items()])  # type: ignore[misc]
+def _rttrpm(number: int, places: dict[int, Any], names: dict[int, str] = _NAMES, context: int = 0) -> bytes:
+    markers = [SimpleNamespace(name=names[n], pos=p) for n, p in places.items()]
+    return encode_rttrpm_packet(number, markers, context)  # type: ignore[arg-type]
 
 
 def _osc(marker: int, place: Any) -> bytes:
@@ -225,7 +241,8 @@ def test_the_highest_priority_of_an_otp_point_counts(tool: SimpleNamespace) -> N
         return _put(_otp_point(place), 4, bytes([priority]))
 
     for points in ((point(200, 1000), point(50, 9000)), (point(50, 9000), point(200, 1000))):
-        assert tool.receivers.read_otp(_otp_layer(1, b"".join(points))).places == {7: (1.0, 0.0, 0.0)}
+        frame = tool.receivers.read_otp(_otp_layer(1, b"".join(points)))
+        assert (frame.places, frame.priorities) == ({7: (1.0, 0.0, 0.0)}, {7: 200})
 
 
 @pytest.mark.unit
@@ -417,6 +434,9 @@ def test_only_what_the_station_sends_during_a_recording_is_kept(
 # --------------------------------------------------------------------------- #
 
 
+_STATION = "Prüfstand am Bühnenrand link ü"  # 32 octets end within the last letter
+
+
 class _Wire:
     """The station with its four outputs, and what receives them. ``fault`` is what it does wrong."""
 
@@ -429,7 +449,9 @@ class _Wire:
         self.recording: Any = None
         self.counters = dict.fromkeys(self.on, 0)
         self.due = dict.fromkeys(self.on, 0.0)
-        self.names_due = 0.0
+        self.names_due = {"psn": 0.0, "otp": 0.0}
+        self.advertised = 0
+        self.marks = {"priority": 100, "context": 0}
         monkeypatch.setattr(tool.outputs, "time", SimpleNamespace(sleep=self.sleep))
         monkeypatch.setattr(tool.outputs, "push", self.push)
         self.context = tool.runner.Context(self, {1: None}, tool.runner.Rig(receivers=self))
@@ -449,12 +471,19 @@ class _Wire:
             if self.fault == "stays off":
                 self.on[output] = False
             return
+        if body.keys() <= self.marks.keys():
+            self.marks |= {} if self.fault == "mark ignored" else body
+            return
         prefix = "psn_axes_" if output == "psn" else "axes_"
         changed = [AxisMap.from_settings(*(body[prefix + n] for n in ("up", "swap_xy", "flip_x", "flip_y", "flip_z")))]
         if self.fault == "axes ignored":
             changed = [AxisMap()]
         for name in self.axes if self.fault == "axes everywhere" else (output,):
             self.axes[name] = changed[0]
+
+    def get(self, path: str) -> dict[str, Any]:
+        assert path == "/api/config/psn"
+        return {"psn_system_name": _STATION}
 
     def submit(self, path: str, **form: str) -> None:
         assert path == "/section/osc_binding/station-check"
@@ -465,6 +494,10 @@ class _Wire:
         index, way = {"x": (0, 1), "y": (1, -1), "z": (2, -1)}[axis]
         self.speed = tuple(2.0 * way * int(value) / 1000 if n == index else 0.0 for n in range(3))  # type: ignore[assignment]
         if self.fault == "does not move":
+            self.speed = (0.0, 0.0, 0.0)
+        if self.fault == "jumps":
+            self.sleep(0.1)
+            self.places[1] = tuple(p + s * 0.8 for p, s in zip(self.places[1], self.speed, strict=True))
             self.speed = (0.0, 0.0, 0.0)
         self.sleep(0.8)
         self.speed = (0.0, 0.0, 0.0)
@@ -506,23 +539,86 @@ class _Wire:
             for number, place in places.items():
                 self._arrive(output, _osc(number, place))
         elif output == "rttrpm":
-            self._arrive(output, _rttrpm(count, places, names))
+            data = _rttrpm(count, places, names, self.marks["context"])
+            at = data.index(b"\x02\x00\x1d") + 3  # the latency of the first marker
+            self._arrive(output, _put(data, at, b"\x00\x33") if self.fault == "late places" else data)
         elif output == "otp":
-            self._arrive(output, _otp(count, places, names, 7 if self.fault == "another system" else 200))
+            self._send_otp(count, places, names)
         else:
             shown = {"no speed": (0.0, 0.0, 0.0), "half the speed": tuple(s / 2 for s in self.speed)}
             speed = (2.0, 0.0, 0.0) if self.fault == "never at rest" else shown.get(self.fault, self.speed)
             other = (0.5, 0.0, 0.0) if self.fault == "speed on both" else (0.0, 0.0, 0.0)
             speeds = {1: speed, 2: other, 3: other}
-            data = _psn(count % 256, places, speeds, 0.0 if self.fault == "not valid" else 1.0)
+            status = 0.0 if self.fault == "not valid" else 1.0
+            parts = 2 if self.fault == "in two parts" else 1
+            data = _psn(count % 256, places, speeds, status, times=self._times(count), parts=parts)
             self._arrive(output, data[:-1] if self.fault == "unreadable" else data)
-        if output in ("psn", "otp") and self.now >= self.names_due and self.fault != "no names":
+        if output in self.names_due and self.now >= self.names_due[output] and self.fault != "no names":
+            self.names_due[output] = self.now + (1 if output == "psn" else 8.5 if self.fault == "too often" else 10)
             shown_names = {number: names[number] for number in (1, 2)}
-            self._arrive("psn", _psn_info(count % 256, shown_names))
-            if self.on["otp"]:
-                system = 7 if self.fault == "another system in the names" else 200
-                self._arrive("otp", _otp_names(count, shown_names, system))
-            self.names_due = self.now + 1
+            sender = "Another" if self.fault == "another sender" else _STATION
+            if output == "psn":
+                sent = count if self.fault == "names without a time" else self._times(count)[0] - 1
+                parts = 7 if self.fault == "names in parts" else 1
+                self._arrive(output, _psn_info(count % 256, shown_names, sender, sent=sent, parts=parts))
+            else:
+                self._advertise(shown_names, sender)
+
+    def _times(self, count: int) -> tuple[int, int | None]:
+        """When a packet is sent and when its places were measured, on a clock that began before the recording."""
+        sent = round(self.now * 1e6) + 7_003_000
+        if self.fault == "clock runs fast":
+            sent += round(self.now * 80_000)
+        if self.fault == "time stands still":
+            sent = 7_003_000
+        # A real station needs more time in one frame than in the next, and seldom a lot more.
+        usual = 20_000 if count % (6 if self.fault == "often late" else 20) == 0 else 3000 + count % 3 * 3000
+        if 50 <= count % 100 < (70 if self.fault == "often old" else 53):  # it stood still for a moment
+            usual = 88_000
+        ages = {"measured later": -1, "old places": 51_000, "measured anyhow": 3000 + count % 3 * 5000}
+        return sent, None if self.fault == "not measured" else sent - ages.get(self.fault, usual)
+
+    def _send_otp(self, count: int, places: dict[int, Any], names: dict[int, str]) -> None:
+        sent, measured = self._times(count)
+        system = 7 if self.fault == "another system" else 200
+        sender = "Another" if self.fault == "another sender" else _STATION
+        if self.fault == "marker 1 twice":
+            places = {1: places[1], 3: places[1], 2: places[2]}
+        data = bytearray(
+            _otp(
+                count, places, names, system, component_name=sender, timestamp_us=sent, priority=self.marks["priority"]
+            )
+        )
+        for point in range(len(places)):
+            at = 97 + 43 * point
+            data[at + 11 : at + 19] = struct.pack("!Q", measured or 0)
+            if self.fault == "marker 1 twice" and data[at + 7 : at + 11] == b"\0\0\0\3":
+                data[at + 5 : at + 11] = struct.pack("!HI", 2, 1)
+            if self.fault == "another group":
+                data[at + 5 : at + 7] = b"\0\2"
+            if self.fault == "another module":
+                data[at + 28 : at + 30] = b"\0\x09"
+        if self.fault == "seldom full" and count % 200:
+            data[92] = 0
+        if self.fault == "in two parts":
+            data[40:42] = b"\0\1"
+        self._arrive("otp", bytes(data))
+
+    def _advertise(self, names: dict[int, str], sender: str) -> None:
+        self.advertised += 2 if self.fault == "count jumps" else 1
+        system = 7 if self.fault == "another system in the names" else 200
+        called = "" if self.fault == "unsigned list" else sender
+        about = {"cid": _CID, "component_name": called, "folio": self.advertised}
+        if self.fault != "no modules":
+            data = encode_otp_module_advertisement_packet(**about)  # type: ignore[arg-type]
+            self._arrive("otp", _put(data, 97, b"\0\2") if self.fault == "other modules" else data)
+        group = 3 if self.fault == "other points" else 1
+        markers = [Marker(number, name) for number, name in names.items()]
+        self._arrive(
+            "otp",
+            encode_otp_name_advertisement_packet(**about, system_number=system, markers=markers, group=group),  # type: ignore[arg-type]
+        )
+        self._arrive("otp", encode_otp_system_advertisement_packet(**about, system_number=system))  # type: ignore[arg-type]
 
     def _arrive(self, output: str, data: bytes) -> None:
         if self.recording is not None:
@@ -537,6 +633,7 @@ class _Wire:
 
 
 _OUTPUTS = ("psn", "otp", "rttrpm", "osc")
+_MEASURED = ("psn", "otp")
 
 
 def _checks(tool: SimpleNamespace) -> dict[str, Any]:
@@ -549,7 +646,7 @@ def test_every_output_check_passes_a_station_that_sends_right(
     tool: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     checks = _checks(tool)
-    assert len(checks) == 4 + 4 + 3 + 3 + 1
+    assert len(checks) == 4 + 4 + 3 + 3 + 1 + 2 + 2 + 1
     for item in checks.values():
         wire = _Wire(tool, monkeypatch)
         item.run(wire.context)
@@ -584,6 +681,34 @@ _FAULTS: tuple[tuple[str, tuple[str, ...], str, str], ...] = (
     ("speed", ("psn",), "not valid", "marker 1 as not valid"),
     ("speed", ("psn",), "lacks marker 2", "lacks the place or the speed"),
     ("speed", ("psn",), "does not move", "marker 1 moved 0.00 m"),
+    ("rate", ("psn", "otp"), "in two parts", "packets for two markers, which come in one"),
+    ("rate", ("psn", "otp"), "another sender", "does not carry the name of the station"),
+    ("rate", ("psn",), "names in parts", "speaks of .7. packets for two markers"),
+    ("rate", ("otp",), "unsigned list", "does not carry the name of the station"),
+    ("rate", ("otp",), "seldom full", "no full point set for 3.4 s"),
+    ("rate", ("rttrpm",), "late places", "a place is 51 ms old"),
+    ("times", _MEASURED, "time stands still", "the time in .* does not rise"),
+    ("times", ("psn",), "not measured", "does not say where a marker is and when"),
+    ("times", ("psn",), "names without a time", "the clock of PSN and that of the test Pi differ by"),
+    ("times", _MEASURED, "lacks marker 2", "does not say where a marker is and when"),
+    ("times", _MEASURED, "measured later", "was sent before a marker was where it is"),
+    ("times", _MEASURED, "old places", "has places up to 51 ms old, 1.. times"),
+    ("times", _MEASURED, "often old", "has places up to 88 ms old, .. times"),
+    ("times", _MEASURED, "clock runs fast", "and that of the test Pi differ by 0.1"),
+    ("times", _MEASURED, "measured anyhow", "has marker 1 up to 10 mm from where it was"),
+    ("times", _MEASURED, "often late", "has marker 1 up to 2. mm from where it was at that time, [45] times"),
+    ("times", _MEASURED, "does not move", "marker 1 moved 0.00 m"),
+    ("times", _MEASURED, "jumps", "has marker 1 in 0 places while it moves"),
+    ("priority", ("otp",), "mark ignored", "carries the priority .100., not 200"),
+    ("context", ("rttrpm",), "mark ignored", "carries the context .0., not 4275878552"),
+    ("advertisements", ("otp",), "another group", "has the groups and points ..2, 1., .2, 2.."),
+    ("advertisements", ("otp",), "marker 1 twice", "has the groups and points ..1, 1., .1, 2., .2, 1.."),
+    ("advertisements", ("otp",), "another module", "carries the modules ..0, 9.."),
+    ("advertisements", ("otp",), "no modules", "advertised its modules 0 times"),
+    ("advertisements", ("otp",), "other modules", "advertises other modules than it sends"),
+    ("advertisements", ("otp",), "other points", "names other points than it sends"),
+    ("advertisements", ("otp",), "too often", "advertised its modules again after 8.5 s"),
+    ("advertisements", ("otp",), "count jumps", "the count of the modules OTP advertises goes from 2 to 4"),
 )
 
 

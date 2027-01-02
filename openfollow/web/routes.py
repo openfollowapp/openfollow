@@ -4631,8 +4631,11 @@ def _walk_config_diff(current: Any, default: Any, path: str) -> list[str]:
     if current == default:
         return []
     leaf = path.rsplit(".", 1)[-1]
-    shown = diagnostics.redact_config_value(leaf, _render_config_value(current))
-    was = diagnostics.redact_config_value(leaf, _render_config_value(default))
+    # Redacted before it is cut to length: a cut login is no longer recognised as one.
+    shown, was = (
+        diagnostics.redact_config_value(leaf, _render_config_value(diagnostics.redact_config_dict(value)))
+        for value in (current, default)
+    )
     return [f"{path} = {shown}  (default {was})"]
 
 
@@ -8113,13 +8116,19 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
     def update_general() -> Any:
         """Update general settings."""
         form_data = _changed_fields(request.forms, OFFERED_FEATURES if "features_submitted" in request.forms else ())
-        # A name the form would refuse fails the whole save rather than quietly keeping
+        # A value the form would refuse fails the whole save rather than quietly keeping
         # the stored one: the operator sees why, and the field keeps what they typed.
         fqdn_refusal = fqdn_problem(_as_str(form_data["station_fqdn"], "")) if "station_fqdn" in form_data else None
         if fqdn_refusal is not None:
             return _save_failed(422, f"Custom domain name: {fqdn_refusal}")
+        typed_pin = _as_str(form_data.get("web_pin"), "")
         with _config_write_lock:
             cfg = _load_config_for_edit()
+            # The stored one passes whatever it is: a PIN written into config.toml by hand works too.
+            # Blanks are refused, as the masked field shows them like a PIN.
+            pin = typed_pin.strip()
+            if typed_pin not in ("", cfg.web_pin) and not (pin and _is_valid_web_pin(pin)):
+                return _save_failed(422, "Web access PIN: use 1 to 32 digits, or leave it empty for no PIN.")
             launcher_was = feature_gated(cfg.touch_remote, cfg, "touch_remote").enabled
             pin_was = cfg.web_pin
             apply_section_data(cfg, "general", form_data)

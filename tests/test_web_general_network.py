@@ -71,6 +71,16 @@ class TestGeneralStructure:
         assert 'data-fold-key="general-network-interface"' in body
         assert 'data-fold-key="general-software-update"' in body
 
+    def test_the_saves_selection_is_not_handed_down_to_the_field_checks(self) -> None:
+        """htmx passes ``hx-select`` down: inherited by a field's check it cuts the error out of the answer,
+        and the field looks fine."""
+        form = re.search(r'<form id="general-network-section"[^>]*>', _render_general(), re.S)
+        assert form is not None
+        assert 'hx-select="#general-network-section"' in form.group(0)
+        kept = re.search(r'hx-disinherit="([^"]*)"', form.group(0))
+        assert kept is not None
+        assert {"hx-select", "hx-select-oob"} <= set(kept.group(1).split())
+
     def test_software_update_subsection_is_default_collapsed(self) -> None:
         body = _render_general()
         # The fold default is encoded in ``data-fold-default``;

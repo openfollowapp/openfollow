@@ -9,6 +9,7 @@ import base64
 import gzip
 import hashlib
 import importlib
+import re
 import struct
 import sys
 import threading
@@ -118,6 +119,75 @@ def test_a_show_without_trouble_passes(tool: SimpleNamespace, show: Path, monkey
     values = house.context.values
     assert (values["slowest_psn_per_s"], values["slowest_frames_per_s"], values["hottest_c"]) == (58.0, 60.0, 60.0)
     assert 0 < values["memory_growth_mb_per_h"] < 10  # what it takes at the start does not count
+
+
+_EVENT = re.compile(r"(.+) lost at ([\d.]+) min with (\d+) MB and back at ([\d.]+) min with (\d+) MB")
+
+
+@pytest.mark.unit
+def test_the_report_says_when_the_memory_moved(
+    tool: SimpleNamespace, show: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    house = House(tool, monkeypatch)
+    begun, read = house.now, []
+    memory = house._memory
+
+    def grown() -> float:
+        mb = memory() + 40 * (house.camera.off_until < house.now)
+        read.append(f"{(house.now - begun) / 60:.1f}={mb:.0f}")
+        return mb
+
+    monkeypatch.setattr(house, "_memory", grown)
+    tool.long.show(house.context)
+    found = [_EVENT.fullmatch(event) for event in house.context.values["events"]]
+    assert all(found)
+    events = [
+        (what, float(lost), int(held), float(back), int(then))
+        for what, lost, held, back, then in map(re.Match.groups, found)
+    ]
+    assert [what for what, *_ in events] == ["camera", "3D Mouse"] * 3
+    for number, (what, lost, held, back, then) in enumerate(events):
+        planned, least = (25, 60 + 15) if what == "camera" else (40, 10)
+        assert 0 <= lost - planned - number // 2 * 60 < 1.1  # minutes
+        assert least / 60 - 0.1 <= back - lost < least / 60 + 0.2
+        assert then - held - 40 * (number == 0) in (0, 1)  # it also grows on its own
+        read.remove(f"{lost:.1f}={held}")
+        read.remove(f"{back:.1f}={then}")
+    assert house.context.values["memory_mb_by_minute"] == read and len(read) > 170
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("fault", "last"),
+    [
+        ("the camera stays lost", r"camera lost at 25\.0 min with 502 MB"),
+        ("the 3D Mouse stays lost", r"3D Mouse lost at 40\.\d min with 503 MB"),
+    ],
+)
+def test_an_early_end_keeps_what_happened_until_then(
+    tool: SimpleNamespace, show: Path, monkeypatch: pytest.MonkeyPatch, fault: str, last: str
+) -> None:
+    house = House(tool, monkeypatch, fault)
+
+    def gone() -> bool:
+        raise tool.station.StationLost("no answer from the station to play_stop")
+
+    monkeypatch.setattr(house, "_play_stop", gone)  # the connection is found dead only here
+    with pytest.raises(tool.station.RigError):
+        tool.long.show(house.context)
+    values = house.context.values
+    assert re.fullmatch(last, values["events"][-1])
+    assert len(values["memory_mb_by_minute"]) >= 25 and values["frames_per_s"]
+
+
+@pytest.mark.unit
+def test_a_camera_that_keeps_its_power_was_not_lost(
+    tool: SimpleNamespace, show: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    house = House(tool, monkeypatch, "someone records")
+    with pytest.raises(tool.station.RigError, match="the station is recording"):
+        tool.long.show(house.context)
+    assert house.context.values["events"] == []
 
 
 @pytest.mark.unit

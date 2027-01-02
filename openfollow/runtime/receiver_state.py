@@ -49,6 +49,8 @@ class ReceiverStateMachine:
         # nothing.
         self._phase_lock = threading.Lock()
         self.resolution: tuple[int, int] = (0, 0)
+        # Width to height of one pixel, as the caps declare it.
+        self.pixel_aspect: tuple[int, int] = (1, 1)
         self.source_framerate: float = 0.0
         # What the source element itself delivered: a pixel format for raw
         # video, else the media type.
@@ -119,11 +121,12 @@ class ReceiverStateMachine:
     def clear_source_caps(self) -> None:
         """Forget the negotiated resolution / frame rate / format of the last source."""
         self.resolution = (0, 0)
+        self.pixel_aspect = (1, 1)
         self.source_framerate = 0.0
         self.source_format = ""
 
-    def set_resolution(self, width: int, height: int) -> bool:
-        """Record the source's negotiated resolution; ``True`` when it changed.
+    def set_resolution(self, width: int, height: int, pixel_aspect: tuple[int, int] = (1, 1)) -> bool:
+        """Record the source's negotiated resolution and pixel aspect; ``True`` when the resolution changed.
 
         Placeholder caps are refused for the same reason placeholder buffers
         can't connect (see ``mark_frame_received``): the "No Signal" pipeline
@@ -135,6 +138,8 @@ class ReceiverStateMachine:
         if self.is_placeholder_pipeline:
             return False
         previous = self.resolution
+        # Before the resolution: the frame loop reads both and acts once it has a resolution.
+        self.pixel_aspect = pixel_aspect
         self.resolution = (width, height)
         return previous != self.resolution
 

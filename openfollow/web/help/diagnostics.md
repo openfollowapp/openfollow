@@ -52,7 +52,7 @@ A red box names each output that is not reaching the network, the same rows the 
 ::: macos
 - **Temperature** – `N/A`: macOS gives no reading.
 :::
-- **Output resolution** – the canvas the overlay is drawn on. A different aspect ratio than **Input resolution** puts the overlay off the video.
+- **Output resolution** – the canvas the overlay is drawn on. With another aspect ratio than **Input resolution** the video has black bars, and grid, zones and markers stay on the picture.
 - **Overlay redraw rate** – Operator Screen pictures per second. `0.0 fps` with no screen is normal.
 - **Clock** – where this station's time comes from: **NTP** (an internet time server), **Browser** (the computer a page of this web interface was opened on) or the name of the station it follows. Offline, opening the web interface of one station sets every station on the network. **Not synced** (grey) – no source yet; a browser on a station itself does not count.
 ::: linux

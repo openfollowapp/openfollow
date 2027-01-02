@@ -27,6 +27,7 @@
  <script src="/assets/js/color-picker.js?v={{_asset_v}}"></script>
  <script src="/assets/js/units.js?v={{_asset_v}}"></script>
  <script src="/assets/js/detect-input.js?v={{_asset_v}}"></script>
+ <script src="/assets/js/station-silent.js?v={{_asset_v}}"></script>
  <script src="/assets/js/save-feedback.js?v={{_asset_v}}"></script>
  <script src="/assets/js/unchanged-fields.js?v={{_asset_v}}"></script>
  <script src="/assets/js/feature-save.js?v={{_asset_v}}"></script>
@@ -36,6 +37,7 @@
  <script src="/assets/js/picture-view.js?v={{_asset_v}}"></script>
  <script src="/assets/js/camera-model.js?v={{_asset_v}}"></script>
  <script src="/assets/js/picture-polygon.js?v={{_asset_v}}"></script>
+ <script src="/assets/js/decimal-comma.js?v={{_asset_v}}"></script>
  <script src="/assets/js/poll-gate.js?v={{_asset_v}}"></script>
  % if defined('config') and config:
  <script src="/assets/js/clock-report.js?v={{_asset_v}}"></script>
@@ -601,6 +603,8 @@
  .stat-chip.warn { border-color: var(--caution-line); background: var(--caution-chip); }
  .stat-chip.info { border-color: var(--info-line); background: var(--info-chip); }
  .stat-chip.ok { border-color: var(--success-line); background: var(--success-chip); }
+ /* The station answers nothing: the last known state claims no level. */
+ body.station-silent .stat-chip { border-color: rgba(255, 255, 255, 0.18); background: rgba(255, 255, 255, 0.05); }
  .metric-list {
  margin: 0;
  padding: 0;
@@ -2472,6 +2476,13 @@
  .notice .notice-sub { margin-top: 3px; font-weight: 400; color: var(--muted); }
  /* Surface Lock: an info box led by the lock, with its Unlock at the right. */
  .notice.surface-lock-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+ /* In sight however far the page is scrolled, over an opaque base. */
+ .notice.station-silent-banner {
+ position: sticky; top: 8px; z-index: 40;
+ background: linear-gradient(var(--error-fill), var(--error-fill)), var(--bg-deep);
+ }
+ /* A restart, a shutdown or an update silences the station on purpose, and its dialog says so. */
+ body:has(#modal-root:not([hidden]) :is(.modal-progress, .station-off)) .station-silent-banner { display: none; }
  .notice.surface-lock-banner::before { background-image: var(--lock-sign); }
  .peer-lock { color: var(--info-text); flex: none; margin-left: 6px; vertical-align: -2px; }
  #general-surface-lock-section { margin-top: 14px; }
@@ -2604,6 +2615,11 @@
  </div>
  </div>
  % end
+ %# Shown by station-silent.js while the station answers nothing.
+ <div id="station-silent" class="notice error station-silent-banner" role="alert" hidden>
+ <div>This station does not answer</div>
+ <div class="notice-sub">The values on this page are from <time></time>. Check that the station is switched on and on this network.</div>
+ </div>
  % if get('surface_locked') is not None:
  % include('partials/surface_lock_banner.tpl', surface_locked=get('surface_locked'))
  % end
@@ -4546,7 +4562,7 @@
  setTimeout(function() {
  openModal({
  title: 'Station shut down',
- bodyHTML: '<p>It is safe to remove power. On a Raspberry Pi, wait until the green light is off.</p>',
+ bodyHTML: '<p class="station-off">It is safe to remove power. On a Raspberry Pi, wait until the green light is off.</p>',
  footerButtons: [{label: 'Close', kind: 'primary', onClick: () => closeModal()}],
  });
  }, SHUTDOWN_SETTLE_MS);

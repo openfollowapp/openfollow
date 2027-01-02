@@ -24,7 +24,7 @@ from openfollow.osc.input import _SPLITS_TO_HOLD, OscMarkerAdapter
 from openfollow.osc.service import OscService
 from openfollow.psn.marker import Marker
 from openfollow.runtime.config_writer import ConfigWriter
-from openfollow.scene.solver import camera_params, project_points
+from openfollow.scene.solver import apply_overlay_distortion, camera_params, project_points
 
 pytestmark = pytest.mark.integration
 
@@ -768,6 +768,7 @@ def _with_camera(app: _DummyApp, **pose: float) -> _DummyApp:
     """Give the dummy app a camera with ``pose`` and a 1920x1080 Operator Screen."""
     app._camera = SimpleNamespace(to_config=lambda: CameraConfig(**pose))
     app._canvas = SimpleNamespace(get_canvas_size=lambda: (1920, 1080))
+    app._video_aspect = None
     return app
 
 
@@ -844,6 +845,28 @@ def test_screen_frame_moves_the_ball_up_the_picture(monkeypatch) -> None:
     assert after[1] < before[1]
     assert math.dist(marker.pos[:2], (4.0, 0.0)) == pytest.approx(0.5)
     assert marker.pos[2] == pytest.approx(1.6)
+
+
+@pytest.mark.parametrize("shape", [(1024, 768), (1080, 1920)])
+def test_screen_frame_follows_the_picture_of_a_camera_of_another_shape(monkeypatch, shape) -> None:  # noqa: ANN001
+    """Stick up keeps the ball on its column of the picture, which the bars beside it do not stretch."""
+    app = _with_camera(_DummyApp(), roll=25.0)
+    app._video_aspect = shape
+    app._config.camera.lens_k1 = -0.3
+    app._config.marker.control_frame = "screen"
+    marker = app._server.get_marker(10)
+    marker.set_pos(3.0, 0.0, 1.6)
+    w, h = 1080 * shape[0] / shape[1], 1080.0
+    params = np.array([0.0, -11.0, 6.0, -22.0, 0.0, 25.0, 60.0])
+
+    def at() -> np.ndarray:
+        return apply_overlay_distortion(project_points(params, np.array([marker.pos]), w, h), w, h, -0.3, 0.0, 0, 0)[0]
+
+    before = at()
+    _keyboard_step(monkeypatch, app, (0.0, 0.01, 0.0))
+    step = at() - before
+    assert abs(step[0]) < 0.01 * abs(step[1])
+    assert step[1] < 0
 
 
 def test_screen_frame_off_the_picture_uses_the_camera_heading(monkeypatch) -> None:

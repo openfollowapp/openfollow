@@ -164,10 +164,16 @@
         var xhr = evt.detail.xhr;
         show(boxFor(evt.detail.elt), fromText(xhr.status, xhr.responseText), leadFor(evt.detail.elt));
     });
-    document.addEventListener('htmx:sendError', function (evt) {
+    function unanswered(evt) {
         if (!isSave(evt)) return;
         var lead = leadFor(evt.detail.elt);
         show(boxFor(evt.detail.elt), lead === undefined ? UNREACHABLE : UNREACHABLE_ACTION, lead);
+    }
+    document.addEventListener('htmx:sendError', unanswered);
+    // station-silent.js ended it: the station had stopped answering.
+    document.addEventListener('htmx:sendAbort', function (evt) {
+        var silent = window.OpenFollow.stationSilent;
+        if (silent && silent.ended(evt.detail.xhr)) unanswered(evt);
     });
 
     window.OpenFollow = window.OpenFollow || {};

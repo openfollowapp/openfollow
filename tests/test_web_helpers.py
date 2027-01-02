@@ -4035,6 +4035,20 @@ def test_config_diff_from_defaults_is_empty_for_a_fresh_config() -> None:
     assert _config_diff_from_defaults(AppConfig()) == []
 
 
+@pytest.mark.parametrize("padding", [0, 60, 95])
+def test_config_diff_from_defaults_shows_no_login_typed_into_an_address(padding: int) -> None:
+    """A long value is cut in the list; the login goes before the cut."""
+    from openfollow.web.routes import _config_diff_from_defaults
+
+    cfg = AppConfig()
+    uri = "rtsp://admin:StageCam55@192.0.2.9:554/stream"
+    cfg.rtp_url = uri
+    cfg.psn_system_name = "x" * padding + " " + uri
+    shown = "\n".join(_config_diff_from_defaults(cfg))
+    assert "rtp_url" in shown and "psn_system_name" in shown
+    assert "Stage" not in shown and "admin" not in shown
+
+
 def test_config_diff_from_defaults_names_each_changed_field() -> None:
     """Section C prints ~300 lines of effective config; the handful of values
     an operator actually changed is what triage reads."""

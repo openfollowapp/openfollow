@@ -40,11 +40,21 @@ class Frame:
     output: str
     at: float = 0.0  # seconds since the recording began
     sequence: int | None = None  # the counter of the packets, where the protocol has one
+    parts: int = 1  # how many datagrams share this counter
+    sender: str = ""  # its name, in PSN only beside the names of the markers
+    sent: int | None = None  # in microseconds on the sender's clock; in OTP when it was generated
     places: dict[int | str, Place] = field(default_factory=dict)  # by marker number, in RTTrPM by name
     speeds: dict[int, Place] = field(default_factory=dict)
     valid: dict[int, float] = field(default_factory=dict)
     names: dict[int, str] = field(default_factory=dict)
+    measured: dict[int, int] = field(default_factory=dict)  # when a marker was there, on the clock of ``sent``
+    latencies: dict[str, int] = field(default_factory=dict)  # RTTrPM: in milliseconds, how old a place is
+    context: int | None = None  # RTTrPM: free for the user
     systems: set[int] = field(default_factory=set)  # the OTP systems it speaks of
+    points: set[tuple[int, int]] = field(default_factory=set)  # OTP: group and number, one for each marker
+    priorities: dict[int, int] = field(default_factory=dict)  # OTP
+    modules: set[tuple[int, int]] = field(default_factory=set)  # OTP: manufacturer and number, carried or advertised
+    full: bool = False  # OTP: says that it holds every point of the system
 
 
 class _Reader:
@@ -140,11 +150,11 @@ def read_psn(data: bytes) -> Frame:
     for chunk in _inside(packet, "the packet"):
         if chunk.id == 0x0000:
             header = _data(chunk, "the header")
-            _time, version, _minor, frame.sequence, _count = header.take("<QBBBB")  # type: ignore[assignment]
+            frame.sent, version, _minor, frame.sequence, frame.parts = header.take("<QBBBB")  # type: ignore[assignment]
             if version != 2:
                 raise Unreadable(f"PSN: version {version!r}")
         elif info and chunk.id == 0x0001:
-            _whole_text(_data(chunk, "the system name"))
+            frame.sender = _whole_text(_data(chunk, "the system name"))
         elif chunk.id == (0x0002 if info else 0x0001):
             for tracker in _inside(chunk, "the tracker list"):
                 for value in _inside(tracker, f"tracker {tracker.id}"):
@@ -153,6 +163,9 @@ def read_psn(data: bytes) -> Frame:
                     body = _data(value, f"value {value.id} of tracker {tracker.id}")
                     if info:
                         frame.names[tracker.id] = _whole_text(body)
+                        continue
+                    if value.id == 0x0006:
+                        frame.measured[tracker.id] = body.number(_PSN_VALUES[value.id])
                         continue
                     numbers = body.floats(_PSN_VALUES[value.id])
                     if value.id == 0x0000:
@@ -222,10 +235,11 @@ def read_otp(data: bytes) -> Frame:
     if not any(message.bytes(16)):
         raise Unreadable("OTP: the component id is all zero")
     frame = Frame(OTP if vector == 1 else OTP_NAMES, sequence=message.number("!I"))
-    page = message.number("!H")
-    _within(page, 0, message.number("!H"), "page")  # 6.9
+    page, last_page = message.number("!H"), message.number("!H")
+    _within(page, 0, last_page, "page")  # 6.9
+    frame.parts = last_page + 1
     message.bytes(5)  # options, reserved
-    _padded_text(message.bytes(32))
+    frame.sender = _padded_text(message.bytes(32))  # 6.12
     if vector == 1:
         layer = _layer(message, 1, "transform layer")
         if len(data) < _OTP_SHORTEST_TRANSFORM:
@@ -239,7 +253,9 @@ def read_otp(data: bytes) -> Frame:
 
 def _transforms(layer: _Reader, frame: Frame) -> None:
     frame.systems.add(_otp_system(layer))
-    layer.bytes(8 + 1 + 4)  # timestamp, options, reserved
+    frame.sent = layer.number("!Q")  # 8.4
+    frame.full = bool(layer.number("!B") & 0x80)  # 8.5
+    layer.bytes(4)
     points = set()
     highest: dict[int, int] = {}
     while layer.left():
@@ -249,7 +265,11 @@ def _transforms(layer: _Reader, frame: Frame) -> None:
         if (priority, group, number) in points:  # 7.1.2.2
             raise Unreadable(f"OTP: point {number} of group {group} comes twice")
         points.add((priority, group, number))
-        point.bytes(8 + 1 + 4)  # when it was sampled, options, reserved
+        frame.points.add((group, number))
+        sampled = point.number("!Q")  # 9.6
+        point.bytes(1 + 4)  # options, reserved
+        if priority >= frame.priorities.get(number, 0):  # the highest counts, 9.3
+            frame.priorities[number], frame.measured[number] = priority, sampled
         modules = set()
         while point.left():
             maker, length = point.number("!H"), point.number("!H")
@@ -258,11 +278,12 @@ def _transforms(layer: _Reader, frame: Frame) -> None:
             if (maker, kind) in modules:  # 10
                 raise Unreadable(f"OTP: module {kind} of point {number} comes twice")
             modules.add((maker, kind))
+            frame.modules.add((maker, kind))
             if maker != 0 or kind not in _OTP_MODULE_SIZES:  # 0 is ESTA
                 continue
             if module.left() != _OTP_MODULE_SIZES[kind]:
                 raise Unreadable(f"OTP: module {kind} has {module.left()} bytes, not {_OTP_MODULE_SIZES[kind]}")
-            if kind == 1 and priority >= highest.get(number, 0):  # the position; the highest priority counts, 9.3
+            if kind == 1 and priority >= highest.get(number, 0):  # the position, 16.1
                 highest[number] = priority
                 unit = 1e3 if module.number("!B") & 0x80 else 1e6
                 frame.places[number] = tuple(value / unit for value in module.floats("!3i"))
@@ -282,6 +303,7 @@ def _advertisement(message: _Reader, frame: Frame) -> None:
         while entries.left():
             modules.append(entries.take("!HH"))
         _sorted_list(modules, "modules")
+        frame.modules.update(modules)
         return
     answer = entries.number("!B") & 0x80
     entries.bytes(4)
@@ -300,6 +322,7 @@ def _advertisement(message: _Reader, frame: Frame) -> None:
         group, number = _otp_point(entries)
         points.append((system, group, number))
         frame.systems.add(system)
+        frame.points.add((group, number))
         frame.names[number] = _padded_text(entries.bytes(32))
     _sorted_list(points, "points")
 
@@ -323,7 +346,7 @@ def read_rttrpm(data: bytes) -> Frame:
     frame = Frame(RTTRPM, sequence=reader.number("!I"))
     reader.expect("!B", 0, "RTTrPM: the packet format")
     reader.expect("!H", len(data), "RTTrPM: the packet size")
-    reader.bytes(4)  # context
+    frame.context = reader.number("!I")
     for kind, module in _modules(reader):
         if kind not in (0x01, 0x51):  # a trackable without and with a timestamp
             continue
@@ -335,7 +358,7 @@ def read_rttrpm(data: bytes) -> Frame:
             if part.left() != size:
                 raise Unreadable(f"RTTrPM: module {part_kind} has {part.left()} bytes, not {size}")
             if part_kind == 0x02:
-                part.bytes(2)  # latency
+                frame.latencies[name] = part.number("!H")
                 frame.places[name] = part.floats("!3d")
         module.end()
     reader.end()

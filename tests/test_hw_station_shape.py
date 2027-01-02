@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import importlib
+import tomllib
 from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
@@ -88,6 +89,18 @@ def test_a_picture_without_the_circle_has_no_outline(tool: SimpleNamespace, what
 )
 def test_where_a_video_fits(tool: SimpleNamespace, shape: float, box: tuple[int, ...]) -> None:
     assert tool.picture.fitted(shape) == box
+
+
+@pytest.mark.unit
+def test_the_grid_of_the_test_settings_is_not_taken_for_the_circle(tool: SimpleNamespace) -> None:
+    grid = tomllib.loads(tool.runner.PROFILE)["grid"]
+    assert {"visible", "spacing", "color", "thickness", "transparency"} <= set(grid)
+    line = int(grid["color"][1:3], 16) * grid["transparency"] + tool.sender.BRIGHT * (1 - grid["transparency"])
+    for brightness, is_round in ((int(line), True), (30, False)):  # a dark one would be
+        image = _screen(tool, tool.video.SIZES["1080p"], tool.picture.WHOLE)
+        image[:, 440:444] = brightness
+        left, top, right, bottom = tool.picture.outline(tool.picture.Picture(yuyv(image))).circle
+        assert (right - left == pytest.approx(bottom - top, abs=4)) is is_round
 
 
 # -- the checks ------------------------------------------------------------------------
@@ -212,7 +225,7 @@ def test_a_station_that_shows_every_shape_passes(
         ("square_pixels", "it is not in the middle", "the video is on HDMI at 0, 0 to 1440, 1080, not 240, 0 to 1680"),
         ("square_pixels", "it is cropped", "HDMI does not show the whole picture"),
         ("square_pixels", "the markers lie on the whole screen", "4:3: marker 1 at .* is not on HDMI; 640 × 480"),
-        ("other_pixels", "pixels are taken for square", "shown as 4:3: the web interface shows it as 720 x 576"),
+        ("other_pixels", "pixels are taken for square", "shown as 4:3: the full snapshot is 720 x 576"),
         ("other_pixels", "pixels are taken for square", "shown as 16:9: .*not 0, 0 to 1920, 1080, the circle is 5"),
     ],
 )  # fmt: skip

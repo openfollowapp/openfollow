@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 OpenFollow Project
 # Copyright (C) 2026 Paul Hermann and Michel Honold
-"""Video that is not 16:9, and video with pixels that are not square: what HDMI and the web interface make of it."""
+"""Video that is not 16:9, and video with pixels that are not square: what HDMI and the full snapshot make of it."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ SNAPSHOT_S = 5.0
 
 
 @check(
-    "video.square_pixels", "4:3 video has its shape on HDMI and in the web interface, also after 16:9",
+    "video.square_pixels", "4:3 video has its shape on HDMI and in the full snapshot, also after 16:9",
     seconds=70, needs=("card", "test_video"),
 )  # fmt: skip
 def square_pixels(ctx: Context) -> None:
@@ -35,7 +35,7 @@ def square_pixels(ctx: Context) -> None:
 
 
 @check(
-    "video.other_pixels", "Video with pixels that are not square has its shape on HDMI and in the web interface",
+    "video.other_pixels", "Video with pixels that are not square has its shape on HDMI and in the full snapshot",
     seconds=70, needs=("card", "test_video"),
 )  # fmt: skip
 def other_pixels(ctx: Context) -> None:
@@ -69,7 +69,7 @@ def _have_shown(ctx: Context, settings: Mapping[str, str]) -> None:
 
 def _faults(ctx: Context, name: str) -> list[str]:
     shape = float(video.SIZES[name].shape)
-    faults = _web_faults(ctx, name, shape)
+    faults = _snapshot_faults(ctx, name, shape)
     shown = ctx.picture()
     ctx.pictures[name] = shown
     found = outline(shown)
@@ -95,15 +95,15 @@ def _words(box: Box) -> str:
     return f"{box[0]}, {box[1]} to {box[2]}, {box[3]}"
 
 
-def _web_faults(ctx: Context, name: str, shape: float) -> list[str]:
+def _snapshot_faults(ctx: Context, name: str, shape: float) -> list[str]:
     deadline = time.monotonic() + SNAPSHOT_S
     while True:  # the first may still be one of the video before
         width, height = ctx.station.call("snapshot_size")
         if (right := abs(width / height / shape - 1) <= OVAL) or time.monotonic() >= deadline:
             break
         time.sleep(0.5)
-    ctx.note(f"{name}_in_web", f"{width} x {height}")
-    return [] if right else [f"the web interface shows it as {width} x {height}"]
+    ctx.note(f"{name}_snapshot", f"{width} x {height}")
+    return [] if right else [f"the full snapshot is {width} x {height}"]
 
 
 def _marker_faults(ctx: Context, name: str, box: Box) -> list[str]:

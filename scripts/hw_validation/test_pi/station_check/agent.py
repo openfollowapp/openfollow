@@ -202,7 +202,7 @@ class Agent:
         return text if text.lstrip().startswith("<") else json.loads(text)
 
     def op_snapshot_size(self) -> list[int]:
-        """Width and height of the picture the web interface shows of the video."""
+        """Width and height of the full snapshot, which the Setup Wizard and the mask editor show."""
         base, _ = self._base()
         data = self._answer(urllib.request.Request(f"{base}/api/video/snapshot/full"))
         at = 2

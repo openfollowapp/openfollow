@@ -2479,6 +2479,8 @@
  position: sticky; top: 8px; z-index: 40;
  background: linear-gradient(var(--error-fill), var(--error-fill)), var(--bg-deep);
  }
+ /* A restart, a shutdown or an update silences the station on purpose, and its dialog says so. */
+ body:has(#modal-root:not([hidden]) .modal-progress) .station-silent-banner { display: none; }
  .notice.surface-lock-banner::before { background-image: var(--lock-sign); }
  .peer-lock { color: var(--info-text); flex: none; margin-left: 6px; vertical-align: -2px; }
  #general-surface-lock-section { margin-top: 14px; }

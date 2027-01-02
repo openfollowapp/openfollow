@@ -126,6 +126,28 @@ def test_a_hidden_tab_decides_nothing() -> None:
     assert _run(steps) == [False, False, True, True]
 
 
+def test_a_request_from_a_hidden_tab_gets_its_whole_time_when_the_tab_is_back() -> None:
+    steps = """
+    document.hidden = true;
+    var save = request(); pass(11900);
+    document.hidden = false; listeners.visibilitychange.forEach(function (fn) { fn(); });
+    var poll = request(); pass(200); out.push(state()[0], save.aborted);
+    poll.finish(200); pass(60000); out.push(state()[0], save.aborted);
+    """
+    assert _run(steps) == [False, False, False, False]
+
+
+@pytest.mark.parametrize(("body", "ended"), [("new Blob(['x'])", False), ("new FormData()", True)])
+def test_an_upload_is_not_ended_a_form_is(body: str, ended: bool) -> None:
+    steps = f"""
+    var failed = false;
+    window.fetch('/upload', {{method: 'POST', body: {body}}}).catch(function () {{ failed = true; }});
+    request(); pass(6100); await new Promise(setImmediate);
+    out.push(state()[0], failed);
+    """
+    assert _run(steps) == [True, ended]
+
+
 def test_a_computer_that_slept_waits_again() -> None:
     steps = """
     var xhr = request(); pass(3600000, true); out.push(state()[0], xhr.aborted);
@@ -134,14 +156,14 @@ def test_a_computer_that_slept_waits_again() -> None:
     assert _run(steps) == [False, False, True]
 
 
-def test_a_script_s_request_is_ended_as_a_failed_connection() -> None:
+def test_a_script_s_request_is_ended_as_timed_out_not_as_a_failed_connection() -> None:
     steps = """
     var failed = null;
     window.fetch('/api/zones', {method: 'POST'}).catch(function (e) { failed = e; });
     pass(6100); await new Promise(setImmediate);
-    out.push(state()[0], failed instanceof TypeError, sent[0].init.method);
+    out.push(state()[0], failed.name, sent[0].init.method);
     """
-    assert _run(steps) == [True, True, "POST"]
+    assert _run(steps) == [True, "AbortError", "POST"]
 
 
 def test_a_script_s_answer_and_own_abort_pass_through() -> None:

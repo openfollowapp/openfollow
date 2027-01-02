@@ -211,7 +211,9 @@ A connection refused because every handler slot is taken gets the 503, a half-cl
 ## A station that stops answering (`static/js/station-silent.js`)
 The page watches the requests it makes anyway (htmx, and `fetch`, which the script wraps for this station's own address) and sends none of its own. Nothing answered for `SILENT_MS` (6 s) since the first request still waiting or failed, and the station is silent: `#station-silent` shows with the time of the last answer, `body.station-silent` takes the level from the status chips, and every request still waiting is ended. That ending is what lets a hung poll ask again once a cable is back, and what gives a Save on a hung station its end: htmx's `sendAbort` for such a request and a rejected `fetch` both reach `saveError` as "The station did not answer". Any answer, a 4xx or 5xx included, ends it and refreshes every poll in view.
 - **No time limit on a request by itself.** A save may wait for a device password or a slow helper; it is ended only when nothing else is answered either, and every shown page polls each 3 s. A hidden tab polls nothing, so nothing is decided there, nor by a check that ran late because the computer slept.
-- An upload through its own `XMLHttpRequest` (gallery, `.ofupdate`) is not watched and reports by itself.
+- An upload (a `fetch` with a file as its body, or `.ofupdate`'s own `XMLHttpRequest`) is not watched and reports by itself: the server waits up to 60 s for the next part of a body, and a resumed connection carries on.
+- A script's `fetch` ended here rejects with an `AbortError`, never a `TypeError`, which the updater reads as the service restarting.
+- While a restart, shutdown or update shows its progress view, the box stays hidden.
 
 ## Login throttle (`web/login_throttle.py`)
 Per-IP exponential-backoff lockout on PIN authentication. Without this, a 4-digit PIN is exhausted in seconds over a LAN – no rate limit, no attempt counter, no back-off.

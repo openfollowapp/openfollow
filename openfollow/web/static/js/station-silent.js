@@ -13,7 +13,9 @@
  * A request may take as long as it likes while the station answers others.
  *
  * ``OpenFollow.stationSilent.ended(xhr)`` is true for an htmx request ended
- * here; a script's ``fetch`` rejects as it does when the connection fails.
+ * here; a script's ``fetch`` rejects with an ``AbortError``, as one it timed out
+ * itself. An upload is never ended: the station waits for the rest of a body far
+ * longer than this, and a resumed connection carries on where it was.
  */
 (function (root) {
     'use strict';
@@ -94,17 +96,26 @@
         }
     }
 
+    // What was waiting while the tab was hidden gets its whole time once the polls run again.
+    doc.addEventListener('visibilitychange', function () {
+        if (!doc.hidden && askedAt !== null) wait();
+    });
+
+    function isUpload(init) {
+        return !!(init && init.body instanceof Blob);
+    }
+
     var send = root.fetch;
     if (send) {
         root.fetch = function (input, init) {
-            if (!ours(input)) return send.call(root, input, init);
+            if (!ours(input) || isUpload(init)) return send.call(root, input, init);
             var ctl = new AbortController();
             var given = (init && init.signal) || (input && input.signal);
             if (given) {
                 if (given.aborted) ctl.abort(given.reason);
                 else given.addEventListener('abort', function () { ctl.abort(given.reason); }, { once: true });
             }
-            function end() { ctl.abort(new TypeError('The station did not answer.')); }
+            function end() { ctl.abort(new DOMException('The station did not answer.', 'AbortError')); }
             asked(end);
             return send.call(root, input, Object.assign({}, init, { signal: ctl.signal })).then(
                 function (res) { waiting.delete(end); answered(); return res; },

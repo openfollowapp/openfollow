@@ -183,6 +183,14 @@ def test_a_receiver_that_repeats_its_request_gets_one_answer(wire: _Wire) -> Non
         assert wire.answer() == b"once", "asking again later is answered again"
 
 
+def test_a_repeated_request_does_not_put_its_answer_off(wire: _Wire) -> None:
+    delays = iter([0.1, 60.0])
+    with _listening(wire, lambda _wanted: [b"once"], lambda: next(delays, 60.0)):
+        wire.ask(ASKS[Request.NAMES])
+        wire.ask(ASKS[Request.NAMES])
+        assert wire.answer() == b"once"
+
+
 def test_a_flood_of_askers_keeps_a_bounded_number_waiting(wire: _Wire, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(requests, "MAX_WAITING", 1)
     with _udp() as other, _listening(wire, _echo, lambda: 0.2):

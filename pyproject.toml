@@ -19,10 +19,10 @@ authors = [
 requires-python = ">=3.13,<3.14"
 dependencies = [
     "pypsn @ git+https://github.com/open-stage/python-psn.git",
-    "numpy>=2.5.5",
+    "numpy>=2.6.0",
     "tomli-w>=1.0",
     "bottle>=0.13.5",
-    "pygame-ce>=2.5.8",
+    "pygame-ce>=2.5.9",
     "multicast-expert>=1.6",
     # Floor is what Debian Trixie's python3-gi ships: a packaged install runs the
     # OS bindings, not the pip build (packaging/build-deb.sh drops the pip copy).
@@ -65,7 +65,7 @@ detection = ["onnxruntime>=1.32.0", "opencv-python>=5.1.0.95"]
 # detector runs. Pulls torch, so it's a workstation-only extra, never required
 # at show time. Used by ``scripts/export_onnx.py`` and the web model-export
 # action; installed on demand from the detection UI.
-export = ["ultralytics>=8.4.254"]
+export = ["ultralytics>=8.4.272"]
 
 [project.scripts]
 openfollow = "openfollow.main:main"

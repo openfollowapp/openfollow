@@ -13,9 +13,24 @@ from functools import partial
 from statistics import median
 
 from ..moves import push
-from ..receivers import OSC, OTP, OTP_NAMES, PSN, PSN_INFO, RTTRPM, Frame, Place, Recording, Unreadable
+from ..receivers import (
+    OSC,
+    OTP,
+    OTP_ADVERTISEMENTS,
+    OTP_NAMES,
+    OTP_PORT,
+    PSN,
+    PSN_INFO,
+    RTTRPM,
+    Frame,
+    Place,
+    Recording,
+    Unreadable,
+    read_otp,
+)
 from ..registry import check
 from ..runner import PROFILE, SPEED, Context
+from ..senders import ask
 from ..station import RigError
 
 LABELS = {PSN: "PSN", OTP: "OTP", RTTRPM: "RTTrPM", OSC: "OSC"}
@@ -25,6 +40,8 @@ SLOWEST, FASTEST = 0.9, 1.02  # share of the rate: a sender that pauses between 
 LONGEST_GAP_S = 0.1
 NAMES_S = 12.0  # OTP sends its names every 10 s
 ADVERTISED_S = 10.0  # OpenFollow's own choice: E1.59 has a sender answer requests, and has receivers list modules
+ANSWERED_S = 5.0  # E1.59, table A-29: OTP_SYSTEM_ADVERTISEMENT_MAX_BACKOFF, and the same for the names
+ANSWERS_BETWEEN = 1000  # more than other receivers ask for between two lists
 FULL_S = 3.0  # E1.59, table A-29: OTP_TRANSFORM_FULL_POINT_SET_TIMING_MAX
 NEAR_M = 0.001
 OLDEST_S = 0.05  # a place when it is sent: three frames of the station
@@ -32,6 +49,18 @@ OFF_LINE_M = 0.009  # where a marker was when it was measured; taken for when it
 LATE_SHARE = 0.1  # of the places may be older or dated too late: now and then the station needs long for a frame
 POSITION = (0, 1)  # the module of E1.59, section 16.1
 GROUP = 1  # OpenFollow puts all its markers in this one
+# A receiver asks for the systems and for the names: packed by the layers of https://github.com/dsmurfin/OTPKit.
+ASKS = (
+    bytes.fromhex(
+        "4f54502d45312e3539000000000200500000000102030405060708090a0b0c0d0e0f000000080000000000000000004120726563"
+        "6569766572000000000000000000000000000000000000000000000003000d00000000000100050000000000"
+    ),
+    bytes.fromhex(
+        "4f54502d45312e3539000000000200500000000102030405060708090a0b0c0d0e0f000000090000000000000000004120726563"
+        "6569766572000000000000000000000000000000000000000000000002000d00000000000100050000000000"
+    ),
+)
+ASK_OPTIONS = 91  # where its highest bit makes an answer of a question, 13.3 and 14.3
 # Both signs, the floor, and parts a rounding to centimetres would lose.
 PLACES: tuple[Place, ...] = (
     (0.0, 0.0, 1.6),
@@ -263,10 +292,48 @@ def advertisements(ctx: Context) -> None:
         for now, then in itertools.pairwise(frames):
             apart = then.at - now.at
             ctx.expect(abs(apart - ADVERTISED_S) <= 1, f"OTP advertised its {what} again after {apart:.1f} s")
-            follows = (then.sequence or 0) == ((now.sequence or 0) + 1) % COUNTS_TO[OTP]
+            rise = ((then.sequence or 0) - (now.sequence or 0)) % COUNTS_TO[OTP]
+            # An answer to another receiver counts too, and only that one hears it. Modules are no answer.
+            follows = rise == 1 if what == "modules" else 1 <= rise <= ANSWERS_BETWEEN
             ctx.expect(follows, f"the count of the {what} OTP advertises goes from {now.sequence} to {then.sequence}")
     ctx.expect(all(f.modules == {POSITION} for f in wanted["modules"]), "OTP advertises other modules than it sends")
     ctx.expect(all(f.points == points[0].points for f in wanted["names"]), "OTP names other points than it sends")
+
+
+@check("otp.answers", "OTP answers a receiver that asks for its systems and the names of its points", seconds=14)
+def answers(ctx: Context) -> None:
+    """E1.59, sections 7.2.2.2, 7.3.2.2 and 15.1."""
+    network = ctx.station.call("network")
+    if network["elsewhere"]:
+        raise RigError("the station receives on another interface than the one the test Pi reaches it on")
+
+    def heard(questions: Sequence[bytes]) -> list[tuple[float, Frame]]:
+        found = ask(network["test_pi"], OTP_ADVERTISEMENTS, OTP_PORT, questions, ANSWERED_S + 1)
+        try:
+            return [(after, read_otp(data)) for after, data, sender in found if sender == network["station"]]
+        except Unreadable as exc:
+            ctx.expect(False, f"an answer cannot be read: {exc}")
+            raise
+
+    found = heard(ASKS)
+    names = _names(ctx)
+    for what, frames in {
+        "names": [frame for _, frame in found if frame.names],
+        "systems": [frame for _, frame in found if not frame.names],
+    }.items():
+        ctx.expect(len(frames) == 1, f"OTP answered {len(frames)} times to the question for its {what}")
+        _expect_system(ctx, frames)
+        ctx.expect(frames[0].systems == {OTP_SYSTEM}, f"the answer about the {what} names no system")
+        _expect_sender(ctx, OTP, frames)
+        if what == "names":
+            wanted = {number: name.encode()[:32].decode(errors="ignore") for number, name in names.items()}
+            ctx.expect(frames[0].names == wanted, "the names are not those of the marker catalog")
+            ctx.expect(frames[0].points == {(GROUP, 1), (GROUP, 2)}, "OTP names other points than it sends")
+    latest = max(after for after, _ in found)
+    ctx.note("answered_after_s", round(latest, 2), f"at most {ANSWERED_S:g}")
+    ctx.expect(latest <= ANSWERED_S + LONGEST_GAP_S, f"OTP answered after {latest:.1f} s")
+    marked = [question[:ASK_OPTIONS] + b"\x80" + question[ASK_OPTIONS + 1 :] for question in ASKS]
+    ctx.expect(not heard(marked), "OTP answered what is an answer itself")
 
 
 def switched_off(ctx: Context, output: str) -> None:

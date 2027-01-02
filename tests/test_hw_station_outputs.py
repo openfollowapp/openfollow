@@ -16,6 +16,7 @@ import importlib
 import itertools
 import socket
 import struct
+import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -26,6 +27,7 @@ import pytest
 from pythonosc.osc_message_builder import OscMessageBuilder
 
 from openfollow.axes import AxisMap
+from openfollow.otp.requests import Request, read_request
 from openfollow.otp.server import (
     encode_otp_module_advertisement_packet,
     encode_otp_name_advertisement_packet,
@@ -45,7 +47,7 @@ _CID = bytes(range(16))
 @pytest.fixture
 def tool(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.syspath_prepend(str(_TEST_PI))
-    names = ("registry", "runner", "station", "receivers", "moves", "checks.outputs")
+    names = ("registry", "runner", "station", "receivers", "senders", "moves", "checks.outputs")
     return SimpleNamespace(
         **{name.rpartition(".")[2]: importlib.import_module(f"station_check.{name}") for name in names}
     )
@@ -454,6 +456,7 @@ class _Wire:
         self.marks = {"priority": 100, "context": 0}
         monkeypatch.setattr(tool.outputs, "time", SimpleNamespace(sleep=self.sleep))
         monkeypatch.setattr(tool.outputs, "push", self.push)
+        monkeypatch.setattr(tool.outputs, "ask", self.ask)
         self.context = tool.runner.Context(self, {1: None}, tool.runner.Rig(receivers=self))
 
     # -- the station
@@ -484,6 +487,47 @@ class _Wire:
     def get(self, path: str) -> dict[str, Any]:
         assert path == "/api/config/psn"
         return {"psn_system_name": _STATION}
+
+    def call(self, name: str) -> dict[str, Any]:
+        assert name == "network"
+        elsewhere = self.fault == "on another network"
+        return {"test_pi": "192.0.2.5", "station": "192.0.2.10", "elsewhere": elsewhere}
+
+    def ask(
+        self, here: str, group: str, port: int, questions: list[bytes], seconds: float
+    ) -> list[tuple[float, bytes, str]]:
+        """What the station answers, and what another OTP sender there does."""
+        assert (here, group, port) == ("192.0.2.5", "239.159.2.1", 5568)
+        answers = []
+        for question in questions:
+            wanted = read_request(question)
+            if wanted is None and self.fault != "answers an answer" or self.fault == "no answers":
+                continue
+            markers = [Marker(number, name) for number, name in _NAMES.items()]
+            if self.fault == "wrong name":
+                markers[1] = Marker(2, "Wrong")
+            about: dict[str, Any] = {
+                "cid": _CID,
+                "component_name": "Another" if self.fault == "another sender" else _STATION,
+                "folio": 1,
+                "system_number": 7 if self.fault == "another system" else 200,
+            }
+            group_number = 3 if self.fault == "other points" else 1
+            if wanted is Request.NAMES:
+                data = encode_otp_name_advertisement_packet(**about, markers=markers, group=group_number)
+            else:
+                data = encode_otp_system_advertisement_packet(**about)
+            if self.fault == "only names" and wanted is Request.SYSTEMS:
+                continue
+            if self.fault == "unreadable":
+                data = data[:-1]
+            if self.fault == "not marked":
+                data = _put(data, 91, b"\0")
+            after = 5.2 if self.fault == "late answers" else 1.5
+            answers += [(after, data, "192.0.2.10")] * (2 if self.fault == "answers twice" else 1)
+            answers.append((0.5, b"of another sender", "192.0.2.77"))
+        assert seconds > 5.2
+        return answers
 
     def submit(self, path: str, **form: str) -> None:
         assert path == "/section/osc_binding/station-check"
@@ -605,13 +649,15 @@ class _Wire:
         self._arrive("otp", bytes(data))
 
     def _advertise(self, names: dict[int, str], sender: str) -> None:
-        self.advertised += 2 if self.fault == "count jumps" else 1
+        self.advertised += 2 if self.fault == "count jumps" else 0 if self.fault == "count stands" else 1
         system = 7 if self.fault == "another system in the names" else 200
         called = "" if self.fault == "unsigned list" else sender
         about = {"cid": _CID, "component_name": called, "folio": self.advertised}
         if self.fault != "no modules":
             data = encode_otp_module_advertisement_packet(**about)  # type: ignore[arg-type]
             self._arrive("otp", _put(data, 97, b"\0\2") if self.fault == "other modules" else data)
+        counts = {"another receiver asks": self.advertised * 3, "count of the lists falls": 9 - self.advertised}
+        about["folio"] = counts.get(self.fault, self.advertised)
         group = 3 if self.fault == "other points" else 1
         markers = [Marker(number, name) for number, name in names.items()]
         self._arrive(
@@ -646,7 +692,7 @@ def test_every_output_check_passes_a_station_that_sends_right(
     tool: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     checks = _checks(tool)
-    assert len(checks) == 4 + 4 + 3 + 3 + 1 + 2 + 2 + 1
+    assert len(checks) == 4 + 4 + 3 + 3 + 1 + 2 + 2 + 2
     for item in checks.values():
         wire = _Wire(tool, monkeypatch)
         item.run(wire.context)
@@ -709,6 +755,19 @@ _FAULTS: tuple[tuple[str, tuple[str, ...], str, str], ...] = (
     ("advertisements", ("otp",), "other points", "names other points than it sends"),
     ("advertisements", ("otp",), "too often", "advertised its modules again after 8.5 s"),
     ("advertisements", ("otp",), "count jumps", "the count of the modules OTP advertises goes from 2 to 4"),
+    ("advertisements", ("otp",), "count stands", "the count of the modules OTP advertises goes from 0 to 0"),
+    ("advertisements", ("otp",), "count of the lists falls", "the count of the names OTP advertises goes from 8 to 7"),
+    ("answers", ("otp",), "no answers", "answered 0 times to the question for its names"),
+    ("answers", ("otp",), "only names", "answered 0 times to the question for its systems"),
+    ("answers", ("otp",), "answers twice", "answered 2 times to the question for its names"),
+    ("answers", ("otp",), "late answers", "OTP answered after 5.2 s"),
+    ("answers", ("otp",), "answers an answer", "answered what is an answer itself"),
+    ("answers", ("otp",), "wrong name", "names are not those"),
+    ("answers", ("otp",), "another sender", "does not carry the name of the station"),
+    ("answers", ("otp",), "another system", "OTP speaks of system .7., not 200"),
+    ("answers", ("otp",), "other points", "names other points than it sends"),
+    ("answers", ("otp",), "unreadable", "an answer cannot be read: "),
+    ("answers", ("otp",), "not marked", "answered 0 times to the question for its names"),
 )
 
 
@@ -723,6 +782,54 @@ def test_an_output_check_finds(
     wire = _Wire(tool, monkeypatch, fault)
     with pytest.raises(tool.station.CheckFailed, match=reason):
         _checks(tool)[name].run(wire.context)
+
+
+@pytest.mark.unit
+def test_answers_to_another_receiver_are_no_lost_lists(tool: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    _checks(tool)["otp.advertisements"].run(_Wire(tool, monkeypatch, "another receiver asks").context)
+
+
+@pytest.mark.unit
+def test_the_questions_for_otp_are_those_of_outside_software(tool: SimpleNamespace) -> None:
+    assert tuple(PACKETS[f"otp asks for {what}"].data for what in ("systems", "names")) == tool.outputs.ASKS
+
+
+@pytest.mark.unit
+def test_a_station_out_of_reach_of_questions_is_no_fault_of_openfollow(
+    tool: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with pytest.raises(tool.station.RigError, match="on another interface"):
+        _checks(tool)["otp.answers"].run(_Wire(tool, monkeypatch, "on another network").context)
+
+
+@pytest.mark.integration
+def test_what_comes_back_to_a_question_is_kept_with_its_time_and_sender(tool: SimpleNamespace) -> None:
+    def answer(station: socket.socket) -> None:
+        for _ in range(2):
+            question, asker = station.recvfrom(100)
+            station.sendto(b"to " + question, asker)
+
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as station:
+        station.bind(("127.0.0.1", 0))
+        station.settimeout(5)
+        answering = threading.Thread(target=answer, args=(station,))
+        answering.start()
+        heard = tool.senders.ask("127.0.0.1", "127.0.0.1", station.getsockname()[1], [b"one", b"two"], 0.5)
+        answering.join()
+    assert [(data, sender) for _, data, sender in heard] == [(b"to one", "127.0.0.1"), (b"to two", "127.0.0.1")]
+    assert all(0 <= after <= 0.5 for after, *_ in heard)
+
+
+@pytest.mark.unit
+def test_a_question_that_cannot_be_sent_is_no_fault_of_openfollow(
+    tool: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unreachable(*_args: Any) -> None:
+        raise OSError("Network is unreachable")
+
+    monkeypatch.setattr(tool.senders, "socket", SimpleNamespace(socket=unreachable, AF_INET=0, SOCK_DGRAM=0))
+    with pytest.raises(tool.station.RigError, match="could not ask over the network: Network is unreachable"):
+        tool.senders.ask("192.0.2.5", "239.159.2.1", 5568, [b"one"], 1)
 
 
 @pytest.mark.unit

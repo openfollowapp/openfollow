@@ -92,7 +92,7 @@ systemd units, an installed `.deb`, an image, or another station.
 
 | Function | Script | By hand, and why |
 |---|---|---|
-| PSN, OTP, RTTrPM, OSC | Received and decoded on a second device: position, axes, rate, size of the datagrams, timestamps, names, priority and context, what OTP advertises | A console or media server that follows: each reads the protocols in its own way |
+| PSN, OTP, RTTrPM, OSC | Received and decoded on a second device: position, axes, rate, size of the datagrams, timestamps, names, priority and context, what OTP advertises and what it answers a receiver that asks | A console or media server that follows: each reads the protocols in its own way |
 | PSN input | Packets of the PSN reference implementation sent from a second device: position, axes, the picture on HDMI, switched off | A tracking system or console that sends, and several of them at once |
 | OSC input | Packets made by `liblo` sent from a second device: position, parking, prediction, wrong and damaged packets, bursts, allowed senders, a multicast group | A console or show control system that sends |
 | ETC Eos templates | `eos_console_probe.py` reads the values back from Eos | – |

@@ -18,6 +18,7 @@ import sys
 import time
 from collections.abc import Collection, Iterator, Mapping
 from dataclasses import asdict, dataclass
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -27,21 +28,52 @@ from .station import CheckFailed, RigError, Station
 
 CLIPS = Path.home() / "test-clips"
 CONCERT = Path(__file__).with_name("concert.jpg")  # a link to the picture OpenFollow brings
-RECIPE = 1  # raise it when sender.py encodes differently, so the clips are made anew
-SIZES = {"720p": (1280, 720), "1080p": (1920, 1080), "2160p": (3840, 2160)}
+RECIPE = 2  # raise it when sender.py encodes differently, so the clips are made anew
 RATES = (25, 30, 50, 60)
 CODECS = {"h264": "H.264", "h265": "H.265"}
 PROTOCOLS = {"rtsp": "RTSP", "srt": "SRT", "rtp": "RTP"}
 PORTS = {"rtsp": 8554, "srt": 8555, "rtp": 5004}  # of the test Pi, that for RTP of the station
-KBIT = {"720p": 5_000, "1080p": 10_000, "2160p": 30_000}  # H.264 at 30 fps
 VIDEO_FILES = (".mp4", ".mov", ".mkv")
 SENDER = (sys.executable, "-m", "station_check.sender")
 MINUTES = 30
 SPARE_MINUTES = 10  # the station is held for longer: it also changes its settings twice
 CUT_S = 5
+MOUNT = "/testbench"  # the path of its RTSP address
 ASKED_S = 2.0  # how often the station is asked what it makes of the video
 RESTORE_TRIES, RESTORE_PAUSE_S = 3, 10.0
 PREPARING, STARTING, SHOWN, ENDING = "preparing", "starting", "shown", "ending"
+
+
+@dataclass(frozen=True)
+class Size:
+    width: int
+    height: int
+    kbit: int  # H.264 at 30 fps
+    pixel: Fraction = Fraction(1)  # its width to its height
+
+    @property
+    def shape(self) -> Fraction:
+        """Width to height of the picture as it is to be seen."""
+        return Fraction(self.width, self.height) * self.pixel
+
+    @property
+    def title(self) -> str:
+        title = f"{self.width} × {self.height}"
+        if self.shape == Fraction(16, 9) and self.pixel == 1:
+            return title
+        return f"{title}{'' if self.pixel == 1 else ' shown as'} {self.shape.numerator}:{self.shape.denominator}"
+
+
+SIZES = {
+    "720p": Size(1280, 720, 5_000),
+    "1080p": Size(1920, 1080, 10_000),
+    "2160p": Size(3840, 2160, 30_000),
+    "480p-4x3": Size(640, 480, 2_000),
+    "1080p-4x3": Size(1440, 1080, 8_000),
+    "1080p-narrow": Size(1440, 1080, 8_000, Fraction(4, 3)),
+    "576p-4x3": Size(720, 576, 2_500, Fraction(16, 15)),
+    "576p-16x9": Size(720, 576, 2_500, Fraction(64, 45)),
+}
 
 
 @dataclass(frozen=True)
@@ -57,6 +89,7 @@ def pictures() -> dict[str, Picture]:
     found = {
         "clock": Picture("Clock with a frame counter", None, 20),
         "concert": Picture("Concert, the still picture of OpenFollow", CONCERT, 10),
+        "circle": Picture("Circle, to see whether the shape is right", None, 10),
     }
     for name, files in testdata.load_list(testdata.LIST).items():
         video = next((file for file in files if file.endswith(VIDEO_FILES)), None)
@@ -86,16 +119,25 @@ class Source:
     @property
     def title(self) -> str:
         name = pictures()[self.picture].title.partition(",")[0]
-        return f"{name}, {self.size}, {self.fps} fps, {CODECS[self.codec]} over {PROTOCOLS[self.protocol]}"
+        size = self.size if self.size.isalnum() else SIZES[self.size].title
+        return f"{name}, {size}, {self.fps} fps, {CODECS[self.codec]} over {PROTOCOLS[self.protocol]}"
 
     def encoding(self) -> dict[str, Any]:
         """The order for ``sender.py``, which says everything the clip depends on."""
-        picture, (width, height) = pictures()[self.picture], SIZES[self.size]
-        kbit = KBIT[self.size] * (1.5 if self.fps > 30 else 1) * (0.6 if self.codec == "h265" else 1)
+        picture, size = pictures()[self.picture], SIZES[self.size]
+        kbit = size.kbit * (1.5 if self.fps > 30 else 1) * (0.6 if self.codec == "h265" else 1)
         file = None if picture.file is None else str(picture.file)
-        frames = picture.seconds * self.fps
-        size = {"width": width, "height": height}
-        return {"file": file, **size, "fps": self.fps, "codec": self.codec, "kbit": round(kbit), "frames": frames}
+        return {
+            "picture": self.picture,
+            "file": file,
+            "width": size.width,
+            "height": size.height,
+            "pixel": f"{size.pixel.numerator}/{size.pixel.denominator}",
+            "fps": self.fps,
+            "codec": self.codec,
+            "kbit": round(kbit),
+            "frames": picture.seconds * self.fps,
+        }
 
     def clip(self) -> Path:
         picture, order = pictures()[self.picture], self.encoding()
@@ -107,12 +149,12 @@ class Source:
         digest = hashlib.sha256(made_of).hexdigest()[:10]
         return CLIPS / f"{self.picture}-{self.size}-{self.fps}-{digest}.{self.codec}"
 
-    def settings(self, here: str) -> dict[str, Any]:
+    def settings(self, here: str, mount: str = MOUNT) -> dict[str, Any]:
         """Those of the station. What its own source logs in with is left out, so it never gets to the test Pi."""
         port = PORTS[self.protocol]
         common = {"video_source_type": self.protocol, f"{self.protocol}_orientation": "normal", "video_input_iface": ""}
         if self.protocol == "rtsp":
-            return common | {"rtsp_url": f"rtsp://{here}:{port}/testbench", "rtsp_user": "", "rtsp_password": ""}
+            return common | {"rtsp_url": f"rtsp://{here}:{port}{mount}", "rtsp_user": "", "rtsp_password": ""}
         if self.protocol == "srt":
             return common | {"srt_host": f"srt://{here}:{port}", "srt_passphrase": ""}
         return common | {"rtp_url": f"rtp://0.0.0.0:{port}", "rtp_encoding": self.codec.upper()}
@@ -209,7 +251,7 @@ def missing() -> list[str]:
     return list(answer["missing"])
 
 
-def prepare(source: Source, state: State, lock: Path) -> Path:
+def prepare(source: Source, state: State | None = None, lock: Path | None = None) -> Path:
     """The clip, encoded if it is not there yet. That rests while something holds ``lock``, a run for one."""
     clip, picture = source.clip(), pictures()[source.picture]
     if clip.exists():
@@ -219,9 +261,10 @@ def prepare(source: Source, state: State, lock: Path) -> Path:
     CLIPS.mkdir(parents=True, exist_ok=True)
     part, order, ready = clip.with_name(f"{clip.name}.part"), source.encoding(), False
     try:
-        with _program("encode", order | {"clip": str(part), "lock": str(lock)}, politely=True) as program:
+        with _program("encode", order | {"clip": str(part), "lock": lock and str(lock)}, politely=True) as program:
             for words in program.answers():
-                state.tell(done=round(words["done"] / order["frames"], 3))
+                if state is not None:
+                    state.tell(done=round(words["done"] / order["frames"], 3))
                 ready = ready or "ready" in words
         if not ready:
             raise RigError("the video could not be prepared")
@@ -267,19 +310,26 @@ def _give_back(station: Station, state: State) -> None:
     raise RigError(f"the station may still have the video source, run the restore command: {reason}")
 
 
+@contextlib.contextmanager
+def sending(source: Source, clip: Path, network: Mapping[str, str], mount: str = MOUNT) -> Iterator[_Program]:
+    """Send the clip meanwhile. ``network`` is what the station says of it."""
+    if ":" in network["test_pi"]:
+        raise RigError("the test Pi reaches the station over IPv6, the video source needs IPv4")
+    to = network["station" if source.protocol == "rtp" else "test_pi"]
+    order = {"protocol": source.protocol, "codec": source.codec, "fps": source.fps, "clip": str(clip), "mount": mount}
+    with _program("send", order | {"address": to, "port": PORTS[source.protocol]}) as sender:
+        if next(sender.answers(), None) is None:
+            raise RigError("the video source does not start")
+        yield sender
+
+
 def show(station: Station, source: Source, clip: Path, state: State, signals: Signals) -> None:
     """Have the station show the clip until it is stopped, ``MINUTES`` at most. It then has its own settings again."""
     cuts: list[int] = []
     signal.signal(signal.SIGUSR1, lambda *_: cuts.append(CUT_S))
     with hand.held(station, MINUTES + SPARE_MINUTES):
         network = station.call("network")
-        if ":" in network["test_pi"]:
-            raise RigError("the test Pi reaches the station over IPv6, the video source needs IPv4")
-        to = network["station" if source.protocol == "rtp" else "test_pi"]
-        order = {"protocol": source.protocol, "codec": source.codec, "fps": source.fps, "clip": str(clip)}
-        with _program("send", order | {"address": to, "port": PORTS[source.protocol]}) as sender:
-            if next(sender.answers(), None) is None:
-                raise RigError("the video source does not start")
+        with sending(source, clip, network) as sender:
             try:
                 state.tell(loaded=True)
                 station.load(source.settings(network["test_pi"]), settle_s=0)

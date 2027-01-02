@@ -16,6 +16,8 @@ BLACK = 7
 BLOCK = 20  # pixels, for the comparison with the station's own screenshot
 
 Box = tuple[int, int, int, int]  # left, top, right, bottom
+WHOLE: Box = (0, 0, WIDTH, HEIGHT)
+EDGE = 120  # brightness between the video with the circle and the black beside it, and between it and the circle
 
 
 @dataclass(frozen=True)
@@ -124,3 +126,51 @@ def changed(before: Picture, after: Picture, box: Box, least: int) -> list[tuple
 
 def centre(pixels: Sequence[tuple[int, int]]) -> tuple[float, float]:
     return sum(x for x, _ in pixels) / len(pixels), sum(y for _, y in pixels) / len(pixels)
+
+
+@dataclass(frozen=True)
+class Outline:
+    """Where a picture of the capture card shows the video with the circle, and the circle in it."""
+
+    video: Box
+    circle: Box
+
+
+def outline(shown: Picture) -> Outline | None:
+    """``None`` when the video with the circle cannot be made out. What lies over it in some places does not matter."""
+    luma = shown.luma
+    rows = [luma[y * WIDTH : (y + 1) * WIDTH] for y in range(HEIGHT * 3 // 8, HEIGHT * 5 // 8, 5)]
+    columns = [luma[x::WIDTH] for x in range(WIDTH * 3 // 8, WIDTH * 5 // 8, 5)]
+    across, down = _ends(rows, 0, WIDTH, bright=True), _ends(columns, 0, HEIGHT, bright=True)
+    if across is None or down is None:
+        return None
+    (left, right), (top, bottom) = across, down
+    # Near the middle a circle is as good as at its widest.
+    x, y, near = (left + right) // 2, (top + bottom) // 2, (bottom - top) // 32
+    rows = [luma[row * WIDTH : (row + 1) * WIDTH] for row in range(y - near, y + near + 1)]
+    columns = [luma[column::WIDTH] for column in range(x - near, x + near + 1)]
+    across = _ends(rows, left + near, right - near, bright=False)
+    down = _ends(columns, top + near, bottom - near, bright=False)
+    if across is None or down is None:
+        return None
+    return Outline((left, top, right, bottom), (across[0], down[0], across[1], down[1]))
+
+
+def _ends(lines: Sequence[bytes], start: int, end: int, *, bright: bool) -> tuple[int, int] | None:
+    """Where the first and the last value above ``EDGE``, or below it, lie in most of the lines."""
+    marks = bytes((value > EDGE) == bright for value in range(256))
+    found = []
+    for line in lines:
+        marked = line[start:end].translate(marks)
+        if (first := marked.find(1)) >= 0:
+            found.append((start + first, start + marked.rfind(1) + 1))
+    if len(found) * 2 <= len(lines):
+        return None
+    return sorted(first for first, _ in found)[len(found) // 2], sorted(last for _, last in found)[len(found) // 2]
+
+
+def fitted(shape: float) -> Box:
+    """Where the capture card shows a video of that width to height: as large as it can be, in the middle."""
+    width, height = min(WIDTH, round(HEIGHT * shape)), min(HEIGHT, round(WIDTH / shape))
+    left, top = (WIDTH - width) // 2, (HEIGHT - height) // 2
+    return left, top, left + width, top + height

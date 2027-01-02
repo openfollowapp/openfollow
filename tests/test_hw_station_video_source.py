@@ -20,6 +20,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
+from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -145,7 +146,7 @@ def test_only_what_is_offered_can_be_chosen(video: Any, name: str, value: Any) -
 
 @pytest.mark.unit
 def test_a_show_video_is_offered_only_when_it_is_free_and_there(video: Any) -> None:
-    assert list(video.pictures()) == ["clock", "concert", "ours"]
+    assert list(video.pictures()) == ["clock", "concert", "circle", "ours"]
     assert video.Source("ours").title == "Show video ours, 1080p, 30 fps, H.264 over RTSP"
 
 
@@ -154,6 +155,26 @@ def test_the_list_in_the_repository_offers_no_internal_video(tool: SimpleNamespa
     video = importlib.import_module("station_check.video")
     assert {"clock", "concert"} <= set(video.pictures())
     assert video.CONCERT.read_bytes()[:2] == b"\xff\xd8"  # the link leads to the picture
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("size", "title", "shape"),
+    [
+        ("720p", "1280 × 720", 16 / 9),
+        ("480p-4x3", "640 × 480 4:3", 4 / 3),
+        ("1080p-4x3", "1440 × 1080 4:3", 4 / 3),
+        ("1080p-narrow", "1440 × 1080 shown as 16:9", 16 / 9),
+        ("576p-4x3", "720 × 576 shown as 4:3", 4 / 3),
+        ("576p-16x9", "720 × 576 shown as 16:9", 16 / 9),
+    ],
+)
+def test_the_shape_of_a_size(video: Any, size: str, title: str, shape: float) -> None:
+    assert video.SIZES[size].title == title
+    assert float(video.SIZES[size].shape) == pytest.approx(shape)
+    assert video.Source("circle", size).title == (
+        f"Circle, {size if size == '720p' else title}, 30 fps, H.264 over RTSP"
+    )
 
 
 @pytest.mark.unit
@@ -515,7 +536,7 @@ def _run(what: str, order: dict[str, Any], **more: Any) -> subprocess.Popen[str]
 
 
 def _tiny(tmp_path: Path, codec: str, file: Path | None = None) -> dict[str, Any]:
-    size = {"width": 320, "height": 180, "fps": 10}
+    size = {"picture": "clock", "width": 320, "height": 180, "pixel": "1/1", "fps": 10}
     more = {"file": None if file is None else str(file), "kbit": 300, "frames": 20, "lock": str(tmp_path / "lock")}
     return size | more | {"codec": codec, "clip": str(tmp_path / f"clip.{codec}")}
 
@@ -545,6 +566,38 @@ def test_every_second_of_a_clip_can_be_begun_with(
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("codec", ["h264", "h265"])
+@pytest.mark.parametrize("size", ["480p-4x3", "576p-16x9"])
+def test_a_clip_says_the_shape_of_its_pixels_and_its_circle_is_round(
+    real: Any, video: Any, tmp_path: Path, codec: str, size: str
+) -> None:
+    order = video.Source("circle", size, 25, codec).encoding() | {"clip": str(tmp_path / "clip"), "lock": None}
+    said = _run("encode", order | {"frames": 30})
+    assert json.loads(said.stdout.read().splitlines()[-1]) == {"done": 30, "ready": True}  # type: ignore[union-attr]
+    gst = real._gst()
+    line = gst.parse_launch(
+        f"filesrc location={order['clip']} ! {codec}parse ! avdec_{codec} ! video/x-raw,format=I420 ! appsink name=end"
+    )
+    line.set_state(gst.State.PLAYING)
+    try:
+        sample = line.get_by_name("end").emit("pull-sample")
+        caps, data = (
+            sample.get_caps().get_structure(0),
+            sample.get_buffer().extract_dup(0, sample.get_buffer().get_size()),
+        )
+    finally:
+        line.set_state(gst.State.NULL)
+    wanted = video.SIZES[size]
+    _, above, below = caps.get_fraction("pixel-aspect-ratio")
+    width, height = caps.get_value("width"), caps.get_value("height")
+    assert (width, height, Fraction(above, below)) == (wanted.width, wanted.height, wanted.pixel)
+    row, column = data[width * (height // 2) :][:width], data[width // 2 : width * height : width]
+    wide, high = (sum(value < 120 for value in values) for values in (row, column))
+    assert wide * above / below == pytest.approx(high, abs=3)
+    assert high == pytest.approx(2 * real.RADIUS * height, abs=3)
+
+
+@pytest.mark.integration
 def test_the_encoder_rests_while_the_station_is_used(real: Any, tmp_path: Path) -> None:
     with (tmp_path / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -560,7 +613,7 @@ def test_the_sender_ends_with_whoever_started_it(real: Any, tmp_path: Path, what
     order = _tiny(tmp_path, "h264")
     if what == "send":
         assert _run("encode", order).wait(20) == 0
-        order |= {"protocol": "srt", "address": "127.0.0.1", "port": _free_port()}
+        order |= {"protocol": "srt", "address": "127.0.0.1", "port": _free_port(), "mount": "/testbench"}
     with (tmp_path / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         program = _run(what, order)

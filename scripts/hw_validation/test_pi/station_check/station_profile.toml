@@ -4,6 +4,10 @@
 video_source_type = "testpattern"
 testpattern_selected_media = "default:concert"
 rtsp_url = ""
+rtsp_user = ""
+rtsp_password = ""
+rtsp_orientation = "normal"
+video_input_iface = ""
 controlled_marker_ids = [1, 2]
 viewer_marker_ids = [1, 2]
 parked_marker_ids = []

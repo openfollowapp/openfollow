@@ -403,6 +403,14 @@ def _card() -> Iterator[capture.Capture | None]:
                 card.close()
 
 
+def _can_send_video() -> bool | None:
+    try:
+        return True if not video.missing() else None
+    except RigError as exc:
+        log(f"No test videos: {exc}")
+        return None
+
+
 def _run_checks(options: argparse.Namespace, picked: list[tuple[registry.Check, int]], plugs: dict[str, Plug]) -> int:
     started = time.time()
     directory = options.report or RUNS / time.strftime("%Y%m%d-%H%M%S", time.localtime(started))
@@ -418,7 +426,7 @@ def _run_checks(options: argparse.Namespace, picked: list[tuple[registry.Check, 
         with _card() as card:
             if card is None:
                 log("No capture card: no pictures, and no checks of the Operator Screen.")
-            rig = Rig(receivers, card, plugs.get("camera"), plugs.get("station"))
+            rig = Rig(receivers, card, plugs.get("camera"), plugs.get("station"), _can_send_video())
             runner = Runner(station, picos, run, rig=rig, log=log)
             runner.progress = lambda: report.write(run)
             memory = live.directory()

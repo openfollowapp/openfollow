@@ -261,12 +261,18 @@ TOOLS: dict[str, Tool] = {
         "Make the test Pi the video source of the station. OpenFollow starts again with it, and with its own settings "
         "after stop_video_source, after 30 minutes at the latest; runs wait meanwhile, and nothing else is done by "
         "hand. A combination is encoded the first time it is used, which can take minutes: follow it with "
-        "get_video_source. 2160p and more than 30 fps are above what OpenFollow supports, it then warns. Refused "
-        "while a run, a gate or a recording goes on.",
+        "get_video_source. The picture circle shows whether a size that is not 16:9 keeps its shape. 2160p and more "
+        "than 30 fps are above what OpenFollow supports, it then warns. Refused while a run, a gate or a recording "
+        "goes on.",
         lambda service, caller, order: service.show_video(caller, order),
         {
             "picture": {"type": "string", "description": "One of get_video_source, clock without"},
-            "size": {"type": "string", "enum": list(video.SIZES), "description": "1080p without"},
+            "size": {
+                "type": "string",
+                "enum": list(video.SIZES),
+                "description": "1080p without. Shown as: "
+                + ", ".join(f"{name} {size.title}" for name, size in video.SIZES.items()),
+            },
             "fps": {"type": "integer", "enum": list(video.RATES), "description": "30 without"},
             "codec": {"type": "string", "enum": list(video.CODECS), "description": "h264 without"},
             "protocol": {"type": "string", "enum": list(video.PROTOCOLS), "description": "rtsp without"},

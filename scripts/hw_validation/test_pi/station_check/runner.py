@@ -34,7 +34,11 @@ REACH_PAUSE_S = 20.0
 RESTORE_TRIES = 6
 DELETE_S = 60.0
 RESTORE_PAUSE_S = 20.0
-VIDEO = ("video_source_type", "testpattern_selected_media", "rtsp_url")  # the still picture in station_profile.toml
+# The still picture in station_profile.toml, and what the checks that send a video need besides its address.
+VIDEO = (
+    "video_source_type", "testpattern_selected_media",
+    "rtsp_url", "rtsp_user", "rtsp_password", "rtsp_orientation", "video_input_iface",
+)  # fmt: skip
 DEVICE = "mouse3d"  # what a Pico is that a check does not need
 # What OpenFollow calls the controllers among the devices.
 CONTROLLERS = {"mouse3d": "SpaceNavigator", "gamepad": "Logitech Dual Action", "xbox": "Xbox 360 Controller"}
@@ -105,6 +109,7 @@ class Rig:
     card: Capture | None = None
     camera_plug: Plug | None = None
     station_plug: Plug | None = None
+    test_video: bool | None = None  # whether this machine can send one
 
 
 PARTS = {
@@ -112,6 +117,7 @@ PARTS = {
     "card": "the capture card",
     "camera_plug": "the plug of the camera",
     "station_plug": "the plug of the station",
+    "test_video": "the packages for test videos",
 }
 
 

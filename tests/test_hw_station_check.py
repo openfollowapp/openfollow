@@ -89,6 +89,10 @@ class _OpenFollow(BaseHTTPRequestHandler):
             )
         elif self.path.startswith("/api/paths/marker/"):
             self._answer(dict(zip("xyz", self.server.places[int(self.path.rpartition("/")[2])], strict=True)))
+        elif self.path == "/api/video/snapshot/full":
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(self.server.snapshot)
         elif self.path == "/page":
             self.send_response(200)
             self.end_headers()
@@ -138,6 +142,7 @@ class _Web(ThreadingHTTPServer):
     undeletable: tuple[str, ...] = ()
     stops = 0
     video: dict[str, Any] = {}
+    snapshot = b""
 
     def __init__(self, ports: dict[int, _Port]) -> None:
         super().__init__(("127.0.0.1", 0), _OpenFollow)
@@ -955,6 +960,47 @@ def test_a_page_comes_back_as_its_text(station: _Station) -> None:
     assert link.get("/page").strip() == "<div>a page</div>"
     assert link.submit("/form", ref="a|b c") == {"ref": ["a|b c"]}
     link.close()
+
+
+def _jpeg(*parts: tuple[int, bytes]) -> bytes:
+    segments = (bytes([0xFF, kind]) + (len(body) + 2).to_bytes(2, "big") + body for kind, body in parts)
+    return b"\xff\xd8" + b"".join(segments)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("kind", [0xC0, 0xC2])  # all at once, and ever finer
+def test_the_size_of_the_snapshot_is_read_from_its_header(station: _Station, kind: int) -> None:
+    size = b"\x08" + (480).to_bytes(2, "big") + (640).to_bytes(2, "big") + b"\x03"
+    station.web.snapshot = _jpeg((0xE0, b"JFIF\0"), (0xDB, b"\xff\xc0" + bytes(63)), (kind, size), (0xDA, b""))
+    link = station.link()
+    link.connect()
+    assert link.call("snapshot_size") == [640, 480]
+    station.web.snapshot = b"<html>something else</html>"
+    with pytest.raises(station.tool.station.StationError, match="no JPEG picture"):
+        link.call("snapshot_size")
+    link.close()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("missing", "outcome"), [(list, "passed"), (lambda: ["gstreamer1.0-x"], "skipped"), (None, "skipped")]
+)
+def test_checks_with_a_test_video_need_its_packages(
+    station: _Station, command: Callable[..., int], monkeypatch: pytest.MonkeyPatch, missing: Any, outcome: str
+) -> None:
+    def broken() -> list[str]:
+        raise station.tool.station.RigError("the video source does not start")
+
+    main = station.tool.main
+    monkeypatch.setattr(main.video, "missing", missing or broken)
+    only = {"test.one": station.tool.registry.Check("test.one", "test", "A check", _pass, needs=("test_video",))}
+    monkeypatch.setattr(station.tool.registry, "load_checks", lambda: only)
+    command("run", "--test", "test.one")
+    (report,) = station.runs.glob("*/report.json")
+    (result,) = json.loads(report.read_text(encoding="utf-8"))["results"]
+    assert result["outcome"] == outcome
+    if outcome == "skipped":
+        assert result["attempts"][0]["reason"] == "needs the packages for test videos"
 
 
 @pytest.mark.unit

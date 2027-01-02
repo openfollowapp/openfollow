@@ -29,6 +29,7 @@ FULL_S = 3.0  # E1.59, table A-29: OTP_TRANSFORM_FULL_POINT_SET_TIMING_MAX
 NEAR_M = 0.001
 OLDEST_S = 0.05  # a place when it is sent: three frames of the station
 OFF_LINE_M = 0.009  # where a marker was when it was measured; taken for when it was sent, it is off by 14 mm and more
+LATE_SHARE = 0.1  # of the places: OpenFollow dates one too late when it needs long for a frame, about 1 in 200
 POSITION = (0, 1)  # the module of E1.59, section 16.1
 GROUP = 1  # OpenFollow puts all its markers in this one
 # Both signs, the floor, and parts a rounding to centimetres would lose.
@@ -220,9 +221,14 @@ def _expect_line(ctx: Context, label: str, way: Sequence[tuple[float, float]]) -
     ctx.expect(gone > 1.0, f"marker 1 moved {gone:.2f} m")
     middle = [place - SPEED * at for at, place in way if 0.25 < (place - way[0][1]) / gone < 0.85]
     ctx.expect(len(middle) > 10, f"{label} has marker 1 in {len(middle)} places while it moves")
-    off = max(abs(start - median(middle)) for start in middle)
-    ctx.note("off_the_line_mm", round(off * 1000, 1), f"at most {OFF_LINE_M * 1000:g}")
-    ctx.expect(off <= OFF_LINE_M, f"{label} has marker 1 {off * 1000:.0f} mm from where it was at that time")
+    off = [abs(start - median(middle)) for start in middle]
+    strays = sum(far > OFF_LINE_M for far in off)
+    ctx.note("farthest_off_mm", round(max(off) * 1000, 1))
+    ctx.note("places_off", strays, f"at most {LATE_SHARE:.0%} of {len(off)}")
+    ctx.expect(
+        strays <= LATE_SHARE * len(off),
+        f"{label} has marker 1 up to {max(off) * 1000:.0f} mm from where it was at that time, {strays} times",
+    )
 
 
 def marks(ctx: Context, output: str) -> None:

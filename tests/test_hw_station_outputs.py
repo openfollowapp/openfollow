@@ -571,9 +571,10 @@ class _Wire:
             sent += round(self.now * 80_000)
         if self.fault == "time stands still":
             sent = 7_003_000
-        # A real station needs more time in one frame than in the next.
+        # A real station needs more time in one frame than in the next, and seldom a lot more.
+        usual = 20_000 if count % (6 if self.fault == "often late" else 20) == 0 else 3000 + count % 3 * 3000
         ages = {"measured later": -1, "old places": 51_000, "measured anyhow": 3000 + count % 3 * 5000}
-        return sent, None if self.fault == "not measured" else sent - ages.get(self.fault, 3000 + count % 3 * 3000)
+        return sent, None if self.fault == "not measured" else sent - ages.get(self.fault, usual)
 
     def _send_otp(self, count: int, places: dict[int, Any], names: dict[int, str]) -> None:
         sent, measured = self._times(count)
@@ -691,7 +692,8 @@ _FAULTS: tuple[tuple[str, tuple[str, ...], str, str], ...] = (
     ("times", _MEASURED, "measured later", "was sent before a marker was where it is"),
     ("times", _MEASURED, "old places", "a place is 51 ms old"),
     ("times", _MEASURED, "clock runs fast", "and that of the test Pi differ by 0.1"),
-    ("times", _MEASURED, "measured anyhow", "has marker 1 10 mm from where it was"),
+    ("times", _MEASURED, "measured anyhow", "has marker 1 up to 10 mm from where it was"),
+    ("times", _MEASURED, "often late", "has marker 1 up to 2. mm from where it was at that time, [45] times"),
     ("times", _MEASURED, "does not move", "marker 1 moved 0.00 m"),
     ("times", _MEASURED, "jumps", "has marker 1 in 0 places while it moves"),
     ("priority", ("otp",), "mark ignored", "carries the priority .100., not 200"),

@@ -189,7 +189,7 @@
  <div class="row">
  <div class="field">
  <label for="destination-id-{{row.id}}">Destination</label>
- <select id="destination-id-{{row.id}}" name="destination_id"
+ <select id="destination-id-{{row.id}}" name="destination_id" data-was="{{row.destination_id or ''}}"
  hx-get="/api/validate/osc_binding/destination_id"
  hx-trigger="blur changed delay:200ms"
  hx-target="#destination-id-{{row.id}}-error"
@@ -220,7 +220,7 @@
  % # the parent ``<details>`` immediately on change –
  % # so the operator sees the new label before the
  % # save round-trip lands.
- <div class="row-tab-panel" id="row-tab-triggers-{{row.id}}" role="tabpanel">
+ <div class="row-tab-panel" id="row-tab-triggers-{{row.id}}" role="tabpanel" data-save-together="trigger">
  <div class="row">
  <div class="field">
  <label>Trigger type</label>
@@ -291,7 +291,7 @@
  <input type="hidden"
  name="osc_message"
  id="osc-message-{{row.id}}-hidden"
- value="{{message_value}}">
+ value="{{message_value}}" data-was="{{message_value}}">
  <span id="osc-message-{{row.id}}-error" class="field-error"></span>
  <span class="field-note">First token is the OSC address; the rest are arguments. Click a placeholder below to insert it. Add <code>:N</code> to target a specific marker or fader – e.g. <code>[x:2]</code>, <code>[fader:3]</code> – and chain <code>.transform</code> filters: <code>.inv</code>, <code>.frac</code>, <code>.pct</code>, <code>.int:min-max</code>, <code>.scale:min-max</code> (e.g. <code>[fader.pct]</code>, <code>[markerfader:3.int:0-100]</code>, <code>[fader.scale:-60-12]</code>). See <strong>Help (?)</strong> for the full grammar and more examples. <strong>Click any pill to edit it.</strong></span>
  </div>

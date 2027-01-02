@@ -21,12 +21,12 @@
     </button>
     % # OOB fragments – each replaces the matching trigger-form
     % # input by id with the broker's classified event.
-    <select id="osc-midi-type-{{row_id}}" name="trigger.midi_type" hx-swap-oob="true">
+    <select id="osc-midi-type-{{row_id}}" name="trigger.midi_type" data-changed hx-swap-oob="true">
         % for t in valid_midi_types:
             <option value="{{t}}" {{'selected' if t == poll.get('type') else ''}}>{{pretty_label(t)}}</option>
         % end
     </select>
-    <select id="osc-midi-patch-{{row_id}}" name="trigger.patch_id" hx-swap-oob="true">
+    <select id="osc-midi-patch-{{row_id}}" name="trigger.patch_id" data-changed hx-swap-oob="true">
         % _captured_patch = poll.get('patch_id') or 0
         <option value="0" {{'selected' if not _captured_patch else ''}}>(any)</option>
         % # Surface a "missing" option if the captured patch id isn't in
@@ -40,7 +40,7 @@
             <option value="{{patch['id']}}" {{'selected' if patch['id'] == _captured_patch else ''}}>{{patch['label']}}</option>
         % end
     </select>
-    <select id="osc-midi-channel-{{row_id}}" name="trigger.midi_channel" hx-swap-oob="true">
+    <select id="osc-midi-channel-{{row_id}}" name="trigger.midi_channel" data-changed hx-swap-oob="true">
         % _captured_ch = poll.get('channel')
         <option value="" {{'selected' if _captured_ch is None else ''}}>Any</option>
         % for ch in range(1, 17):
@@ -49,10 +49,10 @@
     </select>
     <input id="osc-midi-number-{{row_id}}" type="number" name="trigger.midi_number"
            value="{{'' if poll.get('number') is None else poll.get('number')}}"
-           min="0" max="127" step="1" placeholder="Any" hx-swap-oob="true">
+           min="0" max="127" step="1" placeholder="Any" data-changed hx-swap-oob="true">
     <input id="osc-midi-value-{{row_id}}" type="number" name="trigger.midi_value"
            value="{{'' if poll.get('value') is None else poll.get('value')}}"
-           min="0" max="127" step="1" placeholder="Any" hx-swap-oob="true">
+           min="0" max="127" step="1" placeholder="Any" data-changed hx-swap-oob="true">
 % elif _status == 'timeout':
     <span class="status-pill status-pill-warn" aria-live="polite">Timed out – no MIDI received</span>
     <button type="button" class="button-secondary"

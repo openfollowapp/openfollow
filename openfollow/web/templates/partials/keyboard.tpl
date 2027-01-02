@@ -20,7 +20,7 @@
             </div>
         </div>
         % if kb_layout is not None:
-        <div class="row">
+        <div class="row" data-save-together="layout">
             <div class="field">
                 <label for="keyboard-layout">Keyboard Layout</label>
                 <select id="keyboard-layout" name="keyboard_layout"
@@ -40,7 +40,7 @@
                  hx-disabled-elt="#keyboard-section button[type=submit]"
                  hx-on::after-request="if(!event.detail.successful) document.getElementById('keyboard-variant').value=''; refreshFormGate(this.closest('form'))">
                 <label for="keyboard-variant">Variant</label>
-                <select id="keyboard-variant" name="keyboard_variant"
+                <select id="keyboard-variant" name="keyboard_variant" data-was="{{kb_layout.variant}}"
                         hx-get="/api/validate/keyboard/keyboard_variant" hx-trigger="blur changed delay:200ms"
                         hx-target="#keyboard-variant-error" hx-swap="innerHTML" hx-include="closest form"
                         aria-describedby="keyboard-variant-error" aria-invalid="false">

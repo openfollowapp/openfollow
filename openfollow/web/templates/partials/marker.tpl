@@ -199,7 +199,7 @@
                 <button id="marker-crosshair-color" type="button" class="color-swatch-trigger"
                         data-color-picker="greys" data-value="{{config.marker.crosshair_color}}"
                         aria-label="Crosshair colour"></button>
-                <input type="hidden" name="crosshair_color" value="{{config.marker.crosshair_color}}">
+                <input type="hidden" name="crosshair_color" value="{{config.marker.crosshair_color}}" data-was="{{config.marker.crosshair_color}}">
             </div>
         </div>
     </div>

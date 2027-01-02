@@ -53,15 +53,27 @@ function attrProp(name) {
 }
 Object.defineProperties(El.prototype, {
     id: attrProp('id'),
+    name: attrProp('name'),
     className: attrProp('class'),
     type: { get: function () { return this.getAttribute('type') || (this.tagName === 'INPUT' ? 'text' : ''); } },
     defaultValue: attrProp('value'),
+    defaultChecked: {
+        get: function () { return this.hasAttribute('checked'); },
+        set: function (v) { if (v) this.setAttribute('checked', ''); else this.removeAttribute('checked'); },
+    },
+    defaultSelected: {
+        get: function () { return this.hasAttribute('selected'); },
+        set: function (v) { if (v) this.setAttribute('selected', ''); else this.removeAttribute('selected'); },
+    },
+    selected: { get: function () { var s = this.closest('select'); return !!s && s.value === this.value; } },
+    options: { get: function () { return Array.prototype.slice.call(this.querySelectorAll('option')); } },
+    elements: { get: function () { return Array.prototype.slice.call(this.querySelectorAll('input, select, textarea')); } },
     href: attrProp('href'),
     value: {
         get: function () {
             if (this.tagName === 'SELECT' && this._value === null) {
-                var first = this.children[0];
-                return first ? first.value : '';
+                var chosen = this.options.filter(function (o) { return o.defaultSelected; }).pop() || this.options[0];
+                return chosen ? chosen.value : '';
             }
             if (this.tagName === 'OPTION') return this.hasAttribute('value') ? this.getAttribute('value') : this.textContent;
             if (this._value === null && (this.type === 'checkbox' || this.type === 'radio')) return this.getAttribute('value') || 'on';
@@ -88,7 +100,7 @@ Object.defineProperties(El.prototype, {
         set: function (v) { this.replaceChildren(); if (String(v)) this.appendChild(new Text(v)); },
     },
     innerHTML: {
-        set: function (v) { this.replaceChildren(); parseHTML(String(v), this); },
+        set: function (v) { this.replaceChildren(); this._value = null; parseHTML(String(v), this); },
     },
     children: { get: function () { return this.childNodes.filter(function (n) { return n.nodeType === 1; }); } },
     firstChild: { get: function () { return this.childNodes[0] || null; } },
@@ -377,6 +389,7 @@ function parseHTML(html, parent) {
             var tag = m[2].toLowerCase(), ns = tag === 'svg' || top.namespaceURI !== HTML_NS ? 'http://www.w3.org/2000/svg' : HTML_NS;
             var el = top.appendChild(new El(tag, ns)), attrRe = /([^\s=>\/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g, a;
             while ((a = attrRe.exec(m[3]))) el.setAttribute(a[1], a[2] !== undefined ? a[2] : a[3] !== undefined ? a[3] : a[4] !== undefined ? a[4] : '');
+            el.checked = el.defaultChecked;
             if (!m[4] && !VOID[tag]) stack.push(el);
         } else if (m[5] && m[5].trim()) {
             top.appendChild(new Text(m[5].replace(/&amp;/g, '&')));

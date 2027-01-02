@@ -290,7 +290,9 @@ function runTimeouts() { timeouts.splice(0).forEach(function (fn) { fn(); }); }
 function round(v) {
     return v.map(function (p) { return [Math.round(p[0] * 1000) / 1000, Math.round(p[1] * 1000) / 1000]; });
 }
-function stored() { return puts().map(function (r) { return round(r.body.vertices); }); }
+function stored() {
+    return puts().filter(function (r) { return r.body.vertices; }).map(function (r) { return round(r.body.vertices); });
+}
 function loupe() { var l = document.querySelector('#zone-picture .pv-loupe'); return !!l && !l.hidden; }
 function readout() {
     var r = document.querySelector('#zone-picture .pv-readout');
@@ -2841,3 +2843,149 @@ def test_save_zone_confirms_only_what_was_saved(refuse: str, shown: list[str]) -
         """
     )
     assert out["toasts"] == shown
+
+
+# -- a zone edited here and in another browser ----------------------------------------------
+
+_POLL = "tickIntervals(); await settle(); tickIntervals(); await settle();"
+
+
+def test_an_untouched_zone_field_follows_the_station() -> None:
+    out = _editor(
+        _CHOOSE_THE_ZONE
+        + """
+        field('send_osc').focus();
+        Object.assign(model.zones[0], { name: 'Door', color: '#00ff00', send_osc: false, raise_markers: true,
+            z_offset: 1.5, trigger_source: 'both', triggered_by: [3, 4], osc_address_first_entry: '/door/in',
+            vertices: [[0, 2], [2, 2], [2, 4], [0, 4], [-1, 3]] });
+        """
+        + _POLL
+        + """
+        ['name', 'color', 'send_osc', 'raise_markers', 'z_offset', 'trigger_source', 'triggered_by',
+         'osc_address_first_entry'].forEach(function (n) {
+            out[n] = field(n).type === 'checkbox' ? field(n).checked : field(n).value;
+        });
+        out.corners = document.querySelectorAll('#zone-details [data-vertex-field="x"]').length;
+        """
+    )
+    assert out == {
+        "name": "Door",
+        "color": "#00ff00",
+        "send_osc": False,
+        "raise_markers": True,
+        "z_offset": "1.500",
+        "trigger_source": "both",
+        "triggered_by": "3, 4",
+        "osc_address_first_entry": "/door/in",
+        "corners": 5,
+    }
+
+
+@pytest.mark.parametrize("button", ["zone-save-btn", "zone-duplicate-btn", "test"])
+def test_a_save_sends_only_what_was_edited_here(button: str) -> None:
+    """Before the poll brought the other browser's change, and with a field in focus that holds the old text."""
+    press = "document.querySelector('[data-zone-test]').click();" if button == "test" else f"button('{button}');"
+    out = _editor(
+        _CHOOSE_THE_ZONE
+        + """
+        field('osc_address_first_entry').focus();
+        field('triggered_by').value = '7';
+        Object.assign(model.zones[0], { name: 'Door', osc_address_first_entry: '/door/in',
+            vertices: [[0, 2], [3, 2], [3, 4], [0, 4]] });
+        """
+        + press
+        + """
+        await settle();
+        out.sent = puts()[0].body;
+        """
+        + _POLL
+        + press
+        + """
+        await settle();
+        out.again = puts()[1].body;
+        out.zone = [model.zones[0].name, model.zones[0].osc_address_first_entry, model.zones[0].vertices[1]];
+        """
+    )
+    assert out["sent"] == {"triggered_by": [7]}
+    assert out["again"] == {}
+    assert out["zone"] == ["Door", "/door/in", [3, 2]]
+
+
+def test_a_field_typed_over_the_stations_new_value_is_saved() -> None:
+    out = _editor(
+        _CHOOSE_THE_ZONE
+        + """
+        field('name').value = 'Mine';
+        model.zones[0].name = 'Theirs';
+        """
+        + _POLL
+        + """
+        out.kept = field('name').value;
+        button('zone-save-btn');
+        await settle();
+        out.stored = model.zones[0].name;
+        field('name').value = 'Square';
+        button('zone-save-btn');
+        await settle();
+        out.back = model.zones[0].name;
+        """
+    )
+    assert out == {"kept": "Mine", "stored": "Mine", "back": "Square"}
+
+
+def test_a_field_typed_back_right_after_its_save_is_saved_again() -> None:
+    """Before the next poll: what was saved is what the field is compared with."""
+    out = _editor(
+        _CHOOSE_THE_ZONE
+        + """
+        field('name').value = 'Mine';
+        holdWhen = function (r) { return r.method === 'GET'; };
+        button('zone-save-btn');
+        await settle();
+        field('name').value = 'Square';
+        button('zone-save-btn');
+        await settle();
+        out.sent = puts().map(function (r) { return r.body.name; });
+        """
+    )
+    assert out["sent"] == ["Mine", "Square"]
+
+
+def test_corners_the_station_did_not_take_go_with_the_next_save() -> None:
+    out = _editor(
+        _CHOOSE_THE_ZONE
+        + """
+        var x = document.querySelector('#zone-details [data-vertex-field="x"][data-vertex-index="1"]');
+        model.refuse = 'The disk is full.';
+        typeInto(x, '3');
+        enter(x);
+        await settle();
+        delete model.refuse;
+        button('zone-save-btn');
+        await settle();
+        field('name').value = 'Door';
+        button('zone-save-btn');
+        await settle();
+        out.sent = puts().map(function (r) { return Object.keys(r.body).sort(); });
+        out.stored = model.zones[0].vertices[1];
+        """
+    )
+    assert out == {"sent": [["vertices"], ["vertices"], ["name"]], "stored": [3, 2]}
+
+
+def test_corners_moved_elsewhere_reach_the_picture_while_a_field_has_the_focus() -> None:
+    out = _editor(
+        _CHOOSE_THE_ZONE
+        + """
+        field('name').focus();
+        field('name').value = 'Door being';
+        model.zones[0].vertices[1] = [3, 2];
+        """
+        + _POLL
+        + """
+        out.x = document.querySelector('#zone-details [data-vertex-field="x"][data-vertex-index="1"]').value;
+        out.typed = field('name').value;
+        out.focused = document.activeElement === field('name');
+        """
+    )
+    assert out == {"x": "3.000", "typed": "Door being", "focused": True}

@@ -47,7 +47,7 @@
                     %# (``refreshIfacePickers``) sends what the picker shows, so an
                     %# unsaved choice survives it.
                     % _options_url = f"/network/interfaces/by_name?blank={row['blank']}" + ("&loopback=0" if row.get("no_loopback") else "")
-                    <select name="{{row['key']}}" aria-label="{{row['label']}} interface"
+                    <select name="{{row['key']}}" data-was="{{row['value']}}" aria-label="{{row['label']}} interface"
                             data-options-url="{{_options_url}}"
                             hx-get="{{_options_url}}&current={{row['value']}}"
                             hx-trigger="load"

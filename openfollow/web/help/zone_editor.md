@@ -59,6 +59,6 @@ A blank address suppresses that event; a zone that sends OSC needs at least one.
 
 ## Actions
 
-- **Save Zone** – saves Basic, Area and OSC Settings changes; the live engine updates immediately.
+- **Save Zone** – saves Basic, Area and OSC Settings changes; the live engine updates immediately. A field you did not change keeps what another browser saved meanwhile.
 - **Duplicate** – copies the zone with its shape and settings.
 - **Save as template…** / **Load template…** – store or replace the whole zones configuration. Loading asks first. In the chooser, **Export** downloads a `.oftemplate` file and **Import…** loads one from another machine.

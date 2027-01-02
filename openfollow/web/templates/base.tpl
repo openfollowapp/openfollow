@@ -28,6 +28,7 @@
  <script src="/assets/js/units.js?v={{_asset_v}}"></script>
  <script src="/assets/js/detect-input.js?v={{_asset_v}}"></script>
  <script src="/assets/js/save-feedback.js?v={{_asset_v}}"></script>
+ <script src="/assets/js/unchanged-fields.js?v={{_asset_v}}"></script>
  <script src="/assets/js/feature-save.js?v={{_asset_v}}"></script>
  <script src="/assets/js/binding-steal.js?v={{_asset_v}}"></script>
  <script src="/assets/js/row-edits.js?v={{_asset_v}}"></script>
@@ -4196,6 +4197,7 @@
  checkboxNames.forEach((key) => {
  if (!(key in data)) data[key] = false;
  });
+ data._unchanged = window.OpenFollow.unchangedFields(form);
  const saveError = window.OpenFollow.saveError;
  saveError.clear(form);
  fetch(`/api/config/${section}/broadcast`, {
@@ -4208,6 +4210,7 @@
  return;
  }
  const peers = (await res.json()).peer_results;
+ window.OpenFollow.fieldsSaved(form);
  const failed = peers.filter((peer) => !peer.success);
  if (failed.length === 0) {
  showToast(`Saved and applied to ${peers.length} station(s)`);

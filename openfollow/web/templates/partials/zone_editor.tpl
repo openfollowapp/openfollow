@@ -153,6 +153,8 @@
     var camera = null, camModel = null, pictureKey = '';
     // Local corner edits and saves under way: a poll answer asked for before either is stale.
     var edits = 0, saving = 0;
+    // The zone whose corners the station does not have yet.
+    var unsavedCorners = null;
 
     function floorZ() { return Number(plan.grid.z_offset) || 0; }
     function heightsOn() { return document.body.classList.contains('feature-zone_heights'); }
@@ -454,14 +456,21 @@
                 var was = state.zones[state.selectedIndex];
                 followSelected(incomingZones);
                 var editingSelected = activeEl && detailsEl.contains(activeEl) && state.selectedIndex >= 0;
+                var cornersHeld = editingSelected
+                    && (unsavedCorners === was || activeEl.hasAttribute('data-vertex-field'));
+                var newCorners = false;
                 // The station's copy of the selected zone, before an edit in progress is put back over it.
                 var stored = incomingZones[state.selectedIndex];
+                if (was && stored && was.id === stored.id && !cornersHeld) {
+                    newCorners = JSON.stringify(was.vertices) !== JSON.stringify(stored.vertices);
+                }
                 if (editingSelected && was && stored && was.id === stored.id) {
                     var preserved = was;
-                    // Keep the page's object (the write queue finds zones by identity) and its corners, but take
-                    // the station's other fields, which the picture reads; the inputs being typed in are untouched.
+                    // Keep the page's object (the write queue finds zones by identity), and its corners while they
+                    // are edited, but take the station's other fields, which the picture reads; the inputs being
+                    // typed in are untouched.
                     Object.keys(stored).forEach(function(k) {
-                        if (k !== 'vertices') preserved[k] = stored[k];
+                        if (k !== 'vertices' || !cornersHeld) preserved[k] = stored[k];
                     });
                     state.zones = incomingZones;
                     state.zones[state.selectedIndex] = preserved;
@@ -486,7 +495,8 @@
                     // existing #zone-diag-* spans leaves focus untouched.
                     if (stored) {
                         syncDestinations();
-                        syncHeightsShown(stored);
+                        syncFields(stored);
+                        if (newCorners) redrawArea();
                         renderZoneDiagnostics(stored);
                         syncFaults(stored);
                     }
@@ -861,6 +871,8 @@
                 },
             });
         }
+        shown = {};
+        eachField(function(n, name) { shown[name] = fieldValue(n); });
         bindVertexInputs();
         bindOscFieldValidators();
         bindTriggeredByValidator();
@@ -1037,16 +1049,41 @@
         return IS_IMPERIAL ? formatLength(metres) : metres.toFixed(3);
     }
 
-    // What the station holds now: an untouched field is left out of a save, so it must not compare
-    // against a value an earlier save already replaced.
-    function syncHeightsShown(z) {
-        detailsEl.querySelectorAll('[data-zone-blur-field]').forEach(function(inp) {
-            inp.setAttribute('data-shown', heightShown(inp.getAttribute('data-zone-blur-field'), z));
+    // What each details field showed before the operator touched it. A save leaves out a field still showing
+    // that: another browser may have changed it since, and a rounded length is not written back.
+    var shown = {};
+    function eachField(fn) {
+        detailsEl.querySelectorAll('[data-zone-field]').forEach(function(n) { fn(n, n.getAttribute('data-zone-field')); });
+    }
+    function fieldValue(n) { return n.type === 'checkbox' ? n.checked : n.value; }
+    function stationValue(name, z) {
+        if (name === 'z_offset' || name === 'height_transition_s') return heightShown(name, z);
+        if (name === 'send_osc' || name === 'raise_markers') return !!z[name];
+        if (name === 'triggered_by') return (z.triggered_by || []).join(', ');
+        return String(z[name] == null ? '' : z[name]);
+    }
+    function showField(n, name, value) {
+        if (n.type === 'checkbox') n.checked = value;
+        else if (name === 'destination_id') n.innerHTML = destinationOptions(value);
+        else n.value = value;
+        var swatch = name === 'color' && detailsEl.querySelector('button.color-swatch-trigger[data-color-picker]');
+        if (swatch) window.OpenFollow.attachColorPicker(swatch, { mode: swatch.dataset.colorPicker, value: value });
+    }
+    // An untouched field follows the station; a typed one keeps its text and is compared with what the station
+    // holds now. One with the focus waits: its caret or open list stays as it is.
+    function syncFields(z) {
+        eachField(function(n, name) {
+            var value = stationValue(name, z);
+            if (fieldValue(n) !== shown[name]) {
+                shown[name] = value;
+            } else if (value !== shown[name] && (n !== document.activeElement || n.type === 'checkbox')) {
+                showField(n, name, value);
+                shown[name] = fieldValue(n);
+            }
         });
     }
 
-    // A number field validated on blur like the OSC addresses; ``data-shown``
-    // keeps what it showed, so an untouched one is not saved back rounded.
+    // A number field validated on blur like the OSC addresses.
     function blurField(label, name, value, type, step) {
         var id = 'zone-detail-' + name.replace(/_/g, '-');
         return '      <div class="field">'
@@ -1054,7 +1091,7 @@
             + '<input type="' + type + '"' + (type === 'number' ? ' step="' + step + '"' : '')
             + ' id="' + id + '" data-zone-field="' + name + '"'
             + ' data-zone-blur-field="' + name + '"'
-            + ' value="' + escapeAttr(value) + '" data-shown="' + escapeAttr(value) + '"'
+            + ' value="' + escapeAttr(value) + '"'
             + ' aria-describedby="' + id + '-error">'
             + '<span class="field-error" id="' + id + '-error"'
             + ' data-zone-field-error="' + name + '" aria-live="polite"></span>'
@@ -1127,6 +1164,7 @@
         var num = IS_IMPERIAL ? parseLength(evt.target.value) : parseFloat(evt.target.value);
         if (!isFinite(num)) return;
         z.vertices[idx][axis === 'x' ? 0 : 1] = num;
+        unsavedCorners = z;
         if (IS_IMPERIAL) updateVertexEcho(idx);
         render();
     }
@@ -1163,11 +1201,8 @@
 
     function collectDetailFields() {
         var out = {};
-        var nodes = detailsEl.querySelectorAll('[data-zone-field]');
-        nodes.forEach(function(n) {
-            var name = n.getAttribute('data-zone-field');
-            if (n.type === 'checkbox') out[name] = n.checked;
-            else if (n.value !== n.getAttribute('data-shown')) out[name] = n.value;
+        eachField(function(n, name) {
+            if (fieldValue(n) !== shown[name]) out[name] = fieldValue(n);
         });
         // Metres on the wire; a length the parser refuses keeps the saved one.
         if (IS_IMPERIAL && typeof out.z_offset === 'string') {
@@ -1263,9 +1298,11 @@
             }
             return Promise.resolve(null);
         }
-        var near = detailsEl.querySelector('.actions');
+        var near = detailsEl.querySelector('.actions'), sent = {};
+        eachField(function(n, name) { if (name in body) sent[name] = fieldValue(n); });
         return zoneJob(z, function(at) {
-            body.vertices = z.vertices;
+            // Corners are saved as they are edited; these are ones that save did not get through with.
+            if (unsavedCorners === z) body.vertices = z.vertices;
             return timedWrite(zoneUrl(z, at), {
                 method: 'PUT',
                 headers: {'Content-Type': 'application/json'},
@@ -1273,6 +1310,8 @@
             }, near);
         }).then(function(r) {
             if (!r) return r;
+            if (unsavedCorners === z && body.vertices) unsavedCorners = null;
+            if (state.zones[state.detailsRenderedIndex] === z) Object.assign(shown, sent);
             // Persisted: clear the section's dirty flag so the
             // "Save as template" button re-enables. The per-vertex
             // input listener that fired during the edit set
@@ -1360,7 +1399,9 @@
     function timedWrite(url, opts, near) { return zoneWrite(timedFetch(url, opts), near); }
     function updateZoneVertices(idx) {
         var zone = state.zones[idx];
-        if (!zone || queuedSaves.indexOf(zone) >= 0) return;
+        if (!zone) return;
+        unsavedCorners = zone;
+        if (queuedSaves.indexOf(zone) >= 0) return;
         queuedSaves.push(zone);
         enqueue(function() {
             queuedSaves.splice(queuedSaves.indexOf(zone), 1);
@@ -1370,6 +1411,9 @@
                 method: 'PUT',
                 headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify({vertices: zone.vertices}),
+            }).then(function(r) {
+                if (r && unsavedCorners === zone && queuedSaves.indexOf(zone) < 0) unsavedCorners = null;
+                return r;
             });
         });
     }

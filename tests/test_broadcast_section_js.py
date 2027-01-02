@@ -22,7 +22,7 @@ def test_typed_values_are_posted_as_typed_and_checkboxes_as_booleans() -> None:
     start = template.index("function broadcastSection(")
     source = (
         """
-        const window = {OpenFollow: {saveError: {clear() {}}}};
+        const window = {OpenFollow: {saveError: {clear() {}}, unchangedFields: () => 'width'}};
         class FormData { entries() { return [['width', '40'], ['depth', "5'6"], ['visible', 'on']]; } }
         const form = {querySelectorAll: () => [{name: 'visible'}, {name: 'origin_visible'}]};
         function fetch(url, options) {
@@ -39,5 +39,5 @@ def test_typed_values_are_posted_as_typed_and_checkboxes_as_booleans() -> None:
     assert done.returncode == 0, done.stderr
     assert json.loads(done.stdout) == {
         "url": "/api/config/grid/broadcast",
-        "body": {"width": "40", "depth": "5'6", "visible": True, "origin_visible": False},
+        "body": {"width": "40", "depth": "5'6", "visible": True, "origin_visible": False, "_unchanged": "width"},
     }

@@ -28,7 +28,7 @@
         <div class="field mf-color-field">
             <label>Colour</label>
             <button type="button" class="color-swatch-trigger" data-color-picker="full" data-value="{{fader.color}}" aria-label="Fader colour"></button>
-            <input type="hidden" name="color" value="{{fader.color}}">
+            <input type="hidden" name="color" value="{{fader.color}}" data-was="{{fader.color}}">
         </div>
         <div class="field checkbox-field">
             <label for="mf-{{fader_index}}-show-on-display">Operator Screen</label>
@@ -47,7 +47,7 @@
     % # Patch + Type carry ``data-midi-source-detail`` so the kind toggle
     % # (base.tpl JS) hides just those two when "No source" is chosen,
     % # leaving Source kind in place.
-    <div class="row mf-source-row" data-midi-source-kind-row data-feature="midi">
+    <div class="row mf-source-row" data-midi-source-kind-row data-feature="midi" data-save-together="source">
         <div class="field mf-kind">
             <label>Source Type</label>
             <select name="source_kind" data-midi-source-kind-select>
@@ -88,7 +88,7 @@
     % # the status slot; on capture the status partial emits OOB
     % # fragments that fill the patch / type / channel / number fields
     % # above (same pure-HTMX pattern as the OSC trigger Capture button).
-    <div class="row mf-source-row" data-midi-source-detail {{'style="display:none"' if fader.source_kind != 'midi' else ''}}>
+    <div class="row mf-source-row" data-save-together="source" data-midi-source-detail {{'style="display:none"' if fader.source_kind != 'midi' else ''}}>
         <div class="field mf-channel">
             <label>Channel</label>
             <input id="midi-fader-source-channel-{{fader_index}}" type="number" name="source_midi_channel" value="{{fader.source_midi_channel}}" min="0" max="16" step="1" placeholder="0=any">

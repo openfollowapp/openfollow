@@ -564,7 +564,7 @@ class V4l2Input(VideoInputBase):
             '<div class="row ndi-row">'
             '    <div class="field wide">'
             "        <label>Device</label>"
-            '        <select name="v4l2_device"'
+            f'        <select name="v4l2_device" data-was="{device}"'
             '                hx-get="/video-input/v4l2/devices"'
             '                hx-trigger="load, click from:'
             '#refresh-v4l2"'

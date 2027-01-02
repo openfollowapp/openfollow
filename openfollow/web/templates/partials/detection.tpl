@@ -196,7 +196,7 @@
             <span class="field-note">Using a custom model: <code>{{saved_model}}</code> (change it under Advanced models).</span>
 %     end
 % else:
-            <input type="hidden" name="model" value="{{saved_model}}">
+            <input type="hidden" name="model" value="{{saved_model}}" data-was="{{saved_model}}">
             <span class="field-note">No quality tiers available – install detection components first.</span>
 % end
         </div>
@@ -351,7 +351,7 @@
                     <button id="detection-box-color" type="button" class="color-swatch-trigger"
                             data-color-picker="full" data-value="{{det.box_color}}"
                             aria-label="Detection box color"></button>
-                    <input type="hidden" name="box_color" value="{{det.box_color}}">
+                    <input type="hidden" name="box_color" value="{{det.box_color}}" data-was="{{det.box_color}}">
                 </div>
                 <div class="field">
                     <label>Box thickness (px)</label>

@@ -874,6 +874,9 @@ class OtpServer:
                 return
             if self._try_open_multicast_socket_once(attempt=attempt, stop_event=stop):
                 logger.debug("OTP multicast socket reopened on attempt %d.", attempt)
+                requests = self._requests  # stop() takes it away
+                if requests is not None:
+                    requests.reopen()
                 return
 
     def _handle_send_error(self, exc: OSError, stop_event: threading.Event | None = None) -> None:

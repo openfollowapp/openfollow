@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import logging
 import socket
 import threading
@@ -265,6 +266,31 @@ def test_a_stop_while_the_sockets_open_answers_nothing(wire: _Wire) -> None:
     stopper.join(_BOUND_S)
     assert not listener._thread.is_alive()
     wire.expect_silence()
+
+
+def test_reopening_takes_new_sockets_and_closes_the_old(wire: _Wire) -> None:
+    with _listening(wire, _echo) as listener:
+        assert wire.ready.wait(_BOUND_S)
+        wire.ask(ASKS[Request.NAMES])
+        assert wire.answer() == b"NAMES", "it listens"
+        wire.answer()
+        wire.ready.clear()
+        listener.reopen()
+        wire.ask(ASKS[Request.SYSTEMS])
+        assert wire.answer() == b"SYSTEMS"
+        assert len(wire.opened) == 2
+        assert [sock.fileno() for sock in wire.opened[0]] == [-1, -1]
+
+
+def test_reopening_before_a_start_or_after_a_stop_opens_nothing(wire: _Wire) -> None:
+    listener = RequestListener(_echo, wire.open)
+    listener.reopen()
+    listener.start()
+    assert wire.ready.wait(_BOUND_S)
+    listener.stop()
+    listener.reopen()
+    assert not listener._thread.is_alive()
+    assert len(wire.opened) == 1
 
 
 def test_a_thread_that_does_not_end_is_logged(
@@ -527,6 +553,20 @@ def test_a_change_of_the_settings_moves_the_listener(wire: _Wire, output: Callab
         ("239.159.2.1", 5600, "en1", "192.0.2.20"),
     ]
     assert [sock.fileno() for sock in wire.opened[0]] == [-1, -1]
+
+
+def test_an_output_that_reopens_its_socket_after_a_failed_send_listens_anew(
+    wire: _Wire, output: Callable[..., OtpServer], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(otp_server, "_SOCKET_RETRY_DELAY", 0.001)
+    server = output({1: "Hamlet"})
+    wire.ask(ASKS[Request.SYSTEMS])
+    wire.answer()
+    wire.ready.clear()
+    server._handle_send_error(OSError(errno.ENETDOWN, "Network is down"))
+    wire.ask(ASKS[Request.SYSTEMS])
+    assert _blind_otp.read_otp(wire.answer())["message_type"] == "system_advertisement"
+    assert len(wire.opened) == 2
 
 
 def test_a_stopped_output_hears_nothing(wire: _Wire, output: Callable[..., OtpServer]) -> None:

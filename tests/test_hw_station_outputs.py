@@ -649,13 +649,15 @@ class _Wire:
         self._arrive("otp", bytes(data))
 
     def _advertise(self, names: dict[int, str], sender: str) -> None:
-        self.advertised += 2 if self.fault == "count jumps" else 1
+        self.advertised += 2 if self.fault == "count jumps" else 0 if self.fault == "count stands" else 1
         system = 7 if self.fault == "another system in the names" else 200
         called = "" if self.fault == "unsigned list" else sender
         about = {"cid": _CID, "component_name": called, "folio": self.advertised}
         if self.fault != "no modules":
             data = encode_otp_module_advertisement_packet(**about)  # type: ignore[arg-type]
             self._arrive("otp", _put(data, 97, b"\0\2") if self.fault == "other modules" else data)
+        counts = {"another receiver asks": self.advertised * 3, "count of the lists falls": 9 - self.advertised}
+        about["folio"] = counts.get(self.fault, self.advertised)
         group = 3 if self.fault == "other points" else 1
         markers = [Marker(number, name) for number, name in names.items()]
         self._arrive(
@@ -753,6 +755,8 @@ _FAULTS: tuple[tuple[str, tuple[str, ...], str, str], ...] = (
     ("advertisements", ("otp",), "other points", "names other points than it sends"),
     ("advertisements", ("otp",), "too often", "advertised its modules again after 8.5 s"),
     ("advertisements", ("otp",), "count jumps", "the count of the modules OTP advertises goes from 2 to 4"),
+    ("advertisements", ("otp",), "count stands", "the count of the modules OTP advertises goes from 0 to 0"),
+    ("advertisements", ("otp",), "count of the lists falls", "the count of the names OTP advertises goes from 8 to 7"),
     ("answers", ("otp",), "no answers", "answered 0 times to the question for its names"),
     ("answers", ("otp",), "only names", "answered 0 times to the question for its systems"),
     ("answers", ("otp",), "answers twice", "answered 2 times to the question for its names"),
@@ -778,6 +782,11 @@ def test_an_output_check_finds(
     wire = _Wire(tool, monkeypatch, fault)
     with pytest.raises(tool.station.CheckFailed, match=reason):
         _checks(tool)[name].run(wire.context)
+
+
+@pytest.mark.unit
+def test_answers_to_another_receiver_are_no_lost_lists(tool: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    _checks(tool)["otp.advertisements"].run(_Wire(tool, monkeypatch, "another receiver asks").context)
 
 
 @pytest.mark.unit

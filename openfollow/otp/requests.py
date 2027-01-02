@@ -102,6 +102,12 @@ class RequestListener:
     def start(self) -> None:
         self._thread.start()
 
+    def reopen(self) -> None:
+        """Take new sockets: an interface that was gone for a moment came back without the group."""
+        with self._lock:
+            if self._gate is not None:
+                self._gate.stop()
+
     def stop(self) -> None:
         """End the thread, which closes the sockets; answers still waiting are dropped."""
         with self._lock:
@@ -114,11 +120,12 @@ class RequestListener:
                 logger.warning("OTP request thread did not stop within timeout")
 
     def _run(self) -> None:
-        if not self._serve(1):
-            retry_with_backoff(self._serve, self._stopped, first=2)
+        while not self._stopped.is_set():
+            if not self._serve(1):
+                retry_with_backoff(self._serve, self._stopped, first=2)
 
     def _serve(self, attempt: int) -> bool:
-        """Open the sockets and answer until stopped; False when they do not open."""
+        """Open the sockets and answer until stopped or reopened; False when they do not open."""
         with contextlib.ExitStack() as sockets:
             try:
                 hears, answers = self._open_sockets()

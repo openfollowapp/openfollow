@@ -41,6 +41,7 @@ LONGEST_GAP_S = 0.1
 NAMES_S = 12.0  # OTP sends its names every 10 s
 ADVERTISED_S = 10.0  # OpenFollow's own choice: E1.59 has a sender answer requests, and has receivers list modules
 ANSWERED_S = 5.0  # E1.59, table A-29: OTP_SYSTEM_ADVERTISEMENT_MAX_BACKOFF, and the same for the names
+ANSWERS_BETWEEN = 1000  # more than other receivers ask for between two lists
 FULL_S = 3.0  # E1.59, table A-29: OTP_TRANSFORM_FULL_POINT_SET_TIMING_MAX
 NEAR_M = 0.001
 OLDEST_S = 0.05  # a place when it is sent: three frames of the station
@@ -291,7 +292,9 @@ def advertisements(ctx: Context) -> None:
         for now, then in itertools.pairwise(frames):
             apart = then.at - now.at
             ctx.expect(abs(apart - ADVERTISED_S) <= 1, f"OTP advertised its {what} again after {apart:.1f} s")
-            follows = (then.sequence or 0) == ((now.sequence or 0) + 1) % COUNTS_TO[OTP]
+            rise = ((then.sequence or 0) - (now.sequence or 0)) % COUNTS_TO[OTP]
+            # An answer to another receiver counts too, and only that one hears it. Modules are no answer.
+            follows = rise == 1 if what == "modules" else 1 <= rise <= ANSWERS_BETWEEN
             ctx.expect(follows, f"the count of the {what} OTP advertises goes from {now.sequence} to {then.sequence}")
     ctx.expect(all(f.modules == {POSITION} for f in wanted["modules"]), "OTP advertises other modules than it sends")
     ctx.expect(all(f.points == points[0].points for f in wanted["names"]), "OTP names other points than it sends")

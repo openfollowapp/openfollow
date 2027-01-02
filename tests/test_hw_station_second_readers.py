@@ -56,6 +56,10 @@ def _psn(data: bytes) -> Said:
     return {
         "output": "psn" if packet["packet"] == "psn_data_packet" else "psn info",
         "sequence": packet["packet_header"]["frame_id"],
+        "parts": packet["packet_header"]["frame_packet_count"],
+        "sender": packet.get("system_name", ""),
+        "sent": packet["packet_header"]["packet_timestamp"],
+        "measured": {t["tracker_id"]: t["timestamp"]["tracker_timestamp"] for t in trackers if "timestamp" in t},
         "places": {t["tracker_id"]: _axes(t["pos"], "pos_") for t in trackers if "pos" in t},
         "speeds": {t["tracker_id"]: _axes(t["speed"], "speed_") for t in trackers if "speed" in t},
         "valid": {t["tracker_id"]: t["status"]["validity"] for t in trackers if "status" in t},
@@ -63,15 +67,26 @@ def _psn(data: bytes) -> Said:
     }
 
 
+def _module(module: dict[str, Any]) -> tuple[int, int]:
+    return module["manufacturer_id"], module["module_number"]
+
+
 def _otp(data: bytes) -> Said:
     packet = _blind_otp.read_otp(data)
-    said: Said = {"output": "otp names", "sequence": packet["otp_layer"]["folio_number"]}
+    outer = packet["otp_layer"]
+    said: Said = {"output": "otp names", "sequence": outer["folio_number"], "sender": outer["component_name"]}
+    said["parts"] = outer["last_page"] + 1
     if packet["message_type"] == "transform":
         layer = packet["transform_layer"]
         points = sorted(layer.get("points", []), key=lambda point: point["priority"])  # the highest counts
         modules = [(p["point_number"], m) for p in points for m in p["modules"]]
         said["output"] = "otp"
         said["systems"] = {layer.get("system_number")}
+        said["sent"], said["full"] = layer.get("timestamp"), layer.get("full_point_set")
+        for key, name in {"measured": "timestamp", "priorities": "priority"}.items():
+            said[key] = {point["point_number"]: point[name] for point in points}
+        said["points"] = {(point["group_number"], point["point_number"]) for point in points}
+        said["modules"] = {_module(module) for point in points for module in point["modules"] + point["unknown"]}
         said["places"] = {
             number: tuple(value / (1e3 if module["scaling"] else 1e6) for value in _axes(module))
             for number, module in modules
@@ -80,23 +95,30 @@ def _otp(data: bytes) -> Said:
     elif packet["message_type"] == "name_advertisement":
         points = packet["name_advertisement_layer"]["list_of_address_point_descriptions"]
         said["names"] = {point["point_number"]: point["point_name"] for point in points}
+        said["points"] = {(point["group_number"], point["point_number"]) for point in points}
         said["systems"] = {point["system_number"] for point in points}
     elif packet["message_type"] == "system_advertisement":
         said["systems"] = set(packet["system_advertisement_layer"]["list_of_system_numbers"])
+    else:
+        listed = packet["module_advertisement_layer"]["list_of_module_identifiers"]
+        said["modules"] = {_module(module) for module in listed}
     return said
 
 
 def _rttrpm(data: bytes) -> Said:
     packet = _blind_readers.read_rttrpm(data)
+    positions = [
+        (trackable["name"], module)
+        for trackable in packet.get("packet_modules", [])
+        for module in trackable["packet_modules"]
+        if module["module"] == "centroid_position"
+    ]
     return {
         "output": "rttrpm",
         "sequence": packet["header"]["packet_id"],
-        "places": {
-            trackable["name"]: _axes(module)
-            for trackable in packet.get("packet_modules", [])
-            for module in trackable["packet_modules"]
-            if module["module"] == "centroid_position"
-        },
+        "context": packet["header"]["context"],
+        "places": {name: _axes(module) for name, module in positions},
+        "latencies": {name: module["latency"] for name, module in positions},
     }
 
 
@@ -160,10 +182,28 @@ def _first(receivers: ModuleType, output: str, data: bytes) -> Said:
 def _rounded(said: Said) -> str:
     """As text, which takes a value that is no number for equal to itself."""
     places = {key: tuple(round(value, 9) for value in place) for key, place in said.get("places", {}).items()}
-    empty = {"sequence": None, "speeds": {}, "valid": {}, "names": {}, "systems": set()}
-    whole = {**empty, **said, "places": places}
+    whole = {**said, "places": places}
     whole.pop("at", None)
-    return repr(sorted((what, sorted(v.items()) if isinstance(v, dict) else v) for what, v in whole.items()))
+    # A field that one of them leaves out is one that the other has nothing in.
+    filled = {
+        what: value
+        for what, value in whole.items()
+        if not (value is None or value is False or value in ({}, set(), ""))
+    }
+    filled["parts"] = filled.get("parts", 1)
+    return repr(
+        sorted(
+            (
+                what,
+                sorted(value.items())
+                if isinstance(value, dict)
+                else sorted(value)
+                if isinstance(value, set)
+                else value,
+            )
+            for what, value in filled.items()
+        )
+    )
 
 
 @pytest.mark.unit

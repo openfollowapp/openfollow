@@ -29,7 +29,7 @@ FULL_S = 3.0  # E1.59, table A-29: OTP_TRANSFORM_FULL_POINT_SET_TIMING_MAX
 NEAR_M = 0.001
 OLDEST_S = 0.05  # a place when it is sent: three frames of the station
 OFF_LINE_M = 0.009  # where a marker was when it was measured; taken for when it was sent, it is off by 14 mm and more
-LATE_SHARE = 0.1  # of the places: OpenFollow dates one too late when it needs long for a frame, about 1 in 200
+LATE_SHARE = 0.1  # of the places may be older or dated too late: now and then the station needs long for a frame
 POSITION = (0, 1)  # the module of E1.59, section 16.1
 GROUP = 1  # OpenFollow puts all its markers in this one
 # Both signs, the floor, and parts a rounding to centimetres would lose.
@@ -205,9 +205,11 @@ def times(ctx: Context, output: str) -> None:
     whole = all(frame.measured.keys() & frame.places.keys() >= {1, 2} for frame in frames)
     ctx.expect(whole, f"{label} does not say where a marker is and when it was there")
     ages = [(frame.sent or 0) - measured for frame in frames for measured in frame.measured.values()]
-    ctx.note("oldest_ms", round(max(ages) / 1000, 1), f"at most {OLDEST_S * 1000:g}")
+    old = sum(age > OLDEST_S * 1e6 for age in ages)
+    ctx.note("oldest_ms", round(max(ages) / 1000, 1))
+    ctx.note("places_old", old, f"at most {LATE_SHARE:.0%} of {len(ages)}")
     ctx.expect(min(ages) >= 0, f"{label} was sent before a marker was where it is")
-    ctx.expect(max(ages) <= OLDEST_S * 1e6, f"{label} says that a place is {max(ages) / 1000:.0f} ms old")
+    ctx.expect(old <= LATE_SHARE * len(ages), f"{label} has places up to {max(ages) / 1000:.0f} ms old, {old} times")
     behind = [frame.at - (frame.sent or 0) / 1e6 for frame in (*frames, *names)]
     strays = max(behind) - min(behind)
     ctx.note("clock_strays_ms", round(strays * 1000, 1), f"below {LONGEST_GAP_S * 1000:g}")

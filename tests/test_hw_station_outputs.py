@@ -573,6 +573,8 @@ class _Wire:
             sent = 7_003_000
         # A real station needs more time in one frame than in the next, and seldom a lot more.
         usual = 20_000 if count % (6 if self.fault == "often late" else 20) == 0 else 3000 + count % 3 * 3000
+        if 50 <= count % 100 < (70 if self.fault == "often old" else 53):  # it stood still for a moment
+            usual = 88_000
         ages = {"measured later": -1, "old places": 51_000, "measured anyhow": 3000 + count % 3 * 5000}
         return sent, None if self.fault == "not measured" else sent - ages.get(self.fault, usual)
 
@@ -690,7 +692,8 @@ _FAULTS: tuple[tuple[str, tuple[str, ...], str, str], ...] = (
     ("times", ("psn",), "names without a time", "the clock of PSN and that of the test Pi differ by"),
     ("times", _MEASURED, "lacks marker 2", "does not say where a marker is and when"),
     ("times", _MEASURED, "measured later", "was sent before a marker was where it is"),
-    ("times", _MEASURED, "old places", "a place is 51 ms old"),
+    ("times", _MEASURED, "old places", "has places up to 51 ms old, 1.. times"),
+    ("times", _MEASURED, "often old", "has places up to 88 ms old, .. times"),
     ("times", _MEASURED, "clock runs fast", "and that of the test Pi differ by 0.1"),
     ("times", _MEASURED, "measured anyhow", "has marker 1 up to 10 mm from where it was"),
     ("times", _MEASURED, "often late", "has marker 1 up to 2. mm from where it was at that time, [45] times"),

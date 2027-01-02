@@ -36,10 +36,12 @@
     %# Station name, Web Access PIN and display units – one form, saved together
     %# via /section/general with the FQDN joined from Advanced Settings. A save's
     %# green or red ring goes around the Station Settings box, which holds every
-    %# field the Save writes.
+    %# field the Save writes. ``hx-disinherit``: the field checks below would inherit the select
+    %# and cut their own answer out.
     <form id="general-network-section" class="{{'saved' if defined('saved') and saved else ''}}"
           hx-post="/section/general" hx-target="#general-network-section" hx-swap="outerHTML"
-          hx-select="#general-network-section" hx-select-oob="#general-station-fqdn-row" hx-trigger="submit">
+          hx-select="#general-network-section" hx-select-oob="#general-station-fqdn-row" hx-trigger="submit"
+          hx-disinherit="hx-select hx-select-oob">
         <div class="group">
             <div class="row">
                 <div class="field wide">

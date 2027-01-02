@@ -157,12 +157,13 @@ def test_an_edit_made_while_the_save_is_under_way_stays_an_edit() -> None:
         field('kind').value = 'b';
         field('color').value = '#ffffff';
         field('visible').checked = true;
-        window.OpenFollow.fieldsSaved(sent);
+        out.asSent = window.OpenFollow.fieldsSaved(sent);
         out.named = named();
         out.shown = [field('width').value, field('kind').value, field('color').value, field('visible').checked];
         """
     )
     assert {"width", "kind", "color", "visible"}.isdisjoint(out["named"])
+    assert out["asSent"] is False
     assert out["shown"] == ["15", "b", "#ffffff", True]
 
 
@@ -173,7 +174,8 @@ def test_a_pick_from_options_loaded_again_is_a_change_whatever_the_page_was_load
         "field('late').value = 'eth1'; field('late').value = 'eth0';"
         + ("field('late').dispatchEvent(makeEvent('change', { bubbles: true }));" if picked else "")
         + "out.before = named(); var sent = window.OpenFollow.fieldsSent(form);"
-        + "window.OpenFollow.fieldsSaved(sent); out.saved = named();"
+        + "out.asSent = window.OpenFollow.fieldsSaved(sent); out.saved = named();"
     )
     assert ("late" in out["before"]) is not picked
     assert "late" in out["saved"]
+    assert out["asSent"] is True

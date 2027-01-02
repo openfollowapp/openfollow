@@ -19,7 +19,8 @@
  *
  *   unchangedFields(form)   the names, comma-separated
  *   fieldsSent(form)        what the form shows, noted as it is sent
- *   fieldsSaved(sent)       that is stored now, without a new form; an edit made since stays one
+ *   fieldsSaved(sent)       that is stored now, without a new form; an edit made since stays one.
+ *                           True when there is none
  */
 (function () {
     'use strict';
@@ -66,6 +67,7 @@
     }
 
     function fieldsSaved(sent) {
+        var asSent = sent.every(function (field) { return shownBy(field.el) === field.shown; });
         sent.forEach(function (field) {
             var el = field.el, was = field.shown, now = shownBy(el);
             if (now === was) el.removeAttribute('data-changed');
@@ -82,6 +84,7 @@
                 if (el.value !== now) el.value = now;
             }
         });
+        return asSent;
     }
 
     function sectionForm(d) {

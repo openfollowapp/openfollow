@@ -225,7 +225,7 @@ def test_every_hidden_setting_says_what_it_was_loaded_with() -> None:
     bare = [
         f"{path.name}: {name}"
         for path in (*_PARTIALS.glob("*.tpl"), *_INPUTS.glob("*.py"))
-        for tag in re.findall(r'<input\s+type="hidden".*?>\s*$', path.read_text(encoding="utf-8"), re.S | re.M)
+        for tag in re.findall(r"""<input\s+type="hidden".*?>[\s'"]*$""", path.read_text(encoding="utf-8"), re.S | re.M)
         for name in re.findall(r'\bname="([^"]+)"', tag.split("<input")[1])
         if "data-was=" not in tag and name not in _NOT_A_SETTING
     ]

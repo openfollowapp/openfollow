@@ -44,16 +44,23 @@ def test_typed_values_are_posted_as_typed_and_checkboxes_as_booleans() -> None:
     }
 
 
-def test_an_edit_made_while_the_stations_answer_is_not_taken_as_saved() -> None:
-    """The form stays open to edits for as long as an unreachable station takes to be given up."""
+@pytest.mark.parametrize("edit", [True, False])
+def test_an_edit_made_while_the_stations_answer_is_not_taken_as_saved(edit: bool) -> None:
+    """The form stays open to edits for as long as an unreachable station takes to be given up. Without one it is
+    drawn anew: a field changed elsewhere went to every station too."""
     template = _BASE.read_text(encoding="utf-8")
     start = template.index("function broadcastSection(")
     source = (
         """
         let width = '12', answer;
-        const saved = [];
+        const saved = [], drawn = [];
+        const document = {getElementById: () => null};
+        const htmx = {ajax: async (verb, path) => { drawn.push(`${verb} ${path}`); }};
         const window = {OpenFollow: {saveError: {clear() {}}, unchangedFields: () => '',
-                                     fieldsSent: () => ({width}), fieldsSaved: (sent) => saved.push(sent)}};
+                                     fieldsSent: () => ({width}), fieldsSaved: (sent) => {
+            saved.push(sent);
+            return sent.width === width;
+        }}};
         class FormData { entries() { return [['width', width]]; } }
         const form = {querySelectorAll: () => []};
         const showToast = () => {};
@@ -62,13 +69,15 @@ def test_an_edit_made_while_the_stations_answer_is_not_taken_as_saved() -> None:
         + template[start : template.index("// Disable Save/Broadcast buttons", start)]
         + """
         broadcastSection('grid', form);
-        width = '15';
+        """
+        + ("width = '15';" if edit else "")
+        + """
         answer({ok: true, json: async () => ({peer_results: []})});
-        setImmediate(() => process.stdout.write(JSON.stringify(saved)));
+        setImmediate(() => process.stdout.write(JSON.stringify({saved, drawn})));
         """
     )
     node = shutil.which("node")
     assert node is not None
     done = subprocess.run([node, "-e", source], capture_output=True, text=True, timeout=20)  # nosec B603
     assert done.returncode == 0, done.stderr
-    assert json.loads(done.stdout) == [{"width": "12"}]
+    assert json.loads(done.stdout) == {"saved": [{"width": "12"}], "drawn": [] if edit else ["GET /section/grid"]}

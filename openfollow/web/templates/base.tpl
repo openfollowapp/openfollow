@@ -4211,7 +4211,11 @@
  return;
  }
  const peers = (await res.json()).peer_results;
- window.OpenFollow.fieldsSaved(sent);
+ // Drawn anew, as after a save: what was sent holds fields changed elsewhere since the page was loaded.
+ if (window.OpenFollow.fieldsSaved(sent)) {
+ await htmx.ajax('GET', `/section/${section}`, {target: form, swap: 'outerHTML'}).catch(() => {});
+ form = document.getElementById(form.id) || form;
+ }
  const failed = peers.filter((peer) => !peer.success);
  if (failed.length === 0) {
  showToast(`Saved and applied to ${peers.length} station(s)`);

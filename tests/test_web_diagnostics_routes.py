@@ -30,7 +30,7 @@ from pathlib import Path
 import pytest
 
 import openfollow.web.discovery as discovery_module
-from openfollow.configuration import AppConfig, load_config, save_config
+from openfollow.configuration import AppConfig, OscDestinationConfig, load_config, save_config
 from openfollow.logging_setup import setup_logging
 from openfollow.web.discovery import PeerInfo
 from openfollow.web.server import ConfigWebServer
@@ -1105,3 +1105,19 @@ def test_the_save_dialog_picks_from_radio_rows_that_say_why_one_is_unavailable()
     js = _save_dialog_js()
     assert 'class="tier-list" role="radiogroup" aria-label="USB storage device"' in js
     assert "input.disabled = !m.writable;" in js and "why.textContent = m.reason;" in js
+
+
+def test_no_login_inside_an_address_reaches_the_bundle(live_server) -> None:
+    """An RTSP address can be typed into any text field, not only into the RTSP one."""
+    server, base, _ = live_server
+    address = "rtsp://admin:StageCam55@192.0.2.9:554/stream"
+    cfg = AppConfig(video_source_type="rtp", rtp_url=address, ndi_source_name=address, psn_system_name=address)
+    cfg.osc_destinations.destinations = [OscDestinationConfig(id="d1", name=address, host=address)]
+    save_config(cfg, server.config_path)
+    with urllib.request.urlopen(f"{base}/api/diagnostics/bundle", timeout=5) as answer:
+        data = answer.read()
+    with zipfile.ZipFile(io.BytesIO(data)) as bundle:
+        texts = {name: bundle.read(name).decode("utf-8", "replace") for name in bundle.namelist()}
+    assert any("192.0.2.9:554/stream" in text for text in texts.values())
+    leaks = [(name, line) for name, text in texts.items() for line in text.splitlines() if "StageCam55" in line]
+    assert leaks == []

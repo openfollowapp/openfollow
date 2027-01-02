@@ -558,6 +558,12 @@ def _entry(name: str, saved_at: datetime) -> zipfile.ZipInfo:
     return info
 
 
+def _without_logins(data: bytes) -> bytes:
+    """A kept bundle or settings file without a login an older version left in it."""
+    lines = data.decode("utf-8", "replace").split("\n")
+    return "\n".join(redact_log_line(line) if "@" in line or "://" in line else line for line in lines).encode("utf-8")
+
+
 def build_zip(
     text_name: str,
     text: str,
@@ -593,6 +599,8 @@ def build_zip(
             except (OSError, EOFError, zlib.error):
                 lines.append(f"{saved.folder}/{saved.path.name}: could not be read")
                 continue
+            if saved.folder != LOGS:
+                data = _without_logins(data)
             packed = saved.size if saved.path.suffix == ".gz" else len(zlib.compress(data, 6))
             if out.tell() + packed + (index + 2) * _ENTRY_OVERHEAD > limit_bytes:
                 left_out = len(files) - index

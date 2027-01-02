@@ -46,6 +46,19 @@ from openfollow.net_egress import is_multicast_host
 
 logger = logging.getLogger(__name__)
 
+# A send refused with one of these may need a new socket.
+TRANSIENT_SEND_ERRNOS: frozenset[int] = frozenset(
+    {
+        errno.EADDRNOTAVAIL,
+        errno.ENETUNREACH,
+        errno.ENETDOWN,
+        errno.EHOSTDOWN,
+        errno.EHOSTUNREACH,
+        # The adapter came back under a new interface index; the socket names the old one.
+        errno.ENODEV,
+    }
+)
+
 FAILING_AFTER_S = 1.0
 RECOVERY_HOLD_S = 1.0
 # How often a failing streak repeats itself in the log, and the shortest gap

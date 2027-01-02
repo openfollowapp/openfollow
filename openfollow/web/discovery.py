@@ -13,7 +13,6 @@ stale-entry pruning. Incoming datagrams are untrusted: ``from_bytes`` validates
 
 from __future__ import annotations
 
-import errno
 import json
 import logging
 import socket
@@ -32,7 +31,7 @@ from openfollow.net_utils import (
 )
 from openfollow.runtime.clock_sync import BROWSER, MAX_SOURCE_AGE_S, NTP, ClockSource, steady_now
 from openfollow.runtime.time_sync import is_plausible_epoch
-from openfollow.send_health import FailureCause, SendHealth
+from openfollow.send_health import TRANSIENT_SEND_ERRNOS, FailureCause, SendHealth
 
 logger = logging.getLogger(__name__)
 
@@ -46,17 +45,6 @@ PEER_TIMEOUT = 6.0  # seconds (3 missed beacons)
 MAX_PEERS = 256
 # How long a station no longer heard stays listed, with when it was last heard.
 DEPARTED_KEEP_S = 30 * 60.0
-
-# Errno values from transient interface changes (reconnect on next iteration)
-_TRANSIENT_SEND_ERRNOS: frozenset[int] = frozenset(
-    {
-        errno.EADDRNOTAVAIL,
-        errno.ENETUNREACH,
-        errno.ENETDOWN,
-        errno.EHOSTDOWN,
-        errno.EHOSTUNREACH,
-    }
-)
 
 BEACON_NAME_MAX_LEN = 128  # cap untrusted field length to prevent overflow
 BEACON_VERSION_MAX_LEN = 32
@@ -373,7 +361,7 @@ class BeaconSender:
                     self._send_count += 1
                 except OSError as exc:
                     self._send_health.record_failure(exc, BEACON_MCAST_GROUP)
-                    if exc.errno in _TRANSIENT_SEND_ERRNOS:
+                    if exc.errno in TRANSIENT_SEND_ERRNOS:
                         # Interface changed – drop the socket; the next loop
                         # iteration will rebuild it via the branch above.
                         try:

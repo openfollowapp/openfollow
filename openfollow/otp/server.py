@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import contextlib
-import errno
 import functools
 import logging
 import math
@@ -26,20 +25,9 @@ from openfollow.otp.requests import Request, RequestListener, open_sockets
 from openfollow.packet_chunking import MAX_DATAGRAM_BYTES, chunk_to_datagrams
 from openfollow.psn.marker import Marker, marker_age_s
 from openfollow.retry_backoff import retry_with_backoff
-from openfollow.send_health import FailureCause, SendHealth
+from openfollow.send_health import TRANSIENT_SEND_ERRNOS, FailureCause, SendHealth
 
 logger = logging.getLogger(__name__)
-
-# Transient errno values (same as PsnServer, kept local to avoid coupling).
-_TRANSIENT_SEND_ERRNOS: frozenset[int] = frozenset(
-    {
-        errno.EADDRNOTAVAIL,
-        errno.ENETUNREACH,
-        errno.ENETDOWN,
-        errno.EHOSTDOWN,
-        errno.EHOSTUNREACH,
-    }
-)
 
 # E1.59 protocol constants (ANSI standard).
 OTP_PACKET_IDENTIFIER = b"OTP-E1.59\x00\x00\x00"
@@ -890,7 +878,7 @@ class OtpServer:
         stop = self._resolve_stop(stop_event)
         if stop.is_set():
             return
-        if exc.errno not in _TRANSIENT_SEND_ERRNOS:
+        if exc.errno not in TRANSIENT_SEND_ERRNOS:
             return
         # Unicast mode has no multicast socket to rebuild – the recovery
         # helper would call _try_open_multicast_socket_once with no

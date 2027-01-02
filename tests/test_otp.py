@@ -1522,6 +1522,28 @@ class TestOtpSendOsErrorPath:
         if srv._socket_thread is not None:
             srv._socket_thread.join(timeout=2.0)
 
+    def test_an_adapter_back_under_a_new_index_gets_a_new_socket(self, monkeypatch) -> None:
+        """The old socket names an interface index that no longer exists, so every send on it fails."""
+        import errno as _e
+
+        monkeypatch.setattr("openfollow.otp.server._SOCKET_RETRY_DELAY", 0.0)
+        stale, fresh = MagicMock(), MagicMock()
+        stale.__enter__.return_value = stale
+        fresh.__enter__.return_value = fresh
+        stale.sendto.side_effect = OSError(_e.ENODEV, "No such device")
+        srv = OtpServer(system_number=1, source_ip="192.0.2.10", source_iface="eth1")
+        with patch("openfollow.otp.server.multicast_expert.McastTxSocket", side_effect=[stale, fresh]):
+            assert srv._try_open_multicast_socket_once(attempt=1) is True
+            srv._send(b"\x00", "239.159.1.1")
+            assert srv._socket_thread is not None
+            srv._socket_thread.join(timeout=5.0)
+
+            srv._send(b"\x01", "239.159.1.1")
+
+        stale.__exit__.assert_called_once()
+        fresh.sendto.assert_called_once_with(b"\x01", ("239.159.1.1", 5568))
+        srv.stop()
+
     def test_a_burst_of_send_errors_logs_once(self, caplog, monkeypatch) -> None:
         import logging as _logging
 

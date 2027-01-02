@@ -1255,6 +1255,26 @@ class TestSendLoopOneIteration:
         # Heartbeat covers ``next_heartbeat`` branch + final ``sock.close()``.
         assert sock.close.call_count == 1
 
+    def test_an_adapter_back_under_a_new_index_gets_a_new_socket(self, monkeypatch) -> None:
+        """The old socket names an interface index that no longer exists, so every send on it fails."""
+        monkeypatch.setattr(marker_sync, "HEARTBEAT_INTERVAL", 0.0)
+        monkeypatch.setattr(marker_sync, "_SEND_ERROR_BACKOFF", 0.0)
+        sync = self._sync()
+        stale, fresh = MagicMock(), MagicMock()
+
+        def refuse(_data, _addr) -> None:
+            if stale.sendto.call_count >= 3:
+                sync._stop_event.set()
+            raise OSError(errno.ENODEV, "No such device")
+
+        stale.sendto.side_effect = refuse
+        fresh.sendto.side_effect = lambda _data, _addr: sync._stop_event.set()
+        with patch.object(sync, "_open_tx_socket", side_effect=[stale, fresh]):
+            sync._send_loop()
+
+        assert (stale.sendto.call_count, fresh.sendto.call_count) == (1, 1)
+        stale.close.assert_called_once()
+
     def test_delta_path_sends_filtered_entries(self) -> None:
         cat = MarkerCatalog()
         cat.upsert(1, "Spot 1", "#ff0000", updated_at=1.0)

@@ -12,7 +12,6 @@ backoff and rebuilding one a transient send error broke.
 from __future__ import annotations
 
 import contextlib
-import errno
 import logging
 import socket
 import threading
@@ -29,7 +28,7 @@ from openfollow.psn.clock import psn_timestamp_usec
 from openfollow.psn.marker import Marker, is_marker_stale
 from openfollow.psn.viewer import VIEWER_GROUP, VIEWER_PORT, viewer_system_name
 from openfollow.retry_backoff import retry_with_backoff
-from openfollow.send_health import FailureCause, SendHealth
+from openfollow.send_health import TRANSIENT_SEND_ERRNOS, FailureCause, SendHealth
 
 logger = logging.getLogger(__name__)
 
@@ -52,18 +51,6 @@ class _Unchanged:
 
 
 _UNCHANGED = _Unchanged()
-
-
-# Transient interface errors worth retrying (vs. fatal EACCES).
-_TRANSIENT_SEND_ERRNOS: frozenset[int] = frozenset(
-    {
-        errno.EADDRNOTAVAIL,
-        errno.ENETUNREACH,
-        errno.ENETDOWN,
-        errno.EHOSTDOWN,
-        errno.EHOSTUNREACH,
-    }
-)
 
 
 class PsnServer:
@@ -371,7 +358,7 @@ class PsnServer:
         stop = self._resolve_stop(stop_event)
         if stop.is_set():
             return
-        if exc.errno not in _TRANSIENT_SEND_ERRNOS:
+        if exc.errno not in TRANSIENT_SEND_ERRNOS:
             return
         # Unicast mode needs no socket rebuild; just retry next send.
         if not self._mcast_ip:

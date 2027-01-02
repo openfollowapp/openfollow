@@ -49,7 +49,6 @@ Example sizes:
 
 from __future__ import annotations
 
-import errno
 import logging
 import socket
 import struct
@@ -63,25 +62,13 @@ from openfollow.net_egress import Egress, is_multicast_host, pin_socket_egress
 from openfollow.net_utils import IPV4_RESOLVER, destination_addresses
 from openfollow.packet_chunking import MAX_DATAGRAM_BYTES, chunk_to_datagrams
 from openfollow.psn.marker import is_marker_stale
-from openfollow.send_health import FailureCause, SendHealth
+from openfollow.send_health import TRANSIENT_SEND_ERRNOS, FailureCause, SendHealth
 
 if TYPE_CHECKING:
     from openfollow.psn.marker import Marker
 
 logger = logging.getLogger(__name__)
 
-# Transient network errors that warrant socket rebuild.
-_TRANSIENT_SEND_ERRNOS: frozenset[int] = frozenset(
-    {
-        errno.EADDRNOTAVAIL,
-        errno.ENETUNREACH,
-        errno.ENETDOWN,
-        errno.EHOSTDOWN,
-        errno.EHOSTUNREACH,
-        # A pinned USB adapter re-created under the same name.
-        errno.ENODEV,
-    }
-)
 _SOCKET_REBUILD_MIN_INTERVAL_SECONDS = 1.0
 # How long the send thread waits for a host name never resolved yet.
 _RESOLVE_WAIT_S = 1.0
@@ -532,7 +519,7 @@ class RttrpmServer:
             if self._resolve_stop(stop_event).is_set():
                 return
             self._send_health.record_failure(exc, self._host)
-            if exc.errno in _TRANSIENT_SEND_ERRNOS:
+            if exc.errno in TRANSIENT_SEND_ERRNOS:
                 self._maybe_rebuild_socket_after_error(stop_event)
             return
         self._send_health.record_success()

@@ -523,6 +523,24 @@ class TestSendThrottleAndRecovery:
         assert [r.message for r in warnings] == ["PSN: send failed: [Errno 13] operation not permitted"]
         assert srv.send_health.status().failed == 105
 
+    def test_an_adapter_back_under_a_new_index_gets_a_new_socket(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The old socket names an interface index that no longer exists, so every send on it fails."""
+        monkeypatch.setattr(server_module, "_SOCKET_RETRY_DELAY", 0.0)
+        srv = PsnServer(source_ip="192.0.2.10", source_iface="eth1")
+        assert srv._try_open_multicast_socket_once(attempt=1) is True
+        _FakeMcastSocket.sendto_raises = OSError(errno.ENODEV, "No such device")
+        srv._send(b"\x00")
+        _FakeMcastSocket.sendto_raises = None
+        assert srv._socket_thread is not None
+        srv._socket_thread.join(timeout=_JOIN_BUDGET_S)
+
+        srv._send(b"\x01")
+
+        stale, fresh = _FakeMcastSocket.instances
+        assert stale.closed is True
+        assert fresh.sendto_calls == [(b"\x01", ("236.10.10.10", 56565))]
+        srv.stop()
+
     def test_handle_send_error_unicast_is_noop(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Without multicast, there's no socket to rebuild – unicast UDP
         is connectionless. ``_handle_send_error`` must not spawn a

@@ -15,10 +15,12 @@ from __future__ import annotations
 
 import fcntl
 import json
+import math
 import os
 import sys
 import threading
 import time
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -31,7 +33,8 @@ ELEMENTS = {
     "gstreamer1.0-plugins-ugly": ("x264enc",),
     "gstreamer1.0-libav": ("avdec_h264", "avdec_h265"),
 }
-MOUNT = "/testbench"
+# The circle: its radius to the height of the picture, and the brightness of it, of what is around it and of the rim.
+RADIUS, DARK, BRIGHT, RIM = 0.35, 50, 210, 150
 STALLED_S = 120.0  # an encoder that delivers nothing for this long has stopped
 
 
@@ -75,10 +78,29 @@ def _gst() -> Any:
 # -- encoding --------------------------------------------------------------------------
 
 
+def circle(width: int, height: int, pixel: float) -> bytes:
+    """An I420 picture with a dark circle in its middle, round where ``pixel`` is the width of a pixel to its height."""
+    rim, rows = height // 54, bytearray()
+    for row in range(height):
+        if min(row, height - 1 - row) < rim:
+            rows += bytes([RIM]) * width
+            continue
+        line = bytearray([BRIGHT]) * width
+        line[:rim] = line[-rim:] = bytes([RIM]) * rim
+        reach = (RADIUS * height) ** 2 - (row + 0.5 - height / 2) ** 2
+        if reach > 0:
+            left = round(width / 2 - math.sqrt(reach) / pixel)
+            line[left : width - left] = bytes([DARK]) * (width - 2 * left)
+        rows += line
+    return bytes(rows) + bytes([128]) * (width * height // 2)
+
+
 def _pictures(order: dict[str, Any]) -> str:
-    size = f"width={order['width']},height={order['height']},pixel-aspect-ratio=1/1"
+    size = f"width={order['width']},height={order['height']},pixel-aspect-ratio={order['pixel']}"
     raw = f"video/x-raw,format=I420,{size},colorimetry=bt709"
     rate = f"framerate={order['fps']}/1"
+    if order["picture"] == "circle":
+        return f'appsrc name=drawn format=time caps="{raw},framerate=0/1" ! imagefreeze ! {raw},{rate}'
     if order["file"] is None:
         big, small = 'font-desc="Sans Bold 48"', 'font-desc="Sans Bold 24"'
         middle = "halignment=center valignment=center shaded-background=true"
@@ -118,10 +140,18 @@ def _end_with_input() -> None:
     os._exit(1)
 
 
+def _draw(gst: Any, drawn: Any, order: dict[str, Any]) -> None:
+    if drawn is not None:
+        picture = circle(order["width"], order["height"], float(Fraction(order["pixel"])))
+        drawn.emit("push-buffer", gst.Buffer.new_wrapped(picture))
+        drawn.emit("end-of-stream")
+
+
 def encode(order: dict[str, Any]) -> None:
     """Write ``order["frames"]`` pictures, or as many as a shorter video has, to ``order["clip"]``.
 
-    While a run or something else holds the file ``order["lock"]`` nothing is taken from the encoder, so it rests.
+    While a run or something else holds the file ``order["lock"]``, if it names one, nothing is taken from the encoder,
+    so it rests.
     """
     threading.Thread(target=_end_with_input, daemon=True).start()
     gst = _gst()
@@ -132,11 +162,12 @@ def encode(order: dict[str, Any]) -> None:
     end, done = line.get_by_name("end"), 0
     end.set_property("max-buffers", 5)
     line.set_state(gst.State.PLAYING)
+    _draw(gst, line.get_by_name("drawn"), order)
     said = 0.0
     try:
         with Path(order["clip"]).open("wb") as clip:
             while done < order["frames"]:
-                while _held(Path(order["lock"])):
+                while order["lock"] and _held(Path(order["lock"])):
                     time.sleep(1)
                 sample = end.emit("try-pull-sample", int(STALLED_S * gst.SECOND))
                 if sample is None:
@@ -247,7 +278,7 @@ class Sender:
 
     # -- the protocols
 
-    def over_rtsp(self, address: str, port: int) -> Any:
+    def over_rtsp(self, address: str, port: int, mount: str) -> Any:
         import gi
 
         gi.require_version("GstRtspServer", "1.0")
@@ -264,7 +295,7 @@ class Sender:
             self.add(source)
 
         factory.connect("media-configure", configure)
-        server.get_mount_points().add_factory(MOUNT, factory)
+        server.get_mount_points().add_factory(mount, factory)
         if not server.attach(None):
             raise RuntimeError(f"port {port} is in use")
         return server
@@ -286,7 +317,7 @@ def send(order: dict[str, Any]) -> None:
     address, port = order["address"], order["port"]
     loop, failed = GLib.MainLoop(), []
     if order["protocol"] == "rtsp":
-        _server = sender.over_rtsp(address, port)
+        _server = sender.over_rtsp(address, port, order["mount"])
     else:
         if order["protocol"] == "srt":
             line = f'mpegtsmux alignment=7 ! srtsink uri="srt://{address}:{port}?mode=listener"'

@@ -89,6 +89,10 @@ class _OpenFollow(BaseHTTPRequestHandler):
             )
         elif self.path.startswith("/api/paths/marker/"):
             self._answer(dict(zip("xyz", self.server.places[int(self.path.rpartition("/")[2])], strict=True)))
+        elif self.path == "/api/video/snapshot/full":
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(self.server.snapshot)
         elif self.path == "/page":
             self.send_response(200)
             self.end_headers()
@@ -138,6 +142,7 @@ class _Web(ThreadingHTTPServer):
     undeletable: tuple[str, ...] = ()
     stops = 0
     video: dict[str, Any] = {}
+    snapshot = b""
 
     def __init__(self, ports: dict[int, _Port]) -> None:
         super().__init__(("127.0.0.1", 0), _OpenFollow)
@@ -333,7 +338,7 @@ def station(tool: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPat
     threading.Thread(target=web.serve_forever, daemon=True).start()
     (data / "config.toml").write_text(
         f'web_pin = "{_PIN}"\nweb_port = {web.server_port}\npsn_system_name = "Own name"\n'
-        'controlled_marker_ids = [7]\n[grid]\nwidth = 31.0\ncolor = "#123456"\n[own]\nkept = true\n'
+        "controlled_marker_ids = [7]\n[grid]\nwidth = 31.0\norigin_length = 2.5\n[own]\nkept = true\n"
         f"[osc]\nport = {web.osc.getsockname()[1]}\n",
         encoding="utf-8",
     )
@@ -445,7 +450,7 @@ def test_a_run_uses_the_test_settings_and_puts_the_stations_own_back(station: _S
     loaded = station.loaded()
     assert (loaded["controlled_marker_ids"], loaded["grid"]["width"]) == ([1, 2], 12.0)
     assert (loaded["web_pin"], loaded["psn_system_name"], loaded["own"]) == (_PIN, "Own name", {"kept": True})
-    assert loaded["grid"]["color"] == "#123456"
+    assert loaded["grid"]["origin_length"] == 2.5
     pins = [(pin["slot"], pin["key"]) for pin in loaded["controller"]["slot_pins"]]
     assert pins == [(1, "usb:host:1"), (2, "usb:host:2")]
     assert station.services() == ["stop", "start", "stop", "start"]
@@ -684,10 +689,12 @@ def test_the_settings_are_loaded_again_after_a_check_that_failed_or_changed_them
 
 @pytest.mark.integration
 def test_a_check_of_the_video_gets_the_stations_own_source(station: _Station) -> None:
-    station.config.write_text(
-        'video_source_type = "rtsp"\nrtsp_url = "rtsp://192.0.2.7/one"\n' + station.config.read_text(encoding="utf-8"),
-        encoding="utf-8",
-    )
+    own = {
+        "video_source_type": "rtsp", "rtsp_url": "rtsp://192.0.2.7/one", "rtsp_user": "viewer",
+        "rtsp_password": "example", "rtsp_orientation": "rotate-180", "video_input_iface": "eth1",
+    }  # fmt: skip
+    lines = "".join(f'{name} = "{value}"\n' for name, value in own.items())
+    station.config.write_text(lines + station.config.read_text(encoding="utf-8"), encoding="utf-8")
     before, said = station.files(), []
     plug = SimpleNamespace(restore=lambda: said.append(len(station.services())))
 
@@ -696,10 +703,10 @@ def test_a_check_of_the_video_gets_the_stations_own_source(station: _Station) ->
     sources = []
     for number in range(1, 5):
         started = tomllib.loads((station.home / f"started-{number}.toml").read_text(encoding="utf-8"))
-        sources.append((started["video_source_type"], started["rtsp_url"], started["controlled_marker_ids"]))
-    own = ("rtsp", "rtsp://192.0.2.7/one", [1, 2])
-    assert sources[1] == own != sources[0] == sources[2]
-    assert sources[3][0] == "rtsp"  # the station's own settings again
+        sources.append({name: started[name] for name in own})
+        assert (started["controlled_marker_ids"] == [1, 2]) is (number < 4)
+    assert sources[1] == sources[3] == own  # the last are the station's own settings again
+    assert sources[0] == sources[2] and not set(sources[0].values()) & set(own.values())
     assert said == [0, 6]  # at the start, and before the station gets its own settings back
     assert station.files() == before
 
@@ -955,6 +962,47 @@ def test_a_page_comes_back_as_its_text(station: _Station) -> None:
     assert link.get("/page").strip() == "<div>a page</div>"
     assert link.submit("/form", ref="a|b c") == {"ref": ["a|b c"]}
     link.close()
+
+
+def _jpeg(*parts: tuple[int, bytes]) -> bytes:
+    segments = (bytes([0xFF, kind]) + (len(body) + 2).to_bytes(2, "big") + body for kind, body in parts)
+    return b"\xff\xd8" + b"".join(segments)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("kind", [0xC0, 0xC2])  # all at once, and ever finer
+def test_the_size_of_the_snapshot_is_read_from_its_header(station: _Station, kind: int) -> None:
+    size = b"\x08" + (480).to_bytes(2, "big") + (640).to_bytes(2, "big") + b"\x03"
+    station.web.snapshot = _jpeg((0xE0, b"JFIF\0"), (0xDB, b"\xff\xc0" + bytes(63)), (kind, size), (0xDA, b""))
+    link = station.link()
+    link.connect()
+    assert link.call("snapshot_size") == [640, 480]
+    station.web.snapshot = b"<html>something else</html>"
+    with pytest.raises(station.tool.station.StationError, match="no JPEG picture"):
+        link.call("snapshot_size")
+    link.close()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("missing", "outcome"), [(list, "passed"), (lambda: ["gstreamer1.0-x"], "skipped"), (None, "skipped")]
+)
+def test_checks_with_a_test_video_need_its_packages(
+    station: _Station, command: Callable[..., int], monkeypatch: pytest.MonkeyPatch, missing: Any, outcome: str
+) -> None:
+    def broken() -> list[str]:
+        raise station.tool.station.RigError("the video source does not start")
+
+    main = station.tool.main
+    monkeypatch.setattr(main.video, "missing", missing or broken)
+    only = {"test.one": station.tool.registry.Check("test.one", "test", "A check", _pass, needs=("test_video",))}
+    monkeypatch.setattr(station.tool.registry, "load_checks", lambda: only)
+    command("run", "--test", "test.one")
+    (report,) = station.runs.glob("*/report.json")
+    (result,) = json.loads(report.read_text(encoding="utf-8"))["results"]
+    assert result["outcome"] == outcome
+    if outcome == "skipped":
+        assert result["attempts"][0]["reason"] == "needs the packages for test videos"
 
 
 @pytest.mark.unit

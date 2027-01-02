@@ -72,7 +72,8 @@ def _gone(rig: Rig) -> None:
 @pytest.mark.integration
 def test_a_test_video_from_the_list_to_its_end(rig: Rig) -> None:
     listed = rig.ask("GET", "/video")[1]
-    assert listed["choices"]["size"] == ["720p", "1080p", "2160p"] and listed["choices"]["fps"] == [25, 30, 50, 60]
+    assert {"720p", "1080p", "2160p", "1080p-4x3", "576p-16x9"} <= set(listed["choices"]["size"])
+    assert listed["choices"]["fps"] == [25, 30, 50, 60]
     assert {"clock", "concert"} <= set(listed["choices"]["picture"])
     assert (listed["missing"], listed["going"], listed["trouble"]) == ([], None, "")
 

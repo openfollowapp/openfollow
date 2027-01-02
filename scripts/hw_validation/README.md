@@ -239,7 +239,8 @@ there, and a run waits for a gate or a recording that is going on.
   Pi says where they are (`plug.py`); without it these checks are skipped. A plug that is
   switched off gets the time after which it switches on again by itself. The checks of the
   camera (`own_video=True`) run with the station's own video source, all others with a
-  still picture of the Media Gallery.
+  still picture of the Media Gallery, except for the two that send a video from the test Pi.
+  Those need its packages for test videos and are skipped without them.
   What the camera looks at needs light: in the dark two of them end with `error`.
 - **Power**: these checks run last. The station restarts, shuts down and loses its power
   while idle, saving and recording; its settings and marker catalog have to be the same
@@ -259,14 +260,14 @@ there, and a run waits for a gate or a recording that is going on.
   one is a `title` and its `steps` in that file, which explains the words; the tests play it.
 - **Video source**: `make station-check ARGS="video show --protocol srt --codec h265"` has the
   station show a video the test Pi sends (`video.py`), over RTSP (port 8554), SRT (8555) or RTP
-  (5004), also in sizes and rates above what OpenFollow is made for. Only the settings of its
-  video source are replaced, and they come back when the command is stopped (`ARGS=stop`) or
-  after 30 minutes; what was set in between is then in `config.toml.station-check-replaced`.
+  (5004), also in 4:3, with pixels that are not square (`--size 576p-16x9`), and in sizes and
+  rates above what OpenFollow is made for. Only the settings of its video source are replaced,
+  and they come back when the command is stopped (`ARGS=stop`) or after 30 minutes; what was set in between is then in `config.toml.station-check-replaced`.
   `ARGS="video cut"` interrupts the video for 5 seconds. The pictures are a
-  clock with a frame counter, the concert OpenFollow brings, and the data sets that are
-  `free`. Each combination is encoded once, into `~/test-clips/` on the test Pi, and then only
-  played: a Pi 5 has no hardware encoder. That works with the station free or not and rests
-  during a run. `sender.py` is the one program here that uses GStreamer.
+  clock with a frame counter, the concert OpenFollow brings, a circle that shows whether the
+  shape is right, and the data sets that are `free`. Each combination is encoded once, into
+  `~/test-clips/` on the test Pi, and then only played: a Pi 5 has no hardware encoder. That
+  works with the station free or not and rests during a run. `sender.py` is the one program here that uses GStreamer.
 - **A new check** is a function with `@check` in `station_check/checks/`. The first part of
   its name is its area: a commit scope, `power` or `long`. `profiles.toml` says which checks run how often.
 

@@ -49,6 +49,7 @@ systemd units, an installed `.deb`, an image, or another station.
 | Function | Script | By hand, and why |
 |---|---|---|
 | RTSP, SRT, RTP | A generated stream: picture, reconnect, return in another size, login, wrong address | A real camera of each make in use: every encoder has its own habits |
+| 4:3 video and video with pixels that are not square | The Testbench sends a circle and measures it, the black bars and the markers on HDMI, and the snapshot the Setup Wizard is given | The preview on the Video Source page: its size does not say whether the picture in it has the right shape |
 | Media Gallery | Upload, selection, loop, delete | – |
 | NDI | The source list and the missing-library message | A real NDI source: there is no NDI sender on a station |
 | Pi Camera, USB camera | The setup page and the message without a camera | The camera itself has to be connected |

@@ -179,6 +179,16 @@ class Agent:
         self._web = web
         return web
 
+    def _answer(self, request: urllib.request.Request) -> bytes:
+        try:
+            answer = (self._web or self._log_in()).open(request, timeout=HTTP_TIMEOUT_S)
+        except urllib.error.HTTPError as exc:
+            if exc.code != 401:
+                raise
+            answer = self._log_in().open(request, timeout=HTTP_TIMEOUT_S)
+        data: bytes = answer.read()
+        return data
+
     def op_http(self, path: str, body: Any = None, form: dict[str, str] | None = None) -> Any:
         """GET ``path``, or POST to it ``body`` as JSON or ``form`` as a form; a page comes back as its text."""
         base, _ = self._base()
@@ -188,14 +198,20 @@ class Agent:
         elif body is not None:
             headers = {"Origin": base, "Content-Type": "application/json"}
             request = urllib.request.Request(base + path, json.dumps(body).encode(), headers)
-        try:
-            answer = (self._web or self._log_in()).open(request, timeout=HTTP_TIMEOUT_S)
-        except urllib.error.HTTPError as exc:
-            if exc.code != 401:
-                raise
-            answer = self._log_in().open(request, timeout=HTTP_TIMEOUT_S)
-        text = answer.read().decode()
+        text = self._answer(request).decode()
         return text if text.lstrip().startswith("<") else json.loads(text)
+
+    def op_snapshot_size(self) -> list[int]:
+        """Width and height of the full snapshot, which the Setup Wizard and the mask editor show."""
+        base, _ = self._base()
+        data = self._answer(urllib.request.Request(f"{base}/api/video/snapshot/full"))
+        at = 2
+        while data[at] == 0xFF:
+            kind, length = data[at + 1], int.from_bytes(data[at + 2 : at + 4], "big")
+            if 0xC0 <= kind <= 0xC3:  # the header of the picture itself
+                return [int.from_bytes(data[at + 7 : at + 9], "big"), int.from_bytes(data[at + 5 : at + 7], "big")]
+            at += 2 + length
+        raise ValueError("the snapshot is no JPEG picture")
 
     def op_osc(self, messages: list[list[Any]]) -> None:
         """Send OSC messages, each an address and its floats, to OpenFollow."""

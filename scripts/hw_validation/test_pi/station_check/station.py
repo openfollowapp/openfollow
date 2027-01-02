@@ -204,10 +204,11 @@ class Station:
         """The Operator Screen as the station's compositor has it, in the blocks of ``Picture.blocks``."""
         return picture.ppm_blocks(zlib.decompress(base64.b64decode(self.call("screenshot"))))
 
-    def project(self, *places: Sequence[float]) -> list[tuple[float, float]]:
-        """Where places on the stage are in the picture of the capture card."""
-        body = {"w": picture.WIDTH, "h": picture.HEIGHT, "points": [list(place) for place in places]}
-        return [(x, y) for x, y in self.post("/api/scene/project", body)["points"]]
+    def project(self, *places: Sequence[float], video: picture.Box = picture.WHOLE) -> list[tuple[float, float]]:
+        """Where places on the stage are in the picture of the capture card, which shows the video in that box."""
+        left, top, right, bottom = video
+        body = {"w": right - left, "h": bottom - top, "points": [list(place) for place in places]}
+        return [(left + x, top + y) for x, y in self.post("/api/scene/project", body)["points"]]
 
     def marker_names(self) -> dict[int, str]:
         """What the outputs call each marker of the catalog; one without a name goes by its number."""

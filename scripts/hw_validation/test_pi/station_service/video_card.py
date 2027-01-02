@@ -24,8 +24,8 @@ def _options(name: str) -> dict[Any, str]:
         return {key: each.title for key, each in video.pictures().items()}
     if name == "size":
         return {
-            size: f"{width} × {height}{'' if height <= video.SIZES[MOST_SIZE][1] else ', too large for OpenFollow'}"
-            for size, (width, height) in video.SIZES.items()
+            name: f"{size.title}{'' if size.height <= video.SIZES[MOST_SIZE].height else ', too large for OpenFollow'}"
+            for name, size in video.SIZES.items()
         }
     if name == "fps":
         return {fps: f"{fps} fps{'' if fps <= MOST_FPS else ', too many for OpenFollow'}" for fps in video.RATES}

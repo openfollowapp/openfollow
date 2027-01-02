@@ -193,3 +193,32 @@ def test_a_new_mask_is_chosen_wherever_the_station_lists_it() -> None:
         "out.push(rows().map(function(r) { return r.classList.contains('dme-selected'); }));"
     )
     assert _list_editor(steps) == [[False, False, True]]
+
+
+_TWO = """
+var two = [{ id: 'a', name: 'Stage', vertices: stored }, { id: 'b', name: 'Pit', vertices: stored }];
+station = function(req) { return { body: req.url === '/api/detection/masks' ? { masks: two } : {} }; };
+function names() { return document.querySelectorAll('.dme-row').map(function(li) { return li.childNodes[1]; }); }
+function marked() {
+    return document.querySelectorAll('.dme-row').map(function(li) { return li.classList.contains('dme-selected'); });
+}
+"""
+
+
+def test_a_mask_s_name_keeps_the_focus_and_is_stored_when_it_is_left() -> None:
+    steps = (
+        "var name = names()[1]; name.focus();"
+        "out.push(document.activeElement === name, names()[1] === name, marked(), button('delete').disabled);"
+        "name.value = 'Orchestra'; name.dispatchEvent(makeEvent('input')); names()[0].focus(); await settle();"
+        "out.push(marked());"
+        "out.push(requests.filter(function(r) { return r.method === 'PUT'; })"
+        ".map(function(r) { return [r.url, r.body]; }));"
+    )
+    assert _run(steps, _HELPERS + _TWO) == [
+        True,
+        True,
+        [False, True],
+        False,
+        [True, False],
+        [["/api/detection/masks/1?id=b", {"name": "Orchestra"}]],
+    ]

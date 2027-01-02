@@ -1637,14 +1637,20 @@ def test_stop_ends_a_movement_run(
 
 
 @pytest.mark.integration
-def test_nothing_greets_beside_the_answer_of_the_station(tool: SimpleNamespace) -> None:
+def test_nothing_greets_beside_the_answer_of_the_station(tool: SimpleNamespace, tmp_path: Path) -> None:
     """What is said there ends up in the message a person gets."""
-    code = "from station_check import agent; print(agent._deflections(0.0, 'linear')[50])"
+    (tmp_path / "config.toml").write_text("", encoding="utf-8")
+    code = (
+        "import pathlib, sys; from station_check import agent\n"
+        "print(agent.Agent(pathlib.Path(sys.argv[1])).op_feel('gamepad')['curve'][50])"
+    )
     path = os.pathsep.join([str(Path(tool.agent.__file__).parents[1]), *sys.path])
     env = os.environ | {"PYTHONPATH": path}
     env.pop("PYGAME_HIDE_SUPPORT_PROMPT", None)
-    done = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60)
-    assert (done.stdout, done.stderr) == ("500\n", "")
+    done = subprocess.run(
+        [sys.executable, "-c", code, str(tmp_path)], env=env, capture_output=True, text=True, timeout=60
+    )
+    assert (done.stdout, done.stderr) == ("0.5\n", "")
 
 
 @pytest.mark.unit
@@ -1652,9 +1658,7 @@ def test_the_axis_that_steers_is_the_one_of_the_settings(tool: SimpleNamespace, 
     def steer(device: str, settings: str) -> dict[str, tuple[str, int]]:
         (tmp_path / "config.toml").write_text(settings, encoding="utf-8")
         found = tool.agent.Agent(tmp_path).op_feel(device)["steer"]
-        for _axis, _sign, needed in found.values():
-            assert needed == sorted(needed) and len(needed) == 101 and 0 <= needed[0] <= needed[-1] <= 1000
-        return {way: (axis, sign) for way, (axis, sign, _needed) in found.items()}
+        return {way: (axis, sign) for way, (axis, sign, _dead, _gain) in found.items()}
 
     tilted = 'map_pan_x = "none"\nmap_pan_y = "none"\nmap_lift = "none"\nmap_pitch = "y"\nmap_roll = "x"\n'
     assert steer("mouse3d", "") == {"x": ("x", 1), "y": ("y", -1), "z": ("z", -1)}
@@ -1663,6 +1667,35 @@ def test_the_axis_that_steers_is_the_one_of_the_settings(tool: SimpleNamespace, 
     assert steer("gamepad", "") == {"x": ("rx", 1), "y": ("ry", 1)}
     assert steer("xbox", '[controller]\nmove_xy_stick = "left"\ninvert_y = true\n') == {"x": ("lx", 1), "y": ("ly", -1)}
     assert steer("keyboard", "") == {}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("device", ["mouse3d", "gamepad"])
+@pytest.mark.parametrize(
+    ("named", "half"),
+    [("linear", 0.5), ("square", 0.25), ("quadratic", 0.25), ("log", 0.0306), ("logarithmic", 0.5), (None, 0.5)],
+)
+def test_the_curve_is_the_one_openfollow_makes_of_the_settings(
+    tool: SimpleNamespace, tmp_path: Path, device: str, named: str | None, half: float
+) -> None:
+    section = {"gamepad": "controller"}.get(device, device)
+    curve = f'curve = "{named}"\n' if named else ""
+    (tmp_path / "config.toml").write_text(f"[{section}]\n{curve}unknown = 1\n", encoding="utf-8")
+    feel = tool.agent.Agent(tmp_path).op_feel(device)
+    assert len(feel["curve"]) == 101 and feel["curve"][50] == pytest.approx(half, abs=0.0001)
+    assert feel["steer"]["x"][2:] == (0.05, 1.0)  # the defaults of OpenFollow
+
+
+@pytest.mark.unit
+def test_only_axes_that_belong_together_are_shaped_together(tool: SimpleNamespace, tmp_path: Path) -> None:
+    def together(device: str, settings: str = "") -> bool:
+        (tmp_path / "config.toml").write_text(settings, encoding="utf-8")
+        return bool(tool.agent.Agent(tmp_path).op_feel(device)["together"])
+
+    assert together("gamepad") and together("mouse3d")
+    assert together("mouse3d", '[mouse3d]\nmap_pan_x = "y"\nmap_pan_y = "x"\n')
+    assert not together("mouse3d", '[mouse3d]\nmap_pan_y = "none"\nmap_pitch = "y"\n')
+    assert not together("mouse3d", '[mouse3d]\nmap_pan_y = "none"\n')
 
 
 @pytest.mark.integration

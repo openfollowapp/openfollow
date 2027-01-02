@@ -97,6 +97,8 @@ class RequestListener:
         self._stopped = threading.Event()
         self._lock = threading.Lock()
         self._gate: ReceiveGate | None = None
+        # When each answer is due, kept over a reopen. By asker and question, so one that repeats itself gets one.
+        self._waiting: dict[tuple[tuple[str, int], Request], float] = {}
         self._thread = threading.Thread(target=self._run, daemon=True, name="OTP-Requests")
 
     def start(self) -> None:
@@ -149,8 +151,7 @@ class RequestListener:
             return True
 
     def _receive(self, gate: ReceiveGate, hears: socket.socket, answers: socket.socket) -> None:
-        # Keyed by asker and question, so one that repeats itself gets one answer.
-        waiting: dict[tuple[tuple[str, int], Request], float] = {}
+        waiting = self._waiting
         while gate.wait(max(0.0, min(waiting.values()) - time.monotonic()) if waiting else None):
             with contextlib.suppress(OSError):  # a wait that ran out, or readiness without a datagram
                 data, asker = hears.recvfrom(65535)

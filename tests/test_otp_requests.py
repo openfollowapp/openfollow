@@ -289,6 +289,22 @@ def test_reopening_takes_new_sockets_and_closes_the_old(wire: _Wire) -> None:
         assert [sock.fileno() for sock in wire.opened[0]] == [-1, -1]
 
 
+def test_an_answer_that_waits_outlives_a_reopening(wire: _Wire) -> None:
+    drawn = threading.Event()
+
+    def delay() -> float:
+        drawn.set()
+        return 0.2
+
+    with _listening(wire, _echo, delay) as listener:
+        wire.ask(ASKS[Request.NAMES])
+        assert drawn.wait(_BOUND_S)
+        wire.ready.clear()
+        listener.reopen()
+        assert wire.ready.wait(_BOUND_S)
+        assert wire.answer() == b"NAMES"
+
+
 def test_reopening_before_a_start_or_after_a_stop_opens_nothing(wire: _Wire) -> None:
     listener = RequestListener(_echo, wire.open)
     listener.reopen()

@@ -258,6 +258,16 @@ def _supported_platform(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def memory_given_back(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """No test may start the thread that returns free memory; one entry per call, for a test that cares."""
+    from openfollow.runtime import free_memory
+
+    calls: list[str] = []
+    monkeypatch.setattr(free_memory, "give_back_soon", lambda: calls.append("soon"))
+    return calls
+
+
+@pytest.fixture(autouse=True)
 def _normal_kiosk_display(monkeypatch):
     """No test may depend on the session it runs in; one that cares sets ``kiosk_display.current`` itself."""
     from openfollow import kiosk_display

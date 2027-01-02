@@ -28,6 +28,7 @@ openfollow/              # Single unified package
 ├── runtime/clock_sync.py # The station clock's source: NTP, a browser or another station
 ├── diagnostics_archive.py # Logs, settings copies and bundles kept across restarts, and the ZIP that hands them over
 ├── runtime/auto_diagnostics.py # Bundles the station takes by itself on a fault and at a stop
+├── runtime/free_memory.py # Returns freed memory to the system after a closed video pipeline or a bundle
 ├── retry_backoff.py     # 2 s doubling to 60 s retry for failed network opens and rebinds
 ├── window.py            # GTK native sink window wrapper
 ├── recording/           # Video recording: the branch on the record tee, the session, its folders and marker track

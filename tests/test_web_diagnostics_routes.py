@@ -413,6 +413,21 @@ def test_api_diagnostics_bundle_download_and_the_text_in_it_share_one_name(live_
     assert f'filename="{Path(name).with_suffix(".zip")}"' in disposition
 
 
+def test_api_diagnostics_bundle_memory_goes_back_to_the_system(live_server, memory_given_back) -> None:
+    _, base, _ = live_server
+    _get(base, "/api/diagnostics/bundle")
+    assert memory_given_back == ["soon", "soon"], "one for the text, one for the ZIP"
+
+
+def test_the_memory_of_a_bundle_without_a_download_goes_back_to_the_system(live_server, memory_given_back) -> None:
+    """The station's own bundles and the one of a recording are made of the text alone."""
+    import openfollow.web.routes as routes_module
+
+    server, _, _ = live_server
+    routes_module.build_diagnostics_text(server, reason="the video feed dropped")
+    assert memory_given_back == ["soon"]
+
+
 def test_api_diagnostics_bundle_carries_what_the_station_kept(live_server, tmp_path) -> None:
     from openfollow.diagnostics_archive import DiagnosticsArchive
 

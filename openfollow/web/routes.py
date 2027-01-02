@@ -178,7 +178,7 @@ from openfollow.privilege import settings_backup
 from openfollow.privilege.camera_config import AUTOMATIC
 from openfollow.recording import store as recording_store
 from openfollow.recording.service import RecordingRefused
-from openfollow.runtime import station_power
+from openfollow.runtime import free_memory, station_power
 from openfollow.runtime.diagnostics_export import WEB, ExportStatus, status_lines
 from openfollow.runtime.latency_probe import MEDIA_GALLERY, LatencyFailure
 from openfollow.runtime.time_sync import is_plausible_epoch
@@ -4442,6 +4442,8 @@ def build_diagnostics_bundle(server: ConfigWebServer, cfg: AppConfig | None = No
         made_at,
         skip=kept,
     )
+    # Once more: packing can take most of the wait that began with the text.
+    free_memory.give_back_soon()
     return diagnostics.bundle_filename(server.system_name, made_at, "zip"), data
 
 
@@ -4474,17 +4476,20 @@ def build_diagnostics_text(
     expanded = Path(storage_path).expanduser()
     if expanded.is_absolute():
         extra_storage.append(expanded)
-    bundle = diagnostics.collect_bundle(
-        providers=_build_diagnostics_providers(server, cfg),
-        log_ring=server.log_ring,
-        update_service_name=cfg.update_service_name or None,
-        repo_root=_repo_root_for_diagnostics(),
-        extra_storage_paths=extra_storage or None,
-        config_path=Path(server.config_path),
-        reason=reason,
-        on_live_read=on_live_read,
-    )
-    return diagnostics.format_bundle(bundle)
+    try:
+        bundle = diagnostics.collect_bundle(
+            providers=_build_diagnostics_providers(server, cfg),
+            log_ring=server.log_ring,
+            update_service_name=cfg.update_service_name or None,
+            repo_root=_repo_root_for_diagnostics(),
+            extra_storage_paths=extra_storage or None,
+            config_path=Path(server.config_path),
+            reason=reason,
+            on_live_read=on_live_read,
+        )
+        return diagnostics.format_bundle(bundle)
+    finally:
+        free_memory.give_back_soon()
 
 
 def _build_diagnostics_providers(

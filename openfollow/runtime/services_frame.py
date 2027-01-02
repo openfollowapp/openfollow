@@ -21,8 +21,12 @@ def update_video(app: Any, logger: logging.Logger) -> None:
             app._video_logged = True
         # The hint tracks the live source for the whole session rather than
         # latching its first figure; the stage is drawn on a picture of the
-        # same shape (``picture_area``). Compared as a ratio, so a resolution change that preserves the shape
-        # (1920x1080 -> 1280x720) doesn't re-hint the window for nothing.
+        # same shape (``picture_area``). Compared as a ratio, so a resolution
+        # change that preserves the shape (1920x1080 -> 1280x720) doesn't
+        # re-hint the window for nothing.
+        w, h = app._video_receiver.picture_shape
+        if w <= 0 or h <= 0:
+            return
         prev = app._video_aspect
         if prev is None or prev[0] * h != prev[1] * w:
             canvas = app._canvas

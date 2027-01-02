@@ -44,12 +44,17 @@ def _fake_app(
     class _Receiver:
         def __init__(inner_self) -> None:  # noqa: N805
             inner_self.current = resolution
+            inner_self.shape = None
 
         @property
         def resolution(inner_self):  # noqa: N805
             if raise_on_resolution:
                 raise RuntimeError("pipeline stalled")
             return inner_self.current
+
+        @property
+        def picture_shape(inner_self):  # noqa: N805
+            return inner_self.shape or inner_self.current
 
     return SimpleNamespace(
         _video_receiver=_Receiver(),
@@ -173,3 +178,13 @@ class TestUpdateVideo:
         with caplog.at_level(logging.DEBUG, logger="test-update-video"):
             update_video(app, logger)  # must not raise
         assert any(r.levelname == "DEBUG" and "Video update error" in r.message for r in caplog.records)
+
+    @pytest.mark.parametrize(("shape", "hint"), [((7680, 4320), [(7680, 4320)]), ((0, 0), [])])
+    def test_the_hint_takes_the_shape_the_display_shows(self, shape: tuple[int, int], hint: list[object]) -> None:
+        """Not the pixel count of an anamorphic source; and nothing once the source's caps were cleared meanwhile."""
+        canvas = _FakeCanvas()
+        app = _fake_app(resolution=(1440, 1080), canvas=canvas)
+        app._video_receiver.shape = shape
+        update_video(app, logging.getLogger("test-update-video"))
+        assert canvas.aspect_calls == hint
+        assert app._video_aspect == (hint[0] if hint else None)

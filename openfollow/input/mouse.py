@@ -515,7 +515,8 @@ class MouseHandler:
         if app._server is None:
             return None
         view = self._view_inputs()
-        if view is None:
+        # Nothing of the stage is drawn on the black bars beside the picture.
+        if view is None or not (0 <= x - view.x <= view.w and 0 <= y - view.y <= view.h):
             return None
         cfg = app._config
         # The grab area is the ring that is drawn, on the floor it is drawn on:

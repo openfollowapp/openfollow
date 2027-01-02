@@ -1660,3 +1660,15 @@ def test_the_mouse_grabs_and_moves_a_marker_where_the_picture_shows_it(
     handler.update()
 
     assert marker.pos[:2] == pytest.approx((-0.5, 2.0), abs=1e-6)
+
+
+def test_a_click_on_a_black_bar_grabs_no_marker_standing_out_of_the_picture() -> None:
+    app = _DummyApp()
+    app._canvas = _DummyCanvas(1920, 1080)
+    at = project_points(_cam_buffer(app), np.array([[-8.0, 0.0, 0.0]]), 1440.0, 1080.0)[0]
+    x, y = 240.0 + float(at[0]), float(at[1])
+    assert 0 < x < 240 and 0 < y < 1080
+    app._server.get_marker(1).set_pos(-8.0, 0.0, 0.0)
+
+    app._video_aspect = (1024, 768)
+    assert MouseHandler(app).on_pointer_down(x, y, 1) is False

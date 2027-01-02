@@ -57,6 +57,7 @@ def _typed(inserts: list[str | None], *, tag: str = "INPUT", kind: str = "number
         (["3,5"], "3.5"),
         (["3", ".", "5"], "3.5"),
         (["1,234.5"], "1234.5"),
+        (["1,234,567"], "1234567"),
         # A deletion carries no text.
         (["3", None, ",", "5"], "3.5"),
     ],

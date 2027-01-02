@@ -22,7 +22,7 @@
     </button>
     % # OOB fragments – overwrite the fader detail source fields by id.
     % _cap_patch = poll.get('patch_id') or 0
-    <select id="midi-fader-source-patch-{{fader_index}}" name="source_patch" hx-swap-oob="true">
+    <select id="midi-fader-source-patch-{{fader_index}}" name="source_patch" data-changed hx-swap-oob="true">
         <option value="0" {{'selected' if not _cap_patch else ''}}>(any patch)</option>
         % # Surface a "missing" option if the captured patch id isn't in
         % # the current list (the captured device isn't bound to a patch,
@@ -35,7 +35,7 @@
             <option value="{{patch['id']}}" {{'selected' if patch['id'] == _cap_patch else ''}}>{{patch['label']}}</option>
         % end
     </select>
-    <select id="midi-fader-source-type-{{fader_index}}" name="source_midi_type" hx-swap-oob="true">
+    <select id="midi-fader-source-type-{{fader_index}}" name="source_midi_type" data-changed hx-swap-oob="true">
         % # Surface an "unsupported" option if the captured type isn't a valid
         % # fader source type (e.g. the operator hit a pad → note_on). Without
         % # it no option is marked selected and the browser silently defaults
@@ -52,10 +52,10 @@
     </select>
     <input id="midi-fader-source-channel-{{fader_index}}" type="number" name="source_midi_channel"
            value="{{poll.get('channel') or 0}}"
-           min="0" max="16" step="1" placeholder="0=any" hx-swap-oob="true">
+           min="0" max="16" step="1" placeholder="0=any" data-changed hx-swap-oob="true">
     <input id="midi-fader-source-number-{{fader_index}}" type="number" name="source_midi_number"
            value="{{0 if poll.get('number') is None else poll.get('number')}}"
-           min="0" max="127" step="1" hx-swap-oob="true">
+           min="0" max="127" step="1" data-changed hx-swap-oob="true">
 % elif _status == 'timeout':
     <span class="status-pill status-pill-warn" aria-live="polite">Timed out – no MIDI received</span>
     <button type="button" class="button-secondary"

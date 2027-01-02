@@ -294,7 +294,7 @@ class AvfInput(VideoInputBase):
             '<div class="row ndi-row">'
             '    <div class="field wide">'
             "        <label>Device</label>"
-            '        <select name="avf_unique_id"'
+            f'        <select name="avf_unique_id" data-was="{unique_id}"'
             '                hx-get="/video-input/avf/devices"'
             '                hx-trigger="load, click from:'
             '#refresh-avf"'
@@ -310,7 +310,7 @@ class AvfInput(VideoInputBase):
             '            style="margin-bottom:0;">'
             "Scan</button>"
             f'    <input type="hidden" name="avf_device_index"'
-            f'           value="{device_index}">'
+            f'           value="{device_index}" data-was="{device_index}">'
             "</div>"
             '<div class="row">'
             '    <div class="field">'

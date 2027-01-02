@@ -87,7 +87,7 @@
                 <button id="grid-color" type="button" class="color-swatch-trigger"
                         data-color-picker="greys" data-value="{{config.grid.color}}"
                         aria-label="Grid line colour"></button>
-                <input type="hidden" name="color" value="{{config.grid.color}}">
+                <input type="hidden" name="color" value="{{config.grid.color}}" data-was="{{config.grid.color}}">
             </div>
             <div class="field">
                 <label for="grid-thickness">Line Thickness (px)</label>

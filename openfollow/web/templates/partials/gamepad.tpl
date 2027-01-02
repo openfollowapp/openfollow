@@ -117,7 +117,7 @@
                             <td style="color:var(--muted);font-family:monospace;">{{raw_display}}</td>
                         </tr>
                         % if field is not None:
-                        <input type="hidden" name="{{field}}" value="{{val}}">
+                        <input type="hidden" name="{{field}}" value="{{val}}" data-was="{{val}}">
                         % end
                         % end
                     </tbody>

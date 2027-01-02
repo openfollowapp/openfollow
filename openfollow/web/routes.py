@@ -2266,6 +2266,26 @@ def _coerce_unit_input(
 _MOUSE_BOOL_FIELDS = ("mouse_enabled", "mouse_double_click_reset", "mouse_wheel_z_enabled")
 
 
+# The names a page sends of the fields still showing what it was loaded with (static/js/unchanged-fields.js).
+_UNCHANGED_KEY = "_unchanged"
+
+
+def _unchanged_fields(form: Mapping[str, Any]) -> frozenset[str]:
+    return frozenset(name for name in _as_str(form.get(_UNCHANGED_KEY), "").split(",") if name)
+
+
+def _changed_fields(form: Mapping[str, Any], bool_fields: Iterable[str] = ()) -> dict[str, Any]:
+    """The posted fields a save applies: none that still shows what the page was loaded with.
+
+    Another browser, the Operator Screen or a push may have changed those since. A box of *bool_fields*
+    sends nothing when it is not ticked, so one that is missing is off unless it is named as unchanged.
+    """
+    unchanged = _unchanged_fields(form)
+    changed = {name: value for name, value in form.items() if name not in unchanged and name != _UNCHANGED_KEY}
+    changed.update({name: name in form for name in bool_fields if name not in unchanged})
+    return changed
+
+
 def _drawn_units(form_data: Mapping[str, Any], cfg: AppConfig) -> UnitSystem:
     """The units a form was drawn in, which its hidden ``_units`` names; another tab may have changed the station's."""
     try:
@@ -6677,9 +6697,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         bool_fields: tuple[str, ...] = (),
         extra_fields: dict[str, Any] | None = None,
     ) -> AppConfig:
-        form_data = dict(request.forms)
-        for field_name in bool_fields:
-            form_data[field_name] = field_name in form_data
+        form_data = _changed_fields(request.forms, bool_fields)
         if extra_fields:
             form_data.update(extra_fields)
         with _config_write_lock:
@@ -8073,10 +8091,17 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
     @app.post("/section/video_source")
     def update_video_source() -> Any:
         """Update video source settings."""
-        form_data = dict(request.forms)
+        from openfollow.video.inputs import get_input_class
+
+        form_data = _changed_fields(request.forms)
         with _config_write_lock:
             cfg = _load_config_for_edit()
             held = {name: getattr(cfg, name) for name in ORIENTATION_FIELDS}
+            shown_type = request.forms.get("video_source_type", cfg.video_source_type)
+            shown = get_input_class(shown_type)
+            if shown is not None and "video_source_type" not in form_data and shown_type != cfg.video_source_type:
+                # The station moved to another type meanwhile: what was edited belongs to the one the page showed.
+                shown.apply_config_fields(cfg, form_data)
             apply_section_data(cfg, "video_source", form_data)
             save_config(cfg, server.config_path)
 
@@ -8090,7 +8115,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
     @app.post("/section/general")
     def update_general() -> Any:
         """Update general settings."""
-        form_data = dict(request.forms)
+        form_data = _changed_fields(request.forms, OFFERED_FEATURES if "features_submitted" in request.forms else ())
         # A value the form would refuse fails the whole save rather than quietly keeping
         # the stored one: the operator sees why, and the field keeps what they typed.
         fqdn_refusal = fqdn_problem(_as_str(form_data["station_fqdn"], "")) if "station_fqdn" in form_data else None
@@ -8108,9 +8133,9 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
             pin_was = cfg.web_pin
             apply_section_data(cfg, "general", form_data)
             # The Features boxes save with this form; unticked boxes send nothing, so the
-            # marker says the list was on the page and an absent key means off.
+            # marker says the list was on the page.
             if "features_submitted" in form_data:
-                apply_section_data(cfg, "features", {key: key in form_data for key in OFFERED_FEATURES})
+                apply_section_data(cfg, "features", form_data)
             units_were = cfg.ui.unit_system
             if "unit_system" in form_data:
                 cfg.ui.unit_system = _as_str(form_data["unit_system"], units_were)
@@ -8357,9 +8382,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
     @app.post("/section/psn")
     def update_psn() -> Any:
         """Update PSN output settings."""
-        form_data = dict(request.forms)
-        for name in PSN_AXES_FIELDS[1:]:
-            form_data[name] = name in form_data
+        form_data = _changed_fields(request.forms, PSN_AXES_FIELDS[1:])
         with _config_write_lock:
             cfg = _load_config_for_edit()
             apply_section_data(cfg, "psn", form_data)
@@ -8604,17 +8627,19 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         """Save one patch's alias + device assignment. The substrate's
         ``apply_config`` opens / closes the listener port on the next
         hot-reload tick. No-op when the id is unknown (concurrent delete)."""
+        unchanged = _unchanged_fields(request.forms)
         with _config_write_lock:
             cfg = _config_for_save(server)
             patch = cfg.midi.patch_by_id(patch_id)
             if patch is not None:
-                patch.alias = _as_str(request.forms.get("alias", ""), "").strip()
+                if "alias" not in unchanged:
+                    patch.alias = _as_str(request.forms.get("alias", ""), "").strip()
                 chosen = _as_str(request.forms.get("device", ""), "")
                 # Preserve a binding whose device is currently disconnected:
                 # its dropdown option re-submits the patch's own identifier,
                 # which won't be among the connected devices. Only re-resolve
                 # (or clear) when the operator picked a *different* option.
-                if chosen and chosen == patch.identifier:
+                if "device" in unchanged or (chosen and chosen == patch.identifier):
                     pass
                 else:
                     dev = _midi_patch_device_fields(chosen)
@@ -8754,40 +8779,27 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
                 _request_scoped_config(),
                 saved=False,
             )
-        # All faders are uniform (MIDI / unmapped); ``source_kind`` is
-        # coerced to a valid choice by ``VirtualFaderConfig.__post_init__``.
-        posted_kind = _as_str(request.forms.get("source_kind", ""), "")
+        # All faders are uniform (MIDI / unmapped). ``__post_init__`` coerces the kind and a bad
+        # colour, so a crafted POST can't persist garbage.
+        form = request.forms
+        posted: dict[str, Any] = {
+            "name": _as_str(form.get("name"), ""),
+            "default_value": _as_float(form.get("default_value"), 0.0),
+            "show_on_display": "show_on_display" in form,
+            "source_kind": _as_str(form.get("source_kind"), ""),
+            "source_patch": _as_int(form.get("source_patch"), 0),
+            "source_midi_type": _as_str(form.get("source_midi_type"), "control_change"),
+            "source_midi_channel": _as_int(form.get("source_midi_channel"), 0),
+            "source_midi_number": _as_int(form.get("source_midi_number"), 0),
+            "color": _as_str(form.get("color"), "#000000"),
+        }
+        unchanged = _unchanged_fields(form)
         with _config_write_lock:
             cfg = _config_for_save(server)
             existing = list(cfg.virtual_faders.faders)
+            stored = existing[idx - 1]
             existing[idx - 1] = VirtualFaderConfig(
-                name=_as_str(request.forms.get("name", ""), ""),
-                default_value=_as_float(
-                    request.forms.get("default_value", "0"),
-                    0.0,
-                ),
-                show_on_display=("show_on_display" in request.forms),
-                source_kind=posted_kind,
-                source_patch=_as_int(
-                    request.forms.get("source_patch", "0"),
-                    0,
-                ),
-                source_midi_type=_as_str(
-                    request.forms.get("source_midi_type", "control_change"),
-                    "control_change",
-                ),
-                source_midi_channel=_as_int(
-                    request.forms.get("source_midi_channel", "0"),
-                    0,
-                ),
-                source_midi_number=_as_int(
-                    request.forms.get("source_midi_number", "0"),
-                    0,
-                ),
-                # Operator-assigned strip colour; ``__post_init__`` coerces
-                # a bad hex back to the default so a crafted POST can't
-                # persist garbage.
-                color=_as_str(request.forms.get("color", "#000000"), "#000000"),
+                **{name: getattr(stored, name) if name in unchanged else value for name, value in posted.items()}
             )
             cfg.virtual_faders = VirtualFadersConfig(faders=existing)
             save_config(cfg, server.config_path)
@@ -8890,8 +8902,10 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         leaves ``pin_mode`` untouched so re-enabling restores the last mode.
         """
         state = request.forms.get("tracking_state", "off")
-        if state == "assist":
-            extra: dict[str, Any] = {"enabled": True, "pin_mode": "assist"}
+        if "tracking_state" in _unchanged_fields(request.forms):
+            extra: dict[str, Any] = {}
+        elif state == "assist":
+            extra = {"enabled": True, "pin_mode": "assist"}
         elif state == "replace":
             extra = {"enabled": True, "pin_mode": "replace"}
         else:
@@ -9333,15 +9347,9 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
         # may have multiple entries (one per checked box). Build a plain
         # dict first, then promote the multi-value field by hand so
         # parsers downstream see a list rather than the last value only.
-        form_data: dict[str, Any] = dict(request.forms)
-        if "trigger.modifiers" in request.forms:
+        form_data = _changed_fields(request.forms, ("enabled",))
+        if "trigger.modifiers" in form_data:
             form_data["trigger.modifiers"] = request.forms.getall("trigger.modifiers")
-        # Bottle's MultiDict drops checkbox-fields entirely when
-        # unchecked; ``enabled`` arrives as ``"on"`` when checked. The
-        # explicit miss → False conversion is needed because the form
-        # parser default-keeps the current value otherwise (preserving
-        # the row's enable state across a partial save).
-        form_data["enabled"] = "enabled" in request.forms
         # Re-run the message validator server-side: the leading-slash and
         # unclosed-quote checks are a client-side blur gate only, so a
         # programmatic POST (or a browser that skipped the gate) could otherwise
@@ -9536,7 +9544,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
 
     @app.post("/section/osc_destination/<dest_id>")
     def save_osc_destination(dest_id: str) -> Any:
-        form_data: dict[str, Any] = dict(request.forms)
+        form_data = _changed_fields(request.forms)
         with _config_write_lock:
             cfg = _config_for_save(server)
             found = _find_osc_destination(cfg, dest_id)
@@ -11305,6 +11313,7 @@ def setup_routes(app: Bottle, server: ConfigWebServer) -> None:
                 # The Camera tab only shows the camera: send the saved one, calibration included, as one copy.
                 data = asdict(cfg.camera)
             else:
+                data = _changed_fields(data)
                 # Typed in the page's units, stored in metres like a form save.
                 _normalize_unit_fields(section, data, cfg)
             if not apply_section_data(cfg, section, data):

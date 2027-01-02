@@ -103,6 +103,19 @@ def test_the_grid_of_the_test_settings_is_not_taken_for_the_circle(tool: SimpleN
         assert (right - left == pytest.approx(bottom - top, abs=4)) is is_round
 
 
+@pytest.mark.unit
+def test_places_on_the_stage_are_reckoned_in_the_video_and_not_in_the_whole_picture(tool: SimpleNamespace) -> None:
+    asked = []
+
+    def post(path: str, body: dict[str, Any]) -> dict[str, Any]:
+        asked.append((path, body))
+        return {"points": [[body["w"] / 2, body["h"] / 4]]}
+
+    station = SimpleNamespace(post=post)
+    assert tool.station.Station.project(station, (1.0, 2.0, 0.5), video=(240, 60, 1680, 1020)) == [(960, 300)]
+    assert asked == [("/api/scene/project", {"w": 1440, "h": 960, "points": [[1.0, 2.0, 0.5]]})]
+
+
 # -- the checks ------------------------------------------------------------------------
 
 

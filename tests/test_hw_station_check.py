@@ -689,10 +689,12 @@ def test_the_settings_are_loaded_again_after_a_check_that_failed_or_changed_them
 
 @pytest.mark.integration
 def test_a_check_of_the_video_gets_the_stations_own_source(station: _Station) -> None:
-    station.config.write_text(
-        'video_source_type = "rtsp"\nrtsp_url = "rtsp://192.0.2.7/one"\n' + station.config.read_text(encoding="utf-8"),
-        encoding="utf-8",
-    )
+    own = {
+        "video_source_type": "rtsp", "rtsp_url": "rtsp://192.0.2.7/one", "rtsp_user": "viewer",
+        "rtsp_password": "example", "rtsp_orientation": "rotate-180", "video_input_iface": "eth1",
+    }  # fmt: skip
+    lines = "".join(f'{name} = "{value}"\n' for name, value in own.items())
+    station.config.write_text(lines + station.config.read_text(encoding="utf-8"), encoding="utf-8")
     before, said = station.files(), []
     plug = SimpleNamespace(restore=lambda: said.append(len(station.services())))
 
@@ -701,10 +703,10 @@ def test_a_check_of_the_video_gets_the_stations_own_source(station: _Station) ->
     sources = []
     for number in range(1, 5):
         started = tomllib.loads((station.home / f"started-{number}.toml").read_text(encoding="utf-8"))
-        sources.append((started["video_source_type"], started["rtsp_url"], started["controlled_marker_ids"]))
-    own = ("rtsp", "rtsp://192.0.2.7/one", [1, 2])
-    assert sources[1] == own != sources[0] == sources[2]
-    assert sources[3][0] == "rtsp"  # the station's own settings again
+        sources.append({name: started[name] for name in own})
+        assert (started["controlled_marker_ids"] == [1, 2]) is (number < 4)
+    assert sources[1] == sources[3] == own  # the last are the station's own settings again
+    assert sources[0] == sources[2] and not set(sources[0].values()) & set(own.values())
     assert said == [0, 6]  # at the start, and before the station gets its own settings back
     assert station.files() == before
 

@@ -239,7 +239,8 @@ there, and a run waits for a gate or a recording that is going on.
   Pi says where they are (`plug.py`); without it these checks are skipped. A plug that is
   switched off gets the time after which it switches on again by itself. The checks of the
   camera (`own_video=True`) run with the station's own video source, all others with a
-  still picture of the Media Gallery.
+  still picture of the Media Gallery, except for the two that send a video from the test Pi.
+  Those need its packages for test videos and are skipped without them.
   What the camera looks at needs light: in the dark two of them end with `error`.
 - **Power**: these checks run last. The station restarts, shuts down and loses its power
   while idle, saving and recording; its settings and marker catalog have to be the same

@@ -4611,8 +4611,11 @@ def _walk_config_diff(current: Any, default: Any, path: str) -> list[str]:
     if current == default:
         return []
     leaf = path.rsplit(".", 1)[-1]
-    shown = diagnostics.redact_config_value(leaf, _render_config_value(current))
-    was = diagnostics.redact_config_value(leaf, _render_config_value(default))
+    # Redacted before it is cut to length: a cut login is no longer recognised as one.
+    shown, was = (
+        diagnostics.redact_config_value(leaf, _render_config_value(diagnostics.redact_config_dict(value)))
+        for value in (current, default)
+    )
     return [f"{path} = {shown}  (default {was})"]
 
 

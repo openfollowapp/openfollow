@@ -25,9 +25,11 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import tomli_w
 
 import openfollow
 from openfollow import net_utils, platform_support
+from openfollow.configuration import AppConfig, config_to_toml_dict
 from openfollow.logging_setup import RingBufferLogHandler
 from openfollow.platform_support import PlatformSupport
 from openfollow.runtime.removable_media import Media
@@ -604,6 +606,29 @@ def test_redact_config_secrets_strips_credentials_fused_into_a_url() -> None:
     # useful for diagnosing the connection it describes.
     assert "192.168.0.182:554/video/stream1" in out
     assert "latency=125" in out
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'rtp_url = "{uri}"',
+        'psn_system_name = "{uri}"',
+        'ndi_source_name = "CAM ({uri})"',
+        '    "{uri}",',  # an entry of a multi-line array
+    ],
+)
+def test_redact_config_secrets_strips_a_login_from_an_address_in_any_field(line: str) -> None:
+    out = diag.redact_config_secrets(line.format(uri="rtsp://admin:StageCam55@192.0.2.9:554/stream"))
+    assert out == line.format(uri="rtsp://192.0.2.9:554/stream")
+
+
+def test_redact_config_secrets_changes_nothing_in_a_configuration_without_logins() -> None:
+    text = tomli_w.dumps(config_to_toml_dict(AppConfig()))
+    kept = [
+        line for line in text.splitlines() if "_user =" not in line and "pass" not in line and "web_pin" not in line
+    ]
+    shown = diag.redact_config_secrets(text).splitlines()
+    assert [line for line in kept if line not in shown] == []
 
 
 def test_redact_config_secrets_leaves_a_credential_free_url_intact() -> None:

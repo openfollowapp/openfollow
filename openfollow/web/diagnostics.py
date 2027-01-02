@@ -1094,9 +1094,10 @@ _CONFIG_KEY_LINE_RE = re.compile(r"^(\s*)([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$")
 # and it is the whole of the useful content, so the value never appears.
 _SECRET_CONFIG_KEYS = frozenset({"web_pin", "rtsp_user", "rtsp_password", "srt_passphrase"})
 
-# Keys holding a media URI, which can carry a credential inline: RTSP userinfo
-# (``rtsp://user:pass@host/s``) and the SRT ``?passphrase=`` query.
-_URI_CONFIG_KEYS = frozenset({"rtsp_url", "srt_host"})
+# Keys holding a media URI, which can carry a credential inline: userinfo
+# (``rtsp://user:pass@host/s``) and the SRT ``?passphrase=`` query. Any other text
+# is searched for URIs, since an address can be typed into any field.
+_URI_CONFIG_KEYS = frozenset({"rtsp_url", "srt_host", "rtp_url"})
 
 
 def _redact_toml_uri(raw_value: str) -> str:
@@ -1126,7 +1127,7 @@ def redact_config_value(key: str, rendered: str) -> str:
         return "(empty)" if rendered.strip() in ('""', "''", "") else "***"
     if key in _URI_CONFIG_KEYS:
         return _redact_toml_uri(rendered)
-    return rendered
+    return redact_uris_in_text(rendered)
 
 
 def redact_config_dict(value: Any, key: str = "") -> Any:
@@ -1147,15 +1148,15 @@ def redact_config_secrets(toml_text: str) -> str:
     """Strip credentials from a TOML config dump.
 
     Credential keys collapse to ``"***"`` or ``"(empty)"`` so the bundle still
-    answers "is a login configured?"; URI-valued keys keep everything except
-    the credential fused into them. Matching is anchored to a whole key so a
+    answers "is a login configured?"; URIs, in URI-valued keys and in any other
+    text, keep everything except the credential fused into them. Matching is anchored to a whole key so a
     similarly-named one (``web_pin_hint``) is left alone.
     """
     out: list[str] = []
     for line in toml_text.splitlines():
         m = _CONFIG_KEY_LINE_RE.match(line)
         if m is None:
-            out.append(line)
+            out.append(redact_uris_in_text(line))
             continue
         indent, key, value = m.groups()
         if key in _SECRET_CONFIG_KEYS:
@@ -1164,7 +1165,7 @@ def redact_config_secrets(toml_text: str) -> str:
         elif key in _URI_CONFIG_KEYS:
             out.append(f"{indent}{key} = {_redact_toml_uri(value)}")
         else:
-            out.append(line)
+            out.append(redact_uris_in_text(line))
     return "\n".join(out)
 
 
@@ -3655,7 +3656,8 @@ def format_bundle(bundle: DiagnosticsBundle) -> str:
         out.append("")
         out.append(f"=== {header} ===")
         out.extend(getattr(bundle, attr) or ["  [empty]"])
-    return "\n".join(out) + "\n"
+    # Once more over the whole text: an operator can type an address, login included, into any name or host.
+    return "\n".join(redact_uris_in_text(line) for line in out) + "\n"
 
 
 # ---------------------------------------------------------------------------

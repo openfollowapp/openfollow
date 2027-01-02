@@ -338,7 +338,7 @@ def station(tool: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPat
     threading.Thread(target=web.serve_forever, daemon=True).start()
     (data / "config.toml").write_text(
         f'web_pin = "{_PIN}"\nweb_port = {web.server_port}\npsn_system_name = "Own name"\n'
-        'controlled_marker_ids = [7]\n[grid]\nwidth = 31.0\ncolor = "#123456"\n[own]\nkept = true\n'
+        "controlled_marker_ids = [7]\n[grid]\nwidth = 31.0\norigin_length = 2.5\n[own]\nkept = true\n"
         f"[osc]\nport = {web.osc.getsockname()[1]}\n",
         encoding="utf-8",
     )
@@ -450,7 +450,7 @@ def test_a_run_uses_the_test_settings_and_puts_the_stations_own_back(station: _S
     loaded = station.loaded()
     assert (loaded["controlled_marker_ids"], loaded["grid"]["width"]) == ([1, 2], 12.0)
     assert (loaded["web_pin"], loaded["psn_system_name"], loaded["own"]) == (_PIN, "Own name", {"kept": True})
-    assert loaded["grid"]["color"] == "#123456"
+    assert loaded["grid"]["origin_length"] == 2.5
     pins = [(pin["slot"], pin["key"]) for pin in loaded["controller"]["slot_pins"]]
     assert pins == [(1, "usb:host:1"), (2, "usb:host:2")]
     assert station.services() == ["stop", "start", "stop", "start"]
